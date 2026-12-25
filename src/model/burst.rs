@@ -8,6 +8,7 @@ use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
 /// sends messages one after another, counts what arrives
+#[derive(Clone)]
 pub struct Burst {
     /// length of a full frame
     frame: u32,

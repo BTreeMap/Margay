@@ -9,11 +9,11 @@ use std::hash::Hash;
 /// the protocol at a host. the part of a network a study changes
 pub trait Transport: Sized {
     /// what it adds to a frame
-    type Header: Hash;
+    type Header: Hash + Clone;
     /// what its timers tell it
-    type Wake: Hash;
+    type Wake: Hash + Clone;
     /// what the inputs tell it
-    type Start: Hash;
+    type Start: Hash + Clone;
     /// what it writes to the trace
     type Record;
 
@@ -28,6 +28,7 @@ pub trait Transport: Sized {
 }
 
 /// a host
+#[derive(Clone)]
 pub struct Host<T: Transport> {
     address: Address,
     port: Port<T::Header>,

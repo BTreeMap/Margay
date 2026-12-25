@@ -4,7 +4,7 @@ use super::error::InputError;
 use super::node::{Incoming, Node, NodeId, Outgoing, Source};
 use super::time::{Duration, Time};
 
-/// nodes, edges and input events of one run
+/// nodes, edges and input events of one run. a copy runs the same
 pub struct Inputs<N: Node> {
     nodes: Vec<N>,
     edges: Vec<(u32, Edge)>,
@@ -13,6 +13,7 @@ pub struct Inputs<N: Node> {
     events: Vec<(u64, u32, N::Message)>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Edge {
     pub(super) to: u32,
     /// place of the edge among the sources of `to`
@@ -26,6 +27,21 @@ pub(super) struct Sealed<N: Node> {
     pub(super) first: Vec<u32>,
     pub(super) edges: Vec<Edge>,
     pub(super) events: Vec<(u64, u32, N::Message)>,
+}
+
+impl<N: Node + Clone> Clone for Inputs<N>
+where
+    N::Message: Clone,
+{
+    fn clone(&self) -> Inputs<N> {
+        Inputs {
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            fan_out: self.fan_out.clone(),
+            fan_in: self.fan_in.clone(),
+            events: self.events.clone(),
+        }
+    }
 }
 
 impl<N: Node> Default for Inputs<N> {

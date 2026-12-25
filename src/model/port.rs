@@ -72,6 +72,7 @@ pub struct Counts {
 }
 
 /// sending end of a link
+#[derive(Clone)]
 pub struct Port<H> {
     number: u32,
     line: Line,

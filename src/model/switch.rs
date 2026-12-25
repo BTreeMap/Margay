@@ -9,6 +9,7 @@ use super::{Record, Signal};
 use crate::kernel::{Outbox, Time};
 
 /// a switch
+#[derive(Clone)]
 pub struct Switch<H> {
     number: u32,
     ports: Vec<Port<H>>,

@@ -116,6 +116,7 @@ pub struct Done {
 }
 
 /// NDP at one host: its flows out, its flows in, and the pacer of its pulls
+#[derive(Clone)]
 pub struct Ndp {
     config: Config,
     random: Random,
@@ -124,6 +125,7 @@ pub struct Ndp {
     pacer: Pacer,
 }
 
+#[derive(Clone)]
 struct Sender {
     to: Address,
     packets: u32,
@@ -138,6 +140,7 @@ struct Sender {
     began: Time,
 }
 
+#[derive(Clone)]
 struct Receiver {
     /// all packets before this one have arrived
     through: u32,
@@ -148,11 +151,13 @@ struct Receiver {
 }
 
 /// the paths to one host, each used once before any is used again
+#[derive(Clone)]
 struct Walk {
     order: Vec<u32>,
     at: usize,
 }
 
+#[derive(Clone)]
 struct Pacer {
     last: Time,
     armed: bool,

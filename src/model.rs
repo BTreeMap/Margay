@@ -23,7 +23,7 @@ pub use switch::{Among, Switch};
 use crate::kernel::{Node, Outbox, Source, Time};
 
 /// every event of a network
-#[derive(Hash)]
+#[derive(Clone, Hash)]
 pub enum Signal<H, W, S> {
     /// last bit of a frame, off an edge
     Frame(Frame<H>),
@@ -71,6 +71,7 @@ pub type SignalOf<T> =
 pub type OutboxOf<T> = Outbox<SignalOf<T>, Record<<T as Transport>::Record>>;
 
 /// node of a network
+#[derive(Clone)]
 pub enum Device<T: Transport> {
     /// end of flows
     Host(Host<T>),
