@@ -524,6 +524,81 @@ fn a_wait_in_vain_ends_the_hold() {
     }
 }
 
+/// megabits a second on the wire from each sender of three groups, over the last half
+/// second of 1.5 s. two switches joined by 10 Gb/s and every host on 1 Gb/s: S1 (10 at the
+/// first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20
+/// at the first) each to a receiver of their own at the second
+#[cfg(not(debug_assertions))]
+fn two_bottlenecks(shrink: Shrink) -> [Vec<f64>; 3] {
+    let reach = Duration::from_us(10);
+    let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
+    let config = Config {
+        shrink,
+        ..Config::new(PATIENCE, Some(4))
+    };
+    let mut network = Network::new(1);
+    let (first, second) = (
+        network.switch(Duration::ZERO),
+        network.switch(Duration::ZERO),
+    );
+    network
+        .trunk(first, second, line(BYTE, reach), &fast)
+        .unwrap();
+    let mut hosts = |switch, count: u32| -> Vec<Address> {
+        let line = line(BYTE * 10, reach);
+        let host = |_| network.host(switch, line, (&slow, &ROOMY), Tcp::new(config));
+        (0..count).map(host).collect::<Result<_, _>>().unwrap()
+    };
+    let (s1, s2) = (hosts(first, 10), hosts(first, 20));
+    let (s3, r1, r2) = (hosts(second, 10), hosts(second, 1), hosts(second, 20));
+    let pairs = s1.iter().chain(&s3).map(|from| (from, &r1[0]));
+    for (number, (from, to)) in (0..).zip(pairs.chain(s2.iter().zip(&r2))) {
+        let flow = Flow {
+            to: *to,
+            id: 0,
+            bytes: 1 << 50,
+            entropy: 0,
+        };
+        let at = Time::ZERO + Duration::from_ms(5 * number);
+        network.start(at, *from, flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Sequential::new(built.inputs);
+    // hosts are numbered as they were made: S1, S2, S3, then the receivers
+    let sent = |run: &Sequential<Device<Tcp>>| -> Vec<u64> {
+        let host = |host: &NodeId| run.node(*host).host().unwrap().port().counts().bytes;
+        built.hosts[..40].iter().map(host).collect()
+    };
+    run.run(Time::ZERO + Duration::from_s(1), &mut ()).unwrap();
+    let before = sent(&run);
+    run.run(Time::ZERO + Duration::from_ms(1_500), &mut ())
+        .unwrap();
+    let rates = sent(&run).into_iter().zip(before);
+    let rates: Vec<f64> = rates
+        .map(|(after, before)| (after - before) as f64 * 16.0 / 1e6)
+        .collect();
+    [
+        rates[..10].to_vec(),
+        rates[10..30].to_vec(),
+        rates[30..].to_vec(),
+    ]
+}
+
+/// Alizadeh et al., SIGCOMM 2010, Section 4.1 and Figure 17, measured on a testbed: a
+/// sender of S1 gets 46 Mb/s, one of S3 54 and one of S2 about 475. the flows of S1 cross
+/// both bottlenecks and get less than those of S3, which cross one. too long for a debug build
+#[cfg(not(debug_assertions))]
+#[test]
+fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
+    for shrink in [Shrink::AtOnce, Shrink::Spread] {
+        let mean = |rates: &Vec<f64>| rates.iter().sum::<f64>() / rates.len() as f64;
+        let [s1, s2, s3] = two_bottlenecks(shrink).map(|rates| mean(&rates));
+        assert!((s1 / 46.0 - 1.0).abs() < 0.05, "{shrink:?} {s1}");
+        assert!((s3 / 54.0 - 1.0).abs() < 0.05, "{shrink:?} {s3}");
+        assert!((s2 / 475.0 - 1.0).abs() < 0.02, "{shrink:?} {s2}");
+    }
+}
+
 /// when each cut of `flow` came, and why
 fn causes(trace: &Trace, flow: u32) -> Vec<(Time, Cause)> {
     let cut = |(time, _, record): &(Time, NodeId, Record<Event>)| match record {
