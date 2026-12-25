@@ -4,6 +4,7 @@ mod digest;
 mod error;
 mod inputs;
 mod node;
+mod queue;
 mod time;
 mod trace;
 
