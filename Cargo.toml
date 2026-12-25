@@ -1,0 +1,11 @@
+[package]
+name = "margay"
+version = "0.0.2"
+edition = "2024"
+description = "Packet-level network simulator with a formally verified core (design stage, documentation only)"
+license = "MIT"
+repository = "https://github.com/BTreeMap/Margay"
+readme = "README.md"
+keywords = ["network", "simulator", "discrete-event", "verification"]
+categories = ["simulation"]
+include = ["/src", "/README.md", "/LICENSE"]

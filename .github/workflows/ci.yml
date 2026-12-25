@@ -1,0 +1,97 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# runs of main go one after another: two must not publish one version
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  queue: max
+
+permissions:
+  contents: read
+
+# fails if any part of a pipe does
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: -D warnings
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+      - run: cargo doc --locked --no-deps
+      # what crates.io gets, built from the packed files alone
+      - run: cargo package --locked
+
+  # the two jobs below can write, so they build and run nothing of the crate
+
+  # to crates.io, if it lacks the version in Cargo.toml
+  publish:
+    if: github.repository == 'BTreeMap/Margay' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # by its hash: main may have moved on
+      - name: Take the commit
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Read the version
+        id: version
+        run: |
+          package=$(cargo metadata --no-deps --format-version 1 | jq -c '.packages[0]')
+          name=$(jq -r .name <<<"$package")
+          version=$(jq -r .version <<<"$package")
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -A ci-version-check \
+            "https://crates.io/api/v1/crates/$name/$version")
+          case $code in
+            200) echo "::notice::$name $version is on crates.io" ;;
+            404) echo "version=$version" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::asked crates.io for $name $version, got $code"; exit 1 ;;
+          esac
+      # GitHub hands its identity token to an action only. this one trades it
+      # for a crates.io token and revokes that when the job ends
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+        if: steps.version.outputs.version
+      # packs and uploads. check built these files at this commit
+      - name: Publish
+        if: steps.version.outputs.version
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify
+
+  # the tag, held by a release: with immutable releases on, GitHub locks it
+  release:
+    needs: publish
+    if: needs.publish.outputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.publish.outputs.version }}
+    steps:
+      # the commit by its hash: main may have moved on
+      - run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$TAG" -f "name=$TAG" \
+            -f "target_commitish=$GITHUB_SHA" -F generate_release_notes=true --jq .html_url
