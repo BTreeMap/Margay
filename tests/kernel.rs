@@ -4,7 +4,7 @@ mod common;
 
 use common::{Both, chatter};
 use margay::kernel::{
-    Digest, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule, Sink,
+    Checksum, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule, Sink,
     Source, Time, Violation,
 };
 
@@ -336,9 +336,9 @@ impl Sink<Source> for Ordered {
     }
 }
 
-fn chattered(seed: u64) -> (Digest, u64) {
+fn chattered(seed: u64) -> (Checksum, u64) {
     let nodes = 200;
-    let mut run = Both::with_digest(chatter(seed, nodes, 4));
+    let mut run = Both::with_checksum(chatter(seed, nodes, 4));
     let mut sink = Ordered {
         last: (Time::ZERO, NodeId(0), Source::Input),
         records: 0,
@@ -347,7 +347,7 @@ fn chattered(seed: u64) -> (Digest, u64) {
     let sent: u64 = run.nodes().map(|node| node.sent).sum();
     assert_eq!(run.delivered(), u64::from(nodes) + sent, "every event once");
     assert_eq!(sink.records, run.delivered());
-    (run.digest().unwrap(), run.delivered())
+    (run.checksum().unwrap(), run.delivered())
 }
 
 #[test]
@@ -359,13 +359,13 @@ fn every_event_arrives_once_and_in_order() {
 }
 
 #[test]
-fn the_same_inputs_give_the_same_digest() {
+fn the_same_inputs_give_the_same_checksum() {
     assert_eq!(chattered(7), chattered(7));
     assert_ne!(chattered(7).0, chattered(8).0);
 }
 
 /// the same on every machine CI has. a change of the model above changes it
 #[test]
-fn the_digest_does_not_depend_on_the_machine() {
+fn the_checksum_does_not_depend_on_the_machine() {
     assert_eq!(chattered(1).0.to_string(), "41a37666d39b2995");
 }

@@ -3,7 +3,7 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Digest, Duration, InputError, NodeId, Time};
+use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
@@ -65,7 +65,7 @@ fn run(network: Network<Burst>) -> Ran {
         hosts,
         ..
     } = network.build().unwrap();
-    let mut run = Both::with_digest(inputs);
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
     Ran {
@@ -97,8 +97,8 @@ impl Ran {
         self.trace.iter().filter_map(received).collect()
     }
 
-    fn digest(&self) -> Digest {
-        self.run.digest().unwrap()
+    fn checksum(&self) -> Checksum {
+        self.run.checksum().unwrap()
     }
 }
 
@@ -399,13 +399,13 @@ fn marks_between_the_thresholds_follow_the_seed() {
             network.start(Time::ZERO, hosts[sender], message).unwrap();
         }
         let ran = run(network);
-        (ran.port(switch, 2).marked, ran.digest())
+        (ran.port(switch, 2).marked, ran.checksum())
     };
-    let (some, digest) = marked(1);
+    let (some, checksum) = marked(1);
     // the queue reaches 500 frames of the 1,048 that would mark every frame
     assert!((100..400).contains(&some), "{some} marked");
-    assert_eq!(marked(1), (some, digest));
-    assert_ne!(marked(2).1, digest);
+    assert_eq!(marked(1), (some, checksum));
+    assert_ne!(marked(2).1, checksum);
 }
 
 /// two hosts on a switch. the line from the first host to the switch loses frames
@@ -487,13 +487,13 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port().counts().lost, ran.digest())
+        (node.host().unwrap().port().counts().lost, ran.checksum())
     };
-    let (some, digest) = lost(1);
+    let (some, checksum) = lost(1);
     // of 20,000 frames 2,000 on average, with a deviation of 42
     assert!((1_800..2_200).contains(&some), "{some} lost");
-    assert_eq!(lost(1), (some, digest));
-    assert_ne!(lost(2).1, digest);
+    assert_eq!(lost(1), (some, checksum));
+    assert_ne!(lost(2).1, checksum);
 }
 
 /// `leaves` switches with `each` hosts, every leaf linked to every one of `spines`
@@ -599,7 +599,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
 
 #[test]
 fn a_network_repeats_and_its_seed_counts() {
-    let digest = |seed| {
+    let checksum = |seed| {
         let (mut network, hosts, _) = clos(seed, 4, 4, 4, true);
         for (from, to) in hosts.iter().zip(hosts.iter().rev()) {
             network
@@ -614,11 +614,11 @@ fn a_network_repeats_and_its_seed_counts() {
                 )
                 .unwrap();
         }
-        run(network).digest()
+        run(network).checksum()
     };
-    assert_eq!(digest(5), digest(5));
-    assert_ne!(digest(5), digest(6));
-    assert_eq!(digest(5).to_string(), "71b63d003e598e8e");
+    assert_eq!(checksum(5), checksum(5));
+    assert_ne!(checksum(5), checksum(6));
+    assert_eq!(checksum(5).to_string(), "71b63d003e598e8e");
 }
 
 #[test]

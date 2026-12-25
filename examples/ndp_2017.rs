@@ -121,16 +121,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let inputs = network.build()?.inputs;
     let mut trace = Vec::new();
-    let ((trimmed, dropped), events, digest) = match option("threads", 0)? {
+    let ((trimmed, dropped), events, checksum) = match option("threads", 0)? {
         0 => {
-            let mut run = Sequential::with_digest(inputs);
+            let mut run = Sequential::with_checksum(inputs);
             run.run(Time::MAX, &mut trace)?;
-            (lost(run.nodes()), run.delivered(), run.digest())
+            (lost(run.nodes()), run.delivered(), run.checksum())
         }
         threads => {
-            let mut run = Parallel::with_digest(inputs, threads as usize);
+            let mut run = Parallel::with_checksum(inputs, threads as usize);
             run.run(Time::MAX, &mut trace)?;
-            (lost(run.nodes()), run.delivered(), run.digest())
+            (lost(run.nodes()), run.delivered(), run.checksum())
         }
     };
     for (time, _, record) in &trace {
@@ -140,9 +140,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
         }
     }
-    let digest = digest.ok_or("no digest")?;
+    let checksum = checksum.ok_or("no checksum")?;
     println!(
-        "flows {} trimmed {trimmed} dropped {dropped} events {events} digest {digest}",
+        "flows {} trimmed {trimmed} dropped {dropped} events {events} checksum {checksum}",
         flows.len()
     );
     Ok(())

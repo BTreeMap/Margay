@@ -1,7 +1,7 @@
 //! the run of `Sequential`, in parts. no event reaches another part sooner than
 //! the least delay between parts, so each part runs that far on its own
 
-use super::digest::{Digest, Digests};
+use super::checksum::{Checksum, Checksums};
 use super::engine::Engine;
 use super::error::Violation;
 use super::inputs::Inputs;
@@ -89,15 +89,15 @@ where
     }
 
     /// the same run, hashing every event it delivers
-    pub fn with_digest(inputs: Inputs<N>, threads: usize) -> Parallel<N> {
+    pub fn with_checksum(inputs: Inputs<N>, threads: usize) -> Parallel<N> {
         Parallel::start(inputs, threads, true)
     }
 
-    fn start(inputs: Inputs<N>, threads: usize, digest: bool) -> Parallel<N> {
+    fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
         let sealed = inputs.seal();
         let plan = parts::plan(&sealed, threads);
         let parts = plan.first.last().copied().unwrap_or(0);
-        let engines = Engine::split(sealed, &plan.part_of, parts, digest);
+        let engines = Engine::split(sealed, &plan.part_of, parts, checksum);
         let mut home = vec![(0, 0); plan.part_of.len()];
         for (part, engine) in (0..).zip(&engines) {
             for (place, id) in (0..).zip(&engine.ids) {
@@ -282,13 +282,13 @@ where
         (0..self.home.len() as u32).map(|id| self.node(NodeId(id)))
     }
 
-    /// digest of the events delivered so far, if the run hashes them
-    pub fn digest(&self) -> Option<Digest> {
+    /// checksum of the events delivered so far, if the run hashes them
+    pub fn checksum(&self) -> Option<Checksum> {
         let chains = self.home.iter().map(|(part, place)| {
-            let digests = self.engines[*part as usize].digests.as_ref()?;
-            Some(digests.chains()[*place as usize])
+            let checksums = self.engines[*part as usize].checksums.as_ref()?;
+            Some(checksums.chains()[*place as usize])
         });
-        Some(Digests::total(chains.collect::<Option<Vec<u64>>>()?))
+        Some(Checksums::total(chains.collect::<Option<Vec<u64>>>()?))
     }
 
     /// parts the nodes are in

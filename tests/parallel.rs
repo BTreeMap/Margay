@@ -155,12 +155,12 @@ fn a_panic_on_any_thread_ends_the_run() {
 
 #[test]
 fn few_nodes_or_none() {
-    let mut none = Parallel::<Ring>::with_digest(Inputs::new(), 4);
+    let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
     assert_eq!((none.parts(), none.delivered(), none.next()), (0, 0, None));
     assert_eq!(
-        none.digest(),
-        Sequential::<Ring>::with_digest(Inputs::new()).digest()
+        none.checksum(),
+        Sequential::<Ring>::with_checksum(Inputs::new()).checksum()
     );
 
     for threads in [0, 1, 2, 64] {
@@ -258,7 +258,7 @@ fn two_tier(
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }
-    Both::with_digest(network.build().unwrap().inputs)
+    Both::with_checksum(network.build().unwrap().inputs)
 }
 
 #[test]

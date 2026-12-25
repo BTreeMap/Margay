@@ -170,7 +170,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
         inputs.event(Time::from_ps(word.at), near, down).unwrap();
     }
     let mut trace: Vec<(Time, NodeId, Record<u32>)> = Vec::new();
-    Both::with_digest(inputs)
+    Both::with_checksum(inputs)
         .run(Time::MAX, &mut trace)
         .unwrap();
     let (mut arrived, mut dropped) = (Vec::new(), Vec::new());

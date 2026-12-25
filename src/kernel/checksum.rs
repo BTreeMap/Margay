@@ -1,4 +1,4 @@
-//! hash of the events each node receives, in order. equal digests: equal sequences,
+//! hash of the events each node receives, in order. equal checksums: equal sequences,
 //! unless 64 bits collide by chance. not for security: who chooses the events can make
 //! two runs agree
 
@@ -6,26 +6,26 @@ use crate::rapid;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-/// digest of a run so far
+/// checksum of a run so far
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Digest(pub u64);
+pub struct Checksum(pub u64);
 
-impl fmt::Display for Digest {
+impl fmt::Display for Checksum {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{:016x}", self.0)
     }
 }
 
 /// one chain per node: the order across nodes is not part of the result
-pub(super) struct Digests {
+pub(super) struct Checksums {
     chains: Vec<u64>,
     /// the words of the event being added
     words: Vec<u64>,
 }
 
-impl Digests {
-    pub(super) fn new(nodes: usize) -> Digests {
-        Digests {
+impl Checksums {
+    pub(super) fn new(nodes: usize) -> Checksums {
+        Checksums {
             chains: vec![0; nodes],
             words: Vec::new(),
         }
@@ -46,10 +46,10 @@ impl Digests {
         &self.chains
     }
 
-    /// the digest of a run from the chains of its nodes, in order of their ids
-    pub(super) fn total(chains: impl IntoIterator<Item = u64>) -> Digest {
+    /// the checksum of a run from the chains of its nodes, in order of their ids
+    pub(super) fn total(chains: impl IntoIterator<Item = u64>) -> Checksum {
         let chains: Vec<u64> = chains.into_iter().collect();
-        Digest(rapid::hash(&chains, 0))
+        Checksum(rapid::hash(&chains, 0))
     }
 }
 
@@ -110,12 +110,12 @@ impl Hasher for Chain<'_> {
 mod tests {
     use super::*;
 
-    fn of(events: &[(usize, u64, u32, u64)]) -> Digest {
-        let mut digests = Digests::new(2);
+    fn of(events: &[(usize, u64, u32, u64)]) -> Checksum {
+        let mut checksums = Checksums::new(2);
         for (node, time, rank, message) in events {
-            digests.event(*node, *time, *rank, message);
+            checksums.event(*node, *time, *rank, message);
         }
-        Digests::total(digests.chains().iter().copied())
+        Checksums::total(checksums.chains().iter().copied())
     }
 
     #[test]

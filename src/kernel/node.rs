@@ -42,7 +42,7 @@ impl Source {
 
 /// unit of state. a run gives it one event at a time
 pub trait Node {
-    /// payload of every event. the kernel never reads it, the digest hashes it
+    /// payload of every event. the kernel never reads it, the checksum hashes it
     type Message: Hash;
     /// entry of the trace
     type Record;

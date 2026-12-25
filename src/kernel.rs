@@ -1,6 +1,6 @@
 //! orders and delivers events. knows no protocol: see docs/design.md
 
-mod digest;
+mod checksum;
 mod engine;
 mod error;
 mod inputs;
@@ -12,7 +12,7 @@ mod sequential;
 mod time;
 mod trace;
 
-pub use digest::Digest;
+pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};
 pub use inputs::Inputs;
 pub use node::{Incoming, Node, NodeId, Outbox, Outgoing, Source};

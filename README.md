@@ -40,13 +40,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     inputs.edge(b, a, CABLE)?;
     inputs.event(Time::ZERO, a, ())?;
 
-    let mut run = Sequential::with_digest(inputs);
+    let mut run = Sequential::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (time, node, left) in trace {
         println!("{time}: node {} has the ball, {left} passes left", node.0);
     }
-    println!("digest {}", run.digest().expect("the run hashes"));
+    println!("checksum {}", run.checksum().expect("the run hashes"));
     Ok(())
 }
 ```
@@ -57,14 +57,14 @@ $ cargo run --example ball
 10000 ps: node 1 has the ball, 1 passes left
 20000 ps: node 0 has the ball, 1 passes left
 30000 ps: node 1 has the ball, 0 passes left
-digest 52faa963902e1c33
+checksum 52faa963902e1c33
 ```
 
 ## What works
 
 - The kernel delivers each node's events in order of time, then of source: input events, the node's own timers, then its incoming edges by number. No tie is left to the order of scheduling.
 - It checks every send: the edge exists, the delay is at least the edge's minimum, and no message overtakes another on its edge. A broken rule stops the run and names the node and the time.
-- It hashes the events each node receives into a digest. CI gets one digest on x86-64 and on ARM64, in debug and in release builds.
+- It hashes the events each node receives into a checksum. CI gets one checksum on x86-64 and on ARM64, in debug and in release builds.
 - `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
 - A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A line can lose frames, every nth or by chance, one way or both. A switch spreads frames over the shortest paths by a hash, and waits for a whole frame or cuts through. Tests check these against arithmetic done by hand, to the picosecond.
 - A link goes down at a moment given before the run, until another, and its port holds the frames it is given meanwhile or drops them. An optical circuit switch joins its ports in pairs and changes the pairs on a schedule. A new circuit is dark while the switch moves the light and the far receiver locks, and a frame is lost unless its circuit is lit from its first bit to its last. Tests check both against arithmetic, a port on 200 random schedules ([design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md#optical-circuit-switches)).

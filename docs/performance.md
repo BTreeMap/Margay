@@ -35,7 +35,7 @@ The cost does not grow with the number of pending events. With 1,000 nodes it st
 
 The cost grows with the number of nodes. With 100,000 nodes an event costs about 230 ns, more than four times the cost with 1,000. Each event touches a node, an edge and a queue slot that the event before it did not touch.
 
-The digest costs 57 ns per event on the last row, which takes 279 ns with it.
+The checksum costs 57 ns per event on the last row, which takes 279 ns with it.
 
 The delays of this graph are spread evenly, so no edge is much shorter than most and no node has a single neighbour. The parallel executor finds 25 parts among 1,000 nodes and 1,518 among 100,000, and gains nothing: 58 and 218 ns per event on one thread, 51 and 214 ns on two, on the second and fifth rows.
 
