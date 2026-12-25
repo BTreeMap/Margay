@@ -121,12 +121,17 @@ pub struct Counts {
     pub lost: u64,
 }
 
+/// a class at a port: its rules, the frames that wait, and their bytes
+type Waiting<H> = (Class, VecDeque<Frame<H>>, u64);
+
 /// sending end of a link
 #[derive(Clone)]
 pub struct Port<H> {
     number: u32,
     line: Line,
-    classes: Vec<(Class, VecDeque<Frame<H>>, u64)>,
+    /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
+    /// with them a port lies across more lines of the cache
+    classes: Box<[Waiting<H>]>,
     /// bytes of a frame the far end waits for before it acts on the frame
     head: u32,
     /// when it may next send: the frame on the wire has left, gap included, and the
