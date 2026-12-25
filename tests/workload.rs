@@ -8,7 +8,7 @@ use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Config, Flow, Tcp};
 use margay::model::workload::{self, Arrival};
-use margay::model::{Class, LeafSpine, Link, Loss, Mark, Network, Record, Speed};
+use margay::model::{LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 
 /// the network of pFabric: 144 hosts on links of 10 Gb/s
 const HOSTS: u32 = 144;
@@ -90,9 +90,9 @@ fn nothing_arrives_without_load_or_a_second_host() {
     assert!(two.len() > 600 && two.iter().all(|flow| flow.to == 1 - flow.from));
 }
 
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 const ACCESS: Link = Link {
@@ -114,7 +114,7 @@ const TRUNK: Link = Link {
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
-fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
+fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
     let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
@@ -170,12 +170,12 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
 /// ends without a wait, on every executor alike
 #[test]
 fn a_workload_runs_to_its_end() {
-    let marking = [Class {
-        limit: 1_000 * 1_500,
-        mark: Some(Mark {
-            none: 65 * 1_500,
-            all: 65 * 1_500,
-            on_arrival: true,
+    let marking = [Queue {
+        size: 1_000 * 1_500,
+        marking: Some(Marking {
+            kmin: 65 * 1_500,
+            kmax: 65 * 1_500,
+            at: MarkAt::Enqueue,
         }),
         trim: None,
     }];

@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE, TABLE};
 use margay::model::tcp::{Config, Flow, Tcp};
-use margay::model::{Built, Class, Link, Loss, Network, Random, Speed};
+use margay::model::{Built, Link, Loss, Network, Queue, Random, Speed};
 use std::error::Error;
 
 /// 1 Gb/s: the links to hosts are not the limit
@@ -22,9 +22,9 @@ const SHORT: Duration = Duration::from_ms(1);
 const STARTS: Duration = Duration::from_s(20);
 const FROM: Duration = Duration::from_s(100);
 const TO: Duration = Duration::from_s(400);
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
@@ -43,9 +43,9 @@ fn run(
         loss: Loss::None,
     };
     // `buffer` packets wait, and one more is on the wire
-    let queue = [Class {
-        limit: (buffer + 1) * PACKET,
-        mark: None,
+    let queue = [Queue {
+        size: (buffer + 1) * PACKET,
+        marking: None,
         trim: None,
     }];
     let config = Config::new(PATIENCE, None);
@@ -76,12 +76,12 @@ fn run(
         inputs, switches, ..
     } = network.build()?;
     let mut run = Sequential::new(inputs);
-    let mut counts = |until: Duration| -> Result<_, Box<dyn Error>> {
+    let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
         let switch = run.node(switches[0]).switch().ok_or("a switch")?;
-        Ok(switch.ports()[0].counts())
+        Ok(switch.ports()[0].counters())
     };
-    let (before, after) = (counts(FROM)?, counts(TO)?);
+    let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;
     Ok((
         carried / (TO - FROM).as_ps() as f64,

@@ -85,27 +85,32 @@ impl From<Link> for [Link; 2] {
     }
 }
 
-/// one queue of a port
+/// queue of one traffic class at a port
 #[derive(Clone, Copy, Debug)]
-pub struct Class {
-    /// bytes it holds at most, the packet on the wire counted until its last bit has left
-    pub limit: u64,
-    /// marks capable packets by the bytes queued
-    pub mark: Option<Mark>,
-    /// what happens to a trimmable packet when one does not fit
+pub struct Queue {
+    /// buffer size in bytes. the packet on the wire counts until its last bit has left
+    pub size: u64,
+    pub marking: Option<Marking>,
+    /// without it a packet that does not fit is dropped
     pub trim: Option<Trim>,
 }
 
-/// marking for congestion by the length of a queue
+/// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet
+/// above `kmax`, in proportion between
 #[derive(Clone, Copy, Debug)]
-pub struct Mark {
-    /// no packet is marked at this many bytes or fewer
-    pub none: u64,
-    /// every packet is marked above this many. in between, in proportion
-    pub all: u64,
-    /// the bytes a packet finds as it arrives, as DCTCP asks. otherwise the bytes
-    /// it leaves behind as it goes on the wire, as Ultra Ethernet asks
-    pub on_arrival: bool,
+pub struct Marking {
+    pub kmin: u64,
+    pub kmax: u64,
+    pub at: MarkAt,
+}
+
+/// which queue length decides a mark
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MarkAt {
+    /// what the packet finds, as DCTCP
+    Enqueue,
+    /// what the packet leaves behind, as Ultra Ethernet
+    Dequeue,
 }
 
 /// cutting a packet to its headers where it would be dropped
@@ -131,9 +136,9 @@ pub enum WhileDown {
 
 /// what a port did with a packet
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Offer {
+pub enum Admission {
     /// on the wire or queued
-    Taken,
+    Accepted,
     /// queued without its payload
     Trimmed,
     /// gone
@@ -142,7 +147,7 @@ pub enum Offer {
 
 /// what a port has done so far
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counts {
+pub struct Counters {
     /// packets put on the wire
     pub packets: u64,
     /// their bytes
@@ -158,7 +163,7 @@ pub struct Counts {
 }
 
 /// a class at a port: its rules, the packets that wait, and their bytes
-type Waiting<H> = (Class, VecDeque<Packet<H>>, u64);
+type Waiting<H> = (Queue, VecDeque<Packet<H>>, u64);
 
 /// sending end of a link
 #[derive(Clone)]
@@ -167,7 +172,7 @@ pub struct Port<H> {
     link: Link,
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
-    classes: Box<[Waiting<H>]>,
+    queues: Box<[Waiting<H>]>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
     /// when it may next send: the packet on the wire has left, ifg included, and the
@@ -181,16 +186,16 @@ pub struct Port<H> {
     /// the link is down until then, and what is offered meanwhile is dropped
     drops: Time,
     random: Random,
-    counts: Counts,
+    counters: Counters,
 }
 
 impl<H> Port<H> {
     /// port `number` of its node, sending on the outgoing edge of that number
-    pub fn new(number: u32, link: Link, classes: &[Class], random: Random) -> Port<H> {
+    pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port<H> {
         Port {
             number,
             link,
-            classes: classes
+            queues: queues
                 .iter()
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
@@ -200,13 +205,13 @@ impl<H> Port<H> {
             armed: false,
             drops: Time::ZERO,
             random,
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
     /// the same port to an end that acts on a packet once `bytes` of it have arrived, as a
     /// switch that cuts through does. the end must send no faster than it receives
-    pub fn heard_after(mut self, bytes: u32) -> Port<H> {
+    pub fn cut_through(mut self, bytes: u32) -> Port<H> {
         self.head = bytes;
         self
     }
@@ -217,19 +222,19 @@ impl<H> Port<H> {
         now: Time,
         mut packet: Packet<H>,
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) -> Offer {
+    ) -> Admission {
         if now >= self.free_at && !self.armed {
             self.put(now, packet, out);
-            return Offer::Taken;
+            return Admission::Accepted;
         }
         if now < self.drops {
             return self.lose(packet, out);
         }
-        let mut offer = Offer::Taken;
+        let mut offer = Admission::Accepted;
         if !self.fits(now, &packet) {
-            let class = self.classes.get_mut(usize::from(packet.class));
+            let class = self.queues.get_mut(usize::from(packet.class));
             let Some((
-                Class {
+                Queue {
                     trim: Some(trim), ..
                 },
                 queue,
@@ -242,27 +247,27 @@ impl<H> Port<H> {
                 return self.lose(packet, out);
             }
             let trim = *trim;
-            offer = Offer::Trimmed;
+            offer = Admission::Trimmed;
             let fits_in_place =
                 |newest: &Packet<H>| newest.trimmable && newest.bytes >= packet.bytes;
             if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
                 let newest = queue.back_mut().expect("checked");
                 *held -= u64::from(newest.bytes - packet.bytes);
                 std::mem::swap(&mut packet, newest);
-                offer = Offer::Taken;
+                offer = Admission::Accepted;
             }
             packet.bytes = packet.bytes.min(trim.bytes);
             (packet.class, packet.trimmed) = (trim.class, true);
             if !self.fits(now, &packet) {
                 return self.lose(packet, out);
             }
-            self.counts.trimmed += 1;
+            self.counters.trimmed += 1;
             let (to, from) = (packet.to, packet.from);
             out.record(|| Record::Trimmed { to, from });
         }
         let found = self.found(now, packet.class);
-        self.mark(true, found, &mut packet);
-        let (_, queue, held) = &mut self.classes[usize::from(packet.class)];
+        self.mark(MarkAt::Enqueue, found, &mut packet);
+        let (_, queue, held) = &mut self.queues[usize::from(packet.class)];
         *held += u64::from(packet.bytes);
         queue.push_back(packet);
         self.arm(now, out);
@@ -280,15 +285,15 @@ impl<H> Port<H> {
             return false;
         }
         self.armed = false;
-        let waiting = (self.classes.iter_mut()).find(|(_, queue, _)| !queue.is_empty());
+        let waiting = (self.queues.iter_mut()).find(|(_, queue, _)| !queue.is_empty());
         if let Some((_, queue, held)) = waiting
             && let Some(mut packet) = queue.pop_front()
         {
             *held -= u64::from(packet.bytes);
             let left = *held;
-            self.mark(false, left, &mut packet);
+            self.mark(MarkAt::Dequeue, left, &mut packet);
             self.put(now, packet, out);
-            if self.backlog() > 0 {
+            if self.queue_length() > 0 {
                 self.arm(now, out);
             }
         }
@@ -313,7 +318,7 @@ impl<H> Port<H> {
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> bool {
         let Link { speed, ifg, .. } = self.link;
-        let wire = match self.counts.packets {
+        let wire = match self.counters.packets {
             0 => Time::ZERO,
             _ => self.leaving.0 + speed.time(ifg.into()),
         };
@@ -334,13 +339,13 @@ impl<H> Port<H> {
     }
 
     /// bytes queued, the packet on the wire not counted
-    pub fn backlog(&self) -> u64 {
-        self.classes.iter().map(|(.., held)| held).sum()
+    pub fn queue_length(&self) -> u64 {
+        self.queues.iter().map(|(.., held)| held).sum()
     }
 
     /// what it has done so far
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     fn put<W, S, R>(
@@ -359,16 +364,16 @@ impl<H> Port<H> {
         let sent = speed.time((preamble + packet.bytes).into());
         self.free_at = now + sent + speed.time(ifg.into());
         self.leaving = (now + sent, packet.class, packet.bytes);
-        self.counts.packets += 1;
-        self.counts.bytes += u64::from(packet.bytes);
+        self.counters.packets += 1;
+        self.counters.bytes += u64::from(packet.bytes);
         // a lost packet takes its time on the wire all the same
         let lost = match loss {
             Loss::None => false,
-            Loss::Every(nth) => self.counts.packets.is_multiple_of(nth.get()),
+            Loss::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
             Loss::Chance(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
         if lost {
-            self.counts.lost += 1;
+            self.counters.lost += 1;
             return out.record(|| Record::Lost {
                 to: packet.to,
                 from: packet.from,
@@ -380,8 +385,8 @@ impl<H> Port<H> {
     }
 
     fn fits(&self, now: Time, packet: &Packet<H>) -> bool {
-        (self.classes.get(usize::from(packet.class))).is_some_and(|(class, ..)| {
-            self.found(now, packet.class) + u64::from(packet.bytes) <= class.limit
+        (self.queues.get(usize::from(packet.class))).is_some_and(|(class, ..)| {
+            self.found(now, packet.class) + u64::from(packet.bytes) <= class.size
         })
     }
 
@@ -390,24 +395,24 @@ impl<H> Port<H> {
         let (until, leaving, bytes) = self.leaving;
         let on_wire = now < until && leaving == class;
         let queued = self
-            .classes
+            .queues
             .get(usize::from(class))
             .map_or(0, |class| class.2);
         queued + if on_wire { u64::from(bytes) } else { 0 }
     }
 
     /// marks `packet` if its class marks at this moment and `bytes` are enough
-    fn mark(&mut self, arriving: bool, bytes: u64, packet: &mut Packet<H>) {
-        let class = self.classes.get(usize::from(packet.class));
-        let Some(Mark { none, all, .. }) = class
-            .and_then(|(class, ..)| class.mark)
-            .filter(|mark| mark.on_arrival == arriving && packet.ecn == Ecn::Capable)
+    fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<H>) {
+        let class = self.queues.get(usize::from(packet.class));
+        let Some(Marking { kmin, kmax, .. }) = class
+            .and_then(|(class, ..)| class.marking)
+            .filter(|marking| marking.at == at && packet.ecn == Ecn::Ect)
         else {
             return;
         };
-        if bytes > none && (bytes > all || self.random.below(all - none) < bytes - none) {
-            packet.ecn = Ecn::Congested;
-            self.counts.marked += 1;
+        if bytes > kmin && (bytes > kmax || self.random.below(kmax - kmin) < bytes - kmin) {
+            packet.ecn = Ecn::Ce;
+            self.counters.marked += 1;
         }
     }
 
@@ -415,13 +420,13 @@ impl<H> Port<H> {
         &mut self,
         packet: Packet<H>,
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) -> Offer {
-        self.counts.dropped += 1;
+    ) -> Admission {
+        self.counters.dropped += 1;
         out.record(|| Record::Dropped {
             to: packet.to,
             from: packet.from,
             bytes: packet.bytes,
         });
-        Offer::Dropped
+        Admission::Dropped
     }
 }

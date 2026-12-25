@@ -4,7 +4,7 @@
 use super::host::Transport;
 use super::network::{Network, NetworkError};
 use super::packet::Address;
-use super::port::{Class, Link};
+use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
 /// a fat tree in a network
@@ -21,7 +21,7 @@ impl FatTree {
         network: &mut Network<T>,
         k: u32,
         (inside, link): (Duration, Link),
-        (switch, host): (&[Class], &[Class]),
+        (switch, host): (&[Queue], &[Queue]),
         mut transport: impl FnMut(u32) -> T,
     ) -> Result<FatTree, NetworkError> {
         let half = k / 2;

@@ -17,11 +17,11 @@ const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 /// packets each port sent
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<Burst>>) -> u64 {
     let ports = nodes.flat_map(|node| match (node.host(), node.switch()) {
-        (Some(host), _) => vec![host.port().counts()],
-        (_, Some(switch)) => switch.ports().iter().map(|port| port.counts()).collect(),
+        (Some(host), _) => vec![host.port().counters()],
+        (_, Some(switch)) => switch.ports().iter().map(|port| port.counters()).collect(),
         _ => vec![],
     });
-    ports.map(|counts| counts.packets).sum()
+    ports.map(|counters| counters.packets).sum()
 }
 
 /// what one run gave
@@ -34,7 +34,7 @@ struct Ran {
     end: Time,
 }
 
-/// `threads` of none: the sequential executor
+/// `threads` of kmin: the sequential executor
 fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
     let hosts = u64::from(leaves) * u64::from(each);
     let inputs = network(leaves, each, packets).inputs;

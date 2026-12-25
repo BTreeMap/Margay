@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
 };
-use margay::model::{Burst, Class, Link, Loss, Message, Network, Speed};
+use margay::model::{Burst, Link, Loss, Message, Network, Queue, Speed};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -212,9 +212,9 @@ const HOST: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const CLASSES: [Class; 1] = [Class {
-    limit: 1 << 20,
-    mark: None,
+const QUEUES: [Queue; 1] = [Queue {
+    size: 1 << 20,
+    marking: None,
     trim: None,
 }];
 
@@ -236,15 +236,11 @@ fn two_tier(
                 delay: trunk,
                 ..HOST
             };
-            network.link(leaf, *spine, link, &CLASSES).unwrap();
+            network.link(leaf, *spine, link, &QUEUES).unwrap();
         }
         for _ in 0..each {
             let burst = Burst::new(1_000, 64, 0, true);
-            hosts.push(
-                network
-                    .host(leaf, HOST, (&CLASSES, &CLASSES), burst)
-                    .unwrap(),
-            );
+            hosts.push(network.host(leaf, HOST, (&QUEUES, &QUEUES), burst).unwrap());
         }
     }
     for (from, to) in hosts

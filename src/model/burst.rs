@@ -93,7 +93,7 @@ impl Burst {
             bytes: self.header + payload,
             entropy: if self.spray { self.sent } else { message.flow },
             class: self.class,
-            ecn: Ecn::Capable,
+            ecn: Ecn::Ect,
             trimmable: true,
             trimmed: false,
             header: Part {
@@ -122,7 +122,7 @@ impl Transport for Burst {
 
     fn start(&mut self, message: Message, nic: &mut Nic<Burst>) {
         self.waiting.push_back((message, nic.now()));
-        if self.waiting.len() == 1 && nic.backlog() == 0 {
+        if self.waiting.len() == 1 && nic.queue_length() == 0 {
             self.next(nic);
         }
     }

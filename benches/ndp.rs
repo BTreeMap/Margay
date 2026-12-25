@@ -9,7 +9,7 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, FatTree, Flow, Link, Loss, Ndp, Network, Random, Speed, Trim,
+    Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed, Trim,
 };
 use std::time::Instant;
 
@@ -20,21 +20,21 @@ const LINK: Link = Link {
     delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Class; 2] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const HOST: [Queue; 2] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }; 2];
 /// htsim's queues: 15 packets of data that trim, twice that of headers
-const SWITCH: [Class; 2] = [
-    Class {
-        limit: 2 * 15 * 9_000,
-        mark: None,
+const SWITCH: [Queue; 2] = [
+    Queue {
+        size: 2 * 15 * 9_000,
+        marking: None,
         trim: None,
     },
-    Class {
-        limit: 15 * 9_000,
-        mark: None,
+    Queue {
+        size: 15 * 9_000,
+        marking: None,
         trim: Some(Trim {
             bytes: 64,
             class: 0,
@@ -47,7 +47,7 @@ const BYTES: u64 = 10_000_000;
 
 fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
-    network.among(Among::Digit);
+    network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(1, number, 0));
     let tiers = (Duration::ZERO, LINK);
@@ -67,7 +67,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     network.build().unwrap().inputs
 }
 
-/// nanoseconds, parts, events, last time. `threads` of none: the sequential executor
+/// nanoseconds, parts, events, last time. `threads` of kmin: the sequential executor
 fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     let inputs = inputs(bytes);
     let start = Instant::now();

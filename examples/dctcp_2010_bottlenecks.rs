@@ -13,7 +13,7 @@
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
-use margay::model::{Address, Class, Device, Link, Loss, Mark, Network, Speed};
+use margay::model::{Address, Device, Link, Loss, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
@@ -31,17 +31,17 @@ const TRUNK: Link = Link {
     speed: Speed::gbps(10),
     ..HOST
 };
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
 /// a queue that marks as `mark` says
-fn marking(mark: Mark) -> [Class; 1] {
-    [Class {
-        limit: BUFFER,
-        mark: Some(mark),
+fn marking(mark: Marking) -> [Queue; 1] {
+    [Queue {
+        size: BUFFER,
+        marking: Some(mark),
         trim: None,
     }]
 }
@@ -96,7 +96,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut run = Sequential::new(built.inputs);
     let sent = |run: &Sequential<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
-        Ok::<u64, Box<dyn Error>>(host.port().counts().bytes)
+        Ok::<u64, Box<dyn Error>>(host.port().counters().bytes)
     };
     run.run(Time::ZERO + Duration::from_s(4), &mut ())?;
     let mut before = Vec::new();

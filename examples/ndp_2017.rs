@@ -6,8 +6,8 @@
 use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Link, Loss, Ndp, NdpConfig, Network, Random, Record,
-    Speed, Trim,
+    Device, Done, FatTree, Flow, Link, Loss, Multipath, Ndp, NdpConfig, Network, Queue, Random,
+    Record, Speed, Trim,
 };
 use std::error::Error;
 
@@ -23,29 +23,29 @@ fn link(gbps: u64) -> Link {
 }
 
 /// `packets` of data that may be trimmed, twice that of headers
-fn switch(packets: u64) -> [Class; 2] {
+fn switch(packets: u64) -> [Queue; 2] {
     let trim = Some(Trim {
         bytes: 64,
         class: 0,
         newest: true,
     });
     [
-        Class {
-            limit: 2 * packets * 9_000,
-            mark: None,
+        Queue {
+            size: 2 * packets * 9_000,
+            marking: None,
             trim: None,
         },
-        Class {
-            limit: packets * 9_000,
-            mark: None,
+        Queue {
+            size: packets * 9_000,
+            marking: None,
             trim,
         },
     ]
 }
 
-const HOST: [Class; 2] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const HOST: [Queue; 2] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }; 2];
 
@@ -55,8 +55,8 @@ fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> (u64, u64) {
         .filter_map(Device::switch)
         .flat_map(|switch| switch.ports());
     ports.fold((0, 0), |(trimmed, dropped), port| {
-        let counts = port.counts();
-        (trimmed + counts.trimmed, dropped + counts.dropped)
+        let counters = port.counters();
+        (trimmed + counters.trimmed, dropped + counters.dropped)
     })
 }
 
@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let (seed, link) = (option("seed", 1)?, link(option("gbps", 100)?));
     let mut network = Network::new(seed);
-    network.among(Among::Digit);
+    network.multipath(Multipath::SourceRouting);
     let config = NdpConfig {
         window: option("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)

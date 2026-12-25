@@ -23,9 +23,11 @@ pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
 pub use ocs::{Fiber, Ocs, Passed};
 pub use packet::{Address, Ecn, Packet};
-pub use port::{Class, Counts, Link, Loss, Mark, Offer, Port, Speed, Trim, WhileDown, cable};
+pub use port::{
+    Admission, Counters, Link, Loss, MarkAt, Marking, Port, Queue, Speed, Trim, WhileDown, cable,
+};
 pub use random::Random;
-pub use switch::{Among, Switch};
+pub use switch::{Multipath, Switch};
 pub use tcp::Tcp;
 
 use crate::kernel::{Node, Outbox, Source, Time};

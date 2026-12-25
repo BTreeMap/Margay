@@ -52,6 +52,7 @@ pub const ALL: [&Source; 12] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::MarkAt;
     use crate::model::workload::Sizes;
 
     /// the published sizes are distributions, and their means by hand: each stretch has
@@ -76,9 +77,12 @@ mod tests {
     /// the paper's thresholds are in packets of 1,500 bytes, and the kernel's times in ms
     #[test]
     fn presets_say_what_their_notes_say() {
-        assert_eq!(dctcp_2010::MARK_1G.none, 30_000);
+        assert_eq!(dctcp_2010::MARK_1G.kmin, 30_000);
         let ten = dctcp_2010::MARK_10G;
-        assert_eq!((ten.none, ten.all, ten.on_arrival), (97_500, 97_500, true));
+        assert_eq!(
+            (ten.kmin, ten.kmax, ten.at),
+            (97_500, 97_500, MarkAt::Enqueue)
+        );
         let linux = linux_6_18::TCP_DCTCP;
         assert_eq!(linux.window, 10);
         assert_eq!(linux.patience.as_ps(), 200_000_000_000);

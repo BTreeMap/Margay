@@ -9,15 +9,12 @@ pub struct Address {
     pub port: u32,
 }
 
-/// congestion mark of a packet
+/// ECN codepoint
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ecn {
-    /// switches must not mark
-    No,
-    /// switches may mark
-    Capable,
-    /// a switch has marked
-    Congested,
+    NotEct,
+    Ect,
+    Ce,
 }
 
 /// an Ethernet packet with the header of a transport

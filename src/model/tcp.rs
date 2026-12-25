@@ -360,8 +360,8 @@ impl Sender {
             entropy: self.flow.entropy,
             class: config.class,
             ecn: match config.dctcp {
-                Some(_) => Ecn::Capable,
-                None => Ecn::No,
+                Some(_) => Ecn::Ect,
+                None => Ecn::NotEct,
             },
             trimmable: false,
             trimmed: false,
@@ -687,7 +687,7 @@ impl Transport for Tcp {
                         receiver.through = receiver.through.max(first + u64::from(length));
                     }
                 }
-                let marked = packet.ecn == Ecn::Congested;
+                let marked = packet.ecn == Ecn::Ce;
                 let (through, held) = (receiver.through, receiver.held.take());
                 let answer = |nic: &mut Nic<Tcp>, through, sent, marked| {
                     nic.send(Packet {
@@ -696,7 +696,7 @@ impl Transport for Tcp {
                         bytes: self.config.header,
                         entropy: packet.entropy,
                         class: self.config.class,
-                        ecn: Ecn::No,
+                        ecn: Ecn::NotEct,
                         trimmable: false,
                         trimmed: false,
                         header: Segment::Ack {
@@ -775,7 +775,7 @@ impl Transport for Tcp {
                         bytes: self.config.header,
                         entropy: held.entropy,
                         class: self.config.class,
-                        ecn: Ecn::No,
+                        ecn: Ecn::NotEct,
                         trimmable: false,
                         trimmed: false,
                         header: Segment::Ack {

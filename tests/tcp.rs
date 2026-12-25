@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
 use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
-use margay::model::{Address, Class, Device, Link, Loss, Mark, Network, Record, Speed};
+use margay::model::{Address, Device, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::num::NonZeroU64;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
@@ -45,22 +45,22 @@ fn link(byte: Duration, delay: Duration) -> Link {
     }
 }
 
-fn queue(packets: u64, mark_above: Option<u64>) -> [Class; 1] {
-    let mark = mark_above.map(|packets| Mark {
-        none: packets * PACKET,
-        all: packets * PACKET,
-        on_arrival: true,
+fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
+    let mark = mark_above.map(|packets| Marking {
+        kmin: packets * PACKET,
+        kmax: packets * PACKET,
+        at: MarkAt::Enqueue,
     });
-    [Class {
-        limit: packets * PACKET,
-        mark,
+    [Queue {
+        size: packets * PACKET,
+        marking: mark,
         trim: None,
     }]
 }
 
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
@@ -74,7 +74,7 @@ struct Dumbbell {
     senders: Vec<Address>,
 }
 
-fn dumbbell(config: Config, fast: Link, bottleneck: &[Class], delay: Duration) -> Dumbbell {
+fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -> Dumbbell {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let slow = link(BYTE, delay);
@@ -111,7 +111,7 @@ impl Dumbbell {
         let port = &run.node(built.switches[0]).switch().unwrap().ports()[0];
         (
             trace,
-            port.counts().dropped,
+            port.counters().dropped,
             run.checksum().unwrap().to_string(),
         )
     }
@@ -252,7 +252,7 @@ fn dctcp(flows: u32, shrink: Shrink, least: u32) -> Seen {
         now = now + DATA;
         run.run(now, &mut trace).unwrap();
         let switch: &Device<Tcp> = run.node(built.switches[0]);
-        samples.push(switch.switch().unwrap().ports()[0].backlog() / PACKET);
+        samples.push(switch.switch().unwrap().ports()[0].queue_length() / PACKET);
     }
     let port = &run.node(built.switches[0]).switch().unwrap().ports()[0];
     samples.sort_unstable();
@@ -264,7 +264,7 @@ fn dctcp(flows: u32, shrink: Shrink, least: u32) -> Seen {
         swing: samples[samples.len() * 99 / 100] - samples[samples.len() / 100],
         period: between / cuts(&trace, Cause::Marks) as f64 / trip,
         least: aims(&trace).min().unwrap(),
-        dropped: port.counts().dropped,
+        dropped: port.counters().dropped,
     }
 }
 
@@ -625,7 +625,7 @@ fn two_bottlenecks(shrink: Shrink, least: u32, delayed: Option<Duration>) -> [f6
     let mut run = Sequential::new(built.inputs);
     // hosts are numbered as they were made: S1, S2, S3, then the receivers
     let sent = |run: &Sequential<Device<Tcp>>| -> Vec<u64> {
-        let host = |host: &NodeId| run.node(*host).host().unwrap().port().counts().bytes;
+        let host = |host: &NodeId| run.node(*host).host().unwrap().port().counters().bytes;
         built.hosts[..40].iter().map(host).collect()
     };
     run.run(Time::ZERO + Duration::from_s(1), &mut ()).unwrap();
@@ -971,9 +971,9 @@ fn used(flows: u32, buffer: u64) -> f64 {
     use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE};
     let short = Duration::from_ms(1);
     let fast = Duration::from_ps(8_000);
-    let queue = [Class {
-        limit: (buffer + 1) * PACKET,
-        mark: None,
+    let queue = [Queue {
+        size: (buffer + 1) * PACKET,
+        marking: None,
         trim: None,
     }];
     let config = Config::new(PATIENCE, None);
@@ -1004,7 +1004,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
         run.run(Time::ZERO + Duration::from_s(until), &mut ())
             .unwrap();
         let switch: &Device<Tcp> = run.node(built.switches[0]);
-        switch.switch().unwrap().ports()[0].counts().bytes
+        switch.switch().unwrap().ports()[0].counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
     (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0

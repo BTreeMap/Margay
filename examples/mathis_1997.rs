@@ -11,17 +11,17 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
-use margay::model::tcp::{self, Config, Flow, Tcp};
-use margay::model::{Built, Class, Link, Loss, Network, Speed};
+use margay::model::tcp::{Config, Flow, Tcp};
+use margay::model::{Built, Link, Loss, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
 /// 100 Gb/s: the link is never the limit
 const BYTE: Duration = Duration::from_ps(80);
 const HEADER: u32 = 40;
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 /// RFC 6298's least patience. above every round trip here
@@ -98,12 +98,12 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
             let host = run.node(hosts[1]).host().ok_or("a host")?;
             let done = host.transport().acknowledged(0).unwrap_or(0);
             if done >= until {
-                return Ok((run.now(), done, host.port().counts()));
+                return Ok((run.now(), done, host.port().counters()));
             }
             run.run(run.now() + trip * 100, trace)?;
         }
     };
-    let (from, before, counts) = step(warm, &mut Vec::new())?;
+    let (from, before, counters) = step(warm, &mut Vec::new())?;
     let mut trace = Vec::new();
     let (to, after, counted) = step(enough, &mut trace)?;
     let waits = trace
@@ -116,7 +116,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         })
         .count() as u32;
     let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;
-    let share = (counted.lost - counts.lost) as f64 / (counted.packets - counts.packets) as f64;
+    let share = (counted.lost - counters.lost) as f64 / (counted.packets - counters.packets) as f64;
     Ok(Seen {
         c: (after - before) as f64 / segment as f64 / trips * share.sqrt(),
         one_in: 1.0 / share,

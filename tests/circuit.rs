@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Burst, Class, Device, Link, Loss, Message, Network, OcsId, Passed, Received, Record,
+    Address, Burst, Device, Link, Loss, Message, Network, OcsId, Passed, Queue, Received, Record,
     Speed, SwitchId, WhileDown,
 };
 
@@ -31,15 +31,15 @@ const FIRST: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_000);
 /// from a packet's first bit at the circuit switch to its last at the far host: the packet
 /// on the fiber, the fiber on, the far switch, the packet on the host's link, its cable
 const ONWARD: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_080 + 10_000);
-const CLASSES: [Class; 2] = [
-    Class {
-        limit: 1 << 20,
-        mark: None,
+const QUEUES: [Queue; 2] = [
+    Queue {
+        size: 1 << 20,
+        marking: None,
         trim: None,
     },
-    Class {
-        limit: 1 << 30,
-        mark: None,
+    Queue {
+        size: 1 << 30,
+        marking: None,
         trim: None,
     },
 ];
@@ -59,8 +59,8 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let hosts = (0..switches).map(|_| {
         let switch = network.switch(INSIDE);
         let transport = Burst::new(1_000, 64, 1, false);
-        let host = network.host(switch, LINK, (&CLASSES, &CLASSES), transport);
-        network.fiber(switch, ocs, LINK, &CLASSES, lock).unwrap();
+        let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport);
+        network.fiber(switch, ocs, LINK, &QUEUES, lock).unwrap();
         host.unwrap()
     });
     Fabric {
@@ -100,7 +100,7 @@ impl Fabric {
         let mut trace = Trace::new();
         run.run(pause, &mut trace).unwrap();
         let by_then = run.node(built.switches[1]).switch().unwrap().ports()[0]
-            .counts()
+            .counters()
             .packets;
         run.run(Time::MAX, &mut trace).unwrap();
         let (switches, hosts, ocs) = (built.switches, built.hosts, built.ocs);
@@ -139,14 +139,14 @@ impl Ran {
     /// packets hosts sent, packets switches sent hosts, and packets dropped or lost
     fn packets(&self) -> (u64, u64, u64) {
         let hosts = self.hosts.iter().map(|host| self.run.node(*host));
-        let sent = hosts.map(|host| host.host().unwrap().port().counts().packets);
+        let sent = hosts.map(|host| host.host().unwrap().port().counters().packets);
         let switches = || self.switches.iter().map(|switch| self.run.node(*switch));
         let ports = || switches().flat_map(|switch| switch.switch().unwrap().ports());
-        let delivered = switches().map(|switch| switch.switch().unwrap().ports()[0].counts());
-        let gone = ports().map(|port| port.counts().dropped + port.counts().lost);
+        let delivered = switches().map(|switch| switch.switch().unwrap().ports()[0].counters());
+        let gone = ports().map(|port| port.counters().dropped + port.counters().lost);
         (
             sent.sum(),
-            delivered.map(|counts| counts.packets).sum(),
+            delivered.map(|counters| counters.packets).sum(),
             gone.sum::<u64>() + self.passed().lost,
         )
     }
@@ -257,7 +257,7 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
     );
     let (packets, lost) = (9_000, 0);
     assert_eq!(ran.passed(), Passed { packets, lost });
-    let dropped = ran.run.node(ran.switches[0]).switch().unwrap().ports()[1].counts();
+    let dropped = ran.run.node(ran.switches[0]).switch().unwrap().ports()[1].counters();
     assert_eq!(dropped.dropped, 1_000);
     ran.conserves();
 }
@@ -275,7 +275,7 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
             ..LINK
         };
         let (relay, far) = (SwitchId(1), SwitchId(2));
-        fabric.network.link(relay, far, slow, &CLASSES).unwrap();
+        fabric.network.link(relay, far, slow, &QUEUES).unwrap();
         fabric.network.join(fabric.ocs, 0, 1).unwrap();
         if let Some(gap) = gap {
             let ocs = fabric.ocs;
@@ -334,7 +334,7 @@ fn circuits_that_stay_are_cables() {
     let hosts = [0, 1].map(|_| {
         let switch = cabled.switch(INSIDE);
         let transport = Burst::new(1_000, 64, 1, false);
-        let host = cabled.host(switch, LINK, (&CLASSES, &CLASSES), transport);
+        let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         host.unwrap()
     });
     let both = Link {
@@ -342,7 +342,7 @@ fn circuits_that_stay_are_cables() {
         ..LINK
     };
     cabled
-        .link(SwitchId(0), SwitchId(1), both, &CLASSES)
+        .link(SwitchId(0), SwitchId(1), both, &QUEUES)
         .unwrap();
     let through_cable = traffic(cabled, hosts);
     assert_eq!(through_circuits.len(), 2);

@@ -205,7 +205,7 @@ impl Ndp {
             bytes: self.config.header,
             entropy,
             class: 0,
-            ecn: Ecn::No,
+            ecn: Ecn::NotEct,
             trimmable: false,
             trimmed: false,
             header,
@@ -288,7 +288,7 @@ impl Sender {
             bytes: config.mss + config.header,
             entropy: self.walk.next(random),
             class: config.class,
-            ecn: Ecn::No,
+            ecn: Ecn::NotEct,
             trimmable: true,
             trimmed: false,
             header: Segment::Data {

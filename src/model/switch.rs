@@ -18,18 +18,18 @@ pub struct Switch<H> {
     /// sets of ports, each the first hops of the shortest paths to some switch
     paths: Vec<Vec<u32>>,
     salt: u64,
-    among: Among,
+    multipath: Multipath,
 }
 
-/// how a switch chooses among the first hops of equal paths
+/// how a switch picks one of its equal-cost next hops
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Among {
-    /// by a hash of both addresses and the entropy, salted for each switch: the sender
-    /// does not know the path
-    Hash,
-    /// by the entropy as a number: with `n` to choose from, hop `entropy % n`, and
-    /// `entropy / n` goes on. the sender names the path
-    Digit,
+pub enum Multipath {
+    /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
+    /// its entropy keeps its path, and a new entropy for each packet sprays
+    Ecmp,
+    /// the entropy value is the path: with `n` next hops, take `entropy % n` and pass on
+    /// `entropy / n`
+    SourceRouting,
 }
 
 impl<H> Switch<H> {
@@ -38,7 +38,7 @@ impl<H> Switch<H> {
         number: u32,
         ports: Vec<Port<H>>,
         (route, paths): (Vec<u32>, Vec<Vec<u32>>),
-        (among, salt): (Among, u64),
+        (multipath, salt): (Multipath, u64),
     ) -> Switch<H> {
         Switch {
             number,
@@ -46,7 +46,7 @@ impl<H> Switch<H> {
             route,
             paths,
             salt,
-            among,
+            multipath,
         }
     }
 
@@ -98,8 +98,8 @@ impl<H> Switch<H> {
             .paths
             .get(*self.route.get(packet.to.switch as usize)? as usize)?;
         let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
-        let pick = match self.among {
-            Among::Hash => {
+        let pick = match self.multipath {
+            Multipath::Ecmp => {
                 let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
                 let flow = [
                     address(packet.from),
@@ -109,7 +109,7 @@ impl<H> Switch<H> {
                 let hash = rapid::hash(&flow, self.salt);
                 ((u128::from(hash) * u128::from(count)) >> 64) as u32
             }
-            Among::Digit => {
+            Multipath::SourceRouting => {
                 let digit = packet.entropy % count;
                 packet.entropy /= count;
                 digit

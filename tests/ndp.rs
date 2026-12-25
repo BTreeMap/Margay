@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Link, Loss, Ndp, Network, Random, Record, Speed,
+    Device, Done, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed,
     Trim,
 };
 
@@ -18,30 +18,30 @@ const LINK: Link = Link {
     delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Class; 2] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const HOST: [Queue; 2] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }; 2];
 /// a packet and an answer on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
 
-fn switch(packets: u64) -> [Class; 2] {
+fn switch(packets: u64) -> [Queue; 2] {
     let trim = Some(Trim {
         bytes: 64,
         class: 0,
         newest: true,
     });
     [
-        Class {
-            limit: 2 * packets * 9_000,
-            mark: None,
+        Queue {
+            size: 2 * packets * 9_000,
+            marking: None,
             trim: None,
         },
-        Class {
-            limit: packets * 9_000,
-            mark: None,
+        Queue {
+            size: packets * 9_000,
+            marking: None,
             trim,
         },
     ]
@@ -57,7 +57,7 @@ struct Ran {
 /// a fat tree of `k`, flows as (from, to, bytes) between hosts by number, all at time zero
 fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
-    network.among(Among::Digit);
+    network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let tree = FatTree::new(
@@ -88,8 +88,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
         .flat_map(|switch| switch.ports());
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
         (
-            trimmed + port.counts().trimmed,
-            dropped + port.counts().dropped,
+            trimmed + port.counters().trimmed,
+            dropped + port.counters().dropped,
         )
     });
     let done = trace

@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Burst, Class, Counts, Device, Link, Loss, Mark, Message, Network, NetworkError,
-    Received, Record, Speed, SwitchId, Trim, cable,
+    Address, Built, Burst, Counters, Device, Link, Loss, MarkAt, Marking, Message, Network,
+    NetworkError, Queue, Received, Record, Speed, SwitchId, Trim, cable,
 };
 use std::num::NonZeroU64;
 
@@ -32,16 +32,16 @@ const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
 /// one packet from host to host through one switch: twice its bytes, both cables, the switch
 const ACROSS: Duration = Duration::from_ps(2 * 10 * (8 + 1_000) + 2 * 10_000 + 250_000);
 
-const CONTROL: Class = Class {
-    limit: 1 << 20,
-    mark: None,
+const CONTROL: Queue = Queue {
+    size: 1 << 20,
+    marking: None,
     trim: None,
 };
 
-fn data(limit: u64) -> Class {
-    Class {
-        limit,
-        mark: None,
+fn data(limit: u64) -> Queue {
+    Queue {
+        size: limit,
+        marking: None,
         trim: None,
     }
 }
@@ -76,9 +76,9 @@ fn run(network: Network<Burst>) -> Ran {
 }
 
 impl Ran {
-    fn port(&self, switch: SwitchId, port: u32) -> Counts {
+    fn port(&self, switch: SwitchId, port: u32) -> Counters {
         let node = self.built.0[switch.0 as usize];
-        self.run.node(node).switch().unwrap().ports()[port as usize].counts()
+        self.run.node(node).switch().unwrap().ports()[port as usize].counters()
     }
 
     fn host(&self, host: usize) -> &Burst {
@@ -102,14 +102,14 @@ impl Ran {
     }
 }
 
-/// hosts on one switch, queues of `classes` everywhere
-fn star(hosts: u32, classes: &[Class]) -> (Network<Burst>, Vec<Address>) {
+/// hosts on one switch, queues of `queues` everywhere
+fn star(hosts: u32, queues: &[Queue]) -> (Network<Burst>, Vec<Address>) {
     let mut network = Network::new(1);
     let switch = network.switch(INSIDE);
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINK, (classes, classes), burst(false))
+                .host(switch, LINK, (queues, queues), burst(false))
                 .unwrap()
         })
         .collect();
@@ -175,14 +175,14 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out
     let link = ethernet(800, cable(2));
-    let classes = [CONTROL, data(1 << 20)];
+    let queues = [CONTROL, data(1 << 20)];
     let mut network = Network::new(1);
     let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
     network.cut_through(0);
     let host = |network: &mut Network<Burst>| {
         let burst = burst(false);
         network
-            .host(switch, link, (&classes, &classes), burst)
+            .host(switch, link, (&queues, &queues), burst)
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
@@ -269,7 +269,7 @@ fn a_short_frame_waits_behind_a_long_one() {
 }
 
 /// two senders at full rate into one port. each slot two packets come and one leaves
-fn incast(packets: u64, class: Class) -> (Ran, Vec<Address>) {
+fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
         let message = Message {
@@ -298,7 +298,7 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
 
 #[test]
 fn a_full_queue_trims_what_may_be_trimmed() {
-    let class = Class {
+    let class = Queue {
         trim: Some(Trim {
             bytes: 64,
             class: 0,
@@ -335,11 +335,11 @@ fn a_full_queue_trims_what_may_be_trimmed() {
 fn a_frame_is_marked_by_what_it_leaves_behind() {
     // marked when more than two packets stay. ten slots fill: the packet leaving in
     // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark
-    let class = Class {
-        mark: Some(Mark {
-            none: 2_000,
-            all: 2_000,
-            on_arrival: false,
+    let class = Queue {
+        marking: Some(Marking {
+            kmin: 2_000,
+            kmax: 2_000,
+            at: MarkAt::Dequeue,
         }),
         ..data(1 << 20)
     };
@@ -352,11 +352,11 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
 fn a_frame_is_marked_by_what_it_finds() {
     // marked when it finds more than two packets, the one on the wire counted. in slot j the
     // first of the two arrivals finds j - 1 and the second j: marks from slot 4 and from slot 3
-    let class = Class {
-        mark: Some(Mark {
-            none: 2_000,
-            all: 2_000,
-            on_arrival: true,
+    let class = Queue {
+        marking: Some(Marking {
+            kmin: 2_000,
+            kmax: 2_000,
+            at: MarkAt::Enqueue,
         }),
         ..data(1 << 20)
     };
@@ -370,11 +370,11 @@ fn marks_between_the_thresholds_follow_the_seed() {
     let marked = |seed| {
         let mut network = Network::new(seed);
         let switch = network.switch(INSIDE);
-        let class = Class {
-            mark: Some(Mark {
-                none: 0,
-                all: 1 << 20,
-                on_arrival: false,
+        let class = Queue {
+            marking: Some(Marking {
+                kmin: 0,
+                kmax: 1 << 20,
+                at: MarkAt::Dequeue,
             }),
             ..data(1 << 20)
         };
@@ -412,12 +412,12 @@ fn marks_between_the_thresholds_follow_the_seed() {
 fn lossy(seed: u64, loss: Loss) -> (Network<Burst>, Vec<Address>) {
     let mut network = Network::new(seed);
     let switch = network.switch(INSIDE);
-    let classes: &[Class] = &[CONTROL, data(1 << 30)];
+    let queues: &[Queue] = &[CONTROL, data(1 << 30)];
     let up = Link { loss, ..LINK };
     let hosts = [[LINK, up], [LINK, LINK]]
         .map(|links| {
             network
-                .host(switch, links, (classes, classes), burst(false))
+                .host(switch, links, (queues, queues), burst(false))
                 .unwrap()
         })
         .to_vec();
@@ -462,12 +462,12 @@ fn a_line_loses_every_third_frame_one_way() {
         lost,
         [2, 5, 8].map(|slot| (Time::ZERO + SLOT * slot, first))
     );
-    let counts = |host: usize| {
+    let counters = |host: usize| {
         let node = ran.run.node(ran.built.1[host]);
-        node.host().unwrap().port().counts()
+        node.host().unwrap().port().counters()
     };
-    assert_eq!((counts(0).packets, counts(0).lost), (10, 3));
-    assert_eq!((counts(1).packets, counts(1).lost), (10, 0));
+    assert_eq!((counters(0).packets, counters(0).lost), (10, 3));
+    assert_eq!((counters(1).packets, counters(1).lost), (10, 0));
     assert_eq!(
         ran.port(SwitchId(0), 0).lost + ran.port(SwitchId(0), 1).lost,
         0
@@ -487,7 +487,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port().counts().lost, ran.checksum())
+        (node.host().unwrap().port().counters().lost, ran.checksum())
     };
     let (some, checksum) = lost(1);
     // of 20,000 packets 2,000 on average, with a deviation of 42
@@ -505,7 +505,7 @@ fn clos(
     spray: bool,
 ) -> (Network<Burst>, Vec<Address>, Vec<SwitchId>) {
     let mut network = Network::new(seed);
-    let classes = [CONTROL, data(1 << 30)];
+    let queues = [CONTROL, data(1 << 30)];
     let spines: Vec<_> = (0..spines).map(|_| network.switch(INSIDE)).collect();
     let leaves: Vec<_> = (0..leaves).map(|_| network.switch(INSIDE)).collect();
     let mut hosts = Vec::new();
@@ -519,14 +519,14 @@ fn clos(
                         delay: CABLE * 10,
                         ..LINK
                     },
-                    &classes,
+                    &queues,
                 )
                 .unwrap();
         }
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINK, (&classes, &classes), burst(spray))
+                    .host(*leaf, LINK, (&queues, &queues), burst(spray))
                     .unwrap(),
             );
         }
@@ -658,14 +658,14 @@ fn a_description_is_checked() {
     let mut network = Network::new(1);
     let switch = network.switch(INSIDE);
     let nowhere = SwitchId(1);
-    let classes = [CONTROL];
+    let queues = [CONTROL];
     assert_eq!(
-        network.link(switch, nowhere, LINK, &classes).unwrap_err(),
+        network.link(switch, nowhere, LINK, &queues).unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
     assert_eq!(
         network
-            .host(nowhere, LINK, (&classes, &classes), burst(false))
+            .host(nowhere, LINK, (&queues, &queues), burst(false))
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
@@ -685,7 +685,7 @@ fn a_description_is_checked() {
         ..LINK
     };
     network
-        .host(switch, link, (&classes, &classes), burst(false))
+        .host(switch, link, (&queues, &queues), burst(false))
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),

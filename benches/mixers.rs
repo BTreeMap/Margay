@@ -207,12 +207,12 @@ fn packets(seed: u64) -> impl Iterator<Item = (u64, u64)> {
 
 /// how many standard deviations the chi-square of `counts` is above what chance gives,
 /// by the approximation of Wilson and Hilferty. chance stays below 3 or so
-fn spread(counts: &[u64]) -> f64 {
-    let total: u64 = counts.iter().sum();
-    let expected = total as f64 / counts.len() as f64;
+fn spread(counters: &[u64]) -> f64 {
+    let total: u64 = counters.iter().sum();
+    let expected = total as f64 / counters.len() as f64;
     let square = |count: &u64| (*count as f64 - expected).powi(2) / expected;
-    let freedom = (counts.len() - 1) as f64;
-    let chi = counts.iter().map(square).sum::<f64>() / freedom;
+    let freedom = (counters.len() - 1) as f64;
+    let chi = counters.iter().map(square).sum::<f64>() / freedom;
     let spread = 2.0 / (9.0 * freedom);
     (chi.cbrt() - (1.0 - spread)) / spread.sqrt()
 }
@@ -224,11 +224,11 @@ fn quality(mix: Mixer) -> (f64, f64) {
     for seed in 0..6 {
         let salts = [splitmix(seed + 1), splitmix(seed + 101)];
         for count in [2, 3, 5, 8, 12, 16, 32, 64, 96, 128] {
-            let mut counts = vec![0; count as usize];
+            let mut counters = vec![0; count as usize];
             for (a, b) in packets(seed) {
-                counts[below(mix(a, b, salts[0]), count) as usize] += 1;
+                counters[below(mix(a, b, salts[0]), count) as usize] += 1;
             }
-            alone = alone.max(spread(&counts));
+            alone = alone.max(spread(&counters));
         }
         let mut pairs = vec![0; 64];
         for (a, b) in packets(seed) {
@@ -277,7 +277,7 @@ fn main() {
     for (count, out) in OF_WORDS.iter().enumerate() {
         assert_eq!(rapid_words(&words[..count], 0x5eed), *out, "{count} words");
     }
-    println!("a path among equals, from 16 bytes and a salt");
+    println!("a path multipath equals, from 16 bytes and a salt");
     println!(
         "{:>26} {:>10} {:>8} {:>10} {:>10} {:>10}",
         "", "ns chained", "ns apart", "alone", "in a row", "avalanche"

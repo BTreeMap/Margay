@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::Mark;
+use crate::model::port::{MarkAt, Marking};
 use crate::model::tcp::{Dctcp, Shrink};
 
 /// the paper
@@ -22,18 +22,18 @@ pub const DCTCP: Dctcp = Dctcp {
 };
 
 /// a queue of a port of 1 Gb/s: a packet that finds more than 20 of 1,500 bytes is marked
-pub const MARK_1G: Mark = mark(20);
+pub const MARK_1G: Marking = mark(20);
 
 /// a queue of a port of 10 Gb/s: more than 65
-pub const MARK_10G: Mark = mark(65);
+pub const MARK_10G: Marking = mark(65);
 
 /// the least patience of a sender in the paper's experiments
 pub const PATIENCE: Duration = Duration::from_ms(10);
 
-const fn mark(packets: u64) -> Mark {
-    Mark {
-        none: packets * 1_500,
-        all: packets * 1_500,
-        on_arrival: true,
+const fn mark(packets: u64) -> Marking {
+    Marking {
+        kmin: packets * 1_500,
+        kmax: packets * 1_500,
+        at: MarkAt::Enqueue,
     }
 }

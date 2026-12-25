@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
-use margay::model::{Built, Class, Link, Loss, Mark, Network, Record, Speed};
+use margay::model::{Built, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -30,9 +30,9 @@ const LINK: Link = Link {
     delay: CABLE,
     loss: Loss::None,
 };
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
@@ -58,12 +58,12 @@ const fn sender(preset: Config) -> Config {
 }
 
 fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
-    let marking = [Class {
-        limit: 1_000 * PACKET,
-        mark: Some(Mark {
-            none: MARK_ABOVE * PACKET,
-            all: MARK_ABOVE * PACKET,
-            on_arrival: true,
+    let marking = [Queue {
+        size: 1_000 * PACKET,
+        marking: Some(Marking {
+            kmin: MARK_ABOVE * PACKET,
+            kmax: MARK_ABOVE * PACKET,
+            at: MarkAt::Enqueue,
         }),
         trim: None,
     }];
@@ -100,7 +100,7 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
             .switch()
             .ok_or("a switch")?
             .ports()[0];
-        samples.push(port.backlog() / PACKET);
+        samples.push(port.queue_length() / PACKET);
     }
     samples.sort_unstable();
     let cut = |(_, _, record): &(Time, _, _)| {
@@ -108,19 +108,19 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
         matches!(record, Record::Transport(tcp::Record::Cut { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
-    let counts = run
+    let counters = run
         .node(built.switches[0])
         .switch()
         .ok_or("a switch")?
         .ports()[0]
-        .counts();
+        .counters();
     Ok(Seen {
         most: samples[samples.len() - 1],
         low: samples[samples.len() / 100],
         high: samples[samples.len() * 99 / 100],
         mean: samples.iter().sum::<u64>() as f64 / samples.len() as f64,
         period: Duration::from_ps((to - from).as_ps() * u64::from(flows) / cuts.max(1)),
-        dropped: counts.dropped,
+        dropped: counters.dropped,
     })
 }
 
@@ -138,18 +138,18 @@ fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
     let wall = start.elapsed();
-    let counts = run
+    let counters = run
         .node(built.switches[0])
         .switch()
         .ok_or("a switch")?
         .ports()[0]
-        .counts();
+        .counters();
     println!(
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),
         run.delivered(),
-        counts.packets,
-        counts.dropped,
+        counters.packets,
+        counters.dropped,
     );
     Ok(())
 }

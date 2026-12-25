@@ -5,7 +5,7 @@
 use super::host::Transport;
 use super::network::{Network, NetworkError};
 use super::packet::Address;
-use super::port::{Class, Link};
+use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
 /// leaves and spines in a network
@@ -24,7 +24,7 @@ impl LeafSpine {
         network: &mut Network<T>,
         (leaves, spines, per_leaf): (u32, u32, u32),
         (inside, access, trunk): (Duration, Link, Link),
-        (switch, host): (&[Class], &[Class]),
+        (switch, host): (&[Queue], &[Queue]),
         mut transport: impl FnMut(u32) -> T,
     ) -> Result<LeafSpine, NetworkError> {
         let above: Vec<_> = (0..spines).map(|_| network.switch(inside)).collect();

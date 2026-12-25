@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Inputs, Node, NodeId, Outbox, Source, Time};
 use margay::model::{
-    Address, Class, Ecn, Event, Link, Loss, Packet, Port, Random, Record, Speed, WhileDown,
+    Address, Ecn, Event, Link, Loss, Packet, Port, Queue, Random, Record, Speed, WhileDown,
 };
 
 type PortEvent = Event<(), (), ()>;
@@ -18,9 +18,9 @@ const LINK: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const ROOM: Class = Class {
-    limit: 1 << 40,
-    mark: None,
+const ROOM: Queue = Queue {
+    size: 1 << 40,
+    marking: None,
     trim: None,
 };
 
@@ -159,7 +159,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             bytes: packet.bytes,
             entropy: 0,
             class: 0,
-            ecn: Ecn::No,
+            ecn: Ecn::NotEct,
             trimmable: false,
             trimmed: false,
             header: (),

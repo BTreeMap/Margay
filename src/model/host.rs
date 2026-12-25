@@ -1,7 +1,7 @@
 //! an end of flows: one port and one transport
 
 use super::packet::{Address, Packet};
-use super::port::{Offer, Port};
+use super::port::{Admission, Port};
 use super::{Event, EventOf, OutboxOf, Record};
 use crate::kernel::{Duration, Source, Time};
 use std::hash::Hash;
@@ -108,7 +108,7 @@ impl<T: Transport> Host<T> {
 
 impl<T: Transport> Nic<'_, T> {
     fn freed(&mut self, freed: bool, transport: &mut T) {
-        if freed && *self.notify && self.port.backlog() == 0 {
+        if freed && *self.notify && self.port.queue_length() == 0 {
             *self.notify = false;
             transport.port_idle(self);
         }
@@ -125,13 +125,13 @@ impl<T: Transport> Nic<'_, T> {
     }
 
     /// hands a packet to the port
-    pub fn send(&mut self, packet: Packet<T::Header>) -> Offer {
+    pub fn send(&mut self, packet: Packet<T::Header>) -> Admission {
         self.port.offer(self.now, packet, self.out)
     }
 
     /// bytes queued at the port
-    pub fn backlog(&self) -> u64 {
-        self.port.backlog()
+    pub fn queue_length(&self) -> u64 {
+        self.port.queue_length()
     }
 
     /// asks for `ready` when the packet on the wire has left and nothing is queued
