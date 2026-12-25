@@ -1,0 +1,9 @@
+[package]
+name = "margay"
+version = "0.0.1"
+edition = "2024"
+description = "Packet-level network simulator with a formally verified core (design stage, documentation only)"
+license = "MIT"
+readme = "README.md"
+keywords = ["network", "simulator", "discrete-event", "verification"]
+categories = ["simulation"]
