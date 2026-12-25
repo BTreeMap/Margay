@@ -618,7 +618,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(digest(5), digest(5));
     assert_ne!(digest(5), digest(6));
-    assert_eq!(digest(5).to_string(), "71a2df63c51cb90d");
+    assert_eq!(digest(5).to_string(), "71b63d003e598e8e");
 }
 
 #[test]

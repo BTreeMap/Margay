@@ -22,6 +22,10 @@ harness = false
 name = "ndp"
 harness = false
 
+[[bench]]
+name = "mixers"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

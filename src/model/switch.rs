@@ -2,11 +2,11 @@
 //! simplified: the time a real switch takes inside is part of the links into
 //! it, so a frame is queued the instant it arrives here
 
-use super::frame::Frame;
+use super::frame::{Address, Frame};
 use super::port::Port;
-use super::random::mix;
 use super::{Record, Signal};
 use crate::kernel::{Outbox, Time};
+use crate::rapid;
 
 /// a switch
 #[derive(Clone)]
@@ -24,7 +24,8 @@ pub struct Switch<H> {
 /// how a switch chooses among the first hops of equal paths
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Among {
-    /// by a salted hash of addresses and entropy: the sender does not know the path
+    /// by a hash of both addresses and the entropy, salted for each switch: the sender
+    /// does not know the path
     Hash,
     /// by the entropy as a number: with `n` to choose from, hop `entropy % n`, and
     /// `entropy / n` goes on. the sender names the path
@@ -99,9 +100,10 @@ impl<H> Switch<H> {
         let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
         let pick = match self.among {
             Among::Hash => {
-                let flow = u64::from(frame.from.switch) << 32 | u64::from(frame.from.port);
-                let to = u64::from(frame.to.port) << 32 ^ u64::from(frame.entropy);
-                ((u128::from(mix(mix(flow ^ self.salt) ^ to)) * u128::from(count)) >> 64) as u32
+                let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
+                let flow = [address(frame.from), address(frame.to), frame.entropy.into()];
+                let hash = rapid::hash(&flow, self.salt);
+                ((u128::from(hash) * u128::from(count)) >> 64) as u32
             }
             Among::Digit => {
                 let digit = frame.entropy % count;
