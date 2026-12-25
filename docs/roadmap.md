@@ -16,7 +16,7 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 
 The kernel:
 
-1. No queue orders all the events of a part. What comes on an edge comes in the order sent, so each node keeps its own events and runs as far as its neighbours allow. This is written, on the branch `node-major` of the development repository, and passes every test on one, two and three threads. It is not in: against the queue it takes 11% to 23% less time on NDP and 5% to 23% more on the fabric of `benches/clos`. It misses the cache half as often there, runs as many instructions, and mispredicts 2.5 branches a packet-hop where the queue mispredicts 1.4. Lines 2 to 5 are what the counts say it lacks.
+1. No queue orders all the events of a part. What comes on an edge comes in the order sent, so each node keeps its own events and runs as far as its neighbours allow. This is written, on the branch `node-major` of the development repository, and passes every test on one, two and three threads. It is not in: against the queue it takes 11% to 23% less time on NDP and 5% to 23% more on the fabric of `benches/clos`. There it misses the first-level cache a third to a half less often, runs as many instructions, and mispredicts 2.5 branches a packet-hop where the queue mispredicts 1.4. Lines 2 to 5 are what the counts say it lacks.
 2. A node's timers and its input events have types of their own, apart from what crosses an edge. Today one type holds all three, so a timer that names a port is as large as a frame and is copied as one.
 3. What a handler sends goes straight to where it will be taken from. Today it is copied through a buffer first.
 4. What one part sends another is handed over by exchanging buffers. Today each message is copied once more.
