@@ -3,7 +3,8 @@
 //! simplified: no handshake, no receive window, no SACK, and every segment but a flow's
 //! last is full
 
-use super::host::{Nic, Transport};
+use super::directory::HostId;
+use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use std::collections::BTreeMap;
@@ -69,18 +70,8 @@ pub enum Reduction {
     Prr,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Flow {
-    pub dst: Address,
-    /// unique at its sender
-    pub id: u32,
-    /// payload bytes
-    pub size: u64,
-    /// entropy value of its packets
-    pub entropy: u32,
-}
-
-/// header of a TCP packet. `flow` is `Flow::id`
+/// header of a TCP packet. `flow` is `Flow::id`, which is also the entropy value of the
+/// flow's packets
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Segment {
     Data {
@@ -90,6 +81,8 @@ pub enum Segment {
         len: u32,
         /// when it left the sender, as the timestamp option carries
         ts: Time,
+        /// it carries the last byte of the flow
+        fin: bool,
     },
     Ack {
         flow: u32,
@@ -125,7 +118,7 @@ pub enum Record {
     },
     /// the last byte of a flow is acknowledged
     Done {
-        dst: Address,
+        dst: HostId,
         flow: u32,
         /// segments sent again
         retransmits: u32,
@@ -163,6 +156,10 @@ struct Receiver {
     ooo: BTreeMap<u64, u32>,
     /// an in-order segment whose ACK is delayed
     delayed: Option<Delayed>,
+    /// where the flow ends, once the segment that says so has come
+    fin: Option<u64>,
+    /// the application has been told
+    complete: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -178,6 +175,7 @@ struct Delayed {
 #[derive(Clone)]
 struct Sender {
     flow: Flow,
+    dst: Address,
     began: Time,
     snd_una: u64,
     /// below `snd_max` after an RTO: it goes back to `snd_una`
@@ -295,9 +293,10 @@ impl Tcp {
 }
 
 impl Sender {
-    fn new(config: &Config, flow: Flow, began: Time) -> Sender {
+    fn new(config: &Config, flow: Flow, dst: Address, began: Time) -> Sender {
         Sender {
             flow,
+            dst,
             began,
             snd_una: 0,
             snd_nxt: 0,
@@ -323,13 +322,13 @@ impl Sender {
         }
     }
 
-    fn packet(&self, config: &Config, seq: u64, nic: &Nic<Tcp>) -> Packet<Segment> {
+    fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp>) -> Packet<Segment> {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
         Packet {
-            dst: self.flow.dst,
+            dst: self.dst,
             src: nic.address(0),
             bytes: len + config.header,
-            entropy: self.flow.entropy,
+            entropy: self.flow.id,
             class: config.class,
             ecn: match config.dctcp {
                 Some(_) => Ecn::Ect,
@@ -342,12 +341,13 @@ impl Sender {
                 seq,
                 len,
                 ts: nic.now(),
+                fin: seq + u64::from(len) == self.flow.size,
             },
         }
     }
 
     /// sends what cwnd allows
-    fn fill(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
+    fn fill(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
         while self.snd_nxt < self.flow.size {
             let end = (self.snd_nxt + u64::from(config.mss)).min(self.flow.size);
             if end > self.snd_una + self.cwnd {
@@ -363,13 +363,13 @@ impl Sender {
         self.arm_rto(nic);
     }
 
-    fn retransmit(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
+    fn retransmit(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
         self.retransmits += 1;
         nic.send(0, self.packet(config, self.snd_una, nic));
     }
 
     /// keeps a timer pending for `rto_at` while anything is unacknowledged
-    fn arm_rto(&mut self, nic: &mut Nic<Tcp>) {
+    fn arm_rto(&mut self, nic: &mut impl Nic<Tcp>) {
         if self.snd_una == self.snd_max {
             self.rto_at = None;
         } else if self.rto_at.is_none() {
@@ -403,7 +403,7 @@ impl Sender {
         dctcp: Dctcp,
         acked: u64,
         ece: bool,
-        nic: &mut Nic<Tcp>,
+        nic: &mut impl Nic<Tcp>,
     ) {
         let (alpha, shift_g) = (&mut self.dctcp, dctcp.shift_g);
         alpha.seen.0 += acked;
@@ -497,7 +497,7 @@ impl Sender {
         }
     }
 
-    fn on_ack(&mut self, config: &Config, header: Segment, nic: &mut Nic<Tcp>) -> bool {
+    fn on_ack(&mut self, config: &Config, header: Segment, nic: &mut impl Nic<Tcp>) -> bool {
         let Segment::Ack {
             ack, ts_echo, ece, ..
         } = header
@@ -565,7 +565,7 @@ impl Sender {
 
     /// a timer fired. if the RTO has expired: back to `snd_una` with a cwnd of one
     /// segment, and twice the RTO
-    fn on_timer(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
+    fn on_timer(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
         if self.timer.is_some_and(|timer| timer <= nic.now()) {
             self.timer = None;
         }
@@ -589,29 +589,39 @@ impl Sender {
 impl Transport for Tcp {
     type Header = Segment;
     type Timer = Timer;
-    type Start = Flow;
     type Record = Record;
 
-    fn start(&mut self, flow: Flow, nic: &mut Nic<Tcp>) {
-        let mut sender = Sender::new(&self.config, flow, nic.now());
+    fn start<N: Nic<Tcp>>(&mut self, flow: Flow, nic: &mut N) {
+        let dst = (nic.directory().address(flow.dst, 0))
+            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let mut sender = Sender::new(&self.config, flow, dst, nic.now());
         sender.fill(&self.config, nic);
         if flow.size == 0 {
-            let (dst, flow) = (flow.dst, flow.id);
-            return nic.record(|| Record::Done {
-                dst,
-                flow,
+            nic.record(|| Record::Done {
+                dst: flow.dst,
+                flow: flow.id,
                 retransmits: 0,
                 timeouts: 0,
                 fct: Duration::ZERO,
             });
+            return nic.sent(flow);
         }
         self.senders.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, _: u32, packet: Packet<Segment>, nic: &mut Nic<Tcp>) {
+    fn receive<N: Nic<Tcp>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
         match packet.header {
-            Segment::Data { flow, seq, len, ts } => {
+            Segment::Data {
+                flow,
+                seq,
+                len,
+                ts,
+                fin,
+            } => {
                 let receiver = self.receivers.entry((packet.src, flow)).or_default();
+                if fin {
+                    receiver.fin = Some(seq + u64::from(len));
+                }
                 let before = receiver.rcv_nxt;
                 let in_order = seq == before && receiver.ooo.is_empty();
                 if seq > before {
@@ -628,7 +638,7 @@ impl Transport for Tcp {
                 }
                 let ce = packet.ecn == Ecn::Ce;
                 let (rcv_nxt, delayed) = (receiver.rcv_nxt, receiver.delayed.take());
-                let send_ack = |nic: &mut Nic<Tcp>, rcv_nxt, ts, ce| {
+                let send_ack = |nic: &mut N, rcv_nxt, ts, ce| {
                     nic.send(
                         0,
                         Packet {
@@ -682,6 +692,12 @@ impl Transport for Tcp {
                         send_ack(nic, rcv_nxt, ts, ce);
                     }
                 }
+                if receiver.fin.is_some_and(|end| rcv_nxt >= end)
+                    && !std::mem::replace(&mut receiver.complete, true)
+                    && let Some(src) = nic.directory().host(packet.src)
+                {
+                    nic.received(src, flow);
+                }
             }
             ack @ Segment::Ack { flow, .. } => {
                 let Some(sender) = self.senders.get_mut(&flow) else {
@@ -696,13 +712,14 @@ impl Transport for Tcp {
                         fct: nic.now() - sender.began,
                     };
                     nic.record(|| done);
+                    nic.sent(sender.flow);
                     self.senders.remove(&flow);
                 }
             }
         }
     }
 
-    fn timer(&mut self, timer: Timer, nic: &mut Nic<Tcp>) {
+    fn timer<N: Nic<Tcp>>(&mut self, timer: Timer, nic: &mut N) {
         match timer {
             Timer::Rto { flow } => {
                 if let Some(sender) = self.senders.get_mut(&flow) {
@@ -751,12 +768,12 @@ mod tests {
     fn nine_to_seven() -> Sender {
         let config = Config::new(Duration::from_ms(10), None);
         let flow = Flow {
-            dst: Address { switch: 0, port: 0 },
+            dst: HostId(0),
             id: 0,
             size: u64::MAX,
-            entropy: 0,
         };
-        let mut sender = Sender::new(&config, flow, Time::ZERO);
+        let dst = Address { switch: 0, port: 0 };
+        let mut sender = Sender::new(&config, flow, dst, Time::ZERO);
         (sender.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
         sender.state = State::Prr(Prr {
             ssthresh: 7 * SEGMENT,

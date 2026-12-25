@@ -4,7 +4,8 @@
 //! a time in turn. each packet takes the next path of a permutation.
 //! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
-use super::host::{Nic, Transport};
+use super::directory::HostId;
+use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -26,17 +27,6 @@ pub struct Config {
     pub class: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Flow {
-    pub dst: Address,
-    /// unique at its sender
-    pub id: u32,
-    /// payload bytes
-    pub size: u64,
-    /// paths to the receiver, named 0 to `paths - 1` by the entropy value of a packet
-    pub paths: u32,
-}
-
 /// header of an NDP packet. `flow` is `Flow::id`, `seq` counts packets from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Segment {
@@ -45,8 +35,6 @@ pub enum Segment {
         seq: u32,
         /// no packet follows it
         last: bool,
-        /// paths back to the sender, for ACK, NACK and PULL
-        paths: u32,
     },
     Ack {
         flow: u32,
@@ -74,7 +62,7 @@ pub enum Segment {
 /// written by a sender when the last packet of its flow is acknowledged
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
-    pub dst: Address,
+    pub dst: HostId,
     pub flow: u32,
     /// packets sent again
     pub retransmits: u32,
@@ -96,6 +84,7 @@ pub struct Ndp {
 
 #[derive(Clone)]
 struct Sender {
+    flow: Flow,
     dst: Address,
     packets: u32,
     sent: u32,
@@ -116,6 +105,8 @@ struct Receiver {
     ooo: BTreeSet<u32>,
     pullno: u32,
     last: Option<u32>,
+    /// the application has been told
+    complete: bool,
     paths: Permutation,
 }
 
@@ -182,7 +173,7 @@ impl Ndp {
         }
     }
 
-    fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut Nic<Ndp>) {
+    fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut impl Nic<Ndp>) {
         let packet = Packet {
             dst: to,
             src: nic.address(0),
@@ -203,7 +194,7 @@ impl Ndp {
         flow: (Address, u32),
         entropy: u32,
         mut header: Segment,
-        nic: &mut Nic<Ndp>,
+        nic: &mut impl Nic<Ndp>,
     ) {
         let (Segment::Ack { pullno, pull, .. } | Segment::Nack { pullno, pull, .. }) = &mut header
         else {
@@ -230,7 +221,7 @@ impl Ndp {
     }
 
     /// acts on the pull counter a sender has heard: a NACKed packet first, else a new one
-    fn pull(&mut self, flow: u32, heard: u32, nic: &mut Nic<Ndp>) {
+    fn pull(&mut self, flow: u32, heard: u32, nic: &mut impl Nic<Ndp>) {
         let Ndp {
             config,
             random,
@@ -253,7 +244,7 @@ impl Sender {
         flow: u32,
         config: &Config,
         random: &mut Random,
-        nic: &mut Nic<Ndp>,
+        nic: &mut impl Nic<Ndp>,
     ) -> bool {
         let seq = match self.rtx.pop_first() {
             Some(seq) => {
@@ -279,7 +270,6 @@ impl Sender {
                 flow,
                 seq,
                 last: seq + 1 == self.packets,
-                paths: self.paths.order.len() as u32,
             },
         };
         nic.send(0, packet);
@@ -290,20 +280,24 @@ impl Sender {
 impl Transport for Ndp {
     type Header = Segment;
     type Timer = ();
-    type Start = Flow;
     type Record = Done;
 
-    fn start(&mut self, flow: Flow, nic: &mut Nic<Ndp>) {
+    /// its packets take every shortest path to `flow.dst` in turn
+    fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {
+        let dst = (nic.directory().address(flow.dst, 0))
+            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let paths = nic.directory().paths(nic.address(0), dst);
         let packets = flow.size.div_ceil(u64::from(self.config.mss)) as u32;
         let mut sender = Sender {
-            dst: flow.dst,
+            flow,
+            dst,
             packets,
             sent: 0,
             rtx: BTreeSet::new(),
             retransmits: 0,
             pullno: 0,
             pulled: 0,
-            paths: Permutation::new(flow.paths, &mut self.random),
+            paths: Permutation::new(paths, &mut self.random),
             began: nic.now(),
         };
         for _ in 0..self.config.initial_window.min(packets) {
@@ -312,14 +306,9 @@ impl Transport for Ndp {
         self.senders.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, _: u32, packet: Packet<Segment>, nic: &mut Nic<Ndp>) {
+    fn receive<N: Nic<Ndp>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
         match packet.header {
-            Segment::Data {
-                flow,
-                seq,
-                last,
-                paths,
-            } => {
+            Segment::Data { flow, seq, last } => {
                 let key = (packet.src, flow);
                 let random = &mut self.random;
                 let receiver = self.receivers.entry(key).or_insert_with(|| Receiver {
@@ -327,7 +316,11 @@ impl Transport for Ndp {
                     ooo: BTreeSet::new(),
                     pullno: 0,
                     last: None,
-                    paths: Permutation::new(paths, random),
+                    complete: false,
+                    paths: Permutation::new(
+                        nic.directory().paths(nic.address(0), packet.src),
+                        random,
+                    ),
                 });
                 receiver.pullno += 1;
                 let (pullno, entropy) = (receiver.pullno, receiver.paths.next(&mut self.random));
@@ -355,6 +348,7 @@ impl Transport for Ndp {
                     receiver.cum_ack,
                     receiver.last.is_some_and(|last| receiver.cum_ack > last),
                 );
+                let first = complete && !std::mem::replace(&mut receiver.complete, complete);
                 self.answer(
                     key,
                     entropy,
@@ -370,6 +364,9 @@ impl Transport for Ndp {
                 if complete {
                     self.pacer.waiting.remove(&key);
                 }
+                if first && let Some(src) = nic.directory().host(packet.src) {
+                    nic.received(src, flow);
+                }
             }
             Segment::Ack {
                 flow,
@@ -383,12 +380,13 @@ impl Transport for Ndp {
                 };
                 if cum_ack >= sender.packets {
                     let done = Done {
-                        dst: sender.dst,
+                        dst: sender.flow.dst,
                         flow,
                         retransmits: sender.retransmits,
                         fct: nic.now() - sender.began,
                     };
                     nic.record(|| done);
+                    nic.sent(sender.flow);
                     self.senders.remove(&flow);
                 } else if pull {
                     self.pull(flow, pullno, nic);
@@ -413,7 +411,7 @@ impl Transport for Ndp {
     }
 
     /// the pacer's timer: the next flow in turn gets its PULL
-    fn timer(&mut self, _: (), nic: &mut Nic<Ndp>) {
+    fn timer<N: Nic<Ndp>>(&mut self, _: (), nic: &mut N) {
         self.pacer.armed = false;
         let after = self.pacer.turn.map_or(Bound::Unbounded, Bound::Excluded);
         let waiting = |range| {

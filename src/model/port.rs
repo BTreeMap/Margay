@@ -4,7 +4,7 @@
 
 use super::packet::{Ecn, Packet};
 use super::random::Random;
-use super::{Out, Record, Timer};
+use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -168,7 +168,7 @@ pub struct Port<H> {
     /// the packet on the wire: when its last bit leaves, its class, its bytes.
     /// it holds its place in the class until then
     leaving: (Time, u8, u32),
-    /// an `Timer::TxDone` timer is pending
+    /// a `Timer::TxDone` is pending
     armed: bool,
     /// the link is down until then, and what is offered meanwhile is dropped
     drops: Time,
@@ -204,11 +204,12 @@ impl<H> Port<H> {
     }
 
     /// transmits `packet` now if the port is idle, else queues, trims or drops it
-    pub fn enqueue<W, R>(
+    #[inline(always)]
+    pub fn enqueue(
         &mut self,
         now: Time,
         mut packet: Packet<H>,
-        out: &mut Out<H, W, R>,
+        out: &mut impl Wire<H>,
     ) -> Admission {
         if now >= self.free_at && !self.armed {
             self.transmit(now, packet, out);
@@ -250,7 +251,7 @@ impl<H> Port<H> {
             }
             self.counters.trimmed += 1;
             let (to, from) = (packet.dst, packet.src);
-            out.record(|| Record::Trimmed { dst: to, src: from });
+            out.fault(|| Fault::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
         self.mark(MarkAt::Enqueue, found, &mut packet);
@@ -263,7 +264,8 @@ impl<H> Port<H> {
 
     /// on `Timer::TxDone`: transmits the next packet. false if the port may not send yet:
     /// `link_down` has moved that time since the timer was set
-    pub fn tx_done<W, R>(&mut self, now: Time, out: &mut Out<H, W, R>) -> bool {
+    #[inline(always)]
+    pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<H>) -> bool {
         if now < self.free_at {
             return false;
         }
@@ -284,21 +286,21 @@ impl<H> Port<H> {
     }
 
     /// asks for `Timer::TxDone` when the port may next send
-    pub fn arm<W, R>(&mut self, now: Time, out: &mut Out<H, W, R>) {
+    pub fn arm(&mut self, now: Time, out: &mut impl Wire<H>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
-            out.timer(self.free_at - now, Timer::TxDone(self.number));
+            out.tx_done(self.free_at - now, self.number);
         }
     }
 
     /// the link is down until `until`, or up if that is not after `now`. the packet on
     /// the wire goes on, and what is queued waits. true if the port sends from now, as
     /// on `Timer::TxDone`
-    pub fn link_down<W, R>(
+    pub fn link_down(
         &mut self,
         now: Time,
         (until, packets): (Time, WhileDown),
-        out: &mut Out<H, W, R>,
+        out: &mut impl Wire<H>,
     ) -> bool {
         let Link { speed, ifg, .. } = self.link;
         let wire = match self.counters.packets {
@@ -315,7 +317,7 @@ impl<H> Port<H> {
         }
         if self.free_at > now {
             // the timer set for `was` is still to come. `tx_done` ignores it if it comes first
-            out.timer(self.free_at - now, Timer::TxDone(self.number));
+            out.tx_done(self.free_at - now, self.number);
             return false;
         }
         self.tx_done(now, out)
@@ -330,7 +332,8 @@ impl<H> Port<H> {
         self.counters
     }
 
-    fn transmit<W, R>(&mut self, now: Time, packet: Packet<H>, out: &mut Out<H, W, R>) {
+    #[inline(always)]
+    fn transmit(&mut self, now: Time, packet: Packet<H>, out: &mut impl Wire<H>) {
         let Link {
             speed,
             preamble,
@@ -351,7 +354,7 @@ impl<H> Port<H> {
         };
         if lost {
             self.counters.lost += 1;
-            return out.record(|| Record::Lost {
+            return out.fault(|| Fault::Lost {
                 dst: packet.dst,
                 src: packet.src,
                 bytes: packet.bytes,
@@ -393,9 +396,9 @@ impl<H> Port<H> {
         }
     }
 
-    fn lose<W, R>(&mut self, packet: Packet<H>, out: &mut Out<H, W, R>) -> Admission {
+    fn lose(&mut self, packet: Packet<H>, out: &mut impl Wire<H>) -> Admission {
         self.counters.dropped += 1;
-        out.record(|| Record::Dropped {
+        out.fault(|| Fault::Dropped {
             dst: packet.dst,
             src: packet.src,
             bytes: packet.bytes,

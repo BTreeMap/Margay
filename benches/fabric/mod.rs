@@ -3,7 +3,7 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Built, Link, Loss, Network, OpenLoop, Queue, Speed, open_loop};
+use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
 use std::time::Instant;
 
 pub const HOST: Link = Link {
@@ -48,12 +48,12 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         }
         for _ in 0..each {
             let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
-            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst);
+            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals);
             hosts.push(host.unwrap());
         }
     }
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: *to,
             id: 0,
             size: packets * u64::from(PAYLOAD),

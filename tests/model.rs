@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Counters, Device, Link, Loss, MarkAt, Marking, Network, NetworkError, OpenLoop,
-    Queue, Record, Speed, SwitchId, Trim, cable, open_loop,
+    Address, Arrivals, Built, Counters, Device, Fault, Flow, HostId, Link, Loss, MarkAt, Marking,
+    Network, NetworkError, OpenLoop, Queue, Record, Speed, SwitchId, Trim, cable, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -103,13 +103,13 @@ impl Ran {
 }
 
 /// hosts on one switch, queues of `queues` everywhere
-fn star(hosts: u32, queues: &[Queue]) -> (Network<OpenLoop>, Vec<Address>) {
+fn star(hosts: u32, queues: &[Queue]) -> (Network<OpenLoop>, Vec<HostId>) {
     let mut network = Network::new(1);
     let switch = network.switch(LATENCY);
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINK, (queues, queues), burst(false))
+                .host(switch, LINK, (queues, queues), burst(false), Arrivals)
                 .unwrap()
         })
         .collect();
@@ -123,7 +123,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         .start(
             Time::ZERO,
             hosts[0],
-            open_loop::Flow {
+            Flow {
                 dst: hosts[1],
                 id: 7,
                 size: PAYLOAD,
@@ -144,7 +144,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
 fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network.cut_through(0);
-    let message = open_loop::Flow {
+    let message = Flow {
         dst: hosts[1],
         id: 7,
         size: PAYLOAD,
@@ -160,7 +160,7 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
         .start(
             Time::ZERO,
             hosts[0],
-            open_loop::Flow {
+            Flow {
                 dst: hosts[1],
                 ..message
             },
@@ -180,11 +180,11 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let host = |network: &mut Network<OpenLoop>| {
         let burst = burst(false);
         network
-            .host(switch, link, (&queues, &queues), burst)
+            .host(switch, link, (&queues, &queues), burst, Arrivals)
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
-    let message = open_loop::Flow {
+    let message = Flow {
         dst: to,
         id: 0,
         size: PAYLOAD,
@@ -219,7 +219,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
         .start(
             begin,
             hosts[0],
-            open_loop::Flow {
+            Flow {
                 dst: hosts[1],
                 id: 0,
                 size: 10 * PAYLOAD,
@@ -248,7 +248,7 @@ fn a_short_frame_waits_behind_a_long_one() {
         .start(
             Time::ZERO,
             hosts[0],
-            open_loop::Flow {
+            Flow {
                 dst: hosts[1],
                 id: 0,
                 size: PAYLOAD + 1,
@@ -265,10 +265,10 @@ fn a_short_frame_waits_behind_a_long_one() {
 }
 
 /// two senders at full rate into one port. each slot two packets come and one leaves
-fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
+fn incast(packets: u64, class: Queue) -> (Ran, Vec<HostId>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: hosts[2],
             id: 0,
             size: packets * PAYLOAD,
@@ -299,7 +299,9 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
         arrived(20 * PAYLOAD, 20, 0)
     );
     assert_eq!(ran.host(2).arrived(hosts[1], 0), arrived(4 * PAYLOAD, 4, 0));
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { src: from, bytes: 1_000, .. } if *from == hosts[1]));
+    // the second sender, by where it attaches
+    let from = Address { switch: 0, port: 1 };
+    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Fault(Fault::Dropped { src, bytes: 1_000, .. }) if *src == from));
     assert_eq!(dropped.count(), 16);
 }
 
@@ -397,12 +399,13 @@ fn marks_between_the_thresholds_follow_the_seed() {
                         LINK,
                         (&[CONTROL, class], &[CONTROL, class]),
                         burst(false),
+                        Arrivals,
                     )
                     .unwrap()
             })
             .collect();
         for sender in [0, 1] {
-            let message = open_loop::Flow {
+            let message = Flow {
                 dst: hosts[2],
                 id: 0,
                 size: 500 * PAYLOAD,
@@ -420,7 +423,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
 }
 
 /// two hosts on a switch. the link from the first host to the switch loses packets
-fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<Address>) {
+fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
     let mut network = Network::new(seed);
     let switch = network.switch(LATENCY);
     let queues: &[Queue] = &[CONTROL, data(1 << 30)];
@@ -428,7 +431,7 @@ fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<Address>) {
     let hosts = [[LINK, up], [LINK, LINK]]
         .map(|links| {
             network
-                .host(switch, links, (queues, queues), burst(false))
+                .host(switch, links, (queues, queues), burst(false), Arrivals)
                 .unwrap()
         })
         .to_vec();
@@ -440,7 +443,7 @@ fn a_line_loses_every_third_frame_one_way() {
     let third = Loss::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: hosts[to],
             id: 0,
             size: 10 * PAYLOAD,
@@ -463,7 +466,7 @@ fn a_line_loses_every_third_frame_one_way() {
         [(at, received(1, 10)), (at, received(0, 7))]
     );
     let lost: Vec<_> = (ran.trace.iter())
-        .filter(|(.., record)| matches!(record, Record::Lost { .. }))
+        .filter(|(.., record)| matches!(record, Record::Fault(Fault::Lost { .. })))
         .map(|(time, node, _)| (*time, *node))
         .collect();
     let first = ran.built.1[0];
@@ -488,7 +491,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
         let (mut network, hosts) = lossy(seed, Loss::Bernoulli(429_496_730));
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: hosts[1],
             id: 0,
             size: 20_000 * PAYLOAD,
@@ -512,7 +515,7 @@ fn clos(
     leaves: u32,
     each: u32,
     spray: bool,
-) -> (Network<OpenLoop>, Vec<Address>, Vec<SwitchId>) {
+) -> (Network<OpenLoop>, Vec<HostId>, Vec<SwitchId>) {
     let mut network = Network::new(seed);
     let queues = [CONTROL, data(1 << 30)];
     let spines: Vec<_> = (0..spines).map(|_| network.switch(LATENCY)).collect();
@@ -535,7 +538,7 @@ fn clos(
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINK, (&queues, &queues), burst(spray))
+                    .host(*leaf, LINK, (&queues, &queues), burst(spray), Arrivals)
                     .unwrap(),
             );
         }
@@ -552,7 +555,7 @@ fn every_host_reaches_every_other() {
                 .start(
                     Time::ZERO,
                     *from,
-                    open_loop::Flow {
+                    Flow {
                         dst: *to,
                         id: flow,
                         size: 3 * PAYLOAD,
@@ -569,12 +572,10 @@ fn every_host_reaches_every_other() {
             .iter()
             .all(|(_, received)| received.arrived == arrived(3 * PAYLOAD, 3, 0))
     );
-    assert!(
-        !ran.trace.iter().any(|(.., record)| matches!(
-            record,
-            Record::Unroutable { .. } | Record::Dropped { .. }
-        ))
-    );
+    assert!(!ran.trace.iter().any(|(.., record)| matches!(
+        record,
+        Record::Fault(Fault::Unroutable { .. } | Fault::Dropped { .. })
+    )));
 }
 
 #[test]
@@ -585,7 +586,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             .start(
                 Time::ZERO,
                 hosts[0],
-                open_loop::Flow {
+                Flow {
                     dst: hosts[1],
                     id: 3,
                     size: 4_000 * PAYLOAD,
@@ -615,7 +616,7 @@ fn a_network_repeats_and_its_seed_counts() {
                 .start(
                     Time::ZERO,
                     *from,
-                    open_loop::Flow {
+                    Flow {
                         dst: *to,
                         id: 0,
                         size: 200 * PAYLOAD,
@@ -627,7 +628,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "0c35108bce78c7b6");
+    assert_eq!(checksum(5).to_string(), "30089b67c46d58b1");
 }
 
 #[test]
@@ -640,26 +641,31 @@ fn a_frame_for_nowhere_is_recorded() {
             LINK,
             (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
             burst(false),
+            Arrivals,
         )
         .unwrap();
     network
         .start(
             Time::ZERO,
             hosts[0],
-            open_loop::Flow {
+            Flow {
                 dst: far,
                 id: 0,
                 size: 1,
             },
         )
         .unwrap();
+    let dst = network.address(far, 0).unwrap();
     let ran = run(network);
     let lost: Vec<_> = ran
         .trace
         .iter()
         .map(|(_, node, record)| (*node, record.clone()))
         .collect();
-    assert_eq!(lost, [(ran.built.0[0], Record::Unroutable { dst: far })]);
+    assert_eq!(
+        lost,
+        [(ran.built.0[0], Record::Fault(Fault::Unroutable { dst }))]
+    );
 }
 
 #[test]
@@ -674,12 +680,12 @@ fn a_description_is_checked() {
     );
     assert_eq!(
         network
-            .host(nowhere, LINK, (&queues, &queues), burst(false))
+            .host(nowhere, LINK, (&queues, &queues), burst(false), Arrivals)
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
-    let nobody = Address { switch: 0, port: 0 };
-    let message = open_loop::Flow {
+    let nobody = HostId(0);
+    let message = Flow {
         dst: nobody,
         id: 0,
         size: 1,
@@ -694,7 +700,7 @@ fn a_description_is_checked() {
         ..LINK
     };
     network
-        .host(switch, link, (&queues, &queues), burst(false))
+        .host(switch, link, (&queues, &queues), burst(false), Arrivals)
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),

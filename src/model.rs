@@ -1,5 +1,7 @@
-//! packet networks on the kernel: packets, ports, switches, hosts, transports
+//! packet networks on the kernel: packets, ports, switches, hosts, transports, applications
 
+pub mod app;
+mod directory;
 mod fat_tree;
 mod host;
 mod leaf_spine;
@@ -15,8 +17,10 @@ mod switch;
 pub mod tcp;
 pub mod workload;
 
+pub use app::{Application, Arrivals, Socket};
+pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;
-pub use host::{Host, Nic, Transport};
+pub use host::{Flow, Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
@@ -30,21 +34,23 @@ pub use random::Random;
 pub use switch::{Multipath, Switch};
 pub use tcp::Tcp;
 
-use crate::kernel::{Incoming, Node, Outbox, Time};
+use crate::kernel::{Duration, Incoming, Node, Outbox, OutboxOf, Outgoing, Time};
+use std::convert::Infallible;
 
+/// `T` and `A`: the timers of the transport and of the application at a host
 #[derive(Clone, Hash)]
-pub enum Timer<T> {
+pub enum Timer<T, A = Infallible> {
     /// the port of this number may transmit its next packet
     TxDone(u32),
-    /// of the transport at a host
     Transport(T),
+    App(A),
 }
 
 /// input event
 #[derive(Clone, Hash)]
-pub enum Input<S> {
-    /// to a host: for its transport
-    Start(S),
+pub enum Input<A> {
+    /// to a host: for its application
+    App(A),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
     /// to a host or a switch: the link at `port` is down until `until`
@@ -55,8 +61,9 @@ pub enum Input<S> {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Record<R> {
+/// a packet that did not get through whole
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
     /// queue full
     Dropped {
         dst: Address,
@@ -70,29 +77,53 @@ pub enum Record<R> {
         bytes: u32,
     },
     /// queue full: forwarded without its payload
-    Trimmed {
-        dst: Address,
-        src: Address,
-    },
-    /// a switch had no route
-    Unroutable {
-        dst: Address,
-    },
-    Transport(R),
+    Trimmed { dst: Address, src: Address },
+    /// a switch had no route, or a host got a packet for another address
+    Unroutable { dst: Address },
 }
 
-/// outbox of a node of a network whose transport has header `H`, timer `T` and record `R`
-pub type Out<H, T, R> = Outbox<Packet<H>, Timer<T>, Record<R>>;
+/// `R` and `A`: the records of the transport and of the application at a host
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Record<R, A = Infallible> {
+    Fault(Fault),
+    Transport(R),
+    App(A),
+}
+
+/// what a port needs of the node it is part of
+pub trait Wire<H> {
+    fn send(&mut self, edge: Outgoing, delay: Duration, packet: Packet<H>);
+    /// asks for `Timer::TxDone` of `port`
+    fn tx_done(&mut self, delay: Duration, port: u32);
+    fn fault(&mut self, fault: impl Fn() -> Fault);
+}
+
+impl<H, T, A, R, B> Wire<H> for Outbox<Packet<H>, Timer<T, A>, Record<R, B>> {
+    #[inline(always)]
+    fn send(&mut self, edge: Outgoing, delay: Duration, packet: Packet<H>) {
+        Outbox::send(self, edge, delay, packet);
+    }
+
+    #[inline]
+    fn tx_done(&mut self, delay: Duration, port: u32) {
+        self.timer(delay, Timer::TxDone(port));
+    }
+
+    #[inline]
+    fn fault(&mut self, fault: impl Fn() -> Fault) {
+        self.record(|| Record::Fault(fault()));
+    }
+}
 
 #[derive(Clone)]
-pub enum Device<T: Transport> {
-    Host(Host<T>),
+pub enum Device<T: Transport, A: Application = Arrivals> {
+    Host(Host<T, A>),
     Switch(Switch<T::Header>),
     Ocs(Ocs),
 }
 
-impl<T: Transport> Device<T> {
-    pub fn host(&self) -> Option<&Host<T>> {
+impl<T: Transport, A: Application> Device<T, A> {
+    pub fn host(&self) -> Option<&Host<T, A>> {
         match self {
             Device::Host(host) => Some(host),
             _ => None,
@@ -114,18 +145,18 @@ impl<T: Transport> Device<T> {
     }
 }
 
-impl<T: Transport> Node for Device<T> {
+impl<T: Transport, A: Application> Node for Device<T, A> {
     type Message = Packet<T::Header>;
-    type Timer = Timer<T::Timer>;
-    type Input = Input<T::Start>;
-    type Record = Record<T::Record>;
+    type Timer = Timer<T::Timer, A::Timer>;
+    type Input = Input<A::Input>;
+    type Record = Record<T::Record, A::Record>;
 
     fn message(
         &mut self,
         now: Time,
         from: Incoming,
         packet: Packet<T::Header>,
-        out: &mut Out<T::Header, T::Timer, T::Record>,
+        out: &mut OutboxOf<Self>,
     ) {
         match self {
             Device::Host(host) => host.receive(now, from.0, packet, out),
@@ -134,12 +165,7 @@ impl<T: Transport> Node for Device<T> {
         }
     }
 
-    fn timer(
-        &mut self,
-        now: Time,
-        timer: Timer<T::Timer>,
-        out: &mut Out<T::Header, T::Timer, T::Record>,
-    ) {
+    fn timer(&mut self, now: Time, timer: Self::Timer, out: &mut OutboxOf<Self>) {
         match (self, timer) {
             (Device::Host(host), timer) => host.timer(now, timer, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
@@ -147,14 +173,9 @@ impl<T: Transport> Node for Device<T> {
         }
     }
 
-    fn input(
-        &mut self,
-        now: Time,
-        input: Input<T::Start>,
-        out: &mut Out<T::Header, T::Timer, T::Record>,
-    ) {
+    fn input(&mut self, now: Time, input: Self::Input, out: &mut OutboxOf<Self>) {
         match (self, input) {
-            (Device::Host(host), Input::Start(start)) => host.start(now, start, out),
+            (Device::Host(host), Input::App(input)) => host.input(now, input, out),
             (
                 Device::Host(host),
                 Input::LinkDown {

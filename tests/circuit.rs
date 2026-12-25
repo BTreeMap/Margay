@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Device, Link, Loss, Network, OcsCounters, OcsId, OpenLoop, Queue, Record, Speed,
-    SwitchId, WhileDown, open_loop,
+    Arrivals, Device, Fault, Flow, HostId, Link, Loss, Network, OcsCounters, OcsId, OpenLoop,
+    Queue, Record, Speed, SwitchId, WhileDown, open_loop,
 };
 
 /// 800 Gb/s
@@ -49,7 +49,7 @@ type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 /// switches with one host each at port 0, and fibers from each to one circuit switch
 struct Fabric {
     network: Network<OpenLoop>,
-    hosts: Vec<Address>,
+    hosts: Vec<HostId>,
     ocs: OcsId,
 }
 
@@ -59,7 +59,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let hosts = (0..switches).map(|_| {
         let switch = network.switch(LATENCY);
         let transport = OpenLoop::new(1_000, 64, 1, false);
-        let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport);
+        let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport, Arrivals);
         network.fiber(switch, ocs, LINK, &QUEUES, lock).unwrap();
         host.unwrap()
     });
@@ -73,7 +73,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
 impl Fabric {
     /// `packets` full packets from host `from` to host `to`, from time zero
     fn send(&mut self, from: usize, to: usize, packets: u64) {
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: self.hosts[to],
             id: 0,
             size: packets * PAYLOAD,
@@ -161,7 +161,7 @@ impl Ran {
 /// one flow from host 0 to host 1 as it arrives whole or in part
 fn arrived(packets: u64, took: Duration) -> Vec<(Time, open_loop::Done)> {
     let received = open_loop::Done {
-        src: Address { switch: 0, port: 0 },
+        src: HostId(0),
         flow: 0,
         arrived: open_loop::Arrived {
             bytes: packets * PAYLOAD,
@@ -199,7 +199,7 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     let (packets, lost) = (9_000, 1_000);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
     let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
-        matches!(record, Record::Lost { bytes: 1_000, .. })
+        matches!(record, Record::Fault(Fault::Lost { bytes: 1_000, .. }))
     };
     assert_eq!(ran.trace.iter().filter(lost).count(), 1_000);
     ran.conserves();
@@ -315,9 +315,9 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
 /// as long as both fibers, record for record
 #[test]
 fn circuits_that_stay_are_cables() {
-    let traffic = |mut network: Network<OpenLoop>, hosts: [Address; 2]| {
+    let traffic = |mut network: Network<OpenLoop>, hosts: [HostId; 2]| {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
-            let message = open_loop::Flow {
+            let message = Flow {
                 dst: hosts[to],
                 id: 7,
                 size: bytes * PAYLOAD,
@@ -339,7 +339,7 @@ fn circuits_that_stay_are_cables() {
     let hosts = [0, 1].map(|_| {
         let switch = cabled.switch(LATENCY);
         let transport = OpenLoop::new(1_000, 64, 1, false);
-        let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport);
+        let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport, Arrivals);
         host.unwrap()
     });
     let both = Link {
@@ -401,7 +401,7 @@ fn a_link_that_comes_up_early_sends_at_once() {
 fn a_host_whose_link_comes_up_early_sends_from_then() {
     let mut fabric = fabric(2, Duration::ZERO, Duration::ZERO);
     fabric.network.connect(fabric.ocs, 0, 1).unwrap();
-    let (host, up) = (fabric.hosts[0], Time::ZERO + Duration::from_ms(1));
+    let (host, up) = ((fabric.hosts[0], 0), Time::ZERO + Duration::from_ms(1));
     let late = Time::ZERO + Duration::from_s(1);
     let hold = WhileDown::Hold;
     fabric

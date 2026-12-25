@@ -4,7 +4,7 @@
 
 use super::packet::{Address, Packet};
 use super::port::{Port, WhileDown};
-use super::{Out, Record};
+use super::{Fault, Wire};
 use crate::kernel::Time;
 use crate::rapid;
 
@@ -53,12 +53,7 @@ impl<H> Switch<H> {
         &self.ports
     }
 
-    pub(super) fn forward<W, R>(
-        &mut self,
-        now: Time,
-        mut packet: Packet<H>,
-        out: &mut Out<H, W, R>,
-    ) {
+    pub(super) fn forward(&mut self, now: Time, mut packet: Packet<H>, out: &mut impl Wire<H>) {
         match self
             .toward(&mut packet)
             .and_then(|port| self.ports.get_mut(port as usize))
@@ -66,20 +61,20 @@ impl<H> Switch<H> {
             Some(port) => {
                 port.enqueue(now, packet, out);
             }
-            None => out.record(|| Record::Unroutable { dst: packet.dst }),
+            None => out.fault(|| Fault::Unroutable { dst: packet.dst }),
         }
     }
 
-    pub(super) fn tx_done<W, R>(&mut self, now: Time, port: u32, out: &mut Out<H, W, R>) {
+    pub(super) fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Wire<H>) {
         self.ports[port as usize].tx_done(now, out);
     }
 
-    pub(super) fn link_down<W, R>(
+    pub(super) fn link_down(
         &mut self,
         now: Time,
         port: u32,
         down: (Time, WhileDown),
-        out: &mut Out<H, W, R>,
+        out: &mut impl Wire<H>,
     ) {
         if let Some(port) = self.ports.get_mut(port as usize) {
             port.link_down(now, down, out);

@@ -6,7 +6,8 @@
 use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
+    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
+    Speed, Trim, ndp,
 };
 use std::error::Error;
 
@@ -81,7 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         initial_window: option("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)
     };
-    let host = |number| Ndp::new(config, Random::new(seed, number, 0));
+    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), Arrivals);
     let queues = switch(option("queue", 15)?);
     let tree = FatTree::new(
         &mut network,
@@ -107,11 +108,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let (from, to): (u32, u32) = (from.parse()?, to.parse()?);
         let start: f64 = after("start").ok_or("no start")?.parse()?;
-        let flow = ndp::Flow {
+        let flow = Flow {
             dst: tree.hosts[to as usize],
             id: flows.len() as u32,
             size: after("size").ok_or("no size")?.parse()?,
-            paths: tree.paths(from, to),
         };
         let start = Time::ZERO + Duration::from_ps((start * 1e6) as u64);
         network.start(start, tree.hosts[from as usize], flow)?;

@@ -3,9 +3,9 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Time};
+use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Link, Loss, Out, Packet, Port, Queue, Random, Record, Speed, Timer, WhileDown,
+    Address, Ecn, Fault, Link, Loss, Packet, Port, Queue, Random, Record, Speed, Timer, WhileDown,
 };
 
 /// 800 Gb/s
@@ -29,6 +29,8 @@ enum End {
     Far,
 }
 
+type Out = Outbox<Packet<()>, Timer<()>, Record<u32>>;
+
 /// given to the near end
 #[derive(Clone, Hash)]
 enum Told {
@@ -42,17 +44,17 @@ impl Node for End {
     type Input = Told;
     type Record = Record<u32>;
 
-    fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out<(), (), u32>) {
+    fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out) {
         out.record(|| Record::Transport(packet.src.port));
     }
 
-    fn timer(&mut self, now: Time, _: Timer<()>, out: &mut Out<(), (), u32>) {
+    fn timer(&mut self, now: Time, _: Timer<()>, out: &mut Out) {
         if let End::Near(port) = self {
             port.tx_done(now, out);
         }
     }
 
-    fn input(&mut self, now: Time, told: Told, out: &mut Out<(), (), u32>) {
+    fn input(&mut self, now: Time, told: Told, out: &mut Out) {
         match (self, told) {
             (End::Near(port), Told::Send(packet)) => {
                 port.enqueue(now, packet, out);
@@ -186,7 +188,9 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     for (time, _, record) in trace {
         match record {
             Record::Transport(number) => arrived.push((time.as_ps(), number)),
-            Record::Dropped { src: from, .. } => dropped.push((time.as_ps(), from.port)),
+            Record::Fault(Fault::Dropped { src: from, .. }) => {
+                dropped.push((time.as_ps(), from.port))
+            }
             other => panic!("{other:?}"),
         }
     }

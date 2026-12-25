@@ -3,7 +3,7 @@
 
 use super::packet::Packet;
 use super::port::Speed;
-use super::{Out, Record};
+use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 
 #[derive(Clone, Copy, Debug)]
@@ -123,12 +123,12 @@ impl Ocs {
     }
 
     /// a packet whose last bit comes in at `port` now
-    pub(super) fn pass<H, W, R>(
+    pub(super) fn pass<H>(
         &mut self,
         now: Time,
         port: u32,
         packet: Packet<H>,
-        out: &mut Out<H, W, R>,
+        out: &mut impl Wire<H>,
     ) {
         match self.through(now, port, packet.bytes) {
             Some(to) => {
@@ -138,7 +138,7 @@ impl Ocs {
             }
             None => {
                 self.counters.lost += 1;
-                out.record(|| Record::Lost {
+                out.fault(|| Fault::Lost {
                     dst: packet.dst,
                     src: packet.src,
                     bytes: packet.bytes,

@@ -10,8 +10,8 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
-use margay::model::tcp::{Config, Flow, Tcp};
-use margay::model::{Built, Link, Loss, Network, Queue, Random, Speed};
+use margay::model::tcp::{Config, Tcp};
+use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
 use std::error::Error;
 
 /// 1 Gb/s: the links to hosts are not the limit
@@ -55,19 +55,30 @@ fn run(
         network.switch(Duration::ZERO),
     );
     network.link(near, far, link(BYTE, SHORT), &queue)?;
-    let receiver = network.host(far, link(FAST, SHORT), (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(
+        far,
+        link(FAST, SHORT),
+        (&ROOMY, &ROOMY),
+        Tcp::new(config),
+        Arrivals,
+    )?;
     let mut random = Random::new(seed, u32::MAX, 0);
     for id in 0..flows {
         // a round trip of its own: twice the three cables
         let trip = Duration::from_ms(trips.0)
             + Duration::from_us(random.below((trips.1 - trips.0) * 1_000 + 1));
         let cable = Duration::from_ps(trip.as_ps() / 2) - SHORT - SHORT;
-        let sender = network.host(near, link(FAST, cable), (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let sender = network.host(
+            near,
+            link(FAST, cable),
+            (&ROOMY, &ROOMY),
+            Tcp::new(config),
+            Arrivals,
+        )?;
         let flow = Flow {
             dst: receiver,
             id,
             size: 1 << 50,
-            entropy: id,
         };
         let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));
         network.start(Time::ZERO + start, sender, flow)?;

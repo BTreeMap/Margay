@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Incoming, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
 };
-use margay::model::{Link, Loss, Network, OpenLoop, Queue, Speed, open_loop};
+use margay::model::{Arrivals, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -279,14 +279,18 @@ fn two_tier(
         }
         for _ in 0..each {
             let burst = OpenLoop::new(1_000, 64, 0, true);
-            hosts.push(network.host(leaf, HOST, (&QUEUES, &QUEUES), burst).unwrap());
+            hosts.push(
+                network
+                    .host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals)
+                    .unwrap(),
+            );
         }
     }
     for (from, to) in hosts
         .iter()
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
-        let message = open_loop::Flow {
+        let message = Flow {
             dst: *to,
             id: 0,
             size: 20_000,

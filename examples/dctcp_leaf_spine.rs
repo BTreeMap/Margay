@@ -3,8 +3,8 @@
 use margay::kernel::{Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Config, Flow, Tcp};
-use margay::model::{LeafSpine, Network, Queue, Record, cable};
+use margay::model::tcp::{self, Config, Tcp};
+use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -25,15 +25,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| Tcp::new(dctcp),
+        |_| (Tcp::new(dctcp), Arrivals),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
+        // the id of a TCP flow is its entropy value: what the leaf hashes to pick a spine
         let flow = Flow {
             dst: fabric.hosts[4 + host],
-            id: 0,
+            id: host as u32,
             size: 10_000_000,
-            entropy: host as u32,
         };
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
@@ -45,10 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match record {
             Record::Transport(tcp::Record::Done { dst, fct, .. }) => {
                 let ms = fct.as_ps() as f64 / 1e9;
-                println!(
-                    "flow to switch {} port {}: FCT {ms:.3} ms",
-                    dst.switch, dst.port
-                );
+                println!("flow to host {}: FCT {ms:.3} ms", dst.0);
             }
             Record::Transport(tcp::Record::CwndReduced { .. }) => {}
             other => println!("{other:?}"),

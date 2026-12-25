@@ -6,7 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
+    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
+    Speed, Trim, ndp,
 };
 
 /// htsim's network: 100 Gb/s, 1 us a link, no IFG, no switch latency
@@ -58,7 +59,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
-    let host = |number| Ndp::new(config, Random::new(seed, number, 0));
+    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), Arrivals);
     let tree = FatTree::new(
         &mut network,
         k,
@@ -68,11 +69,10 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     )
     .unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
-        let flow = ndp::Flow {
+        let flow = Flow {
             dst: tree.hosts[*to as usize],
             id,
             size: *bytes,
-            paths: tree.paths(*from, *to),
         };
         network
             .start(Time::ZERO, tree.hosts[*from as usize], flow)
@@ -191,7 +191,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "0cc50aefcc223599");
+    assert_eq!(checksum(1), "25b33f4df5a74ef4");
 }
 
 /// the size of the comparison with htsim in docs/reproductions.md: 432 hosts

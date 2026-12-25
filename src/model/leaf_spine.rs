@@ -1,54 +1,62 @@
 //! two tiers: every leaf switch has a link to every spine switch, and hosts attach to
 //! the leaves. the network of pFabric (SIGCOMM 2013) is 9 leaves, 4 spines and 16
-//! hosts a leaf
+//! hosts a leaf. several planes are that many such fabrics side by side, each host with
+//! a port on every one, as the multi-plane networks of the MRC paper (arXiv 2605.04333)
 
+use super::app::Application;
+use super::directory::HostId;
 use super::host::Transport;
 use super::network::{Network, NetworkError};
-use super::packet::Address;
 use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
 pub struct LeafSpine {
-    per_leaf: u32,
-    spines: u32,
     /// leaf by leaf
-    pub hosts: Vec<Address>,
+    pub hosts: Vec<HostId>,
 }
 
 impl LeafSpine {
-    /// `transport` makes the transport of each host from its number. `latency` is that of
-    /// every switch. queues: of every switch port, then of every host port
-    pub fn new<T: Transport>(
-        network: &mut Network<T>,
+    /// one plane. `stack` makes the transport and the application of each host from its
+    /// number. `latency` is that of every switch. queues: of every switch port, then of
+    /// every host port
+    pub fn new<T: Transport, A: Application>(
+        network: &mut Network<T, A>,
+        shape: (u32, u32, u32),
+        links: (Duration, Link, Link),
+        queues: (&[Queue], &[Queue]),
+        stack: impl FnMut(u32) -> (T, A),
+    ) -> Result<LeafSpine, NetworkError> {
+        LeafSpine::planes(network, 1, shape, links, queues, stack)
+    }
+
+    /// `planes` fabrics of the same shape. port `p` of a host is on plane `p`, at the
+    /// leaf of its number there
+    pub fn planes<T: Transport, A: Application>(
+        network: &mut Network<T, A>,
+        planes: u32,
         (leaves, spines, per_leaf): (u32, u32, u32),
         (latency, host_link, fabric_link): (Duration, Link, Link),
         (switch, host): (&[Queue], &[Queue]),
-        mut transport: impl FnMut(u32) -> T,
+        mut stack: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
-        let above: Vec<_> = (0..spines).map(|_| network.switch(latency)).collect();
         let mut hosts = Vec::new();
-        for _ in 0..leaves {
-            let leaf = network.switch(latency);
-            for spine in &above {
-                network.link(leaf, *spine, fabric_link, switch)?;
-            }
-            for _ in 0..per_leaf {
-                let number = hosts.len() as u32;
-                hosts.push(network.host(leaf, host_link, (switch, host), transport(number))?);
+        for plane in 0..planes {
+            let above: Vec<_> = (0..spines).map(|_| network.switch(latency)).collect();
+            for at in 0..leaves {
+                let leaf = network.switch(latency);
+                for spine in &above {
+                    network.link(leaf, *spine, fabric_link, switch)?;
+                }
+                for number in at * per_leaf..(at + 1) * per_leaf {
+                    if plane > 0 {
+                        network.attach(hosts[number as usize], leaf, host_link, (switch, host))?;
+                        continue;
+                    }
+                    let (transport, app) = stack(number);
+                    hosts.push(network.host(leaf, host_link, (switch, host), transport, app)?);
+                }
             }
         }
-        Ok(LeafSpine {
-            per_leaf,
-            spines,
-            hosts,
-        })
-    }
-
-    /// number of shortest paths between two hosts, by host number
-    pub fn paths(&self, from: u32, to: u32) -> u32 {
-        match from / self.per_leaf == to / self.per_leaf {
-            true => 1,
-            false => self.spines,
-        }
+        Ok(LeafSpine { hosts })
     }
 }

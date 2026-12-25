@@ -12,8 +12,8 @@
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
-use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
-use margay::model::{Address, Device, Link, Loss, Marking, Network, Queue, Speed};
+use margay::model::tcp::{Config, Dctcp, Tcp};
+use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
@@ -65,20 +65,19 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let first = network.switch(Duration::ZERO);
     let second = network.switch(Duration::ZERO);
     network.link(first, second, TRUNK, &fast)?;
-    let mut hosts = |switch, count: u32| -> Result<Vec<Address>, Box<dyn Error>> {
-        let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config));
+    let mut hosts = |switch, count: u32| -> Result<Vec<HostId>, Box<dyn Error>> {
+        let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config), Arrivals);
         Ok((0..count).map(host).collect::<Result<_, _>>()?)
     };
     let (s1, s2) = (hosts(first, 10)?, hosts(first, 20)?);
     let (s3, r1, r2) = (hosts(second, 10)?, hosts(second, 1)?, hosts(second, 20)?);
     // 40 flows start over the first second
     let mut starts = (0..).map(|flow| Time::ZERO + Duration::from_ms(25 * flow));
-    let mut start = |from: &Address, to: &Address| {
+    let mut start = |from: &HostId, to: &HostId| {
         let flow = Flow {
             dst: *to,
             id: 0,
             size: 1 << 50,
-            entropy: 0,
         };
         network.start(starts.next().unwrap_or(Time::ZERO), *from, flow)
     };
