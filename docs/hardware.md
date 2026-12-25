@@ -6,9 +6,9 @@ margay's defaults for links and switches come from hardware that was in producti
 
 Ethernet has a standard at 1.6 Tb/s. The IEEE Standards Association approved IEEE Std 802.3dj-2026 on 9 December 2026. It adds 1.6 Tb/s and specifies 200, 400 and 800 Gb/s and 1.6 Tb/s on lanes of 200 Gb/s ([IEEE ComSoc technology blog](https://techblog.comsoc.org/2026/12/12/what-the-ieee-802-3dj-standard-and-1-6tbe-mean-for-high-speed-lans-and-infiniband/), [The Register](https://www.theregister.com/a/5316002)). The standard for 800 Gb/s on eight lanes of 100 Gb/s, IEEE 802.3df, dates from February 2024 ([xenospectrum](https://xenospectrum.com/en/ieee-ethernet-fiber-wiring/)).
 
-`hardware::ethernet(gbps, reach)` gives a line at one of these speeds with Ethernet's 8 bytes before a frame and 12 idle bytes after. A byte takes a whole number of picoseconds at each: 10 ps at 800 Gb/s and 5 ps at 1.6 Tb/s.
+`presets::ieee_802_3dj_2026::ethernet(gbps, reach)` gives a line at one of these speeds with Ethernet's 8 bytes before a frame and 12 idle bytes after. A byte takes a whole number of picoseconds at each: 10 ps at 800 Gb/s and 5 ps at 1.6 Tb/s.
 
-The table shows how far a link reaches, by what carries it. The reach decides the delay, at about 5 ns a metre, which is what `hardware::cable(metres)` returns.
+The table shows how far a link reaches, by what carries it. The reach decides the delay, at about 5 ns a metre, which is what `model::cable(metres)` returns.
 
 | Cable | Lanes of | Reach | Read from |
 | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ The table shows three switch chips of one maker, read from its pages.
 | [Tomahawk 6](https://www.broadcom.com/company/news/product-releases/63146) | 102.4 Tb/s | 64 of 1.6 Tb/s, 128 of 800 Gb/s, 256 of 400, or 512 of 200 ([listing](https://www.mouser.in/new/broadcom/broadcom-bcm78910-tomahawk-6-switches)) | |
 | [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series) | 51.2 Tb/s, also with frames of 64 bytes | 64 of 800 Gb/s, 128 of 400, or 256 of 200 | 250 ns of latency, link layer retry, credit-based flow control |
 
-Broadcom gives 250 ns for the Tomahawk Ultra at full load and 600 to 1,000 ns as typical of switches in cloud computing ([its blog](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up), [its release](https://www.broadcom.com/company/news/product-releases/63341)). A [summary of its presentation](https://vimeo.com/1118828682) says the 250 ns run from the first bit in to the first bit out. `hardware::TOMAHAWK_ULTRA` is that number.
+Broadcom gives 250 ns for the Tomahawk Ultra at full load and 600 to 1,000 ns as typical of switches in cloud computing ([its blog](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up), [its release](https://www.broadcom.com/company/news/product-releases/63341)). A [summary of its presentation](https://vimeo.com/1118828682) says the 250 ns run from the first bit in to the first bit out. `presets::tomahawk_ultra_bcm78920::INSIDE` is that number.
 
 A switch in margay waits for the last bit of a frame unless told otherwise, and its time inside counts from there. `Network::cut_through(0)` makes that time count from the first bit, as the chip's figure does. A test sends one frame through such a switch and checks its arrival to the picosecond.
 

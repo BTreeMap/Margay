@@ -4,13 +4,13 @@ margay draws the sizes of flows from distributions that others have published, a
 
 ## Flow size distributions
 
-The table lists the distributions in the code. Each was read on 2026-12-25 from the file named, and the mean is computed as the next section describes.
+The table lists the distributions in the code. Each is a preset, named for the repository it was read from on 2026-12-25, and the mean is computed as the next section describes.
 
-| Name in the code | Measured at | Read from | Mean | Largest flow |
+| Preset | Measured at | Read from | Mean | Largest flow |
 | --- | --- | --- | --- | --- |
-| `WEB_SEARCH` | A web search cluster, for the DCTCP paper | [`WebSearch_distribution.txt`](https://github.com/alibaba-edu/High-Precision-Congestion-Control/tree/master/traffic_gen) of HPCC's authors | 1,711,250 bytes | 30 MB |
-| `DATA_MINING` | A data mining cluster, for the VL2 paper | [`VL2_CDF.txt`](https://github.com/HKUST-SING/TrafficGenerator/tree/master/conf) of HKUST-SING's traffic generator | 12,658,198 bytes | 1 GB |
-| `HADOOP` | A Hadoop cluster at Facebook | [`FbHdp_distribution.txt`](https://github.com/alibaba-edu/High-Precision-Congestion-Control/tree/master/traffic_gen) of HPCC's authors | 120,420 bytes | 10 MB |
+| `hpcc_2019::WEB_SEARCH` | A web search cluster, for the DCTCP paper | [`WebSearch_distribution.txt`](https://github.com/alibaba-edu/High-Precision-Congestion-Control/tree/master/traffic_gen) of HPCC's authors | 1,711,250 bytes | 30 MB |
+| `trafficgenerator_8e7c516::DATA_MINING` | A data mining cluster, for the VL2 paper | [`VL2_CDF.txt`](https://github.com/HKUST-SING/TrafficGenerator/tree/master/conf) of HKUST-SING's traffic generator | 12,658,198 bytes | 1 GB |
+| `hpcc_2019::HADOOP` | A Hadoop cluster at Facebook | [`FbHdp_distribution.txt`](https://github.com/alibaba-edu/High-Precision-Congestion-Control/tree/master/traffic_gen) of HPCC's authors | 120,420 bytes | 10 MB |
 
 The README beside HPCC's files says that the first and the third are the ones its paper used. HKUST-SING's `DCTCP_CDF.txt` has the same twelve points as `WebSearch_distribution.txt`. The second column goes by the names of the files and by how pFabric and HPCC describe their workloads. We did not compare the points with the scripts of pFabric's own ns-2 simulations, which we have not found.
 

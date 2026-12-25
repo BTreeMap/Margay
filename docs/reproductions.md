@@ -91,7 +91,7 @@ Both print one line per flow with the time its last acknowledgement arrived, in 
 
 ## DCTCP
 
-[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%. On the paper's testbed with two bottlenecks margay gives each group of senders the measured throughput to within 2.4%, with one exception that ns-3 shares and that the section on it traces to the least window a sender keeps. ns-3.49 on the scenario of the analysis peaks within two packets of margay when margay's sender follows the rules of ns-3's, which are Linux's and not the paper's. For 10 flows the swing is then two packets apart and the period 0.7%. For 2 and 40 flows the periods are 7% apart. One simulated second takes ns-3 46 to 59 times as long as margay.
+[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%. On the paper's testbed with two bottlenecks margay gives each group of senders the measured throughput to within 2.4%, with one exception that ns-3 shares and that the section on it traces to the least window a sender keeps. ns-3.49 on the scenario of the analysis peaks within two packets of margay when margay's sender follows the rules of ns-3's, which are Linux's and not the paper's. For 10 flows the swing is then two packets apart and the period 2.4%. For 2 and 40 flows the periods are 5% and 6% apart. One simulated second takes ns-3 46 to 59 times as long as margay.
 
 ### What was run
 
@@ -121,35 +121,35 @@ ns-3 is release 3.49. `reproductions/dctcp/ns-3.cc` builds the scenario from ns-
 
 ns-3 was run in two ways. As it ships, a sender brings its window down over the round trip after a cut (proportional rate reduction, RFC 6937) and does not grow it in that round trip. With `--prr=0` it cuts at once and still does not grow it. Linux does what ns-3 ships ([`tcp_cong_control` and `tcp_cwnd_reduction`](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp_input.c) in v6.18). The paper's sender cuts at once and grows its window with every acknowledgement.
 
-margay has all three as `Config::shrink`: `AtOnce` is the paper's sender, `Held` is ns-3 cutting at once, and `Spread` follows Linux's code, with its least window of two segments.
+margay has all three as the field `shrink` of its DCTCP numbers. The preset `dctcp-2010` cuts at once, and `linux-6.18` brings the window down as Linux's code does, starts from a share of all marks, and keeps two segments. The middle sender is `dctcp-2010` with the window held, which is ns-3 cutting at once.
 
 The table shows the same three quantities for the five runs. Rows that follow the same rules are next to each other.
 
 | Flows | Sender | Most queued | Swing | Period |
 | --- | --- | --- | --- | --- |
-| 2 | margay, the paper's sender | 43 | 9 | 5.38 |
+| 2 | margay, `dctcp-2010` | 43 | 9 | 5.38 |
 | | margay, window held | 43 | 9 | 5.91 |
 | | ns-3, cut at once | 42 | 10 | 5.92 |
-| | margay, as Linux | 43 | 14 | 4.63 |
+| | margay, `linux-6.18` | 43 | 15 | 4.73 |
 | | ns-3 as it ships | 43 | 17 | 4.98 |
-| 10 | margay, the paper's sender | 51 | 24 | 2.48 |
+| 10 | margay, `dctcp-2010` | 51 | 24 | 2.48 |
 | | margay, window held | 51 | 29 | 3.08 |
 | | ns-3, cut at once | 51 | 28 | 3.04 |
-| | margay, as Linux | 51 | 32 | 2.88 |
+| | margay, `linux-6.18` | 51 | 32 | 2.93 |
 | | ns-3 as it ships | 50 | 34 | 2.86 |
-| 40 | margay, the paper's sender | 81 | 53 | 1.43 |
+| 40 | margay, `dctcp-2010` | 81 | 53 | 1.43 |
 | | margay, window held | 78 | 61 | 1.93 |
 | | ns-3, cut at once | 82 | 74 | 1.96 |
-| | margay, as Linux | 80 | 76 | 2.05 |
+| | margay, `linux-6.18` | 81 | 77 | 2.04 |
 | | ns-3 as it ships | 82 | 76 | 1.92 |
 
 With a window cut at once and held, the two simulators agree for 2 and 10 flows: one packet apart on the maximum, one on the swing, and 1.3% on the period.
 
 Holding the window is worth half a round trip a cut. It adds 0.50 to 0.60 round trips to the time between two cuts in margay, and ns-3 cutting at once is 0.53 to 0.56 above the paper's sender in margay. The paper's analysis has no such rule, so the paper's sender is the row that matches the analysis.
 
-Bringing the window down over a round trip cuts it twice where the paper's sender cuts it once. The queue stays above the threshold for longer, and the marks that keep arriving start a second reduction as the first ends. In a trace of one flow of two in ns-3, a window went from 65.8 packets to 58.8 in two reductions in a row, where one cut by half the share marked, 5.2% then, would have left 62.4. In margay it went from 65.4 to 59.3. The queue swings by 14 packets in margay and 17 in ns-3, where the analysis gives 11.1. With these rules the two agree for 10 flows to one packet on the maximum, two on the swing and 0.7% on the period. For 2 and 40 flows their periods are 7% apart, which is not traced. We did not run Linux.
+Bringing the window down over a round trip cuts it twice where the paper's sender cuts it once. The queue stays above the threshold for longer, and the marks that keep arriving start a second reduction as the first ends. In a trace of one flow of two in ns-3, a window went from 65.8 packets to 58.8 in two reductions in a row, where one cut by half the share marked, 5.2% then, would have left 62.4. margay's `linux-6.18` does the same. Its queue swings by 15 packets and ns-3's by 17, where the analysis gives 11.1. With these rules the two agree for 10 flows to one packet on the maximum, two on the swing and 2.4% on the period. For 2 and 40 flows their periods are 5% and 6% apart, which is not traced. We did not run Linux.
 
-At 40 flows a window is about three packets, and the models round differently there. ns-3 sets no least window after a cut for marks, where margay stops at one packet or, as Linux, at two. ns-3 adds a packet once it has counted as many acknowledgements as the window has whole packets, where margay adds a fraction with each acknowledgement, as RFC 5681 has it. With both of ns-3's rules copied into the held sender for one experiment, its three numbers moved from 78, 61 and 1.93 to 82, 66 and 1.81, against 82, 74 and 1.96 for ns-3 cutting at once. The experiment is not in the code, and the rest of that difference is not traced. Three senders in ns-3 also entered loss recovery in that run though no packet was dropped.
+At 40 flows a window is about three packets, and the models round differently there. ns-3 sets no least window after a cut for marks, where margay stops at one packet or at Linux's two. ns-3 adds a packet once it has counted as many acknowledgements as the window has whole packets, where margay adds a fraction with each acknowledgement, as RFC 5681 has it. With both of ns-3's rules copied into the held sender for one experiment, its three numbers moved from 78, 61 and 1.93 to 82, 66 and 1.81, against 82, 74 and 1.96 for ns-3 cutting at once. The experiment is not in the code, and the rest of that difference is not traced. Three senders in ns-3 also entered loss recovery in that run though no packet was dropped.
 
 ### Time taken
 
@@ -173,11 +173,11 @@ The table gives megabits a second on the wire from one sender, averaged over its
 | Run | S1, across both | S3, across one | S2 |
 | --- | --- | --- | --- |
 | Paper, testbed | 46 | 54 | about 475 |
-| margay, the paper's sender, every packet answered | 44.9 | 55.1 | 477.6 |
-| margay, as Linux, every packet answered | 45.2 | 54.8 | 477.4 |
-| margay, as Linux, every second packet answered | 45.3 | 54.7 | 477.4 |
-| margay, the paper's sender, every second packet answered | 0.1 | 99.9 | 499.9 |
-| margay, the paper's sender keeping two segments, every second packet answered | 44.9 | 55.1 | 477.6 |
+| margay, `dctcp-2010`, every packet answered | 44.9 | 55.1 | 477.6 |
+| margay, `linux-6.18`, every packet answered | 45.2 | 54.8 | 477.4 |
+| margay, `linux-6.18`, every second packet answered | 45.3 | 54.7 | 477.3 |
+| margay, `dctcp-2010`, every second packet answered | 0.1 | 99.9 | 499.9 |
+| margay, `dctcp-2010` keeping two segments, every second packet answered | 44.9 | 55.1 | 477.6 |
 | ns-3.49, its example unchanged | 21.7 | 78.3 | 489.0 |
 | ns-3.49, with a device queue of one packet | 7.1 | 92.9 | 496.3 |
 | ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
@@ -185,7 +185,7 @@ The table gives megabits a second on the wire from one sender, averaged over its
 
 A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, so the result depends on the least window a sender keeps.
 
-`Config::least` is the number of segments a sender keeps when marks cut its window. margay's default is one, and Linux keeps two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
+The field `least` is the number of segments a sender keeps when marks cut its window. The paper gives none, so `dctcp-2010` has one, and `linux-6.18` has Linux's two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
 
 ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold. A network device in ns-3 also has a queue of 100 packets of its own below the RED queue, which RED does not count, so its queues are longer than its thresholds say.
 
@@ -201,11 +201,11 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 
 ### Differences
 
-- The model acknowledges every packet unless `Config::delayed` is set. Then a receiver answers every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet answered in both simulators.
+- The model acknowledges every packet unless `delayed` is set. Then a receiver answers every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet answered in both simulators.
 - The model has no handshake, no receive window and no selective acknowledgement.
-- `Shrink::Spread` is written from Linux's `tcp_cwnd_reduction` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was compared with ns-3 and not with Linux.
+- `linux-6.18` is written from Linux's `tcp_cwnd_reduction` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was compared with ns-3 and not with Linux.
 - The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
-- A sender in margay starts with a share of nothing, so its first cut for marks changes nothing. Linux and ns-3 start at a share of one, which halves the window (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start. For short flows it will matter.
+- The paper gives the share of marks no first value. `dctcp-2010` starts from none, so its first cut changes nothing, and `linux-6.18` and ns-3 start from all (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start, and the start still moves the period of two flows by 2%: the flows keep the step they fell into. For short flows the start will matter more.
 - A frame in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
 - Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.
 - ns-2, which the paper used, was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
