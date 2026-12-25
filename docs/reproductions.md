@@ -1,6 +1,6 @@
 # Reproductions
 
-Each section takes results that were obtained on another simulator and gives margay's beside them. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Three are here, and the last section lists the next.
+Each section takes results that were obtained on another simulator and gives margay's beside them. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Four are here, and the last section lists the next.
 
 ## NDP
 
@@ -296,17 +296,105 @@ $ cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
 
 The first prints the table and takes about a minute. The second prints one run: losses by chance of one packet in 1,000, every second packet answered, segments of 1,460 bytes and 30 ms each way.
 
+## Buffer sizing
+
+[Appenzeller, Keslassy and McKeown](https://doi.org/10.1145/1015467.1015499) (SIGCOMM 2004) say that n long TCP flows keep a line busy behind a buffer of RTT × C/√n packets, where the rule of the time asked for RTT × C. They check it in ns-2 and on a router. margay and ns-2.35 run the same scenario here, and agree on the share of the line used to 0.6 points in all 16 rows of the paper's table. Both confirm the rule: 97.8% or more of the line is used with the rule's buffer and 99.7% or more with twice it. With half of it both give 90% to 95%, where the paper's ns-2 column has 94.7% to 99.2%. The paper does not give the round trips of its flows, and their spread alone moves that number by ten points in both simulators.
+
+### What was run
+
+margay is `examples/appenzeller_2004.rs`, and ns-2 is `reproductions/appenzeller-2004/ns-2.tcl`, on ns-2.35 as Ubuntu 24.04 packages it. Senders at one switch send to a receiver at another over a line of 155 Mb/s with packets of 1,500 bytes, as in the paper's Section 5.2. The buffer is the paper's, in packets, and drops an arrival when it is full. The paper's RTT × C of 1,291 packets is a round trip of 100 ms at that speed.
+
+The paper gives nothing else about the runs behind its table, so the rest is our choice, the same in both simulators. Round trips are uniform from 80 to 120 ms. Flows start over the first 20 s, and the line is watched from 100 s to 400 s. The sender is NewReno with no limit on its window and a least timeout of 1 s, which ns-2 took as its default in 2001. ns-2.35 has 200 ms. ns-2's sender is `Agent/TCP/Newreno` without limited transmit, which margay does not have. The paper used TCP Reno.
+
+### Results
+
+The table gives the percent of the line used. The first three columns of numbers are the paper's: the least its model allows, its ns-2 runs, and its router, a Cisco GSR 12410.
+
+| Flows | Buffer, times the rule | Packets | Model | ns-2 | Router | ns-2.35 here | margay |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 0.5 | 64 | 96.9 | 94.7 | 94.9 | 90.6 | 90.1 |
+| | 1 | 129 | 99.9 | 99.3 | 98.1 | 98.1 | 97.8 |
+| | 2 | 258 | 100 | 99.9 | 99.8 | 99.8 | 99.7 |
+| | 3 | 387 | 100 | 99.8 | 99.7 | 100.0 | 100.0 |
+| 200 | 0.5 | 46 | 98.8 | 97.0 | 98.6 | 93.2 | 93.1 |
+| | 1 | 91 | 99.9 | 99.2 | 99.7 | 99.2 | 99.2 |
+| | 2 | 182 | 100 | 99.8 | 99.8 | 99.9 | 99.9 |
+| | 3 | 273 | 100 | 100 | 99.8 | 100.0 | 100.0 |
+| 300 | 0.5 | 37 | 99.5 | 98.6 | 99.6 | 93.8 | 94.3 |
+| | 1 | 74 | 100 | 99.3 | 99.8 | 99.5 | 99.5 |
+| | 2 | 148 | 100 | 99.9 | 99.8 | 100.0 | 100.0 |
+| | 3 | 222 | 100 | 100 | 100 | 100.0 | 100.0 |
+| 400 | 0.5 | 32 | 99.7 | 99.2 | 99.5 | 94.2 | 94.8 |
+| | 1 | 64 | 100 | 99.8 | 100 | 99.5 | 99.6 |
+| | 2 | 128 | 100 | 100 | 100 | 100.0 | 100.0 |
+| | 3 | 192 | 100 | 100 | 100 | 100.0 | 100.0 |
+
+Both simulators ran with seed 1. With seeds 1 to 5 margay gives 89.8 to 91.0 in the first row and 94.8 to 95.0 for 400 flows behind 32 packets. The buffers of the two simulators drop about the same number of packets: 65,796 and 64,220 in the first row, and 278,808 and 261,413 for 400 flows behind 32 packets.
+
+### What the paper does not give
+
+The spread of round trips decides how far the flows fall into step. The table gives the percent used in margay and, after the stroke, in ns-2.35, for four rows of the table above.
+
+| Round trips, ms | 100 flows, 64 packets | 100, 129 | 400, 32 | 400, 64 |
+| --- | --- | --- | --- | --- |
+| all 100 | 86.7 / 87.6 | 84.8 / 85.9 | 94.0 / 96.0 | 94.1 / 95.0 |
+| 98 to 102 | 97.2 / 97.1 | 98.3 / 98.0 | 99.8 / 99.6 | 100.0 / 100.0 |
+| 95 to 105 | 97.2 / 97.2 | 98.3 / 98.3 | 98.9 / 98.7 | 100.0 / 100.0 |
+| 90 to 110 | 95.2 / 95.3 | 98.2 / 98.3 | 96.9 / 96.4 | 99.9 / 99.9 |
+| 80 to 120 | 90.1 / 90.6 | 97.8 / 98.1 | 94.8 / 94.2 | 99.6 / 99.5 |
+| 60 to 140 | 87.7 / 89.4 | 97.2 / 97.8 | 94.1 / 93.6 | 99.0 / 98.9 |
+| 20 to 180 | 90.7 / 93.4 | 97.3 / 98.5 | 94.4 / 94.0 | 98.6 / 98.6 |
+
+With round trips all alike, every flow loses a packet in the same round trip and the line empties. A spread of a few percent is enough to end that, and a wider one lowers the share used again when the buffer is half the rule's. The two simulators follow each other through all of it: within 0.6 points from the second row to the fifth, within 1.7 in the sixth and within 2.7 in the last. With the rule's buffer or more, the spread matters little once it is not zero.
+
+The sender matters as much. ns-2.35 was also run with the senders the paper may have had, with round trips from 80 to 120 ms. The columns are the same four rows.
+
+| Sender in ns-2.35 | 100, 64 | 100, 129 | 400, 32 | 400, 64 |
+| --- | --- | --- | --- | --- |
+| NewReno, as above | 90.6 | 98.1 | 94.2 | 99.5 |
+| NewReno with limited transmit | 90.4 | 98.2 | 95.7 | 99.7 |
+| SACK with limited transmit | 91.1 | 98.3 | 95.4 | 99.6 |
+| Reno | 81.1 | 94.5 | 89.5 | 98.3 |
+| Reno with limited transmit | 80.8 | 94.0 | 90.2 | 98.2 |
+| Reno, limited transmit, a window of 20 packets at most | 81.1 | 96.7 | 90.2 | 97.9 |
+| Reno, all of that, and a least timeout of 200 ms | 85.6 | 96.5 | 97.1 | 99.9 |
+| The paper's ns-2 column | 94.7 | 99.3 | 99.2 | 99.8 |
+
+Reno, which the paper names, uses 5 to 10 points less of the line than NewReno behind half the rule's buffer. No row reaches the paper's column in all four places. With round trips from 90 to 110 ms NewReno gives 95.3, 98.3, 96.4 and 99.9. We cannot say what the paper ran, and its conclusion does not depend on it: with the rule's buffer every sender but Reno uses 98% or more.
+
+### Time taken
+
+On the machine of [performance.md](performance.md), start to exit, the best of three runs taken in turn: 100 flows behind 64 packets take ns-2.35 7.96 s and margay 2.26 s, and 400 flows behind 64 packets take 12.62 s and 2.74 s. That is 3.5 and 4.6 times, for 400 simulated seconds.
+
+### Differences
+
+- margay's window has no limit from the receiver. ns-2's has one, set to 100,000 packets here.
+- ns-2's sender opens with a packet of 40 bytes in place of a handshake, counts its timers in ticks of 10 ms, and waits 3 s at first where margay waits 1 s.
+- The two draw round trips and start times from different random numbers, so only the shares are compared.
+- The paper's model column and its other figures, on short flows and on mixes of flows, are not reproduced.
+
+### To run it again
+
+```console
+$ cargo run --release --example appenzeller_2004
+$ cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
+$ sudo apt install ns2
+$ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1
+$ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1 Reno 0.2 1 20
+```
+
+The first prints the paper's table with margay's column and takes under a minute. The second is one run: 100 flows, 64 packets, round trips from 80 to 120 ms, seed 1. The fourth is the same run in ns-2, and the fifth takes the sender, the least timeout in seconds, limited transmit and the most a window may hold. A test in `tests/tcp.rs` holds three rows of margay within one point of ns-2.35's numbers in release builds.
+
 ## Next
 
 The table lists results chosen for reproduction, with what each paper says about its own simulations. Each row was read from the paper or the page named.
 
 | Paper | Simulator of its authors | Simulated network | Claim to reproduce |
 | --- | --- | --- | --- |
-| [Sizing router buffers](https://doi.org/10.1145/1015467.1015499), SIGCOMM 2004 | ns-2, and a Cisco GSR 12410 | One line of 155 Mb/s carrying 100 to 400 long TCP flows, behind a buffer of 0.5 to 3 times RTT × C/√n, where RTT × C is 1,291 packets | The utilization of its table of model, simulation and experiment: 94.7% to 100% in ns-2 |
 | [Fine-grained TCP retransmissions](https://www.pdl.cmu.edu/ftp/Storage/sigcomm147-vasudevan.pdf), SIGCOMM 2009 | ns-2, and two clusters | One client and 4 to 128 servers on one switch at 1 Gb/s, 32 kB of buffer a port, a round trip of 100 µs; a block of 1 MB striped over the servers and asked for again when it has arrived, 200 times | With a least timeout of 200 ms goodput falls by nearly an order of magnitude at 8 servers. With 1 ms the client's line is full for 8 to 16 servers and half used at 128 |
 | [pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf), SIGCOMM 2013 | ns-2 | 144 hosts, 9 leaf and 4 spine switches, 10 Gb/s to hosts and 40 Gb/s between switches; flows from the web search and data mining size distributions, arriving as a Poisson process | Average completion time within 0.7% to 17.8% of an ideal scheduler for web search and 1.7% to 10.6% for data mining, at loads from 10% to 80% |
 | [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of messages is at most 2.2 |
 | [HPCC](https://liyuliang001.github.io/projects/hpcc/index.html), SIGCOMM 2019 | ns-3, [published](https://github.com/alibaba-edu/High-Precision-Congestion-Control) | Web search and Hadoop flows at 30%, 50% and 70% load, against DCQCN and TIMELY | Completion times up to 95% shorter than with DCQCN, as its project page sums up |
 | [PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki), NSDI 2022 | ns-3, [published](https://github.com/inet-tub/ns3-datacenter) | Against DCQCN, TIMELY and HPCC at 60% load | Tail completion times of short flows 80% lower than DCQCN and TIMELY and 33% lower than HPCC |
 
-The first two need little beyond the TCP sender that is written. Buffer sizing needs flows with round trips of their own, which a line a host already gives. Incast needs a client that asks again when a block has arrived, which the inputs of a run cannot yet say. pFabric comes next: Homa uses its network, compares against it, and shares its web search workload. Its network, the two size distributions and Poisson arrivals are written ([workloads.md](workloads.md)). It still needs a queue that serves and drops by a priority carried in the packet, its sender, completion times by flow size, and the ideal scheduler its results are measured against.
+ns-2, which four of these papers used, runs here as Ubuntu packages it, so each of them can be compared with a new run of its own simulator. Incast needs little beyond the TCP sender that is written: a client that asks again when a block has arrived, which the inputs of a run cannot yet say. pFabric comes next: Homa uses its network, compares against it, and shares its web search workload. Its network, the two size distributions and Poisson arrivals are written ([workloads.md](workloads.md)). It still needs a queue that serves and drops by a priority carried in the packet, its sender, completion times by flow size, and the ideal scheduler its results are measured against.
