@@ -53,7 +53,7 @@ For example, hosts A and B are each joined to switch S by 2 m of cable, and each
 
 There are two executors. They deliver the same events to each node in the same order, and they give the sink the same trace.
 
-`Sequential` keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and compares two events only when they share a picosecond.
+`Sequential` keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and puts events in order among themselves only when they share a picosecond: a few by sorting, 64 or more by counting ([performance.md](performance.md#many-events-at-one-time)).
 
 `Parallel` divides the nodes into parts and runs the parts on one or more threads. A node is a unit of state, chosen by whoever writes a model. A part is a set of nodes that advance together, chosen by the executor. A result can depend on how a model is divided into nodes and cannot depend on parts or threads.
 
@@ -127,7 +127,7 @@ The model rests on three statements that follow from what the device is.
 
 In the kernel such a switch is a node and its fibers are edges. The matching is state of the node, and a change of circuits is an event the node handles. The kernel is as it was. Edges stay as they were made, so the parts and the windows of the parallel executor stay too, and a run in which circuits change has one digest on every executor.
 
-A frame reaches the switch as one event, at its last bit. The switch knows the frame's length and the rate of the line it came on, so it knows when its first bit came. The frame passes if its circuit was lit from the first bit to the last, and is lost otherwise, with a record in the trace. A new circuit is lit once the switch has moved the light and the receiver at the far end has locked.
+A frame reaches the switch as one event, at its last bit. The switch knows the frame's length and the rate of the line it came on, so it knows when its first bit came. The frame passes if its circuit was lit from the first bit to the last, and is lost otherwise, with a record in the trace. A new circuit is lit once the switch has moved the light and the receiver at the far end has locked. A command to join two ports that are joined changes nothing.
 
 What a change costs is not one number. Three intervals go by the name of reconfiguration time: the gap at one endpoint between the last valid payload on the old circuit and the first on the new, the time from the decision to that first payload, and the time until an operator has full capacity back. Published values differ by many orders of magnitude, because they measure different intervals on different hardware: about 10 µs for the switches [Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette) assumes, and on the order of an hour for a change of Jupiter's topology, which is made in stages with links drained and tested. In the model each step is a parameter of the thing that spends the time, steps may overlap, and the three intervals are outputs of a run.
 
@@ -249,7 +249,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 126 to 372 ns per packet-hop on the sequential executor, more as the network grows, and 70 to 107 ns on the parallel one with two threads ([performance.md](performance.md)). Three comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 56th to a 45th of ns-3's. On hundreds of TCP flows through one buffer it takes a fifth to a third of ns-2's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 110 to 341 ns per packet-hop on the sequential executor, more as the network grows, and 64 to 110 ns on the parallel one with two threads ([performance.md](performance.md)). Three comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 56th to a 45th of ns-3's. On hundreds of TCP flows through one buffer it takes a fifth to a third of ns-2's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 

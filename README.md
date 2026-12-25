@@ -72,7 +72,7 @@ digest 4d0056e7f55d3846
 - Links and switches can be those of hardware in production at the end of 2026 ([hardware](https://github.com/BTreeMap/Margay/blob/main/docs/hardware.md)).
 - Flows come from three published size distributions as a Poisson process, the same on every machine, onto a fat tree or a network of leaves and spines ([workloads](https://github.com/BTreeMap/Margay/blob/main/docs/workloads.md)).
 - TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top, with the rules of the DCTCP paper, of Linux or of ns-3, and receivers that answer every packet or every second one. Tests check its window growth and its recovery from loss against arithmetic done by hand.
-- In a network of 8,192 hosts a frame costs 372 ns per link on `Sequential` and 107 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.2 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
+- In a network of 8,192 hosts a frame costs 341 ns per link on `Sequential` and 110 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.3 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
 
 ## Not there yet
 
