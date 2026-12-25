@@ -177,6 +177,7 @@ The table gives megabits a second on the wire from one sender, averaged over its
 | margay, as Linux, every packet answered | 45.2 | 54.8 | 477.4 |
 | margay, as Linux, every second packet answered | 45.3 | 54.7 | 477.4 |
 | margay, the paper's sender, every second packet answered | 0.1 | 99.9 | 499.9 |
+| margay, the paper's sender keeping two segments, every second packet answered | 44.9 | 55.1 | 477.6 |
 | ns-3.49, its example unchanged | 21.7 | 78.3 | 489.0 |
 | ns-3.49, with a device queue of one packet | 7.1 | 92.9 | 496.3 |
 | ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
@@ -184,7 +185,7 @@ The table gives megabits a second on the wire from one sender, averaged over its
 
 A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, and then the result depends on the least window a sender keeps.
 
-In margay the paper's sender keeps one segment when marks cut its window, and Linux's keeps two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three. The paper's sender with a least window of two, tried once and not in the code, gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
+`Config::least` is the number of segments a sender keeps when marks cut its window. margay's default is one, and Linux keeps two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
 
 ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold. A network device in ns-3 also has a queue of 100 packets of its own below the RED queue, which RED does not count, so its queues are longer than its thresholds say.
 
@@ -215,7 +216,7 @@ $ cargo run --release --example dctcp_multihop
 $ cargo run --release --example dctcp_multihop -- 200 1000
 ```
 
-The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet answered: the wait for a lone packet and the least patience of a sender, in milliseconds. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
+The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet answered: the wait for a lone packet and the least patience of a sender, in milliseconds. Both print a row for each of three senders. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
 
 ns-3 needs its libraries built first, and the program is then compiled against them:
 
