@@ -1,16 +1,20 @@
 //! packet networks on the kernel: frames, ports, switches, hosts, transports
 
 mod burst;
+mod fat_tree;
 mod frame;
 mod host;
+mod ndp;
 mod network;
 mod port;
 mod random;
 mod switch;
 
 pub use burst::{Burst, Message, Part, Received};
+pub use fat_tree::FatTree;
 pub use frame::{Address, Ecn, Frame};
 pub use host::{Host, Nic, Transport};
+pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
 pub use network::{Built, Network, NetworkError, SwitchId};
 pub use port::{Class, Counts, Line, Offer, Port, Trim};
 pub use random::Random;
