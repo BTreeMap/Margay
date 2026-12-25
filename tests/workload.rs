@@ -4,9 +4,11 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
+use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{Config, Event, Flow, Tcp};
-use margay::model::workload::{self, Arrival, HADOOP, WEB_SEARCH};
-use margay::model::{Class, LeafSpine, Line, Mark, Network, Record};
+use margay::model::workload::{self, Arrival};
+use margay::model::{Class, LeafSpine, Line, Loss, Mark, Network, Record};
 
 /// the network of pFabric: 144 hosts on lines of 10 Gb/s
 const HOSTS: u32 = 144;
@@ -98,6 +100,7 @@ const ACCESS: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(1),
+    loss: Loss::None,
 };
 /// 40 Gb/s
 const TRUNK: Line = Line {
@@ -105,17 +108,18 @@ const TRUNK: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(2),
+    loss: Loss::None,
 };
 
 type Trace = Vec<(Time, NodeId, Record<Event>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
 fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
-    let config = Config::new(Duration::from_ms(10), Some(4));
+    let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
-    let shape = (9, 4, 16);
     let lines = (Duration::ZERO, ACCESS, TRUNK);
     let host = |_| Tcp::new(config);
+    let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, lines, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow {

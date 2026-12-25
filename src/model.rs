@@ -3,12 +3,12 @@
 mod burst;
 mod fat_tree;
 mod frame;
-pub mod hardware;
 mod host;
 mod leaf_spine;
 mod ndp;
 mod network;
 mod port;
+pub mod presets;
 mod random;
 mod switch;
 pub mod tcp;
@@ -21,7 +21,7 @@ pub use host::{Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
 pub use network::{Built, Network, NetworkError, SwitchId};
-pub use port::{Class, Counts, Line, Mark, Offer, Port, Trim};
+pub use port::{Class, Counts, Line, Loss, Mark, Offer, Port, Trim, cable};
 pub use random::Random;
 pub use switch::{Among, Switch};
 pub use tcp::Tcp;
@@ -46,6 +46,15 @@ pub enum Signal<H, W, S> {
 pub enum Record<R> {
     /// a port had no room: the frame is gone
     Dropped {
+        /// where it was going
+        to: Address,
+        /// where it came from
+        from: Address,
+        /// its length
+        bytes: u32,
+    },
+    /// a line lost the frame on the way
+    Lost {
         /// where it was going
         to: Address,
         /// where it came from

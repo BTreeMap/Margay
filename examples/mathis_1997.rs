@@ -1,0 +1,192 @@
+//! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
+//!   cargo run --release --example mathis_1997
+//! one long flow crosses a line that loses its packets and is never short of room. the
+//! paper says its rate is MSS/RTT times C over the square root of the share lost, and
+//! derives C for a loss every so many packets and for losses by chance, with every packet
+//! acknowledged and with every second (its Table 1). this prints the C margay measures.
+//! with arguments it prints one run:
+//!   cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
+//! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
+//! of 1,460 bytes and 30 ms each way
+
+use margay::kernel::{Duration, Sequential, Time};
+use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
+use margay::model::tcp::{Config, Flow, Tcp};
+use margay::model::{Built, Class, Line, Loss, Network};
+use std::error::Error;
+use std::num::NonZeroU64;
+
+/// 100 Gb/s: the line is never the limit
+const BYTE: Duration = Duration::from_ps(80);
+const HEADER: u32 = 40;
+const ROOMY: [Class; 1] = [Class {
+    limit: u64::MAX,
+    mark: None,
+    trim: None,
+}];
+/// RFC 6298's least patience. above every round trip here
+const PATIENCE: Duration = Duration::from_s(1);
+/// a lone segment is answered after this long
+const WAIT: Duration = Duration::from_ms(40);
+
+#[derive(Clone, Copy)]
+struct Case {
+    /// by chance, or every so many
+    chance: bool,
+    /// one packet in this many is lost
+    one_in: u64,
+    /// segments a receiver takes before it answers: 1 or 2
+    answers: u32,
+    /// segments an acknowledgement counts for as the window grows
+    abc: u32,
+    segment: u32,
+    /// from sender to receiver
+    one_way: Duration,
+}
+
+/// what a run measured
+struct Seen {
+    /// the paper's C: segments a round trip, times the root of the share lost
+    c: f64,
+    /// one packet in this many was lost
+    one_in: f64,
+    waits: u32,
+}
+
+fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
+    let lost = match case.chance {
+        true => Loss::Chance(((1u64 << 32) / case.one_in) as u32),
+        false => Loss::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
+    };
+    let line = Line {
+        byte: BYTE,
+        preamble: 0,
+        gap: 0,
+        reach: Duration::from_ps(case.one_way.as_ps() / 2),
+        loss: Loss::None,
+    };
+    let config = Config {
+        segment: case.segment,
+        header: HEADER,
+        delayed: (case.answers == 2).then_some(WAIT),
+        abc: case.abc,
+        ..Config::new(PATIENCE, None)
+    };
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let receiver = network.host(switch, line, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    // the way from the sender to the switch loses
+    let lines = [line, Line { loss: lost, ..line }];
+    let sender = network.host(switch, lines, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let flow = Flow {
+        to: receiver,
+        id: 0,
+        bytes: 1 << 50,
+        entropy: 0,
+    };
+    network.start(Time::ZERO, sender, flow)?;
+    let Built { inputs, hosts, .. } = network.build()?;
+    let mut run = Sequential::new(inputs);
+    let frame = u64::from(case.segment + HEADER);
+    let trip = case.one_way * 2 + BYTE * (2 * frame + 2 * u64::from(HEADER));
+    let segment = u64::from(case.segment);
+    // the first loss finds a window far above where it settles: let it come down
+    let warm = 50 * case.one_in * segment;
+    let enough = warm + cycles * case.one_in * segment;
+    let mut step = |until: u64, trace: &mut Vec<_>| -> Result<_, Box<dyn Error>> {
+        loop {
+            let host = run.node(hosts[1]).host().ok_or("a host")?;
+            let done = host.transport().acknowledged(0).unwrap_or(0);
+            if done >= until {
+                return Ok((run.now(), done, host.port().counts()));
+            }
+            run.run(run.now() + trip * 100, trace)?;
+        }
+    };
+    let (from, before, counts) = step(warm, &mut Vec::new())?;
+    let mut trace = Vec::new();
+    let (to, after, counted) = step(enough, &mut trace)?;
+    let waits = trace
+        .iter()
+        .filter(|(.., record)| {
+            use margay::model::Record::Transport;
+            use margay::model::tcp::{Cause, Event};
+            let cause = Cause::Silence;
+            matches!(record, Transport(Event::Cut { cause: c, .. }) if *c == cause)
+        })
+        .count() as u32;
+    let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;
+    let share = (counted.lost - counts.lost) as f64 / (counted.frames - counts.frames) as f64;
+    Ok(Seen {
+        c: (after - before) as f64 / segment as f64 / trips * share.sqrt(),
+        one_in: 1.0 / share,
+        waits,
+    })
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [kind, one_in, answers, segment, one_way] = &arguments[..] {
+        let answers: u32 = answers.parse()?;
+        let case = Case {
+            chance: kind == "chance",
+            one_in: one_in.parse()?,
+            answers,
+            abc: 1,
+            segment: segment.parse()?,
+            one_way: Duration::from_ms(one_way.parse()?),
+        };
+        let seen = run(case, 2_000)?;
+        println!(
+            "C {:.3}, one packet in {:.0} lost, {} waits in vain",
+            seen.c, seen.one_in, seen.waits
+        );
+        return Ok(());
+    }
+    // acknowledgements: every packet, every second, and every second counted for two
+    let ways = [(1, 1), (2, 1), (2, 2)];
+    for (chance, cycles, derived) in [(false, 400, PERIODIC), (true, 4_000, RANDOM)] {
+        let kind = if chance { "by chance" } else { "every so many" };
+        println!("losses {kind}");
+        println!("  C, and waits in vain, with acknowledgements for:");
+        println!("  one lost in | every packet | every second | every second, counted for two");
+        println!("  the paper   | {:>12} | {:>12} |", derived.0, derived.1);
+        for one_in in [100, 300, 1_000, 3_000, 10_000] {
+            let mut row = format!("  {one_in:>11} |");
+            for (answers, abc) in ways {
+                let case = Case {
+                    chance,
+                    one_in,
+                    answers,
+                    abc,
+                    segment: 1_460,
+                    one_way: Duration::from_ms(30),
+                };
+                let seen = run(case, cycles)?;
+                row += &format!(" {:>7.3} {:>4} |", seen.c, seen.waits);
+            }
+            println!("{row}");
+        }
+    }
+    // the law says C does not depend on the segment or on the round trip
+    let (mut least, mut most) = (f64::MAX, 0f64);
+    for segment in SEGMENTS {
+        for one_way in [ONE_WAY.0, Duration::from_ms(30), ONE_WAY.1] {
+            let case = Case {
+                chance: false,
+                one_in: 1_000,
+                answers: 1,
+                abc: 1,
+                segment,
+                one_way,
+            };
+            let c = run(case, 400)?.c;
+            (least, most) = (least.min(c), most.max(c));
+        }
+    }
+    println!("segments of 536, 1,460 and 4,312 bytes, 3, 30 and 300 ms each way,");
+    println!(
+        "a loss every 1,000 packets, every packet acknowledged: C from {least:.4} to {most:.4}"
+    );
+    Ok(())
+}

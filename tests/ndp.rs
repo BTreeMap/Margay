@@ -4,8 +4,9 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
+    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, Network, Random, Record, Trim,
 };
 
 /// htsim's network: 100 Gb/s, 1 us a link, no gap, nothing inside a switch
@@ -14,6 +15,7 @@ const LINE: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(1),
+    loss: Loss::None,
 };
 const HOST: [Class; 2] = [Class {
     limit: u64::MAX,
@@ -55,7 +57,7 @@ struct Ran {
 fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
     network.among(Among::Digit);
-    let config = NdpConfig::htsim(LINE.byte);
+    let config = csg_htsim_841d9e7::ndp(LINE.byte);
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let tree = FatTree::new(
         &mut network,
@@ -126,7 +128,7 @@ fn a_long_flow_alone_goes_at_the_pace_of_its_pulls() {
     // arrives. the acknowledgement of packet 0 carries pull 1, pull p follows p - 1
     // gaps later and frees packet p + 14, which is acknowledged a round trip on
     let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
-    let gap = NdpConfig::htsim(LINE.byte).pull_gap;
+    let gap = csg_htsim_841d9e7::ndp(LINE.byte).pull_gap;
     assert_eq!(gap, Duration::from_ps(732_444));
     assert_eq!(
         alone(2_000),

@@ -1,6 +1,6 @@
 [package]
 name = "margay"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 description = "Deterministic packet-level network simulator (early: kernel on one thread or several, ports, switches, NDP, TCP with DCTCP)"
 license = "MIT"

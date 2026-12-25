@@ -1,0 +1,131 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Switches for ns-3's example of DCTCP over two bottlenecks. Without them it runs as ns-3 ships it.
+The copyright of the file it changes is in that file.
+
+--- a/examples/tcp/dctcp-example.cc
++++ b/examples/tcp/dctcp-example.cc
+@@ -91,6 +91,41 @@
+ 
+ using namespace ns3;
+ 
++// TcpDctcp that keeps a least window when marks cut it, as Linux's dctcp_ssthresh keeps two segments
++class TcpDctcpLeast : public TcpDctcp
++{
++  public:
++    static inline uint32_t segments = 0;
++
++    static TypeId GetTypeId()
++    {
++        static TypeId tid = TypeId("ns3::TcpDctcpLeast")
++                                .SetParent<TcpDctcp>()
++                                .AddConstructor<TcpDctcpLeast>()
++                                .SetGroupName("Internet");
++        return tid;
++    }
++
++    TcpDctcpLeast() = default;
++
++    TcpDctcpLeast(const TcpDctcpLeast& other)
++        : TcpDctcp(other)
++    {
++    }
++
++    Ptr<TcpCongestionOps> Fork() override
++    {
++        return CopyObject<TcpDctcpLeast>(this);
++    }
++
++    uint32_t GetSsThresh(Ptr<const TcpSocketState> tcb, uint32_t bytesInFlight) override
++    {
++        return std::max(TcpDctcp::GetSsThresh(tcb, bytesInFlight), segments * tcb->m_segmentSize);
++    }
++};
++
++NS_OBJECT_ENSURE_REGISTERED(TcpDctcpLeast);
++
+ std::stringstream filePlotQueue1;
+ std::stringstream filePlotQueue2;
+ std::ofstream rxS1R1Throughput;
+@@ -274,6 +309,13 @@
+     Time measurementWindow = Seconds(1);
+     bool enableSwitchEcn = true;
+     Time progressInterval = MilliSeconds(100);
++    std::string deviceQueue = "100p";
++    double minTh1 = 20;
++    double maxTh1 = 60;
++    double minTh10 = 50;
++    double maxTh10 = 150;
++    uint32_t delAckCount = 2;
++    uint32_t leastWindow = 0;
+ 
+     CommandLine cmd(__FILE__);
+     cmd.AddValue("tcpTypeId", "ns-3 TCP TypeId", tcpTypeId);
+@@ -283,8 +325,21 @@
+     cmd.AddValue("convergenceTime", "convergence time", convergenceTime);
+     cmd.AddValue("measurementWindow", "measurement window", measurementWindow);
+     cmd.AddValue("enableSwitchEcn", "enable ECN at switches", enableSwitchEcn);
++    cmd.AddValue("deviceQueue", "queue of a device, below the RED queue", deviceQueue);
++    cmd.AddValue("minTh1", "RED MinTh at 1 Gb/s, packets", minTh1);
++    cmd.AddValue("maxTh1", "RED MaxTh at 1 Gb/s, packets", maxTh1);
++    cmd.AddValue("minTh10", "RED MinTh at 10 Gb/s, packets", minTh10);
++    cmd.AddValue("maxTh10", "RED MaxTh at 10 Gb/s, packets", maxTh10);
++    cmd.AddValue("delAckCount", "segments a receiver takes before it answers", delAckCount);
++    cmd.AddValue("leastWindow", "segments a sender keeps when marks cut its window", leastWindow);
+     cmd.Parse(argc, argv);
+ 
++    if (leastWindow > 0)
++    {
++        TcpDctcpLeast::segments = leastWindow;
++        tcpTypeId = "TcpDctcpLeast";
++    }
++
+     Config::SetDefault("ns3::TcpL4Protocol::SocketType", StringValue("ns3::" + tcpTypeId));
+ 
+     Time startTime{0};
+@@ -307,7 +362,7 @@
+     R2.Create(20);
+ 
+     Config::SetDefault("ns3::TcpSocket::SegmentSize", UintegerValue(1448));
+-    Config::SetDefault("ns3::TcpSocket::DelAckCount", UintegerValue(2));
++    Config::SetDefault("ns3::TcpSocket::DelAckCount", UintegerValue(delAckCount));
+     GlobalValue::Bind("ChecksumEnabled", BooleanValue(false));
+ 
+     // Set default parameters for RED queue disc
+@@ -323,8 +378,10 @@
+     Config::SetDefault("ns3::RedQueueDisc::MaxSize", QueueSizeValue(QueueSize("2666p")));
+     // DCTCP tracks instantaneous queue length only; so set QW = 1
+     Config::SetDefault("ns3::RedQueueDisc::QW", DoubleValue(1));
+-    Config::SetDefault("ns3::RedQueueDisc::MinTh", DoubleValue(20));
+-    Config::SetDefault("ns3::RedQueueDisc::MaxTh", DoubleValue(60));
++    Config::SetDefault("ns3::RedQueueDisc::MinTh", DoubleValue(minTh1));
++    Config::SetDefault("ns3::RedQueueDisc::MaxTh", DoubleValue(maxTh1));
++    Config::SetDefault("ns3::DropTailQueue<Packet>::MaxSize",
++                       QueueSizeValue(QueueSize(deviceQueue)));
+ 
+     PointToPointHelper pointToPointSR;
+     pointToPointSR.SetDeviceAttribute("DataRate", StringValue("1Gbps"));
+@@ -379,9 +436,9 @@
+                               "LinkDelay",
+                               StringValue("10us"),
+                               "MinTh",
+-                              DoubleValue(50),
++                              DoubleValue(minTh10),
+                               "MaxTh",
+-                              DoubleValue(150));
++                              DoubleValue(maxTh10));
+     QueueDiscContainer queueDiscs1 = tchRed10.Install(T1T2);
+ 
+     TrafficControlHelper tchRed1;
+@@ -393,9 +450,9 @@
+                              "LinkDelay",
+                              StringValue("10us"),
+                              "MinTh",
+-                             DoubleValue(20),
++                             DoubleValue(minTh1),
+                              "MaxTh",
+-                             DoubleValue(60));
++                             DoubleValue(maxTh1));
+     QueueDiscContainer queueDiscs2 = tchRed1.Install(R1T2.Get(1));
+     for (std::size_t i = 0; i < 10; i++)
+     {

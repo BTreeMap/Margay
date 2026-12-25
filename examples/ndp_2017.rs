@@ -1,11 +1,13 @@
 //! NDP on a fat tree, with htsim's numbers and htsim's connection matrices:
-//!   cargo run --release --example ndp -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
+//!   cargo run --release --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
 //! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
 //! `threads=0` is the sequential executor; any other number gives the same lines
 
 use margay::kernel::{Duration, Parallel, Sequential, Time};
+use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
+    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, NdpConfig, Network, Random, Record,
+    Trim,
 };
 use std::error::Error;
 
@@ -16,6 +18,7 @@ fn line(gbps: u64) -> Line {
         preamble: 0,
         gap: 0,
         reach: Duration::from_us(1),
+        loss: Loss::None,
     }
 }
 
@@ -61,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
-            "usage: ndp <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
+            "usage: ndp_2017 <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
                     [window=15] [threads=0]"
                 .into(),
         );
@@ -77,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     network.among(Among::Digit);
     let config = NdpConfig {
         window: option("window", 15)? as u32,
-        ..NdpConfig::htsim(line.byte)
+        ..csg_htsim_841d9e7::ndp(line.byte)
     };
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let queues = switch(option("queue", 15)?);

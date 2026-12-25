@@ -7,6 +7,12 @@ use super::random::Random;
 use super::{Record, Signal};
 use crate::kernel::{Duration, Outbox, Outgoing, Time};
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
+
+/// time a signal takes through `metres` of glass or copper: about 5 ns a metre
+pub const fn cable(metres: u64) -> Duration {
+    Duration::from_ps(5_000 * metres)
+}
 
 /// speed and framing of a link
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +25,28 @@ pub struct Line {
     pub gap: u32,
     /// cable, plus what the far end takes before the frame can be queued there
     pub reach: Duration,
+    /// frames that do not reach the far end
+    pub loss: Loss,
+}
+
+/// frames a line loses. simplified: by frame, whatever its length, where bit errors
+/// lose long frames more often
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Loss {
+    /// none
+    #[default]
+    None,
+    /// every frame whose count on this line is a multiple of this
+    Every(NonZeroU64),
+    /// each frame by itself, with this chance in 2^32
+    Chance(u32),
+}
+
+impl From<Line> for [Line; 2] {
+    /// the same line both ways
+    fn from(line: Line) -> [Line; 2] {
+        [line, line]
+    }
 }
 
 /// one queue of a port
@@ -80,6 +108,8 @@ pub struct Counts {
     pub trimmed: u64,
     /// frames dropped
     pub dropped: u64,
+    /// frames put on the wire that the line lost
+    pub lost: u64,
 }
 
 /// sending end of a link
@@ -230,12 +260,27 @@ impl<H> Port<H> {
             preamble,
             gap,
             reach,
+            loss,
         } = self.line;
         let sent = byte * u64::from(preamble + frame.bytes);
         self.free_at = now + sent + byte * u64::from(gap);
         self.leaving = (now + sent, frame.class, frame.bytes);
         self.counts.frames += 1;
         self.counts.bytes += u64::from(frame.bytes);
+        // a lost frame takes its time on the wire all the same
+        let lost = match loss {
+            Loss::None => false,
+            Loss::Every(nth) => self.counts.frames.is_multiple_of(nth.get()),
+            Loss::Chance(chance) => self.random.below(1 << 32) < u64::from(chance),
+        };
+        if lost {
+            self.counts.lost += 1;
+            return out.record(|| Record::Lost {
+                to: frame.to,
+                from: frame.from,
+                bytes: frame.bytes,
+            });
+        }
         let heard = byte * u64::from(preamble + frame.bytes.min(self.head));
         out.send(Outgoing(self.number), heard + reach, Signal::Frame(frame));
     }

@@ -4,8 +4,10 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::tcp::{Cause, Config, Event, Flow, Shrink, Tcp};
-use margay::model::{Address, Class, Device, Line, Mark, Network, Record};
+use margay::model::presets::dctcp_2010;
+use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
+use margay::model::{Address, Class, Device, Line, Loss, Mark, Network, Record};
+use std::num::NonZeroU64;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
 const PACKET: u64 = 1_500;
@@ -15,12 +17,31 @@ const DATA: Duration = Duration::from_ps(800 * 1_500);
 const ACK: Duration = Duration::from_ps(800 * 40);
 const PATIENCE: Duration = Duration::from_ms(10);
 
+/// the paper's DCTCP, with a window that shrinks as `shrink` says and keeps `least` segments
+fn sender(shrink: Shrink, least: u32) -> Option<Dctcp> {
+    Some(Dctcp {
+        shrink,
+        least,
+        ..dctcp_2010::DCTCP
+    })
+}
+
+/// segments a sender keeps in the tests of each way to shrink: two where it spreads the
+/// cut, as Linux's does
+fn kept(shrink: Shrink) -> u32 {
+    match shrink {
+        Shrink::Spread => 2,
+        _ => 1,
+    }
+}
+
 fn line(byte: Duration, reach: Duration) -> Line {
     Line {
         byte,
         preamble: 0,
         gap: 0,
         reach,
+        loss: Loss::None,
     }
 }
 
@@ -214,11 +235,7 @@ fn a_tenth_of_a_millisecond() -> Duration {
 
 fn dctcp(flows: u32, shrink: Shrink, least: u32) -> Seen {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink,
-        least,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(shrink, least));
     let mut network = dumbbell(config, line(BYTE, reach), &queue(1_000, Some(40)), reach);
     for flow in 0..flows {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
@@ -285,10 +302,7 @@ fn the_queue_of_dctcp_follows_its_analysis() {
 /// less than the round trip, so no third cut comes between
 fn after_a_cut(shrink: Shrink) -> (u64, u64, u64) {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(shrink, kept(shrink)));
     // a sender ten times as fast as the link behind the switch, or nothing would queue there
     let fast = line(Duration::from_ps(80), reach);
     let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), reach);
@@ -350,7 +364,7 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     let (aim, as_cut, later) = after_a_cut(Shrink::Spread);
     assert!(as_cut > aim + 1_460, "{aim} {as_cut}");
     assert!(later >= aim && later < as_cut, "{aim} {as_cut} {later}");
-    let (spread, held) = (dctcp(2, Shrink::Spread, 1), dctcp(2, Shrink::Held, 1));
+    let (spread, held) = (dctcp(2, Shrink::Spread, 2), dctcp(2, Shrink::Held, 1));
     assert_eq!((spread.most, spread.dropped), (held.most, 0));
     assert!(
         spread.swing >= held.swing + 3,
@@ -363,15 +377,53 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     assert!(sooner > 0.7 && sooner < 0.9, "{sooner}");
 }
 
+/// the share of marks a sender starts from decides its first cut. from none, the first
+/// cut changes nothing. from all, as Linux, the share has shrunk by 1/16 with every window
+/// before the first mark, and the cut takes between a fifth and two fifths of the window
+#[test]
+fn the_first_cut_takes_the_share_a_sender_starts_from() {
+    let first = |start: u32| {
+        let reach = a_tenth_of_a_millisecond();
+        let dctcp = Dctcp {
+            start,
+            ..dctcp_2010::DCTCP
+        };
+        // a sender ten times as fast as the link behind the switch
+        let fast = line(Duration::from_ps(80), reach);
+        let config = Config::new(PATIENCE, Some(dctcp));
+        let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), reach);
+        network.flow(0, Duration::ZERO, 1 << 50);
+        let built = network.network.build().unwrap();
+        let mut run = Sequential::new(built.inputs);
+        loop {
+            let sender: &Device<Tcp> = run.node(built.hosts[1]);
+            let window = sender.host().unwrap().transport().window(0);
+            let before = window.map_or(0, |(window, _)| window);
+            let mut trace = Trace::new();
+            run.run(run.next().unwrap(), &mut trace).unwrap();
+            if let Some((_, _, Record::Transport(Event::Cut { window, .. }))) = trace.first() {
+                break (before, *window);
+            }
+        }
+    };
+    // the acknowledgement that brings the cut first opens the window by a segment
+    let (before, after) = first(0);
+    assert_eq!(after, before + 1_460);
+    let (before, after) = first(1_024);
+    assert!(
+        after * 5 > before * 3 && after * 5 < before * 4,
+        "{before} {after}"
+    );
+    // more than all is all
+    assert_eq!(first(5_000), (before, after));
+}
+
 /// the acknowledgement that starts a spread cut lets one segment out for the one it
 /// acknowledges, so the window is whole segments then, whatever fraction it had grown to
 #[test]
 fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink: Shrink::Spread,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(Shrink::Spread, 2));
     let mut network = dumbbell(config, line(BYTE, reach), &queue(1_000, Some(40)), reach);
     for flow in 0..2 {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
@@ -403,13 +455,16 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     assert!(as_cut > aim && as_cut <= before, "{before} {aim} {as_cut}");
 }
 
-/// Linux keeps a window at two segments or more when marks cut it, and a sender may be
-/// set to keep one. 40 flows share 123 packets here, so every sender gets to its least
+/// a sender keeps the segments it is set to keep when marks cut its window: Linux's two,
+/// or one. 40 flows share 123 packets here, so every sender gets to its least
 #[test]
 fn a_cut_leaves_the_least_window() {
-    assert_eq!(dctcp(40, Shrink::Spread, 1).least, 2 * 1_460);
-    assert_eq!(dctcp(40, Shrink::Spread, 3).least, 3 * 1_460);
-    assert_eq!(dctcp(40, Shrink::AtOnce, 2).least, 2 * 1_460);
+    for shrink in [Shrink::AtOnce, Shrink::Held, Shrink::Spread] {
+        assert_eq!(dctcp(40, shrink, 2).least, 2 * 1_460);
+        assert_eq!(dctcp(40, shrink, 3).least, 3 * 1_460);
+    }
+    let least = dctcp(40, Shrink::Spread, 1).least;
+    assert!((1_460..2 * 1_460).contains(&least), "{least}");
     let least = dctcp(40, Shrink::AtOnce, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
     // none is one
@@ -424,8 +479,7 @@ fn a_run_repeats_on_every_executor() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 12,
-            shrink,
-            ..Config::new(patience, Some(4))
+            ..Config::new(patience, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), reach);
         for flow in 0..3 {
@@ -439,9 +493,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(PATIENCE, Shrink::AtOnce).2, digest);
     assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, digest);
-    assert_eq!(digest, "ad7ec8a6da8becc5");
-    assert_eq!(run(PATIENCE, Shrink::Held).2, "00ebe9ea822b0179");
-    assert_eq!(run(PATIENCE, Shrink::Spread).2, "013682339f239b83");
+    assert_eq!(digest, "11d949a0d4d075be");
+    assert_eq!(run(PATIENCE, Shrink::Held).2, "e7398732686a2f55");
+    assert_eq!(run(PATIENCE, Shrink::Spread).2, "08171c8f3b40b2d0");
 }
 
 /// RFC 3168 has one cut a window, for a loss or for marks. three flows through a queue of
@@ -453,8 +507,7 @@ fn marks_do_not_cut_a_window_under_repair() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 40,
-            shrink,
-            ..Config::new(PATIENCE, Some(4))
+            ..Config::new(PATIENCE, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), reach);
         for flow in 0..3 {
@@ -496,8 +549,7 @@ fn a_wait_in_vain_ends_the_hold() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 12,
-            shrink,
-            ..Config::new(PATIENCE, Some(4))
+            ..Config::new(PATIENCE, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(12, Some(3)), reach);
         for flow in 0..2 {
@@ -538,10 +590,9 @@ fn two_bottlenecks(shrink: Shrink, least: u32, delayed: Option<Duration>) -> [f6
     let reach = Duration::from_us(10);
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
-        shrink,
-        least,
         delayed,
-        ..Config::new(PATIENCE, Some(4))
+        abc: 2,
+        ..Config::new(PATIENCE, sender(shrink, least))
     };
     let mut network = Network::new(1);
     let (first, second) = (
@@ -600,10 +651,10 @@ fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
         assert!((s2 / 475.0 - 1.0).abs() < 0.02, "{shrink:?} {s2}");
     };
     near(Shrink::AtOnce, 1, None);
-    near(Shrink::Spread, 1, None);
+    near(Shrink::Spread, 2, None);
     // the testbed's receivers answered every second segment: a sender must keep two
     let wait = Some(Duration::from_ms(1));
-    near(Shrink::Spread, 1, wait);
+    near(Shrink::Spread, 2, wait);
     near(Shrink::AtOnce, 2, wait);
 }
 
@@ -626,6 +677,7 @@ fn a_receiver_answers_every_second_segment() {
     let trip = DATA * 2 + ACK * 2 + reach * 4;
     let config = Config {
         delayed: Some(wait),
+        abc: 2,
         ..Config::new(PATIENCE, None)
     };
     let took = |segments: u64| {
@@ -662,6 +714,7 @@ fn delayed_answers_do_not_delay_repeats() {
     let fast = line(Duration::from_ps(80), reach);
     let config = Config {
         delayed: Some(Duration::from_ms(1)),
+        abc: 2,
         ..Config::new(PATIENCE, None)
     };
     let mut network = dumbbell(config, fast, &queue(20, None), reach);
@@ -689,7 +742,8 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     let config = Config {
         window: 4,
         delayed: Some(wait),
-        ..Config::new(PATIENCE, Some(4))
+        abc: 2,
+        ..Config::new(PATIENCE, Some(dctcp_2010::DCTCP))
     };
     let four = || {
         let mut network = dumbbell(config, line(fast, reach), &queue(1_000, Some(0)), reach);
@@ -819,4 +873,151 @@ fn repeats_after_a_wait_do_not_cut() {
     let why: Vec<Cause> = causes(&trace, 1).iter().map(|(_, cause)| *cause).collect();
     assert_eq!(why, [Cause::Silence, Cause::Silence, Cause::Repeats]);
     assert_eq!(causes(&trace, 0).len(), 1);
+}
+
+/// one long flow, 30 ms each way at 100 Gb/s: a round trip of 60 ms with nothing queued.
+/// the line from the sender loses every packet whose count is a multiple of `one_in`.
+/// from the 10th cut to the last before 400 s: the round trips between two cuts, least
+/// and most, the window a cut leaves, and the segments that arrive in a round trip times
+/// the root of the share lost, which is the C of Mathis et al.
+fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
+    let byte = Duration::from_ps(80);
+    let way = line(byte, Duration::from_ms(15));
+    let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), Tcp::new(config));
+    let lines = [way, Line { loss, ..way }];
+    let sender = network.host(switch, lines, (&ROOMY, &ROOMY), Tcp::new(config));
+    let flow = Flow {
+        to: receiver.unwrap(),
+        id: 0,
+        bytes: 1 << 50,
+        entropy: 0,
+    };
+    network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
+    let mut run = Sequential::new(network.build().unwrap().inputs);
+    let mut trace = Trace::new();
+    run.run(Time::ZERO + Duration::from_s(400), &mut trace)
+        .unwrap();
+    assert_eq!(cuts(&trace, Cause::Silence), 0);
+    let frame = u64::from(config.segment + config.header);
+    let trip = Duration::from_ms(60) + byte * (2 * frame + 2 * u64::from(config.header));
+    let cut = |(time, _, record): &(Time, NodeId, Record<Event>)| match record {
+        Record::Transport(Event::Cut { window, .. }) => {
+            Some((time.as_ps() as f64 / trip.as_ps() as f64, *window))
+        }
+        _ => None,
+    };
+    let (at, left): (Vec<f64>, Vec<u64>) = trace.iter().filter_map(cut).skip(10).unzip();
+    assert!(left.iter().all(|window| *window == left[0]), "{left:?}");
+    let between = || at.windows(2).map(|pair| pair[1] - pair[0]);
+    // of the packets of a cycle one is lost, and one is that one sent again
+    let arrived = (at.len() - 1) as f64 * (one_in - 1) as f64;
+    let c = arrived / (at[at.len() - 1] - at[0]) / (one_in as f64).sqrt();
+    let between = (
+        between().fold(f64::MAX, f64::min),
+        between().fold(0.0, f64::max),
+    );
+    (between, left[0], c)
+}
+
+/// Mathis, Semke, Mahdavi and Ott, CCR 1997: with one packet in 1/p lost, a flow sends
+/// C / sqrt(p) segments a round trip, and C is sqrt(3/2) when every packet is acknowledged
+/// and sqrt(3/4) when every second is (their Table 1). that is a sawtooth without rounds.
+/// with rounds, and a loss every 1,000 packets: a cut finds 50 segments unacknowledged and
+/// leaves 25. the round of repair sends 25, the next 25 rounds send 25 to 49, and the round
+/// the next loss is in sends 50: 1,000 packets in 27 round trips, and C is 999 / 27 /
+/// sqrt(1,000), or 1.170 against 1.225
+#[test]
+fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
+    let config = Config::new(Duration::from_s(1), None);
+    let ((least, most), left, every) = sawtooth(config, 1_000);
+    assert!((least - 27.0).abs() < 1e-3 && (most - 27.0).abs() < 1e-3);
+    assert_eq!(left, 25 * 1_460);
+    assert!(
+        (every - 999.0 / 27.0 / 1_000f64.sqrt()).abs() < 1e-4,
+        "{every}"
+    );
+    // the law has no segment size in its C
+    let small = Config {
+        segment: 536,
+        ..config
+    };
+    let (_, left, c) = sawtooth(small, 1_000);
+    assert_eq!(left, 25 * 536);
+    assert!((c / every - 1.0).abs() < 1e-4, "{c}");
+    // every second packet acknowledged, each acknowledgement counted once: the window
+    // grows half as fast, and C falls by about the root of two
+    let delayed = Config {
+        delayed: Some(Duration::from_ms(40)),
+        ..config
+    };
+    let (_, _, c) = sawtooth(delayed, 1_000);
+    assert!((0.66..0.72).contains(&(c / every)), "{c}");
+    // counted for the two segments it covers, as RFC 3465 allows: as fast as before
+    let counted = Config { abc: 2, ..delayed };
+    let (_, _, c) = sawtooth(counted, 1_000);
+    assert!((0.98..1.0).contains(&(c / every)), "{c}");
+}
+
+/// percent used, from 100 s to 400 s, of a line of 155 Mb/s that `flows` long flows share
+/// behind a buffer of `buffer` packets. round trips are uniform from 80 ms to 120 ms and
+/// flows start over the first 20 s: `examples/appenzeller_2004.rs`
+#[cfg(not(debug_assertions))]
+fn used(flows: u32, buffer: u64) -> f64 {
+    use margay::model::Random;
+    use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE};
+    let short = Duration::from_ms(1);
+    let fast = Duration::from_ps(8_000);
+    let queue = [Class {
+        limit: (buffer + 1) * PACKET,
+        mark: None,
+        trim: None,
+    }];
+    let config = Config::new(PATIENCE, None);
+    let mut network = Network::new(1);
+    let (near, far) = (
+        network.switch(Duration::ZERO),
+        network.switch(Duration::ZERO),
+    );
+    network.trunk(near, far, line(BYTE, short), &queue).unwrap();
+    let receiver = network.host(far, line(fast, short), (&ROOMY, &ROOMY), Tcp::new(config));
+    let mut random = Random::new(1, u32::MAX, 0);
+    for id in 0..flows {
+        let trip = Duration::from_ms(80) + Duration::from_us(random.below(40_001));
+        let cable = Duration::from_ps(trip.as_ps() / 2) - short - short;
+        let sender = network.host(near, line(fast, cable), (&ROOMY, &ROOMY), Tcp::new(config));
+        let flow = Flow {
+            to: receiver.unwrap(),
+            id,
+            bytes: 1 << 50,
+            entropy: id,
+        };
+        let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
+        network.start(start, sender.unwrap(), flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Sequential::new(built.inputs);
+    let mut bytes = |until: u64| {
+        run.run(Time::ZERO + Duration::from_s(until), &mut ())
+            .unwrap();
+        let switch: &Device<Tcp> = run.node(built.switches[0]);
+        switch.switch().unwrap().ports()[0].counts().bytes
+    };
+    let (before, after) = (bytes(100), bytes(400));
+    (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
+}
+
+/// Appenzeller, Keslassy and McKeown, SIGCOMM 2004: n long flows keep a line busy behind a
+/// buffer of RTT x C / sqrt(n) packets, which is 129 for 100 flows and 64 for 400. half of
+/// it is not enough. the numbers beside margay's are those of ns-2.35 on this scenario
+/// with the same rules (`reproductions/appenzeller-2004/ns-2.tcl`)
+#[cfg(not(debug_assertions))]
+#[test]
+fn many_flows_fill_a_line_behind_a_small_buffer_as_in_ns_2() {
+    for (flows, buffer, ns_2) in [(100, 64, 90.56), (100, 129, 98.12), (400, 64, 99.50)] {
+        let used = used(flows, buffer);
+        assert!((used - ns_2).abs() < 1.0, "{flows} {buffer}: {used}");
+    }
 }

@@ -20,33 +20,60 @@ pub struct Config {
     pub window: u32,
     /// least time a sender waits for an acknowledgement before it sends again, and the first
     pub patience: Duration,
-    /// DCTCP: frames may be marked, and the window shrinks by half the share marked.
-    /// the gain is 1 in 2 to this power: 4 in the paper
-    pub dctcp: Option<u32>,
-    /// how a window shrinks for marks
-    pub shrink: Shrink,
-    /// segments a window keeps when marks cut it: one at least. Linux keeps two, and so
-    /// does `Shrink::Spread` whatever this says
-    pub least: u32,
+    /// DCTCP: frames may be marked, and the window shrinks by half the share marked
+    pub dctcp: Option<Dctcp>,
     /// delayed acknowledgements (RFC 1122, RFC 5681): a receiver answers every second
     /// segment, and a lone one after this long. keep it below `patience`. with DCTCP it
     /// also answers the segment it holds when the next is marked otherwise (the paper's
     /// Figure 10). `None`: every segment is answered at once
     pub delayed: Option<Duration>,
+    /// full segments one acknowledgement counts for at most as the window grows: the limit
+    /// of RFC 3465, 1 at least. with 1 a window grows by acknowledgement, as TCP did
+    /// before that RFC. Linux has no limit: `u32::MAX`
+    pub abc: u32,
+    /// how a window grows above its threshold
+    pub growth: Growth,
     /// class of every frame at ports
     pub class: u8,
+}
+
+/// how a window grows above its threshold, by a segment a round trip (RFC 5681,
+/// congestion avoidance)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Growth {
+    /// with every acknowledgement, by the share of a segment that the bytes it counts for
+    /// are of the window: that RFC's equation 3 without its rounding, as ns-2 computes it
+    Smooth,
+    /// by a segment once a window of bytes is counted, the way that RFC recommends
+    Stepped {
+        /// the count starts again when the window is cut. Linux's does and ns-3's does not
+        restart: bool,
+    },
+}
+
+/// the numbers of DCTCP. `presets` has those of its paper, of Linux and of ns-3
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Dctcp {
+    /// the gain of the estimate of the share marked: 1 in 2 to this power
+    pub gain: u32,
+    /// the share a sender starts from, in parts of 1,024. from all of them, the first cut
+    /// halves the window. from none, it changes nothing
+    pub start: u32,
+    /// how a window shrinks
+    pub shrink: Shrink,
+    /// segments a window keeps when marks cut it: one at least
+    pub least: u32,
 }
 
 /// what a DCTCP sender does once marks tell it to shrink its window
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shrink {
-    /// at once, and the window grows again with the next acknowledgement: the paper's sender
+    /// at once, and the window grows again with the next acknowledgement
     AtOnce,
-    /// at once, and the window does not grow until everything sent before is
-    /// acknowledged: ns-3 with its classic recovery
+    /// at once, and the window does not grow until everything sent before is acknowledged
     Held,
-    /// over the round trip that follows, in step with what is acknowledged (RFC 6937), to
-    /// no less than two segments, and no growth meanwhile: Linux, and ns-3 as it ships
+    /// over the round trip that follows, in step with what is acknowledged (RFC 6937),
+    /// and no growth meanwhile
     Spread,
 }
 
@@ -188,6 +215,9 @@ struct Sender {
     window: u64,
     /// above it the window grows by a segment a round, below by a segment an acknowledgement
     threshold: u64,
+    /// counted above the threshold and not yet in the window. `Growth::Stepped`: bytes.
+    /// `Growth::Smooth`: bytes times the segment, less than one byte of window
+    counted: u64,
     /// acknowledgements of `base` in a row
     repeats: u32,
     phase: Phase,
@@ -247,17 +277,18 @@ const ONE: u64 = 1 << 20;
 const LONGEST: Duration = Duration::from_s(60);
 
 impl Config {
-    /// 1,500 byte frames, an initial window of 2 segments
-    pub fn new(patience: Duration, dctcp: Option<u32>) -> Config {
+    /// 1,500 byte frames, an initial window of 2 segments, every segment answered at once,
+    /// growth with every acknowledgement
+    pub const fn new(patience: Duration, dctcp: Option<Dctcp>) -> Config {
         Config {
             segment: 1_460,
             header: 40,
             window: 2,
             patience,
             dctcp,
-            shrink: Shrink::AtOnce,
-            least: 1,
             delayed: None,
+            abc: 1,
+            growth: Growth::Smooth,
             class: 0,
         }
     }
@@ -279,6 +310,11 @@ impl Tcp {
         Some((sender.window, sender.marks.share))
     }
 
+    /// bytes of a flow it sends that are acknowledged
+    pub fn acknowledged(&self, flow: u32) -> Option<u64> {
+        Some(self.sending.get(&flow)?.base)
+    }
+
     /// whether a flow it sends is repairing a loss
     pub fn repairing(&self, flow: u32) -> Option<bool> {
         let sender = self.sending.get(&flow)?;
@@ -296,6 +332,7 @@ impl Sender {
             top: 0,
             window: u64::from(config.window) * u64::from(config.segment),
             threshold: u64::MAX,
+            counted: 0,
             repeats: 0,
             phase: Phase::Open,
             after: 0,
@@ -303,7 +340,12 @@ impl Sender {
             patience: config.patience,
             deadline: None,
             timer: None,
-            marks: Marks::default(),
+            marks: Marks {
+                share: config
+                    .dctcp
+                    .map_or(0, |dctcp| u64::from(dctcp.start.min(1_024)) * ONE / 1_024),
+                ..Marks::default()
+            },
             again: 0,
             waits: 0,
         }
@@ -386,8 +428,15 @@ impl Sender {
     }
 
     /// DCTCP: counts what an acknowledgement covers, and shrinks the window once a window
-    fn marked(&mut self, config: &Config, bytes: u64, marked: bool, gain: u32, nic: &mut Nic<Tcp>) {
-        let marks = &mut self.marks;
+    fn marked(
+        &mut self,
+        config: &Config,
+        dctcp: Dctcp,
+        bytes: u64,
+        marked: bool,
+        nic: &mut Nic<Tcp>,
+    ) {
+        let (marks, gain) = (&mut self.marks, dctcp.gain);
         marks.seen.0 += bytes;
         marks.seen.1 += if marked { bytes } else { 0 };
         if self.base > marks.until {
@@ -398,10 +447,11 @@ impl Sender {
         if marked && self.base > marks.cut_until && !matches!(self.phase, Phase::Repairing(_)) {
             marks.cut_until = self.top;
             let less = self.window - (self.window * marks.share / ONE) / 2;
+            self.recount(config.growth);
             let segment = u64::from(config.segment);
-            let least = u64::from(config.least.max(1)) * segment;
-            if config.shrink == Shrink::Spread {
-                self.threshold = less.max(least).max(2 * segment);
+            let least = u64::from(dctcp.least.max(1)) * segment;
+            if dctcp.shrink == Shrink::Spread {
+                self.threshold = less.max(least);
                 self.phase = Phase::Reducing(Reducing {
                     target: self.threshold,
                     prior: self.window,
@@ -412,7 +462,7 @@ impl Sender {
             } else {
                 self.window = less.max(least);
                 self.threshold = self.window;
-                if config.shrink == Shrink::Held {
+                if dctcp.shrink == Shrink::Held {
                     self.phase = Phase::Held;
                 }
             }
@@ -448,6 +498,44 @@ impl Sender {
             may
         };
         self.window = flight + may;
+    }
+
+    /// an acknowledgement counts for `bytes`. below the threshold the window grows by them
+    /// (RFC 5681, slow start). `Smooth` is that RFC to the letter. `Stepped` is Linux's
+    /// tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start ends at the threshold, and
+    /// what is left of the bytes counts above it
+    fn grow(&mut self, growth: Growth, bytes: u64, segment: u64) {
+        let (above, per) = match growth {
+            Growth::Smooth if self.window < self.threshold => {
+                self.window += bytes;
+                return;
+            }
+            Growth::Smooth => (bytes.saturating_mul(segment), 1),
+            Growth::Stepped { .. } => {
+                let below = bytes.min(self.threshold.saturating_sub(self.window));
+                self.window += below;
+                if bytes == below {
+                    return;
+                }
+                // counted at a larger window: no more than a segment for it
+                if self.counted >= self.window {
+                    self.counted = 0;
+                    self.window += segment;
+                }
+                (bytes - below, segment)
+            }
+        };
+        self.counted = self.counted.saturating_add(above);
+        let windows = self.counted / self.window;
+        self.counted -= windows * self.window;
+        self.window += windows * per;
+    }
+
+    /// the window was cut
+    fn recount(&mut self, growth: Growth) {
+        if growth == (Growth::Stepped { restart: true }) {
+            self.counted = 0;
+        }
     }
 
     fn acknowledged(&mut self, config: &Config, ack: Segment, nic: &mut Nic<Tcp>) -> bool {
@@ -489,20 +577,21 @@ impl Sender {
                     }
                     self.reduce(bytes, segment);
                     // Linux starts the next reduction before it would grow the window
-                    let again = marked && passed && config.shrink == Shrink::Spread;
+                    let spread = |dctcp: Dctcp| dctcp.shrink == Shrink::Spread;
+                    let again = marked && passed && config.dctcp.is_some_and(spread);
                     let held = !matches!(self.phase, Phase::Open) || again;
-                    // an acknowledgement counts for the segments it may stand for
-                    let stands_for = segment * if config.delayed.is_some() { 2 } else { 1 };
-                    let counted = bytes.min(stands_for);
-                    self.window += match self.window < self.threshold {
-                        _ if held => 0,
-                        true => counted,
-                        false => (segment * counted / self.window).max(1),
-                    };
+                    if !held {
+                        let abc = u64::from(config.abc.max(1));
+                        self.grow(
+                            config.growth,
+                            bytes.min(segment.saturating_mul(abc)),
+                            segment,
+                        );
+                    }
                 }
             }
-            if let Some(gain) = config.dctcp {
-                self.marked(config, bytes, marked, gain, nic);
+            if let Some(dctcp) = config.dctcp {
+                self.marked(config, dctcp, bytes, marked, nic);
             }
         } else if through == self.base && self.base < self.top {
             self.repeats += 1;
@@ -511,6 +600,7 @@ impl Sender {
             } else if self.repeats == 3 && self.base >= self.after {
                 self.threshold = ((self.top - self.base) / 2).max(2 * segment);
                 self.window = self.threshold + 3 * segment;
+                self.recount(config.growth);
                 (self.phase, self.after) = (Phase::Repairing(self.top), self.top);
                 let (flow, cause, window) = (self.flow.id, Cause::Repeats, self.threshold);
                 nic.record(|| Event::Cut {
@@ -536,6 +626,7 @@ impl Sender {
             self.waits += 1;
             self.threshold = ((self.top - self.base) / 2).max(2 * segment);
             self.window = segment;
+            self.recount(config.growth);
             (self.phase, self.repeats, self.after) = (Phase::Open, 0, self.top);
             self.next = self.base;
             self.patience = (self.patience * 2).min(LONGEST);
@@ -709,7 +800,7 @@ mod tests {
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
     fn nine_to_seven() -> Sender {
-        let config = Config::new(Duration::from_ms(10), Some(4));
+        let config = Config::new(Duration::from_ms(10), None);
         let flow = Flow {
             to: Address { switch: 0, port: 0 },
             id: 0,
@@ -737,6 +828,59 @@ mod tests {
             reducing.out += sent * SEGMENT;
         }
         sent
+    }
+
+    /// a sender in congestion avoidance with a window of `segments`
+    fn avoiding(segments: u64) -> Sender {
+        let mut sender = nine_to_seven();
+        (sender.phase, sender.threshold) = (Phase::Open, SEGMENT);
+        sender.window = segments * SEGMENT;
+        sender
+    }
+
+    /// RFC 5681, equation 3, with nothing rounded away. at 1,000 segments an
+    /// acknowledgement is worth 1.46 bytes. 100 of them: 213,160,000 over a window
+    /// that goes from 1,460,000 to 1,460,145 is 145.99 bytes
+    #[test]
+    fn a_smooth_window_loses_no_part_of_a_byte() {
+        let mut sender = avoiding(1_000);
+        for _ in 0..100 {
+            sender.grow(Growth::Smooth, SEGMENT, SEGMENT);
+        }
+        assert_eq!(sender.window, 1_000 * SEGMENT + 145);
+        // below the threshold every byte counts, and a segment may carry the window past it
+        sender.threshold = sender.window + 1;
+        sender.grow(Growth::Smooth, SEGMENT, SEGMENT);
+        assert_eq!(sender.window, 1_001 * SEGMENT + 145);
+    }
+
+    /// Linux's way: a segment once a window is acknowledged, ten acknowledgements at ten
+    /// segments and eleven at eleven
+    #[test]
+    fn a_stepped_window_grows_once_a_window_is_acknowledged() {
+        let stepped = Growth::Stepped { restart: true };
+        let mut sender = avoiding(10);
+        for acknowledged in 1..=21 {
+            sender.grow(stepped, SEGMENT, SEGMENT);
+            let grown = [0, 10, 21].iter().filter(|at| **at <= acknowledged).count() as u64 - 1;
+            assert_eq!(sender.window, (10 + grown) * SEGMENT, "{acknowledged}");
+        }
+        // slow start ends at the threshold, and the rest of the bytes count above it
+        let mut sender = avoiding(3);
+        sender.threshold = 3 * SEGMENT + 730;
+        sender.grow(stepped, SEGMENT, SEGMENT);
+        assert_eq!((sender.window, sender.counted), (3 * SEGMENT + 730, 730));
+        // a cut starts the count again in Linux and not in ns-3
+        for (restart, left) in [(true, 0), (false, 730)] {
+            let mut cut = sender.clone();
+            cut.recount(Growth::Stepped { restart });
+            assert_eq!(cut.counted, left);
+        }
+        // what was counted at a larger window is worth one segment and no more
+        let mut sender = avoiding(4);
+        sender.counted = 9 * SEGMENT;
+        sender.grow(stepped, SEGMENT, SEGMENT);
+        assert_eq!((sender.window, sender.counted), (5 * SEGMENT, SEGMENT));
     }
 
     /// RFC 6937 by hand, nine segments to seven. the first acknowledgement lets one segment

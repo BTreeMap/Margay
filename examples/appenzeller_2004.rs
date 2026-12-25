@@ -1,0 +1,116 @@
+//! the buffer a router needs for many long TCP flows (Appenzeller, Keslassy and McKeown,
+//! SIGCOMM 2004, Section 5.2):
+//!   cargo run --release --example appenzeller_2004
+//! n long flows share a line of 155 Mb/s behind a buffer of 0.5 to 3 times RTT x C / sqrt(n)
+//! packets, where RTT x C is 1,291 packets. the paper gives how much of the line they use,
+//! from its model, from ns-2 and from a router. this prints margay's beside them.
+//! with arguments it prints one run and changes what the paper does not give:
+//!   cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
+//! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
+
+use margay::kernel::{Duration, Sequential, Time};
+use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE, TABLE};
+use margay::model::tcp::{Config, Flow, Tcp};
+use margay::model::{Built, Class, Line, Loss, Network, Random};
+use std::error::Error;
+
+/// 1 Gb/s: the lines to hosts are not the limit
+const FAST: Duration = Duration::from_ps(8_000);
+/// the cable of the line the flows share, and of the receiver's
+const SHORT: Duration = Duration::from_ms(1);
+/// flows start over this long, and what happens before `FROM` is not counted
+const STARTS: Duration = Duration::from_s(20);
+const FROM: Duration = Duration::from_s(100);
+const TO: Duration = Duration::from_s(400);
+const ROOMY: [Class; 1] = [Class {
+    limit: u64::MAX,
+    mark: None,
+    trim: None,
+}];
+
+/// the share of the line used from `FROM` to `TO`, and the packets its buffer dropped
+fn run(
+    flows: u32,
+    buffer: u64,
+    trips: (u64, u64),
+    seed: u64,
+) -> Result<(f64, u64), Box<dyn Error>> {
+    let line = |byte, reach| Line {
+        byte,
+        preamble: 0,
+        gap: 0,
+        reach,
+        loss: Loss::None,
+    };
+    // `buffer` packets wait, and one more is on the wire
+    let queue = [Class {
+        limit: (buffer + 1) * PACKET,
+        mark: None,
+        trim: None,
+    }];
+    let config = Config::new(PATIENCE, None);
+    let mut network = Network::new(seed);
+    let (near, far) = (
+        network.switch(Duration::ZERO),
+        network.switch(Duration::ZERO),
+    );
+    network.trunk(near, far, line(BYTE, SHORT), &queue)?;
+    let receiver = network.host(far, line(FAST, SHORT), (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let mut random = Random::new(seed, u32::MAX, 0);
+    for id in 0..flows {
+        // a round trip of its own: twice the three cables
+        let trip = Duration::from_ms(trips.0)
+            + Duration::from_us(random.below((trips.1 - trips.0) * 1_000 + 1));
+        let cable = Duration::from_ps(trip.as_ps() / 2) - SHORT - SHORT;
+        let sender = network.host(near, line(FAST, cable), (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let flow = Flow {
+            to: receiver,
+            id,
+            bytes: 1 << 50,
+            entropy: id,
+        };
+        let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));
+        network.start(Time::ZERO + start, sender, flow)?;
+    }
+    let Built {
+        inputs, switches, ..
+    } = network.build()?;
+    let mut run = Sequential::new(inputs);
+    let mut counts = |until: Duration| -> Result<_, Box<dyn Error>> {
+        run.run(Time::ZERO + until, &mut ())?;
+        let switch = run.node(switches[0]).switch().ok_or("a switch")?;
+        Ok(switch.ports()[0].counts())
+    };
+    let (before, after) = (counts(FROM)?, counts(TO)?);
+    let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;
+    Ok((
+        carried / (TO - FROM).as_ps() as f64,
+        after.dropped - before.dropped,
+    ))
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<u64> = (std::env::args().skip(1))
+        .map(|argument| argument.parse())
+        .collect::<Result<_, _>>()?;
+    if let [flows, buffer, least, most, seed] = arguments[..] {
+        let (used, dropped) = run(flows as u32, buffer, (least, most), seed)?;
+        println!("used {:.2}%, {dropped} dropped", used * 100.0);
+        return Ok(());
+    }
+    println!("flows  buffer  packets | model   ns-2  router | margay");
+    for row in TABLE {
+        let (used, _) = run(row.flows, row.packets, (80, 120), 1)?;
+        println!(
+            "{:>5} {:>6.1}x {:>8} | {:>5.1} {:>6.1} {:>7.1} | {:>6.1}",
+            row.flows,
+            row.times,
+            row.packets,
+            row.model,
+            row.ns2,
+            row.router,
+            used * 100.0
+        );
+    }
+    Ok(())
+}
