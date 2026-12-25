@@ -30,7 +30,8 @@ struct Port {
     fiber: Fiber,
     circuit: Option<Circuit>,
     /// the last circuit that ended after light had returned on it, and when it ended.
-    /// one is enough: of the circuits that end at one moment only the last was lit
+    /// one is enough: a frame passes on an ended circuit only at the moment it ended, and
+    /// of the circuits that end at one moment only the one made before it was lit
     was: Option<(Circuit, Time)>,
 }
 
