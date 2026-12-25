@@ -3,18 +3,18 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Built, Burst, Class, Line, Loss, Message, Network};
+use margay::model::{Built, Burst, Class, Link, Loss, Message, Network, Speed};
 use std::time::Instant;
 
-pub const HOST: Line = Line {
-    byte: Duration::from_ps(10),
+pub const HOST: Link = Link {
+    speed: Speed::gbps(800),
     preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
+    ifg: 12,
+    delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-pub const TRUNK: Line = Line {
-    reach: Duration::from_ns(250),
+pub const TRUNK: Link = Link {
+    delay: Duration::from_ns(250),
     ..HOST
 };
 pub const INSIDE: Duration = Duration::from_ns(250);
@@ -44,7 +44,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Burst> {
     for _ in 0..leaves {
         let leaf = network.switch(INSIDE);
         for spine in &spines {
-            network.trunk(leaf, *spine, TRUNK, &CLASSES).unwrap();
+            network.link(leaf, *spine, TRUNK, &CLASSES).unwrap();
         }
         for _ in 0..each {
             let burst = Burst::new(PAYLOAD + HEADER, HEADER, 1, true);

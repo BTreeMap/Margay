@@ -13,12 +13,12 @@ use std::collections::VecDeque;
 const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
 
 // picoseconds. a packet's first bit to its last, then to where the next may start
-const SENT: u64 = HOST.byte.as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
-const SLOT: u64 = SENT + HOST.byte.as_ps() * HOST.gap as u64;
+const SENT: u64 = HOST.speed.byte().as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
+const SLOT: u64 = SENT + HOST.speed.byte().as_ps() * HOST.ifg as u64;
 // last bit sent to queued at the far end
-const TO_HOST: u64 = HOST.reach.as_ps();
-const FROM_HOST: u64 = HOST.reach.as_ps() + INSIDE.as_ps();
-const BETWEEN: u64 = TRUNK.reach.as_ps() + INSIDE.as_ps();
+const TO_HOST: u64 = HOST.delay.as_ps();
+const FROM_HOST: u64 = HOST.delay.as_ps() + INSIDE.as_ps();
+const BETWEEN: u64 = TRUNK.delay.as_ps() + INSIDE.as_ps();
 
 #[derive(Clone, Copy)]
 struct Packet {
@@ -38,10 +38,10 @@ struct Way {
 }
 
 impl Way {
-    fn put(&mut self, now: u64, packet: Packet, reach: u64) {
+    fn put(&mut self, now: u64, packet: Packet, delay: u64) {
         let leaves = now.max(self.free_at);
         self.free_at = leaves + SLOT;
-        self.flying.push_back((leaves + SENT + reach, packet));
+        self.flying.push_back((leaves + SENT + delay, packet));
     }
 
     /// keys sort as margay orders arrivals at a node: by time, then edge

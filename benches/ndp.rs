@@ -8,14 +8,16 @@
 
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
-use margay::model::{Among, Class, Device, FatTree, Flow, Line, Loss, Ndp, Network, Random, Trim};
+use margay::model::{
+    Among, Class, Device, FatTree, Flow, Link, Loss, Ndp, Network, Random, Speed, Trim,
+};
 use std::time::Instant;
 
-const LINE: Line = Line {
-    byte: Duration::from_ps(80),
+const LINK: Link = Link {
+    speed: Speed::gbps(100),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
 const HOST: [Class; 2] = [Class {
@@ -46,9 +48,9 @@ const BYTES: u64 = 10_000_000;
 fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
     network.among(Among::Digit);
-    let config = csg_htsim_841d9e7::ndp(LINE.byte);
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(1, number, 0));
-    let tiers = (Duration::ZERO, LINE);
+    let tiers = (Duration::ZERO, LINK);
     let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {

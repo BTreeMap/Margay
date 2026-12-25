@@ -23,7 +23,7 @@ pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
 pub use ocs::{Fiber, Ocs, Passed};
 pub use packet::{Address, Ecn, Packet};
-pub use port::{Class, Counts, Line, Loss, Mark, Offer, Port, Trim, WhileDown, cable};
+pub use port::{Class, Counts, Link, Loss, Mark, Offer, Port, Speed, Trim, WhileDown, cable};
 pub use random::Random;
 pub use switch::{Among, Switch};
 pub use tcp::Tcp;

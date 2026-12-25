@@ -8,9 +8,9 @@ use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Config, Flow, Tcp};
 use margay::model::workload::{self, Arrival};
-use margay::model::{Class, LeafSpine, Line, Loss, Mark, Network, Record};
+use margay::model::{Class, LeafSpine, Link, Loss, Mark, Network, Record, Speed};
 
-/// the network of pFabric: 144 hosts on lines of 10 Gb/s
+/// the network of pFabric: 144 hosts on links of 10 Gb/s
 const HOSTS: u32 = 144;
 const TEN_GIGABITS: u64 = 10_000_000_000;
 
@@ -82,7 +82,7 @@ fn a_workload_is_a_function_of_its_seed() {
 
 #[test]
 fn nothing_arrives_without_load_or_a_second_host() {
-    let flows = |hosts, line| workload::poisson(1, hosts, WEB_SEARCH, line, second());
+    let flows = |hosts, link| workload::poisson(1, hosts, WEB_SEARCH, link, second());
     assert_eq!(flows(1, (TEN_GIGABITS, 500)), []);
     assert_eq!(flows(HOSTS, (TEN_GIGABITS, 0)), []);
     assert_eq!(flows(HOSTS, (0, 500)), []);
@@ -95,19 +95,19 @@ const ROOMY: [Class; 1] = [Class {
     mark: None,
     trim: None,
 }];
-const ACCESS: Line = Line {
-    byte: Duration::from_ps(800),
+const ACCESS: Link = Link {
+    speed: Speed::gbps(10),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
 /// 40 Gb/s
-const TRUNK: Line = Line {
-    byte: Duration::from_ps(200),
+const TRUNK: Link = Link {
+    speed: Speed::gbps(40),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(2),
+    ifg: 0,
+    delay: Duration::from_us(2),
     loss: Loss::None,
 };
 
@@ -117,10 +117,10 @@ type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
     let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
-    let lines = (Duration::ZERO, ACCESS, TRUNK);
+    let links = (Duration::ZERO, ACCESS, TRUNK);
     let host = |_| Tcp::new(config);
     let shape = pfabric_2013::SHAPE;
-    let fabric = LeafSpine::new(&mut network, shape, lines, (switch, &ROOMY), host).unwrap();
+    let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow {
             to: fabric.hosts[arrival.to as usize],
@@ -145,8 +145,8 @@ fn took(trace: &Trace) -> Vec<Duration> {
     done.collect()
 }
 
-/// one segment and its acknowledgement. under one leaf: two lines of 10 Gb/s each way
-/// and four cables of 1 us. over a spine: two lines of 40 Gb/s and four cables of 2 us more
+/// one segment and its acknowledgement. under one leaf: two links of 10 Gb/s each way
+/// and four cables of 1 us. over a spine: two links of 40 Gb/s and four cables of 2 us more
 #[test]
 fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     let one = |to| Arrival {
@@ -157,11 +157,11 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     };
     let (data, ack) = (1_500, 40);
     let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(1)]);
-    let near = ACCESS.byte * (2 * data + 2 * ack) + ACCESS.reach * 4;
+    let near = ACCESS.speed.byte() * (2 * data + 2 * ack) + ACCESS.delay * 4;
     assert_eq!(took(&trace), [near]);
     assert_eq!((fabric.hosts.len(), fabric.paths(0, 1)), (144, 1));
     let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(16)]);
-    let far = near + TRUNK.byte * (2 * data + 2 * ack) + TRUNK.reach * 4;
+    let far = near + TRUNK.speed.byte() * (2 * data + 2 * ack) + TRUNK.delay * 4;
     assert_eq!(took(&trace), [far]);
     assert_eq!((fabric.paths(0, 16), fabric.paths(15, 16)), (4, 4));
 }

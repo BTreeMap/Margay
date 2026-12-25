@@ -6,18 +6,18 @@
 use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, NdpConfig, Network, Random, Record,
-    Trim,
+    Among, Class, Device, Done, FatTree, Flow, Link, Loss, Ndp, NdpConfig, Network, Random, Record,
+    Speed, Trim,
 };
 use std::error::Error;
 
-/// 1 us a link, no gap between packets, nothing inside a switch: htsim's defaults
-fn line(gbps: u64) -> Line {
-    Line {
-        byte: Duration::from_ps(8_000 / gbps),
+/// 1 us a link, no ifg between packets, nothing inside a switch: htsim's defaults
+fn link(gbps: u64) -> Link {
+    Link {
+        speed: Speed::gbps(gbps),
         preamble: 0,
-        gap: 0,
-        reach: Duration::from_us(1),
+        ifg: 0,
+        delay: Duration::from_us(1),
         loss: Loss::None,
     }
 }
@@ -75,19 +75,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             .find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
         given.map_or(Ok(default), str::parse)
     };
-    let (seed, line) = (option("seed", 1)?, line(option("gbps", 100)?));
+    let (seed, link) = (option("seed", 1)?, link(option("gbps", 100)?));
     let mut network = Network::new(seed);
     network.among(Among::Digit);
     let config = NdpConfig {
         window: option("window", 15)? as u32,
-        ..csg_htsim_841d9e7::ndp(line.byte)
+        ..csg_htsim_841d9e7::ndp(link.speed)
     };
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let queues = switch(option("queue", 15)?);
     let tree = FatTree::new(
         &mut network,
         k.parse()?,
-        (Duration::ZERO, line),
+        (Duration::ZERO, link),
         (&queues, &HOST),
         host,
     )?;

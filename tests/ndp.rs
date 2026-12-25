@@ -6,15 +6,16 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, Network, Random, Record, Trim,
+    Among, Class, Device, Done, FatTree, Flow, Link, Loss, Ndp, Network, Random, Record, Speed,
+    Trim,
 };
 
-/// htsim's network: 100 Gb/s, 1 us a link, no gap, nothing inside a switch
-const LINE: Line = Line {
-    byte: Duration::from_ps(80),
+/// htsim's network: 100 Gb/s, 1 us a link, no ifg, nothing inside a switch
+const LINK: Link = Link {
+    speed: Speed::gbps(100),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
 const HOST: [Class; 2] = [Class {
@@ -57,12 +58,12 @@ struct Ran {
 fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
     network.among(Among::Digit);
-    let config = csg_htsim_841d9e7::ndp(LINE.byte);
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let tree = FatTree::new(
         &mut network,
         k,
-        (Duration::ZERO, LINE),
+        (Duration::ZERO, LINK),
         (&switch(queue), &HOST),
         host,
     )
@@ -116,9 +117,9 @@ fn alone(packets: u64) -> Duration {
 #[test]
 fn a_short_flow_alone_goes_at_the_rate_of_its_line() {
     // the first window of 15 queues at the sender. pulls come 1% slower than the
-    // line sends, so for 740 pulls each finds packets still queued: all 223 leave
+    // link sends, so for 740 pulls each finds packets still queued: all 223 leave
     // back to back
-    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
+    let (forward, back) = ((DATA + LINK.delay) * 2, (ANSWER + LINK.delay) * 2);
     assert_eq!(alone(223), forward + DATA * 222 + back);
 }
 
@@ -127,8 +128,8 @@ fn a_long_flow_alone_goes_at_the_pace_of_its_pulls() {
     // after 740 pulls the sender's queue is empty and a packet leaves when its pull
     // arrives. the acknowledgement of packet 0 carries pull 1, pull p follows p - 1
     // gaps later and frees packet p + 14, which is acknowledged a round trip on
-    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
-    let gap = csg_htsim_841d9e7::ndp(LINE.byte).pull_gap;
+    let (forward, back) = ((DATA + LINK.delay) * 2, (ANSWER + LINK.delay) * 2);
+    let gap = csg_htsim_841d9e7::ndp(LINK.speed).pull_gap;
     assert_eq!(gap, Duration::from_ps(732_444));
     assert_eq!(
         alone(2_000),
@@ -174,11 +175,11 @@ fn a_permutation_uses_the_network() {
     let ran = run(1, 4, 15, &flows);
     // sixteen flows on shuffled paths never fill a queue of 15: htsim trims none either
     assert_eq!((ran.done.len(), ran.dropped, ran.trimmed), (16, 0, 0));
-    // alone on the line a flow takes 223 packets' time. htsim's flows take up to 1.8 times that
-    let line = DATA * 223;
+    // alone on the link a flow takes 223 packets' time. htsim's flows take up to 1.8 times that
+    let link = DATA * 223;
     for (_, _, done) in &ran.done {
         assert!(
-            done.took > line && done.took.as_ps() < line.as_ps() * 2,
+            done.took > link && done.took.as_ps() < link.as_ps() * 2,
             "{}",
             done.took
         );

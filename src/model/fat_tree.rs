@@ -4,7 +4,7 @@
 use super::host::Transport;
 use super::network::{Network, NetworkError};
 use super::packet::Address;
-use super::port::{Class, Line};
+use super::port::{Class, Link};
 use crate::kernel::Duration;
 
 /// a fat tree in a network
@@ -20,7 +20,7 @@ impl FatTree {
     pub fn new<T: Transport>(
         network: &mut Network<T>,
         k: u32,
-        (inside, line): (Duration, Line),
+        (inside, link): (Duration, Link),
         (switch, host): (&[Class], &[Class]),
         mut transport: impl FnMut(u32) -> T,
     ) -> Result<FatTree, NetworkError> {
@@ -32,16 +32,16 @@ impl FatTree {
             for _edge in 0..half {
                 let edge = network.switch(inside);
                 for up in &aggregation {
-                    network.trunk(edge, *up, line, switch)?;
+                    network.link(edge, *up, link, switch)?;
                 }
                 for _ in 0..half {
                     let number = hosts.len() as u32;
-                    hosts.push(network.host(edge, line, (switch, host), transport(number))?);
+                    hosts.push(network.host(edge, link, (switch, host), transport(number))?);
                 }
             }
             for (up, cores) in aggregation.iter().zip(cores.chunks(half as usize)) {
                 for core in cores {
-                    network.trunk(*up, *core, line, switch)?;
+                    network.link(*up, *core, link, switch)?;
                 }
             }
         }

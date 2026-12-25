@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
-use margay::model::{Built, Class, Line, Loss, Mark, Network, Record};
+use margay::model::{Built, Class, Link, Loss, Mark, Network, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -23,11 +23,11 @@ const BYTE: Duration = Duration::from_ps(800);
 const MARK_ABOVE: u64 = 40;
 /// four cables and two packets and two acknowledgements on the wire: 100 us
 const CABLE: Duration = Duration::from_ps((100_000_000 - 2 * 800 * 1_500 - 2 * 800 * 40) / 4);
-const LINE: Line = Line {
-    byte: BYTE,
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
     preamble: 0,
-    gap: 0,
-    reach: CABLE,
+    ifg: 0,
+    delay: CABLE,
     loss: Loss::None,
 };
 const ROOMY: [Class; 1] = [Class {
@@ -69,9 +69,9 @@ fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
     }];
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, LINK, (&marking, &ROOMY), Tcp::new(config))?;
     for id in 0..flows {
-        let sender = network.host(switch, LINE, (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config))?;
         let flow = Flow {
             to: receiver,
             id,

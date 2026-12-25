@@ -5,17 +5,17 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Inputs, Node, NodeId, Outbox, Source, Time};
 use margay::model::{
-    Address, Class, Ecn, Event, Line, Loss, Packet, Port, Random, Record, WhileDown,
+    Address, Class, Ecn, Event, Link, Loss, Packet, Port, Random, Record, Speed, WhileDown,
 };
 
 type PortEvent = Event<(), (), ()>;
 
 /// 800 Gb/s
-const LINE: Line = Line {
-    byte: Duration::from_ps(10),
+const LINK: Link = Link {
+    speed: Speed::gbps(800),
     preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
+    ifg: 12,
+    delay: Duration::from_ns(10),
     loss: Loss::None,
 };
 const ROOM: Class = Class {
@@ -24,7 +24,7 @@ const ROOM: Class = Class {
     trim: None,
 };
 
-/// a port, and the far end of its line, which writes down each packet as its last bit comes
+/// a port, and the far end of its link, which writes down each packet as its last bit comes
 #[derive(Clone)]
 enum End {
     Near(Port<()>),
@@ -141,10 +141,10 @@ fn expected(given: &[Given], words: &[Word]) -> Seen {
 
 fn run(given: &[Given], words: &[Word]) -> Seen {
     let mut inputs = Inputs::new();
-    let port = Port::new(0, LINE, &[ROOM], Random::new(0, 0, 0));
+    let port = Port::new(0, LINK, &[ROOM], Random::new(0, 0, 0));
     let near = inputs.node(End::Near(port)).unwrap();
     let far = inputs.node(End::Far).unwrap();
-    inputs.edge(near, far, LINE.reach).unwrap();
+    inputs.edge(near, far, LINK.delay).unwrap();
     for (number, packet) in (0..).zip(given) {
         let (to, from) = (
             Address { switch: 0, port: 0 },

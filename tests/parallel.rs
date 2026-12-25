@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
 };
-use margay::model::{Burst, Class, Line, Loss, Message, Network};
+use margay::model::{Burst, Class, Link, Loss, Message, Network, Speed};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -205,11 +205,11 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 
-const HOST: Line = Line {
-    byte: Duration::from_ps(10),
+const HOST: Link = Link {
+    speed: Speed::gbps(800),
     preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
+    ifg: 12,
+    delay: Duration::from_ns(10),
     loss: Loss::None,
 };
 const CLASSES: [Class; 1] = [Class {
@@ -232,11 +232,11 @@ fn two_tier(
     for _ in 0..leaves {
         let leaf = network.switch(inside);
         for spine in &spines {
-            let line = Line {
-                reach: trunk,
+            let link = Link {
+                delay: trunk,
                 ..HOST
             };
-            network.trunk(leaf, *spine, line, &CLASSES).unwrap();
+            network.link(leaf, *spine, link, &CLASSES).unwrap();
         }
         for _ in 0..each {
             let burst = Burst::new(1_000, 64, 0, true);

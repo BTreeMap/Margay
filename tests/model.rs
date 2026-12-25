@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Burst, Class, Counts, Device, Line, Loss, Mark, Message, Network, NetworkError,
-    Received, Record, SwitchId, Trim, cable,
+    Address, Built, Burst, Class, Counts, Device, Link, Loss, Mark, Message, Network, NetworkError,
+    Received, Record, Speed, SwitchId, Trim, cable,
 };
 use std::num::NonZeroU64;
 
@@ -17,11 +17,11 @@ const BYTE: Duration = Duration::from_ps(10);
 /// 2 m
 const CABLE: Duration = Duration::from_ns(10);
 const INSIDE: Duration = Duration::from_ns(250);
-const LINE: Line = Line {
-    byte: BYTE,
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
     preamble: 8,
-    gap: 12,
-    reach: CABLE,
+    ifg: 12,
+    delay: CABLE,
     loss: Loss::None,
 };
 /// a full packet: 64 bytes of headers, 936 of payload
@@ -109,7 +109,7 @@ fn star(hosts: u32, classes: &[Class]) -> (Network<Burst>, Vec<Address>) {
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINE, (classes, classes), burst(false))
+                .host(switch, LINK, (classes, classes), burst(false))
                 .unwrap()
         })
         .collect();
@@ -174,7 +174,7 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
 #[test]
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out
-    let line = ethernet(800, cable(2));
+    let link = ethernet(800, cable(2));
     let classes = [CONTROL, data(1 << 20)];
     let mut network = Network::new(1);
     let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
@@ -182,7 +182,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let host = |network: &mut Network<Burst>| {
         let burst = burst(false);
         network
-            .host(switch, line, (&classes, &classes), burst)
+            .host(switch, link, (&classes, &classes), burst)
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
@@ -204,10 +204,10 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
 #[test]
 fn a_byte_takes_whole_picoseconds_at_every_standard_speed() {
     for gbps in SPEEDS {
-        let line = ethernet(gbps, cable(1));
-        assert_eq!(line.byte.as_ps() * gbps, 8_000, "{gbps} Gb/s");
+        let link = ethernet(gbps, cable(1));
+        assert_eq!(link.speed.byte().as_ps() * gbps, 8_000, "{gbps} Gb/s");
         assert_eq!(
-            (line.preamble, line.gap, line.reach),
+            (link.preamble, link.ifg, link.delay),
             (8, 12, Duration::from_ns(5))
         );
     }
@@ -261,7 +261,7 @@ fn a_short_frame_waits_behind_a_long_one() {
         .unwrap();
     let ran = run(network);
     // it reaches the switch 730 ps after its start in slot 1, before the full packet
-    // has left there with its gap: one slot after that packet was queued
+    // has left there with its ifg: one slot after that packet was queued
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
     assert_eq!(ran.received()[0].1.took, took);
@@ -383,7 +383,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
                 network
                     .host(
                         switch,
-                        LINE,
+                        LINK,
                         (&[CONTROL, class], &[CONTROL, class]),
                         burst(false),
                     )
@@ -408,16 +408,16 @@ fn marks_between_the_thresholds_follow_the_seed() {
     assert_ne!(marked(2).1, checksum);
 }
 
-/// two hosts on a switch. the line from the first host to the switch loses packets
+/// two hosts on a switch. the link from the first host to the switch loses packets
 fn lossy(seed: u64, loss: Loss) -> (Network<Burst>, Vec<Address>) {
     let mut network = Network::new(seed);
     let switch = network.switch(INSIDE);
     let classes: &[Class] = &[CONTROL, data(1 << 30)];
-    let up = Line { loss, ..LINE };
-    let hosts = [[LINE, up], [LINE, LINE]]
-        .map(|lines| {
+    let up = Link { loss, ..LINK };
+    let hosts = [[LINK, up], [LINK, LINK]]
+        .map(|links| {
             network
-                .host(switch, lines, (classes, classes), burst(false))
+                .host(switch, links, (classes, classes), burst(false))
                 .unwrap()
         })
         .to_vec();
@@ -512,12 +512,12 @@ fn clos(
     for leaf in &leaves {
         for spine in &spines {
             network
-                .trunk(
+                .link(
                     *leaf,
                     *spine,
-                    Line {
-                        reach: CABLE * 10,
-                        ..LINE
+                    Link {
+                        delay: CABLE * 10,
+                        ..LINK
                     },
                     &classes,
                 )
@@ -526,7 +526,7 @@ fn clos(
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINE, (&classes, &classes), burst(spray))
+                    .host(*leaf, LINK, (&classes, &classes), burst(spray))
                     .unwrap(),
             );
         }
@@ -628,7 +628,7 @@ fn a_frame_for_nowhere_is_recorded() {
     let far = network
         .host(
             island,
-            LINE,
+            LINK,
             (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
             burst(false),
         )
@@ -660,12 +660,12 @@ fn a_description_is_checked() {
     let nowhere = SwitchId(1);
     let classes = [CONTROL];
     assert_eq!(
-        network.trunk(switch, nowhere, LINE, &classes).unwrap_err(),
+        network.link(switch, nowhere, LINK, &classes).unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
     assert_eq!(
         network
-            .host(nowhere, LINE, (&classes, &classes), burst(false))
+            .host(nowhere, LINK, (&classes, &classes), burst(false))
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
@@ -680,12 +680,12 @@ fn a_description_is_checked() {
         NetworkError::NoSuchHost(nobody)
     );
     // no cable and nothing inside the host: no delay
-    let line = Line {
-        reach: Duration::ZERO,
-        ..LINE
+    let link = Link {
+        delay: Duration::ZERO,
+        ..LINK
     };
     network
-        .host(switch, line, (&classes, &classes), burst(false))
+        .host(switch, link, (&classes, &classes), burst(false))
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),

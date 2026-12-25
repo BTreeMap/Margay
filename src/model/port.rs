@@ -1,6 +1,6 @@
 //! the sending end of a link: queues by class, one packet on the wire at a time.
-//! simplified: every packet costs the same preamble and gap, though real ports
-//! align packets to 8 bytes and let the gap vary around 12
+//! simplified: every packet costs the same preamble and ifg, though real ports
+//! align packets to 8 bytes and let the ifg vary around 12
 
 use super::packet::{Ecn, Packet};
 use super::random::Random;
@@ -14,38 +14,74 @@ pub const fn cable(metres: u64) -> Duration {
     Duration::from_ps(5_000 * metres)
 }
 
+/// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Speed(Duration);
+
+impl Speed {
+    /// panics unless a byte takes whole picoseconds: `gbps` must divide 8,000
+    pub const fn gbps(gbps: u64) -> Speed {
+        Speed::mbps(gbps * 1_000)
+    }
+
+    /// panics unless a byte takes whole picoseconds: `mbps` must divide 8,000,000
+    pub const fn mbps(mbps: u64) -> Speed {
+        assert!(
+            mbps > 0 && 8_000_000 % mbps == 0,
+            "a byte must take whole picoseconds"
+        );
+        Speed(Duration::from_ps(8_000_000 / mbps))
+    }
+
+    /// for a speed that is no whole number of Mb/s, or at which a byte takes no whole
+    /// number of picoseconds: the caller rounds
+    pub const fn per_byte(time: Duration) -> Speed {
+        Speed(time)
+    }
+
+    /// serialization delay of one byte
+    pub const fn byte(self) -> Duration {
+        self.0
+    }
+
+    /// serialization delay of `bytes`
+    pub const fn time(self, bytes: u64) -> Duration {
+        Duration::from_ps(self.0.as_ps() * bytes)
+    }
+}
+
 /// speed and framing of a link
 #[derive(Clone, Copy, Debug)]
-pub struct Line {
+pub struct Link {
     /// time of one byte: 10 ps at 800 Gb/s
-    pub byte: Duration,
+    pub speed: Speed,
     /// bytes before each packet. Ethernet: 8
     pub preamble: u32,
     /// idle bytes after each packet. Ethernet: 12 on average
-    pub gap: u32,
+    pub ifg: u32,
     /// cable, plus what the far end takes before the packet can be queued there
-    pub reach: Duration,
-    /// packets that do not reach the far end
+    pub delay: Duration,
+    /// packets that do not delay the far end
     pub loss: Loss,
 }
 
-/// packets a line loses. simplified: by packet, whatever its length, where bit errors
+/// packets a link loses. simplified: by packet, whatever its length, where bit errors
 /// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Loss {
     /// none
     #[default]
     None,
-    /// every packet whose count on this line is a multiple of this
+    /// every packet whose count on this link is a multiple of this
     Every(NonZeroU64),
     /// each packet by itself, with this chance in 2^32
     Chance(u32),
 }
 
-impl From<Line> for [Line; 2] {
-    /// the same line both ways
-    fn from(line: Line) -> [Line; 2] {
-        [line, line]
+impl From<Link> for [Link; 2] {
+    /// the same link both ways
+    fn from(link: Link) -> [Link; 2] {
+        [link, link]
     }
 }
 
@@ -117,7 +153,7 @@ pub struct Counts {
     pub trimmed: u64,
     /// packets dropped
     pub dropped: u64,
-    /// packets put on the wire that the line lost
+    /// packets put on the wire that the link lost
     pub lost: u64,
 }
 
@@ -128,13 +164,13 @@ type Waiting<H> = (Class, VecDeque<Packet<H>>, u64);
 #[derive(Clone)]
 pub struct Port<H> {
     number: u32,
-    line: Line,
+    link: Link,
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     classes: Box<[Waiting<H>]>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
-    /// when it may next send: the packet on the wire has left, gap included, and the
+    /// when it may next send: the packet on the wire has left, ifg included, and the
     /// link is up
     free_at: Time,
     /// the packet on the wire: when its last bit leaves, its class, its bytes.
@@ -150,10 +186,10 @@ pub struct Port<H> {
 
 impl<H> Port<H> {
     /// port `number` of its node, sending on the outgoing edge of that number
-    pub fn new(number: u32, line: Line, classes: &[Class], random: Random) -> Port<H> {
+    pub fn new(number: u32, link: Link, classes: &[Class], random: Random) -> Port<H> {
         Port {
             number,
-            line,
+            link,
             classes: classes
                 .iter()
                 .map(|class| (*class, VecDeque::new(), 0))
@@ -276,10 +312,10 @@ impl<H> Port<H> {
         (until, packets): (Time, WhileDown),
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> bool {
-        let Line { byte, gap, .. } = self.line;
+        let Link { speed, ifg, .. } = self.link;
         let wire = match self.counts.packets {
             0 => Time::ZERO,
-            _ => self.leaving.0 + byte * u64::from(gap),
+            _ => self.leaving.0 + speed.time(ifg.into()),
         };
         let was = std::mem::replace(&mut self.free_at, wire.max(until));
         self.drops = match packets {
@@ -313,15 +349,15 @@ impl<H> Port<H> {
         packet: Packet<H>,
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) {
-        let Line {
-            byte,
+        let Link {
+            speed,
             preamble,
-            gap,
-            reach,
+            ifg,
+            delay,
             loss,
-        } = self.line;
-        let sent = byte * u64::from(preamble + packet.bytes);
-        self.free_at = now + sent + byte * u64::from(gap);
+        } = self.link;
+        let sent = speed.time((preamble + packet.bytes).into());
+        self.free_at = now + sent + speed.time(ifg.into());
         self.leaving = (now + sent, packet.class, packet.bytes);
         self.counts.packets += 1;
         self.counts.bytes += u64::from(packet.bytes);
@@ -339,8 +375,8 @@ impl<H> Port<H> {
                 bytes: packet.bytes,
             });
         }
-        let heard = byte * u64::from(preamble + packet.bytes.min(self.head));
-        out.send(Outgoing(self.number), heard + reach, Event::Packet(packet));
+        let heard = speed.time((preamble + packet.bytes.min(self.head)).into());
+        out.send(Outgoing(self.number), heard + delay, Event::Packet(packet));
     }
 
     fn fits(&self, now: Time, packet: &Packet<H>) -> bool {

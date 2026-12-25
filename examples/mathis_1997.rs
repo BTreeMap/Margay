@@ -1,6 +1,6 @@
 //! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
 //!   cargo run --release --example mathis_1997
-//! one long flow crosses a line that loses its packets and is never short of room. the
+//! one long flow crosses a link that loses its packets and is never short of room. the
 //! paper says its rate is MSS/RTT times C over the square root of the share lost, and
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
@@ -12,11 +12,11 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
 use margay::model::tcp::{self, Config, Flow, Tcp};
-use margay::model::{Built, Class, Line, Loss, Network};
+use margay::model::{Built, Class, Link, Loss, Network, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
-/// 100 Gb/s: the line is never the limit
+/// 100 Gb/s: the link is never the limit
 const BYTE: Duration = Duration::from_ps(80);
 const HEADER: u32 = 40;
 const ROOMY: [Class; 1] = [Class {
@@ -58,11 +58,11 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         true => Loss::Chance(((1u64 << 32) / case.one_in) as u32),
         false => Loss::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
     };
-    let line = Line {
-        byte: BYTE,
+    let link = Link {
+        speed: Speed::per_byte(BYTE),
         preamble: 0,
-        gap: 0,
-        reach: Duration::from_ps(case.one_way.as_ps() / 2),
+        ifg: 0,
+        delay: Duration::from_ps(case.one_way.as_ps() / 2),
         loss: Loss::None,
     };
     let config = Config {
@@ -74,10 +74,10 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, line, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config))?;
     // the way from the sender to the switch loses
-    let lines = [line, Line { loss: lost, ..line }];
-    let sender = network.host(switch, lines, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let links = [link, Link { loss: lost, ..link }];
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config))?;
     let flow = Flow {
         to: receiver,
         id: 0,

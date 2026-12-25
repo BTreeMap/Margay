@@ -1,18 +1,18 @@
 //! an optical circuit switch: light in at a port leaves at its partner, or is lost.
 //! simplified: a packet is heard at its last bit, so nothing behind the switch cuts through
 
+use super::port::Speed;
 use super::{Event, Record};
 use crate::kernel::{Duration, Incoming, Outbox, Outgoing, Source, Time};
 
 /// one port of an optical circuit switch
 #[derive(Clone, Copy, Debug)]
 pub struct Fiber {
-    /// time of a byte on the line in
-    pub byte: Duration,
-    /// bytes before each packet on the line in
+    pub speed: Speed,
+    /// bytes before each packet on the link in
     pub preamble: u32,
     /// from this port to the queue at its far end
-    pub reach: Duration,
+    pub delay: Duration,
     /// what the receiver at its far end needs once light returns
     pub lock: Duration,
 }
@@ -119,7 +119,7 @@ impl Ocs {
     /// where a packet of `bytes` goes whose last bit comes in at `port` now
     fn through(&self, now: Time, port: u32, bytes: u32) -> Option<u32> {
         let port = self.ports.get(port as usize)?;
-        let took = port.fiber.byte * u64::from(port.fiber.preamble + bytes);
+        let took = (port.fiber.speed).time((port.fiber.preamble + bytes).into());
         let began = Time::from_ps(now.as_ps().checked_sub(took.as_ps())?);
         match (port.circuit, port.was) {
             (Some(circuit), _) if began >= circuit.since => Some(circuit.to),
@@ -143,8 +143,8 @@ impl Ocs {
                 match self.through(now, port, packet.bytes) {
                     Some(to) => {
                         self.passed.packets += 1;
-                        let reach = self.ports[to as usize].fiber.reach;
-                        out.send(Outgoing(to), reach, Event::Packet(packet));
+                        let delay = self.ports[to as usize].fiber.delay;
+                        out.send(Outgoing(to), delay, Event::Packet(packet));
                     }
                     None => {
                         self.passed.lost += 1;
@@ -165,11 +165,11 @@ impl Ocs {
 mod tests {
     use super::*;
 
-    /// 800 Gb/s: a packet of 1,000 bytes after 8 of preamble is 10,080 ps on the line
+    /// 800 Gb/s: a packet of 1,000 bytes after 8 of preamble is 10,080 ps on the link
     const FIBER: Fiber = Fiber {
-        byte: Duration::from_ps(10),
+        speed: Speed::gbps(800),
         preamble: 8,
-        reach: Duration::from_ns(10),
+        delay: Duration::from_ns(10),
         lock: Duration::ZERO,
     };
     const PACKET: u64 = 10_080;

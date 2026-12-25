@@ -2,8 +2,8 @@
 //!   cargo run --release --example dctcp_2010_bottlenecks
 //! two switches joined by 10 Gb/s, every host on 1 Gb/s. 10 senders at the first switch
 //! (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at
-//! the first (S2) each send to a receiver of their own at the second (R2). the line
-//! between the switches and the line to R1 are both asked for more than they carry, and
+//! the first (S2) each send to a receiver of their own at the second (R2). the link
+//! between the switches and the link to R1 are both asked for more than they carry, and
 //! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
 //! one of S3 and about 475 for one of S2, on a testbed.
 //! with two arguments receivers answer every second segment, as the testbed's did:
@@ -13,22 +13,22 @@
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
-use margay::model::{Address, Class, Device, Line, Loss, Mark, Network};
+use margay::model::{Address, Class, Device, Link, Loss, Mark, Network, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
 const BUFFER: u64 = 4_000_000;
 /// 10 us, as in the example of ns-3 for this figure. the paper does not give its cables
 const CABLE: Duration = Duration::from_us(10);
-const HOST: Line = Line {
-    byte: Duration::from_ps(8_000),
+const HOST: Link = Link {
+    speed: Speed::gbps(1),
     preamble: 0,
-    gap: 0,
-    reach: CABLE,
+    ifg: 0,
+    delay: CABLE,
     loss: Loss::None,
 };
-const TRUNK: Line = Line {
-    byte: Duration::from_ps(800),
+const TRUNK: Link = Link {
+    speed: Speed::gbps(10),
     ..HOST
 };
 const ROOMY: [Class; 1] = [Class {
@@ -61,7 +61,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut network = Network::new(1);
     let first = network.switch(Duration::ZERO);
     let second = network.switch(Duration::ZERO);
-    network.trunk(first, second, TRUNK, &fast)?;
+    network.link(first, second, TRUNK, &fast)?;
     let mut hosts = |switch, count: u32| -> Result<Vec<Address>, Box<dyn Error>> {
         let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config));
         Ok((0..count).map(host).collect::<Result<_, _>>()?)

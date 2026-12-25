@@ -13,5 +13,5 @@ pub const SOURCE: Source = Source {
 /// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
 pub const SHAPE: (u32, u32, u32) = (9, 4, 16);
 
-/// Gb/s of a line to a host, and of one between a leaf and a spine
+/// Gb/s of a link to a host, and of one between a leaf and a spine
 pub const SPEEDS: (u64, u64) = (10, 40);

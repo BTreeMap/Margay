@@ -86,17 +86,17 @@ mod tests {
         assert_eq!(linux.dctcp, Some(linux_6_18::DCTCP));
         assert_eq!(linux_6_18::TCP.dctcp, None);
         assert_eq!(ns_3_49::TCP_DCTCP.patience.as_ps(), 1_000_000_000_000);
-        assert_eq!(
-            ndp_2017::ndp(crate::kernel::Duration::from_ps(800)).window,
-            30
-        );
-        let htsim = csg_htsim_841d9e7::ndp(crate::kernel::Duration::from_ps(80));
-        // 9,064 bytes at 80 ps each, over 0.99
+        assert_eq!(ndp_2017::ndp(crate::model::Speed::gbps(10)).window, 30);
+        let htsim = csg_htsim_841d9e7::ndp(crate::model::Speed::gbps(100));
+        // 9,064 bytes at 100 Gb/s, over 0.99
         assert_eq!((htsim.window, htsim.pull_gap.as_ps()), (15, 732_444));
         let (leaves, _, hosts) = pfabric_2013::SHAPE;
         assert_eq!(leaves * hosts, 144);
-        let line = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::INSIDE);
-        assert_eq!((line.byte.as_ps(), line.preamble, line.gap), (10, 8, 12));
+        let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::INSIDE);
+        assert_eq!(
+            (link.speed.byte().as_ps(), link.preamble, link.ifg),
+            (10, 8, 12)
+        );
     }
 
     /// a name is the same everywhere: lower case letters, digits and dots in words joined

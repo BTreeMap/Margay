@@ -5,31 +5,31 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Burst, Class, Device, Line, Loss, Message, Network, OcsId, Passed, Received, Record,
-    SwitchId, WhileDown,
+    Address, Burst, Class, Device, Link, Loss, Message, Network, OcsId, Passed, Received, Record,
+    Speed, SwitchId, WhileDown,
 };
 
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
 const CABLE: Duration = Duration::from_ns(10);
 const INSIDE: Duration = Duration::from_ns(250);
-const LINE: Line = Line {
-    byte: BYTE,
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
     preamble: 8,
-    gap: 12,
-    reach: CABLE,
+    ifg: 12,
+    delay: CABLE,
     loss: Loss::None,
 };
 /// a packet of 1,000 bytes: 936 of payload
 const PAYLOAD: u64 = 936;
-/// a packet on a line, preamble included, and from one packet's first bit to the next's
+/// a packet on a link, preamble included, and from one packet's first bit to the next's
 const WIRE: Duration = Duration::from_ps(10 * 1_008);
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 /// when the first bit of a host's first packet is at the circuit switch: the packet on the
-/// host's line, its cable, its switch, and the fiber
+/// host's link, its cable, its switch, and the fiber
 const FIRST: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_000);
 /// from a packet's first bit at the circuit switch to its last at the far host: the packet
-/// on the fiber, the fiber on, the far switch, the packet on the host's line, its cable
+/// on the fiber, the fiber on, the far switch, the packet on the host's link, its cable
 const ONWARD: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_080 + 10_000);
 const CLASSES: [Class; 2] = [
     Class {
@@ -59,8 +59,8 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let hosts = (0..switches).map(|_| {
         let switch = network.switch(INSIDE);
         let transport = Burst::new(1_000, 64, 1, false);
-        let host = network.host(switch, LINE, (&CLASSES, &CLASSES), transport);
-        network.fiber(switch, ocs, LINE, &CLASSES, lock).unwrap();
+        let host = network.host(switch, LINK, (&CLASSES, &CLASSES), transport);
+        network.fiber(switch, ocs, LINK, &CLASSES, lock).unwrap();
         host.unwrap()
     });
     Fabric {
@@ -263,19 +263,19 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
 }
 
 /// 1,000 packets from host 0 to host 2. by the circuit of the start they go through switch
-/// 1 and a line half as fast, which takes two packet times a packet. a circuit straight to
+/// 1 and a link half as fast, which takes two packet times a packet. a circuit straight to
 /// switch 2 takes one, so a gap of 999 packet times, and the fixed delays the way through
 /// switch 1 has more, makes both end together
 #[test]
 fn a_change_pays_when_its_gap_is_the_time_it_saves() {
     let through = |gap: Option<Duration>| {
         let mut fabric = fabric(3, gap.unwrap_or(Duration::ZERO), Duration::ZERO);
-        let slow = Line {
-            byte: BYTE * 2,
-            ..LINE
+        let slow = Link {
+            speed: Speed::per_byte(BYTE * 2),
+            ..LINK
         };
         let (relay, far) = (SwitchId(1), SwitchId(2));
-        fabric.network.trunk(relay, far, slow, &CLASSES).unwrap();
+        fabric.network.link(relay, far, slow, &CLASSES).unwrap();
         fabric.network.join(fabric.ocs, 0, 1).unwrap();
         if let Some(gap) = gap {
             let ocs = fabric.ocs;
@@ -297,7 +297,7 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         assert_eq!((received.whole, ran.passed().lost), (1_000, 0));
         received.took
     };
-    // on from the relay: the packet on the slow line, its cable, and switch 2
+    // on from the relay: the packet on the slow link, its cable, and switch 2
     let relay = WIRE * 2 + CABLE + INSIDE;
     let fixed = FIRST + SLOT * 2 * 999 + WIRE + CABLE + INSIDE + relay + WIRE + CABLE;
     assert_eq!(through(None), fixed);
@@ -334,15 +334,15 @@ fn circuits_that_stay_are_cables() {
     let hosts = [0, 1].map(|_| {
         let switch = cabled.switch(INSIDE);
         let transport = Burst::new(1_000, 64, 1, false);
-        let host = cabled.host(switch, LINE, (&CLASSES, &CLASSES), transport);
+        let host = cabled.host(switch, LINK, (&CLASSES, &CLASSES), transport);
         host.unwrap()
     });
-    let both = Line {
-        reach: CABLE + CABLE,
-        ..LINE
+    let both = Link {
+        delay: CABLE + CABLE,
+        ..LINK
     };
     cabled
-        .trunk(SwitchId(0), SwitchId(1), both, &CLASSES)
+        .link(SwitchId(0), SwitchId(1), both, &CLASSES)
         .unwrap();
     let through_cable = traffic(cabled, hosts);
     assert_eq!(through_circuits.len(), 2);
@@ -351,7 +351,7 @@ fn circuits_that_stay_are_cables() {
 
 /// a circuit is made again as packet 500 of 1,000 begins to cross, and stays dark for ten
 /// seconds. no packet crosses after that. the 500 before it crossed whole, and the last of
-/// them reach the far host after the change began
+/// them delay the far host after the change began
 #[test]
 fn nothing_crosses_a_circuit_that_stays_dark() {
     let mut fabric = fabric(2, Duration::from_s(10), Duration::ZERO);

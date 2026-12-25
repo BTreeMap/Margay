@@ -3,6 +3,7 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::ndp::Config;
+use crate::model::port::Speed;
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -15,10 +16,10 @@ pub const SOURCE: Source = Source {
 /// packets a queue of a switch holds
 pub const QUEUE: u64 = 15;
 
-/// NDP on lines where a byte takes `byte`: packets of 9,000 bytes, headers of 64, a first
-/// window of 15 packets, and pulls at 99% of the line
-pub const fn ndp(byte: Duration) -> Config {
-    let pull_gap = Duration::from_ps(byte.as_ps() * (9_000 + 64) * 100 / 99);
+/// NDP on links of `speed`: packets of 9,000 bytes, headers of 64, a first
+/// window of 15 packets, and pulls at 99% of the link
+pub const fn ndp(speed: Speed) -> Config {
+    let pull_gap = Duration::from_ps(speed.time(9_000 + 64).as_ps() * 100 / 99);
     Config {
         mss: 9_000,
         header: 64,

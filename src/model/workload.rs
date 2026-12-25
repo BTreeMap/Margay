@@ -129,7 +129,7 @@ const ARRIVALS: u32 = u32::MAX - 1;
 
 /// flows that start before `until`, in order of time. every one of `hosts` hosts is a
 /// Poisson source of flows with sizes from `sizes`, each to a host drawn evenly from the
-/// others. together a host's flows ask for `load` of every 1,000 bits its line of
+/// others. together a host's flows ask for `load` of every 1,000 bits its link of
 /// `bits_per_second` can carry. nothing with one host, or no load
 pub fn poisson(
     seed: u64,

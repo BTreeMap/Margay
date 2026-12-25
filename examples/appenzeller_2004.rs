@@ -1,8 +1,8 @@
 //! the buffer a router needs for many long TCP flows (Appenzeller, Keslassy and McKeown,
 //! SIGCOMM 2004, Section 5.2):
 //!   cargo run --release --example appenzeller_2004
-//! n long flows share a line of 155 Mb/s behind a buffer of 0.5 to 3 times RTT x C / sqrt(n)
-//! packets, where RTT x C is 1,291 packets. the paper gives how much of the line they use,
+//! n long flows share a link of 155 Mb/s behind a buffer of 0.5 to 3 times RTT x C / sqrt(n)
+//! packets, where RTT x C is 1,291 packets. the paper gives how much of the link they use,
 //! from its model, from ns-2 and from a router. this prints margay's beside them.
 //! with arguments it prints one run and changes what the paper does not give:
 //!   cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
@@ -11,12 +11,12 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE, TABLE};
 use margay::model::tcp::{Config, Flow, Tcp};
-use margay::model::{Built, Class, Line, Loss, Network, Random};
+use margay::model::{Built, Class, Link, Loss, Network, Random, Speed};
 use std::error::Error;
 
-/// 1 Gb/s: the lines to hosts are not the limit
+/// 1 Gb/s: the links to hosts are not the limit
 const FAST: Duration = Duration::from_ps(8_000);
-/// the cable of the line the flows share, and of the receiver's
+/// the cable of the link the flows share, and of the receiver's
 const SHORT: Duration = Duration::from_ms(1);
 /// flows start over this long, and what happens before `FROM` is not counted
 const STARTS: Duration = Duration::from_s(20);
@@ -28,18 +28,18 @@ const ROOMY: [Class; 1] = [Class {
     trim: None,
 }];
 
-/// the share of the line used from `FROM` to `TO`, and the packets its buffer dropped
+/// the share of the link used from `FROM` to `TO`, and the packets its buffer dropped
 fn run(
     flows: u32,
     buffer: u64,
     trips: (u64, u64),
     seed: u64,
 ) -> Result<(f64, u64), Box<dyn Error>> {
-    let line = |byte, reach| Line {
-        byte,
+    let link = |byte, delay| Link {
+        speed: Speed::per_byte(byte),
         preamble: 0,
-        gap: 0,
-        reach,
+        ifg: 0,
+        delay,
         loss: Loss::None,
     };
     // `buffer` packets wait, and one more is on the wire
@@ -54,15 +54,15 @@ fn run(
         network.switch(Duration::ZERO),
         network.switch(Duration::ZERO),
     );
-    network.trunk(near, far, line(BYTE, SHORT), &queue)?;
-    let receiver = network.host(far, line(FAST, SHORT), (&ROOMY, &ROOMY), Tcp::new(config))?;
+    network.link(near, far, link(BYTE, SHORT), &queue)?;
+    let receiver = network.host(far, link(FAST, SHORT), (&ROOMY, &ROOMY), Tcp::new(config))?;
     let mut random = Random::new(seed, u32::MAX, 0);
     for id in 0..flows {
         // a round trip of its own: twice the three cables
         let trip = Duration::from_ms(trips.0)
             + Duration::from_us(random.below((trips.1 - trips.0) * 1_000 + 1));
         let cable = Duration::from_ps(trip.as_ps() / 2) - SHORT - SHORT;
-        let sender = network.host(near, line(FAST, cable), (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let sender = network.host(near, link(FAST, cable), (&ROOMY, &ROOMY), Tcp::new(config))?;
         let flow = Flow {
             to: receiver,
             id,

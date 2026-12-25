@@ -97,7 +97,7 @@ fn same_time_events_follow_the_source() {
     assert_eq!(got, want);
 }
 
-/// the example of docs/design.md: A and B reach S in the same picosecond
+/// the example of docs/design.md: A and B delay S in the same picosecond
 #[test]
 fn the_lower_edge_wins_a_tie() {
     let (mut inputs, n) = scripted(3);
