@@ -84,17 +84,35 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     (start.elapsed().as_nanos() as f64, parts, events, end)
 }
 
+fn refuse() -> ! {
+    eprintln!("ndp: want no numbers, or BYTES [THREADS]");
+    std::process::exit(2)
+}
+
+/// the numbers on the command line. cargo adds `--bench`: such words are passed over
+fn sizes() -> Vec<u64> {
+    let words = std::env::args()
+        .skip(1)
+        .filter(|word| !word.starts_with("--"));
+    words
+        .map(|word| word.parse().unwrap_or_else(|_| refuse()))
+        .collect()
+}
+
 fn main() {
     // one run of that many bytes a host, on that many threads if a second number says so:
     // for a tool that counts instructions, or to time two builds in turn
-    let sizes: Vec<u64> = std::env::args()
-        .filter_map(|size| size.parse().ok())
-        .collect();
-    if let [bytes, ref threads @ ..] = sizes[..] {
+    let sizes = sizes();
+    if let [bytes, ref threads @ ..] = sizes[..]
+        && threads.len() < 2
+    {
         let threads = threads.first().map(|threads| *threads as usize);
         let (took, _, events, _) = once(bytes, threads);
         let each = took / events as f64;
         return println!("{events} events, {each:.1} ns per event");
+    }
+    if !sizes.is_empty() {
+        refuse();
     }
     println!(
         "{:>6} {:>6} {:>7} {:>10} {:>8} {:>7} {:>12}",

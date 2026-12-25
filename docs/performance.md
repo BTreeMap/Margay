@@ -13,7 +13,7 @@ Each benchmark runs on `Sequential`, then on `Parallel` with one thread and with
 The least of a few runs cannot show a change of a few percent, so two builds are compared in two other ways.
 
 - Runs in turn. The two builds run one after the other a dozen times or more, so that both meet the machine in the same state, and the least and the median of each are compared (`benches/turns.sh`).
-- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run. Here it simulates the caches of one core, 48 KiB and 2 MiB. The network and the transport benchmark run once at a given size on request (`cargo bench --bench clos -- 128 64 600` for leaves, hosts at each and frames, `cargo bench --bench ndp -- 10000000` for bytes a host, and in parts with a number of threads after that). Two such runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels (`benches/count.sh`).
+- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run. Here it simulates the caches of one core, 48 KiB and 2 MiB. The network and the transport benchmark run once at a given size on request (`cargo bench --bench clos -- 128 64 600` for leaves, hosts at each and frames, `cargo bench --bench ndp -- 10000000` for bytes a host, and in parts with a number of threads after that). Two such runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels (`benches/count.sh`). Both scripts end with an error, and print no number, if a run fails or prints anything but one result. `benches/test.sh` checks that.
 
 A count of instructions is not a time. [Counting many events of one time](#many-events-at-one-time) took 31% of the instructions off a packet-hop at 8,192 hosts and 5% to 10% off its time.
 
@@ -63,7 +63,7 @@ The gain on one thread is memory. A window of 500 ns holds about 12 frames for e
 
 ### Many events at one time
 
-Every host of this benchmark starts at time zero and the cables of a tier have one length, so hosts send in step and events crowd: at 8,192 hosts 97% of events share their picosecond with 4,096 others or more. Events of one time are delivered in order of node and source, so the queue has to put each crowd in order. It sorts up to 63 events. From 64 on it counts them, a byte of their place at a time, and the work per event does not grow with the crowd. The threshold is measured: with 32 hosts sorting takes 5% fewer instructions, and with 64 hosts counting takes 4% fewer.
+Every host of this benchmark starts at time zero and the cables of a tier have one length, so hosts send in step and events crowd: at 8,192 hosts 97% of events share their picosecond with 4,096 others or more. Events of one time are delivered in order of node and source, so the queue has to put each crowd in order. It sorts up to 63 events. From 64 on it counts them, a byte of their place at a time, and then sorts among themselves those that came to one node from one source. The work per event does not grow with the crowd as long as such groups are small, as they are here. The threshold is measured: with 32 hosts sorting takes 5% fewer instructions, and with 64 hosts counting takes 4% fewer.
 
 The table shows what a packet-hop costs on the sequential executor when every crowd is sorted and when large ones are counted.
 

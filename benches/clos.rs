@@ -144,13 +144,28 @@ fn measure(leaves: u32, each: u32, frames: u64, threads: Option<usize>) {
     );
 }
 
+fn refuse() -> ! {
+    eprintln!("clos: want no numbers, or LEAVES EACH FRAMES [THREADS]");
+    std::process::exit(2)
+}
+
+/// the numbers on the command line. cargo adds `--bench`: such words are passed over
+fn sizes() -> Vec<u64> {
+    let words = std::env::args()
+        .skip(1)
+        .filter(|word| !word.starts_with("--"));
+    words
+        .map(|word| word.parse().unwrap_or_else(|_| refuse()))
+        .collect()
+}
+
 fn main() {
     // one run of one size, on that many threads if a fourth number says so: for a tool that
     // counts instructions, or to time two builds in turn
-    let sizes: Vec<u64> = std::env::args()
-        .filter_map(|size| size.parse().ok())
-        .collect();
-    if let [leaves, each, frames, ref threads @ ..] = sizes[..] {
+    let sizes = sizes();
+    if let [leaves, each, frames, ref threads @ ..] = sizes[..]
+        && threads.len() < 2
+    {
         let threads = threads.first().map(|threads| *threads as usize);
         let ran = once(leaves as u32, each as u32, frames, threads);
         let each = ran.took / ran.hops as f64;
@@ -158,6 +173,9 @@ fn main() {
             "{} packet-hops, {} events, {each:.1} ns per packet-hop",
             ran.hops, ran.events
         );
+    }
+    if !sizes.is_empty() {
+        refuse();
     }
     println!(
         "{:>6} {:>8} {:>6} {:>7} {:>11} {:>10} {:>7} {:>8} {:>12}",

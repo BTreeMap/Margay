@@ -38,6 +38,8 @@ jobs:
       # as users build it: no overflow checks, no debug assertions
       - run: cargo test --locked --release
       - run: cargo doc --locked --no-deps
+      # the scripts that measure stop on a run that fails
+      - run: benches/test.sh
       # what crates.io gets, built from the packed files alone
       - run: cargo package --locked
 
