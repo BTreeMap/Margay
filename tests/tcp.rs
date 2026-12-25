@@ -434,9 +434,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(PATIENCE, Shrink::AtOnce).2, digest);
     assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, digest);
-    assert_eq!(digest, "56dad9c98af5b4bc");
-    assert_eq!(run(PATIENCE, Shrink::Held).2, "8fad3e43a45b2f01");
-    assert_eq!(run(PATIENCE, Shrink::Spread).2, "f115ce257ed8ddfd");
+    assert_eq!(digest, "ad7ec8a6da8becc5");
+    assert_eq!(run(PATIENCE, Shrink::Held).2, "00ebe9ea822b0179");
+    assert_eq!(run(PATIENCE, Shrink::Spread).2, "013682339f239b83");
 }
 
 /// RFC 3168 has one cut a window, for a loss or for marks. three flows through a queue of
@@ -524,16 +524,17 @@ fn a_wait_in_vain_ends_the_hold() {
     }
 }
 
-/// megabits a second on the wire from each sender of three groups, over the last half
+/// megabits a second on the wire from a sender of each of three groups, over the last half
 /// second of 1.5 s. two switches joined by 10 Gb/s and every host on 1 Gb/s: S1 (10 at the
 /// first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20
 /// at the first) each to a receiver of their own at the second
 #[cfg(not(debug_assertions))]
-fn two_bottlenecks(shrink: Shrink) -> [Vec<f64>; 3] {
+fn two_bottlenecks(shrink: Shrink, delayed: Option<Duration>) -> [f64; 3] {
     let reach = Duration::from_us(10);
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
         shrink,
+        delayed,
         ..Config::new(PATIENCE, Some(4))
     };
     let mut network = Network::new(1);
@@ -574,14 +575,10 @@ fn two_bottlenecks(shrink: Shrink) -> [Vec<f64>; 3] {
     run.run(Time::ZERO + Duration::from_ms(1_500), &mut ())
         .unwrap();
     let rates = sent(&run).into_iter().zip(before);
-    let rates: Vec<f64> = rates
-        .map(|(after, before)| (after - before) as f64 * 16.0 / 1e6)
-        .collect();
-    [
-        rates[..10].to_vec(),
-        rates[10..30].to_vec(),
-        rates[30..].to_vec(),
-    ]
+    let megabits = |(after, before): (u64, u64)| (after - before) as f64 * 16.0 / 1e6;
+    let rates: Vec<f64> = rates.map(megabits).collect();
+    let mean = |rates: &[f64]| rates.iter().sum::<f64>() / rates.len() as f64;
+    [mean(&rates[..10]), mean(&rates[10..30]), mean(&rates[30..])]
 }
 
 /// Alizadeh et al., SIGCOMM 2010, Section 4.1 and Figure 17, measured on a testbed: a
@@ -590,13 +587,125 @@ fn two_bottlenecks(shrink: Shrink) -> [Vec<f64>; 3] {
 #[cfg(not(debug_assertions))]
 #[test]
 fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
-    for shrink in [Shrink::AtOnce, Shrink::Spread] {
-        let mean = |rates: &Vec<f64>| rates.iter().sum::<f64>() / rates.len() as f64;
-        let [s1, s2, s3] = two_bottlenecks(shrink).map(|rates| mean(&rates));
+    let near = |shrink, delayed| {
+        let [s1, s2, s3] = two_bottlenecks(shrink, delayed);
         assert!((s1 / 46.0 - 1.0).abs() < 0.05, "{shrink:?} {s1}");
         assert!((s3 / 54.0 - 1.0).abs() < 0.05, "{shrink:?} {s3}");
         assert!((s2 / 475.0 - 1.0).abs() < 0.02, "{shrink:?} {s2}");
-    }
+    };
+    near(Shrink::AtOnce, None);
+    near(Shrink::Spread, None);
+    // the testbed's receivers answered every second segment
+    near(Shrink::Spread, Some(Duration::from_ms(1)));
+}
+
+/// a window here is one or two segments. a sender that marks have cut to one segment has
+/// one out, and its answer waits for the receiver's timer: the flows across both
+/// bottlenecks, which see the most marks, get less than half of what the testbed measured.
+/// Linux keeps two segments, and the second brings the answer
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_window_of_one_segment_waits_for_delayed_answers() {
+    let [s1, _, s3] = two_bottlenecks(Shrink::AtOnce, Some(Duration::from_ms(1)));
+    assert!(s1 < 23.0 && s3 > 70.0, "{s1} {s3}");
+}
+
+/// RFC 1122: a receiver may answer every second segment, and must not hold an answer long.
+/// one answer for two segments opens the window by both
+#[test]
+fn a_receiver_answers_every_second_segment() {
+    let (reach, wait) = (Duration::from_us(5), Duration::from_ms(1));
+    let trip = DATA * 2 + ACK * 2 + reach * 4;
+    let config = Config {
+        delayed: Some(wait),
+        ..Config::new(PATIENCE, None)
+    };
+    let took = |segments: u64| {
+        let mut network = dumbbell(config, line(BYTE, reach), &ROOMY, reach);
+        network.flow(0, Duration::ZERO, segments * 1_460);
+        done(&network.finish().0)
+    };
+    // one segment is answered when the wait is over
+    assert_eq!(took(1), [(0, 0, trip + wait)]);
+    // the second of two follows the first, and its answer is for both
+    assert_eq!(took(2), [(0, 0, trip + DATA)]);
+    // that answer lets the third out, which waits alone
+    assert_eq!(took(3), [(0, 0, trip * 2 + DATA + wait)]);
+    // and the fourth with it: the two are answered as the fourth arrives
+    assert_eq!(took(4), [(0, 0, trip * 2 + DATA * 2)]);
+    // seven: an answer for two opens the window by two. 3 to 6 follow the first answer and
+    // the seventh follows the answer for 3 and 4, alone
+    assert_eq!(took(7), [(0, 0, trip * 3 + DATA * 2 + wait)]);
+    // a first window of one: the first waits alone, and its answer lets out a pair
+    let one = Config {
+        window: 1,
+        ..config
+    };
+    let mut network = dumbbell(one, line(BYTE, reach), &ROOMY, reach);
+    network.flow(0, Duration::ZERO, 3 * 1_460);
+    assert_eq!(done(&network.finish().0), [(0, 0, trip * 2 + DATA + wait)]);
+}
+
+/// RFC 5681: a segment out of order is answered at once, so that three repeats still
+/// find a loss while receivers answer every second segment in order
+#[test]
+fn delayed_answers_do_not_delay_repeats() {
+    let reach = Duration::from_us(5);
+    let fast = line(Duration::from_ps(80), reach);
+    let config = Config {
+        delayed: Some(Duration::from_ms(1)),
+        ..Config::new(PATIENCE, None)
+    };
+    let mut network = dumbbell(config, fast, &queue(20, None), reach);
+    network.flow(0, Duration::ZERO, 3_000 * 1_460);
+    let (trace, dropped, _) = network.finish();
+    let [(again, waits, took)] = done(&trace)[..] else {
+        panic!("one flow, done once");
+    };
+    assert!(dropped > 0, "the queue overflowed");
+    assert_eq!((u64::from(again), waits), (dropped, 0));
+    assert!(cuts(&trace, Cause::Repeats) >= 1 && cuts(&trace, Cause::Silence) == 0);
+    // a repair that waited for a receiver's timer would add its millisecond each time
+    assert!(took > DATA * 3_000 && took < DATA * 6_000, "{took}");
+}
+
+/// DCTCP's receiver (the paper's Figure 10): when a segment is marked and the one held is
+/// not, the one held is answered at once and unmarked, so that the sender counts each.
+/// four segments leave a fast sender together. the first finds the queue empty and the
+/// other three find it in use: marked. the first is answered as the second arrives, the
+/// second and third together as the third arrives, and the fourth after the wait
+#[test]
+fn an_answer_does_not_wait_when_the_mark_changes() {
+    let (reach, wait) = (Duration::from_us(5), Duration::from_ms(1));
+    let fast = Duration::from_ps(80);
+    let config = Config {
+        window: 4,
+        delayed: Some(wait),
+        ..Config::new(PATIENCE, Some(4))
+    };
+    let four = || {
+        let mut network = dumbbell(config, line(fast, reach), &queue(1_000, Some(0)), reach);
+        network.flow(0, Duration::ZERO, 4 * 1_460);
+        network
+    };
+    let (trace, ..) = four().finish();
+    // to the switch behind the sender's line, then one after another to the receiver,
+    // and an answer back over both lines
+    let third = fast * 1_500 + DATA * 3 + reach * 2;
+    let back = ACK + fast * 40 + reach * 2;
+    assert_eq!(
+        causes(&trace, 0),
+        [(Time::ZERO + third + back, Cause::Marks)]
+    );
+    assert_eq!(done(&trace), [(0, 0, third + DATA + wait + back)]);
+    // the answer for the first is for the first alone: it opens the window from 4 to 5
+    let built = four().network.build().unwrap();
+    let mut run = Sequential::new(built.inputs);
+    run.run(Time::ZERO + (third - DATA + back), &mut ())
+        .unwrap();
+    let sender: &Device<Tcp> = run.node(built.hosts[1]);
+    let window = sender.host().unwrap().transport().window(0).unwrap().0;
+    assert_eq!(window, 5 * 1_460);
 }
 
 /// when each cut of `flow` came, and why

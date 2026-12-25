@@ -1,8 +1,8 @@
 //! TCP as a simulator needs it: NewReno (RFC 5681, RFC 6582) with the timer of
 //! RFC 6298, and DCTCP's use of marks on top, as its paper has it (Alizadeh et al.,
 //! SIGCOMM 2010) or as Linux does (`Shrink`).
-//! simplified: no handshake, no receive window, no selective or delayed
-//! acknowledgement, and every segment but a flow's last is full
+//! simplified: no handshake, no receive window, no selective acknowledgement, and
+//! every segment but a flow's last is full
 
 use super::frame::{Address, Ecn, Frame};
 use super::host::{Nic, Transport};
@@ -25,6 +25,11 @@ pub struct Config {
     pub dctcp: Option<u32>,
     /// how a window shrinks for marks
     pub shrink: Shrink,
+    /// delayed acknowledgements (RFC 1122, RFC 5681): a receiver answers every second
+    /// segment, and a lone one after this long. keep it below `patience`. with DCTCP it
+    /// also answers the segment it holds when the next is marked otherwise (the paper's
+    /// Figure 10). `None`: every segment is answered at once
+    pub delayed: Option<Duration>,
     /// class of every frame at ports
     pub class: u8,
 }
@@ -82,10 +87,21 @@ pub enum Segment {
     },
 }
 
-/// timer of a sender: flow `flow` may have waited long enough
+/// timer of a TCP host
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Patience {
-    flow: u32,
+pub enum Timer {
+    /// a sender: flow `flow` may have waited long enough
+    Patience {
+        /// number of the flow
+        flow: u32,
+    },
+    /// a receiver: the acknowledgement it holds back for flow `flow` of `from` may be due
+    Answer {
+        /// sender of the flow
+        from: Address,
+        /// number of the flow at its sender
+        flow: u32,
+    },
 }
 
 /// what a sender writes to the trace
@@ -131,8 +147,28 @@ pub enum Cause {
 pub struct Tcp {
     config: Config,
     sending: BTreeMap<u32, Sender>,
-    /// per sender and flow: the first byte missing, and the segments beyond it by first byte
-    receiving: BTreeMap<(Address, u32), (u64, BTreeMap<u64, u32>)>,
+    /// per sender and flow
+    receiving: BTreeMap<(Address, u32), Receiver>,
+}
+
+#[derive(Clone, Default)]
+struct Receiver {
+    /// first byte missing
+    through: u64,
+    /// segments beyond it, by first byte
+    beyond: BTreeMap<u64, u32>,
+    /// a segment in order whose acknowledgement waits for the next
+    held: Option<Held>,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    /// when the segment left its sender
+    sent: Time,
+    marked: bool,
+    entropy: u32,
+    /// when it is answered if no other segment comes
+    due: Time,
 }
 
 #[derive(Clone)]
@@ -217,6 +253,7 @@ impl Config {
             patience,
             dctcp,
             shrink: Shrink::AtOnce,
+            delayed: None,
             class: 0,
         }
     }
@@ -327,7 +364,7 @@ impl Sender {
         if self.timer.is_none_or(|timer| timer > deadline) {
             self.timer = Some(deadline);
             let flow = self.flow.id;
-            nic.wake(deadline - nic.now(), Patience { flow });
+            nic.wake(deadline - nic.now(), Timer::Patience { flow });
         }
     }
 
@@ -449,10 +486,13 @@ impl Sender {
                     // Linux starts the next reduction before it would grow the window
                     let again = marked && passed && config.shrink == Shrink::Spread;
                     let held = !matches!(self.phase, Phase::Open) || again;
+                    // an acknowledgement counts for the segments it may stand for
+                    let stands_for = segment * if config.delayed.is_some() { 2 } else { 1 };
+                    let counted = bytes.min(stands_for);
                     self.window += match self.window < self.threshold {
                         _ if held => 0,
-                        true => bytes.min(segment),
-                        false => (segment * segment / self.window).max(1),
+                        true => counted,
+                        false => (segment * counted / self.window).max(1),
                     };
                 }
             }
@@ -508,7 +548,7 @@ impl Sender {
 
 impl Transport for Tcp {
     type Header = Segment;
-    type Wake = Patience;
+    type Wake = Timer;
     type Start = Flow;
     type Record = Event;
 
@@ -536,37 +576,70 @@ impl Transport for Tcp {
                 length,
                 sent,
             } => {
-                let (through, beyond) = self.receiving.entry((frame.from, flow)).or_default();
-                if from > *through {
-                    beyond.insert(from, length);
-                } else if from + u64::from(length) > *through {
-                    *through = from + u64::from(length);
-                    while let Some((first, length)) = beyond.pop_first() {
-                        if first > *through {
-                            beyond.insert(first, length);
+                let receiver = self.receiving.entry((frame.from, flow)).or_default();
+                let before = receiver.through;
+                // the next segment, with none waiting beyond it
+                let in_order = from == before && receiver.beyond.is_empty();
+                if from > before {
+                    receiver.beyond.insert(from, length);
+                } else if from + u64::from(length) > before {
+                    receiver.through = from + u64::from(length);
+                    while let Some((first, length)) = receiver.beyond.pop_first() {
+                        if first > receiver.through {
+                            receiver.beyond.insert(first, length);
                             break;
                         }
-                        *through = (*through).max(first + u64::from(length));
+                        receiver.through = receiver.through.max(first + u64::from(length));
                     }
                 }
                 let marked = frame.ecn == Ecn::Congested;
-                let through = *through;
-                nic.send(Frame {
-                    to: frame.from,
-                    from: nic.address(),
-                    bytes: self.config.header,
-                    entropy: frame.entropy,
-                    class: self.config.class,
-                    ecn: Ecn::No,
-                    trimmable: false,
-                    trimmed: false,
-                    header: Segment::Ack {
-                        flow,
-                        through,
-                        sent,
-                        marked,
-                    },
-                });
+                let (through, held) = (receiver.through, receiver.held.take());
+                let answer = |nic: &mut Nic<Tcp>, through, sent, marked| {
+                    nic.send(Frame {
+                        to: frame.from,
+                        from: nic.address(),
+                        bytes: self.config.header,
+                        entropy: frame.entropy,
+                        class: self.config.class,
+                        ecn: Ecn::No,
+                        trimmable: false,
+                        trimmed: false,
+                        header: Segment::Ack {
+                            flow,
+                            through,
+                            sent,
+                            marked,
+                        },
+                    });
+                };
+                // the one held is answered with its own mark if this one's differs
+                let pair = match held {
+                    Some(held) if held.marked != marked => {
+                        answer(nic, before, held.sent, held.marked);
+                        None
+                    }
+                    held => held,
+                };
+                match (self.config.delayed, in_order, pair) {
+                    // the first of a pair waits for the second
+                    (Some(wait), true, None) => {
+                        let due = nic.now() + wait;
+                        let entropy = frame.entropy;
+                        receiver.held = Some(Held {
+                            sent,
+                            marked,
+                            entropy,
+                            due,
+                        });
+                        let from = frame.from;
+                        nic.wake(wait, Timer::Answer { from, flow });
+                    }
+                    // the second answers for both. out of order, every segment is answered
+                    (_, _, pair) => {
+                        let sent = pair.map_or(sent, |first| first.sent);
+                        answer(nic, through, sent, marked);
+                    }
+                }
             }
             ack @ Segment::Ack { flow, .. } => {
                 let Some(sender) = self.sending.get_mut(&flow) else {
@@ -587,9 +660,38 @@ impl Transport for Tcp {
         }
     }
 
-    fn wake(&mut self, Patience { flow }: Patience, nic: &mut Nic<Tcp>) {
-        if let Some(sender) = self.sending.get_mut(&flow) {
-            sender.waited(&self.config, nic);
+    fn wake(&mut self, timer: Timer, nic: &mut Nic<Tcp>) {
+        match timer {
+            Timer::Patience { flow } => {
+                if let Some(sender) = self.sending.get_mut(&flow) {
+                    sender.waited(&self.config, nic);
+                }
+            }
+            Timer::Answer { from, flow } => {
+                let Some(receiver) = self.receiving.get_mut(&(from, flow)) else {
+                    return;
+                };
+                // a timer of a segment answered since is left to pass
+                if let Some(held) = receiver.held.filter(|held| held.due <= nic.now()) {
+                    receiver.held = None;
+                    nic.send(Frame {
+                        to: from,
+                        from: nic.address(),
+                        bytes: self.config.header,
+                        entropy: held.entropy,
+                        class: self.config.class,
+                        ecn: Ecn::No,
+                        trimmable: false,
+                        trimmed: false,
+                        header: Segment::Ack {
+                            flow,
+                            through: receiver.through,
+                            sent: held.sent,
+                            marked: held.marked,
+                        },
+                    });
+                }
+            }
         }
     }
 }
