@@ -1,0 +1,126 @@
+//! the queue of DCTCP against its analysis (Alizadeh et al., SIGCOMM 2010, Section 3.3):
+//!   cargo run --release --example dctcp
+//! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
+//! switch marks a packet that finds more than 40 queued, and the gain is 1/16
+
+use margay::kernel::{Duration, Sequential, Time};
+use margay::model::tcp::{Cause, Config, Event, Flow, Tcp};
+use margay::model::{Class, Line, Mark, Network, Record};
+use std::error::Error;
+
+/// a packet: 1,460 bytes of payload and 40 of headers
+const PACKET: u64 = 1_500;
+/// 10 Gb/s
+const BYTE: Duration = Duration::from_ps(800);
+const MARK_ABOVE: u64 = 40;
+/// four cables and two packets and two acknowledgements on the wire: 100 us
+const CABLE: Duration = Duration::from_ps((100_000_000 - 2 * 800 * 1_500 - 2 * 800 * 40) / 4);
+const LINE: Line = Line {
+    byte: BYTE,
+    preamble: 0,
+    gap: 0,
+    reach: CABLE,
+};
+const ROOMY: [Class; 1] = [Class {
+    limit: u64::MAX,
+    mark: None,
+    trim: None,
+}];
+
+/// what the queue toward the receiver did between two times, in packets
+struct Seen {
+    most: u64,
+    /// above 1% of the samples, and above 99%
+    low: u64,
+    high: u64,
+    mean: f64,
+    /// time between two cuts of one flow, on average
+    period: Duration,
+    dropped: u64,
+}
+
+fn run(flows: u32, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
+    let marking = [Class {
+        limit: 1_000 * PACKET,
+        mark: Some(Mark {
+            none: MARK_ABOVE * PACKET,
+            all: MARK_ABOVE * PACKET,
+            on_arrival: true,
+        }),
+        trim: None,
+    }];
+    let config = Config::new(Duration::from_ms(10), Some(4));
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
+    for id in 0..flows {
+        let sender = network.host(switch, LINE, (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let flow = Flow {
+            to: receiver,
+            id,
+            bytes: 1 << 50,
+            entropy: id,
+        };
+        // not all in the same picosecond
+        let start = Time::ZERO + Duration::from_us(u64::from(id) * 7);
+        network.start(start, sender, flow)?;
+    }
+    let built = network.build()?;
+    let mut run = Sequential::new(built.inputs);
+    let mut trace = Vec::new();
+    run.run(Time::ZERO + from, &mut ())?;
+    let (mut samples, mut now) = (Vec::new(), Time::ZERO + from);
+    // the queue once for every packet the link can carry
+    while now < Time::ZERO + to {
+        now = now + BYTE * PACKET;
+        run.run(now, &mut trace)?;
+        let port = &run
+            .node(built.switches[0])
+            .switch()
+            .ok_or("a switch")?
+            .ports()[0];
+        samples.push(port.backlog() / PACKET);
+    }
+    samples.sort_unstable();
+    let cut = |(_, _, record): &(Time, _, _)| {
+        let cause = Cause::Marks;
+        matches!(record, Record::Transport(Event::Cut { cause: c, .. }) if *c == cause)
+    };
+    let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
+    let counts = run
+        .node(built.switches[0])
+        .switch()
+        .ok_or("a switch")?
+        .ports()[0]
+        .counts();
+    Ok(Seen {
+        most: samples[samples.len() - 1],
+        low: samples[samples.len() / 100],
+        high: samples[samples.len() * 99 / 100],
+        mean: samples.iter().sum::<u64>() as f64 / samples.len() as f64,
+        period: Duration::from_ps((to - from).as_ps() * u64::from(flows) / cuts.max(1)),
+        dropped: counts.dropped,
+    })
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
+    for flows in [2u32, 10, 40] {
+        let seen = run(flows, Duration::from_ms(50), Duration::from_ms(150))?;
+        assert_eq!(seen.dropped, 0, "marks keep the queue far below its limit");
+        // packets a round trip of 100 us carries, plus the threshold
+        let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;
+        let swing = 0.5 * (2.0 * f64::from(flows) * pipe).sqrt();
+        let period = 0.5 * (2.0 * pipe / f64::from(flows)).sqrt();
+        // a round trip takes the queue's time too
+        let trip = 100.0 + seen.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
+        println!(
+            "{flows:>5} {:>12} ({:>3}) {:>11} ({swing:>4.1}) {:>18.2} ({period:.2})",
+            seen.most,
+            MARK_ABOVE + u64::from(flows),
+            seen.high - seen.low,
+            seen.period.as_ps() as f64 / 1e6 / trip,
+        );
+    }
+    Ok(())
+}
