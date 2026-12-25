@@ -115,11 +115,11 @@ A fault schedule is a list of input events: which node, at what time, what happe
 
 A number in a model comes from somewhere: a paper, a kernel, a standard, the page of a chip. `model::presets` has one module for each such source, and a result names the presets it ran with.
 
-A source has one name everywhere. It is the name its authors gave it, with its year for a paper and its release for software or a standard, in lower case with hyphens: `dctcp-2010` is the DCTCP paper, `linux-6.18` a kernel, `ns-3.49` a simulator, `csg-htsim-841d9e7` a simulator at a commit. Its module is that name with underscores, `presets::linux_6_18`.
+A source has one name everywhere. It is the name its authors gave it, with its year for a paper and its release for software or a standard, in lower case with hyphens: `dctcp-2010` is the DCTCP paper, `linux-6.18` a kernel, `ns-3.49` a simulator, `csg-htsim-841d9e7` a simulator at a commit. A paper whose subject has no name goes by its first author: `mathis-1997`. Its module is that name with underscores, `presets::linux_6_18`. An example that reproduces a paper has the name too, `examples/dctcp_2010.rs`, and so does the directory of programs for other simulators, `reproductions/dctcp-2010`.
 
 Beside each module is a file of the same name, `linux-6.18.md`. It lists every number the module holds and where in the source it stands. A number the source does not give is margay's choice, and the file says so. The file is the module's documentation, so a module does not build without it. A test checks that each file starts with its name and links to its source, and that no name comes twice.
 
-What differs between sources is a field and not a mode. DCTCP has four: its gain, the share of marks a sender starts from, how a window shrinks, and the least window it keeps. `dctcp-2010` and `linux-6.18` differ in three of them. A preset with one field changed is a configuration without a name, and a result that uses one says which field.
+What differs between sources is a field and not a mode. DCTCP has four: its gain, the share of marks a sender starts from, how a window shrinks, and the least window it keeps. `dctcp-2010` and `linux-6.18` differ in three of them. TCP below it has two more that sources differ in: how a window grows above its threshold, and how many segments one acknowledgement counts for. Linux and ns-3.49 agree on these but for one bit, whether the count toward the next segment starts again at a cut. A preset with one field changed is a configuration without a name, and a result that uses one says which field.
 
 A configuration of a user's own takes the same form: a module, a `Source` with a link, and a file beside it.
 
@@ -195,7 +195,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 126 to 372 ns per packet-hop on the sequential executor, more as the network grows, and 70 to 107 ns on the parallel one with two threads ([performance.md](performance.md)). Two comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 59th to a 46th of ns-3's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 126 to 372 ns per packet-hop on the sequential executor, more as the network grows, and 70 to 107 ns on the parallel one with two threads ([performance.md](performance.md)). Two comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 56th to a 45th of ns-3's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 
