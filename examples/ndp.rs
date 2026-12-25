@@ -1,8 +1,9 @@
 //! NDP on a fat tree, with htsim's numbers and htsim's connection matrices:
-//!   cargo run --release --example ndp -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15]
-//! prints when each flow was acknowledged in full, as htsim's htsim_ndp does
+//!   cargo run --release --example ndp -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
+//! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
+//! `threads=0` is the sequential executor; any other number gives the same lines
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::{
     Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
 };
@@ -45,11 +46,24 @@ const HOST: [Class; 2] = [Class {
     trim: None,
 }; 2];
 
+/// frames the switches trimmed, and frames they dropped
+fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> (u64, u64) {
+    let ports = nodes
+        .filter_map(Device::switch)
+        .flat_map(|switch| switch.ports());
+    ports.fold((0, 0), |(trimmed, dropped), port| {
+        let counts = port.counts();
+        (trimmed + counts.trimmed, dropped + counts.dropped)
+    })
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
-            "usage: ndp <k> <connection matrix> [seed=1] [gbps=100] [queue=15] [window=15]".into(),
+            "usage: ndp <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
+                    [window=15] [threads=0]"
+                .into(),
         );
     };
     let option = |name: &str, default: u64| {
@@ -102,10 +116,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         flows.push((from, to));
     }
 
-    let built = network.build()?;
-    let mut run = Sequential::with_digest(built.inputs);
+    let inputs = network.build()?.inputs;
     let mut trace = Vec::new();
-    run.run(Time::MAX, &mut trace)?;
+    let ((trimmed, dropped), events, digest) = match option("threads", 0)? {
+        0 => {
+            let mut run = Sequential::with_digest(inputs);
+            run.run(Time::MAX, &mut trace)?;
+            (lost(run.nodes()), run.delivered(), run.digest())
+        }
+        threads => {
+            let mut run = Parallel::with_digest(inputs, threads as usize);
+            run.run(Time::MAX, &mut trace)?;
+            (lost(run.nodes()), run.delivered(), run.digest())
+        }
+    };
     for (time, _, record) in &trace {
         if let Record::Transport(Done { flow, again, .. }) = record {
             let (from, to) = flows[*flow as usize];
@@ -113,18 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
         }
     }
-    let ports = run
-        .nodes()
-        .filter_map(Device::switch)
-        .flat_map(|switch| switch.ports());
-    let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
-        (
-            trimmed + port.counts().trimmed,
-            dropped + port.counts().dropped,
-        )
-    });
-    let events = run.delivered();
-    let digest = run.digest().ok_or("no digest")?;
+    let digest = digest.ok_or("no digest")?;
     println!(
         "flows {} trimmed {trimmed} dropped {dropped} events {events} digest {digest}",
         flows.len()
