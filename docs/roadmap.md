@@ -12,9 +12,9 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 
 ## Order of work
 
-1. An executor that delivers a node's events in batches, as far ahead as its incoming delays allow, and runs nodes on several threads. Its results are checked against the sequential executor by digest. [performance.md](performance.md) has the measurements that ask for it.
-2. The classic results, chosen by a literature search for papers whose simulator code is public: the transports and queues they need, each with its reproduction. With them come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again.
-3. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
+1. The classic results, chosen by a literature search for papers whose simulator code is public: the transports and queues they need, each with its reproduction. With them come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again.
+2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
+3. The parallel executor where [performance.md](performance.md) shows it weak: a queue that keeps the few pending events of a part together, parts dealt to threads by which exchange the most events, and threads that stay between calls of `run`. On a fat tree of 432 hosts one thread in parts is slower than the sequential executor today.
 4. A comparison with ns-3 on one scenario and one machine, as htsim has now: the results each gives, the cost per packet-hop, and what each guarantees about repeating a run.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
 6. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the steps above have stopped changing the kernel's interface.

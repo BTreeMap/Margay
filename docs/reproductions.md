@@ -68,7 +68,7 @@ The table shows wall time for the whole program, start to exit, on the machine o
 | Incast, 431 of 900 kB | 603 ms | 107 ms | 5.6 |
 | Permutation, 432 of 20 MB | 14,194 ms | 3,112 ms | 4.6 |
 
-Both use one thread. The last row is 20.8 million events in margay, 150 ns each.
+Both use one thread: margay runs on its sequential executor here. The last row is 20.8 million events in margay, 150 ns each.
 
 ### To run it again
 
@@ -87,4 +87,4 @@ $ cargo run --release --example ndp -- 12 perm.cm seed=1
 $ cargo run --release --example ndp -- 12 perm.cm seed=1 gbps=10 queue=8 window=30
 ```
 
-Both print one line per flow with the time its last acknowledgement arrived, in microseconds.
+Both print one line per flow with the time its last acknowledgement arrived, in microseconds. With `threads=2` margay runs in parts on two threads and prints the same lines.
