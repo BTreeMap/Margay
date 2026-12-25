@@ -47,7 +47,12 @@ fn measure(leaves: u32, each: u32, frames: u64, digest: bool) {
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(leaf, HOST, &CLASSES, Burst::new(FRAME, 64, 1, true))
+                    .host(
+                        leaf,
+                        HOST,
+                        (&CLASSES, &CLASSES),
+                        Burst::new(FRAME, 64, 1, true),
+                    )
                     .unwrap(),
             );
         }

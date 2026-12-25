@@ -4,7 +4,7 @@ use super::frame::Address;
 use super::host::{Host, Transport};
 use super::port::{Class, Line, Port};
 use super::random::Random;
-use super::switch::Switch;
+use super::switch::{Among, Switch};
 use super::{Device, Signal};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -16,11 +16,12 @@ pub struct SwitchId(pub u32);
 /// a network being described
 pub struct Network<T: Transport> {
     seed: u64,
+    among: Among,
     /// per switch: time inside it, then the far end of each port
     switches: Vec<(Duration, Vec<End>)>,
     hosts: Vec<(Address, T)>,
-    /// in the order made, which at each end is the order of its ports
-    links: Vec<(End, End, Line, Vec<Class>)>,
+    /// in the order made, which at each end is the order of its ports. queues of each end
+    links: Vec<(End, End, Line, [Vec<Class>; 2])>,
     starts: Vec<(Time, usize, T::Start)>,
 }
 
@@ -79,11 +80,17 @@ impl<T: Transport> Network<T> {
     pub fn new(seed: u64) -> Network<T> {
         Network {
             seed,
+            among: Among::Hash,
             switches: Vec::new(),
             hosts: Vec::new(),
             links: Vec::new(),
             starts: Vec::new(),
         }
+    }
+
+    /// how its switches choose among equal paths. by hash unless told
+    pub fn among(&mut self, among: Among) {
+        self.among = among;
     }
 
     /// adds a switch that takes `inside` from the last bit in to the queue
@@ -103,28 +110,24 @@ impl<T: Transport> Network<T> {
         self.ports(a)?;
         self.ports(b)?;
         let (a, b) = (End::Switch(a.0), End::Switch(b.0));
-        self.link(a, b, line, classes);
+        self.link(a, b, line, [classes.to_vec(), classes.to_vec()]);
         Ok(())
     }
 
-    /// adds a host at `switch`. `line.reach` is the cable, `classes` the queues at both ends
+    /// adds a host at `switch`. `line.reach` is the cable. queues: of the switch's port, of the host's
     pub fn host(
         &mut self,
         switch: SwitchId,
         line: Line,
-        classes: &[Class],
+        (down, up): (&[Class], &[Class]),
         transport: T,
     ) -> Result<Address, NetworkError> {
         let address = Address {
             switch: switch.0,
             port: self.ports(switch)?,
         };
-        self.link(
-            End::Switch(address.switch),
-            End::Host(self.hosts.len()),
-            line,
-            classes,
-        );
+        let ends = (End::Switch(address.switch), End::Host(self.hosts.len()));
+        self.link(ends.0, ends.1, line, [down.to_vec(), up.to_vec()]);
         self.hosts.push((address, transport));
         Ok(address)
     }
@@ -155,13 +158,13 @@ impl<T: Transport> Network<T> {
         Ok(ports.len() as u32)
     }
 
-    fn link(&mut self, a: End, b: End, line: Line, classes: &[Class]) {
+    fn link(&mut self, a: End, b: End, line: Line, classes: [Vec<Class>; 2]) {
         for (near, far) in [(a, b), (b, a)] {
             if let End::Switch(switch) = near {
                 self.switches[switch as usize].1.push(far);
             }
         }
-        self.links.push((a, b, line, classes.to_vec()));
+        self.links.push((a, b, line, classes));
     }
 
     /// time a frame takes at `end` before it is queued
@@ -220,7 +223,7 @@ impl<T: Transport> Network<T> {
         let mut ports: Vec<Vec<Port<T::Header>>> =
             (0..count + self.hosts.len()).map(|_| Vec::new()).collect();
         for (a, b, line, classes) in &self.links {
-            for (near, far) in [(*a, *b), (*b, *a)] {
+            for ((near, far), classes) in [(*a, *b), (*b, *a)].into_iter().zip(classes) {
                 let (node, line) = (
                     node(near),
                     Line {
@@ -247,7 +250,12 @@ impl<T: Transport> Network<T> {
                 .into_iter()
                 .for_each(|(ports, set)| sets[set as usize] = ports);
             let salt = Random::new(self.seed, number, SALT).next();
-            let switch = Switch::new(number, ports.next().unwrap_or_default(), route, sets, salt);
+            let switch = Switch::new(
+                number,
+                ports.next().unwrap_or_default(),
+                (route, sets),
+                (self.among, salt),
+            );
             switches.push(inputs.node(Device::Switch(switch))?);
         }
         let mut hosts = Vec::new();

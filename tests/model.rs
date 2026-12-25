@@ -3,7 +3,7 @@
 use margay::kernel::{Digest, Duration, InputError, NodeId, Sequential, Time};
 use margay::model::{
     Address, Built, Burst, Class, Counts, Device, Line, Message, Network, NetworkError, Received,
-    Record, SwitchId,
+    Record, SwitchId, Trim,
 };
 
 /// 800 Gb/s
@@ -98,7 +98,11 @@ fn star(hosts: u32, classes: &[Class]) -> (Network<Burst>, Vec<Address>) {
     let mut network = Network::new(1);
     let switch = network.switch(INSIDE);
     let hosts = (0..hosts)
-        .map(|_| network.host(switch, LINE, classes, burst(false)).unwrap())
+        .map(|_| {
+            network
+                .host(switch, LINE, (classes, classes), burst(false))
+                .unwrap()
+        })
         .collect();
     (network, hosts)
 }
@@ -214,7 +218,11 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
 #[test]
 fn a_full_queue_trims_what_may_be_trimmed() {
     let class = Class {
-        trim: Some((64, 0)),
+        trim: Some(Trim {
+            bytes: 64,
+            class: 0,
+            newest: false,
+        }),
         ..data(5_000)
     };
     let (ran, hosts) = incast(20, class);
@@ -268,7 +276,12 @@ fn marks_between_the_thresholds_follow_the_seed() {
         let hosts: Vec<_> = (0..3)
             .map(|_| {
                 network
-                    .host(switch, LINE, &[CONTROL, class], burst(false))
+                    .host(
+                        switch,
+                        LINE,
+                        (&[CONTROL, class], &[CONTROL, class]),
+                        burst(false),
+                    )
                     .unwrap()
             })
             .collect();
@@ -318,7 +331,11 @@ fn clos(
                 .unwrap();
         }
         for _ in 0..each {
-            hosts.push(network.host(*leaf, LINE, &classes, burst(spray)).unwrap());
+            hosts.push(
+                network
+                    .host(*leaf, LINE, (&classes, &classes), burst(spray))
+                    .unwrap(),
+            );
         }
     }
     (network, hosts, leaves)
@@ -416,7 +433,12 @@ fn a_frame_for_nowhere_is_recorded() {
     let (mut network, hosts) = star(1, &[CONTROL, data(1 << 20)]);
     let island = network.switch(INSIDE);
     let far = network
-        .host(island, LINE, &[CONTROL, data(1 << 20)], burst(false))
+        .host(
+            island,
+            LINE,
+            (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
+            burst(false),
+        )
         .unwrap();
     network
         .start(
@@ -450,7 +472,7 @@ fn a_description_is_checked() {
     );
     assert_eq!(
         network
-            .host(nowhere, LINE, &classes, burst(false))
+            .host(nowhere, LINE, (&classes, &classes), burst(false))
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
@@ -469,7 +491,9 @@ fn a_description_is_checked() {
         reach: Duration::ZERO,
         ..LINE
     };
-    network.host(switch, line, &classes, burst(false)).unwrap();
+    network
+        .host(switch, line, (&classes, &classes), burst(false))
+        .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),
         to: NodeId(1),
