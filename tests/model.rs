@@ -138,6 +138,35 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
 }
 
 #[test]
+fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
+    let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
+    network.cut_through(0);
+    let message = Message {
+        to: hosts[1],
+        flow: 7,
+        bytes: PAYLOAD,
+    };
+    network.start(Time::ZERO, hosts[0], message).unwrap();
+    // the frame's own bytes count once, on the way out of the switch
+    let took = Duration::from_ps(ACROSS.as_ps() - BYTE.as_ps() * u64::from(FRAME));
+    assert_eq!(run(network).received()[0].0, Time::ZERO + took);
+    // with 64 bytes to read first, those count twice
+    let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
+    network.cut_through(64);
+    network
+        .start(
+            Time::ZERO,
+            hosts[0],
+            Message {
+                to: hosts[1],
+                ..message
+            },
+        )
+        .unwrap();
+    assert_eq!(run(network).received()[0].0, Time::ZERO + took + BYTE * 64);
+}
+
+#[test]
 fn frames_follow_each_other_at_the_rate_of_the_line() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     let begin = Time::from_ps(12_345);

@@ -88,6 +88,8 @@ pub struct Port<H> {
     number: u32,
     line: Line,
     classes: Vec<(Class, VecDeque<Frame<H>>, u64)>,
+    /// bytes of a frame the far end waits for before it acts on the frame
+    head: u32,
     /// when the frame on the wire has left, gap included
     free_at: Time,
     /// the frame on the wire: when its last bit leaves, its class, its bytes.
@@ -109,12 +111,20 @@ impl<H> Port<H> {
                 .iter()
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
+            head: u32::MAX,
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
             random,
             counts: Counts::default(),
         }
+    }
+
+    /// the same port to an end that acts on a frame once `bytes` of it have arrived, as a
+    /// switch that cuts through does. the end must send no faster than it receives
+    pub fn heard_after(mut self, bytes: u32) -> Port<H> {
+        self.head = bytes;
+        self
     }
 
     /// sends `frame` now if the wire is free, else queues it, trims it or drops it
@@ -226,7 +236,8 @@ impl<H> Port<H> {
         self.leaving = (now + sent, frame.class, frame.bytes);
         self.counts.frames += 1;
         self.counts.bytes += u64::from(frame.bytes);
-        out.send(Outgoing(self.number), sent + reach, Signal::Frame(frame));
+        let heard = byte * u64::from(preamble + frame.bytes.min(self.head));
+        out.send(Outgoing(self.number), heard + reach, Signal::Frame(frame));
     }
 
     fn fits(&self, now: Time, frame: &Frame<H>) -> bool {

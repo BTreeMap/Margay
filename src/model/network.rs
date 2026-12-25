@@ -17,6 +17,8 @@ pub struct SwitchId(pub u32);
 pub struct Network<T: Transport> {
     seed: u64,
     among: Among,
+    /// bytes of a frame a switch waits for, if not all
+    head: Option<u32>,
     /// per switch: time inside it, then the far end of each port
     switches: Vec<(Duration, Vec<End>)>,
     hosts: Vec<(Address, T)>,
@@ -81,6 +83,7 @@ impl<T: Transport> Network<T> {
         Network {
             seed,
             among: Among::Hash,
+            head: None,
             switches: Vec::new(),
             hosts: Vec::new(),
             links: Vec::new(),
@@ -91,6 +94,13 @@ impl<T: Transport> Network<T> {
     /// how its switches choose among equal paths. by hash unless told
     pub fn among(&mut self, among: Among) {
         self.among = among;
+    }
+
+    /// switches cut through: each acts on a frame once its first `bytes` have arrived, and
+    /// its time inside counts from there. with 0 that time is first bit in to first bit out,
+    /// as chip makers give it. every line into a switch must be as fast as the lines out
+    pub fn cut_through(&mut self, bytes: u32) {
+        self.head = Some(bytes);
     }
 
     /// adds a switch that takes `inside` from the last bit in to the queue
@@ -233,12 +243,16 @@ impl<T: Transport> Network<T> {
                 );
                 let made = &mut ports[node.0 as usize];
                 let number = made.len() as u32;
-                made.push(Port::new(
+                let port = Port::new(
                     number,
                     line,
                     classes,
                     Random::new(self.seed, node.0, number),
-                ));
+                );
+                made.push(match (far, self.head) {
+                    (End::Switch(_), Some(bytes)) => port.heard_after(bytes),
+                    _ => port,
+                });
             }
         }
         let mut ports = ports.into_iter();
