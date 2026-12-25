@@ -1,6 +1,6 @@
 # Performance
 
-What is measured so far is the kernel alone. No network model exists, so there is no cost per packet-hop yet.
+Two things are measured: the kernel alone, and a network of the first models. Both ran on one small machine, and neither has been compared with another simulator yet.
 
 ## The kernel
 
@@ -26,6 +26,22 @@ The cost grows with the number of nodes. With 100,000 nodes an event costs about
 
 The digest costs 68 ns per event on the last row, which takes 261 ns with it.
 
+## A network
+
+`cargo bench --bench clos` runs `benches/clos.rs`: a two-tier network at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, and switches that take 250 ns. Every host sends one message to a host half the network away, in frames of 4 KiB of payload, each frame on its own path. The transport is `Burst`, which sends at the rate of the line and acknowledges nothing. A packet-hop is one frame over one link.
+
+The table shows the cost per packet-hop for three sizes, on the machine above, one run each of about 20 million packet-hops.
+
+| Hosts | Switches | Events per packet-hop | ns per packet-hop |
+| --- | --- | --- | --- |
+| 256 | 32 | 1.74 | 123 |
+| 2,048 | 96 | 1.73 | 304 |
+| 8,192 | 192 | 1.71 | 472 |
+
+A packet-hop takes 1.7 events: the arrival, a timer at the sender for one frame in four links, and a timer for about half the frames because they wait behind another at a port. Sprayed frames collide at ports even when the network has room for all of them.
+
+The cost per event grows from 71 ns at 256 hosts to 276 ns at 8,192, as it did for the kernel alone when nodes grew. The digest adds 50 ns per packet-hop at 2,048 hosts.
+
 ## What follows
 
-The [cost table](design.md#cost) in the design has rows at 10 ns, 100 ns and 1 µs per packet-hop. A packet-hop is one or two events plus the work of a model, so on this machine the sequential executor is between the last two rows at 100,000 nodes. Delivering a node's events in batches, as far ahead as its incoming delays allow, would touch each node once per batch. That belongs to the parallel executor in the [roadmap](roadmap.md).
+The [cost table](design.md#cost) in the design has rows at 10 ns, 100 ns and 1 µs per packet-hop. On this machine the sequential executor is between the last two, and it moves toward the last as the network grows. Two changes are planned from this. Delivering a node's events in batches, as far ahead as its incoming delays allow, touches a node once per batch: a spine here would take about 800 frames per batch. Running nodes on several threads uses the same rule. Both are the first item of the [roadmap](roadmap.md).
