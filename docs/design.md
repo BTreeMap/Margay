@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and three transports, TCP with DCTCP, NDP and a UDP-like sender. The UET transport, routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
+The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and three transports: TCP with DCTCP, NDP, and an open-loop sender. The UET transport, routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
 
 ## Terms
 
@@ -103,21 +103,50 @@ Everything a network engineer would name is a model: a port, a queue, a switch, 
 
 Switch latency is added to the minimum delay of every edge into the switch, so it costs no event. It also lengthens those edges from the 10 ns of a rack cable to 260 ns for a switch latency of 250 ns ([Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), by Broadcom's figure), and that delay is the lookahead a parallel executor uses. What this simplifies: a switch's queues see a packet only at the end of that time.
 
-The table lists mechanisms from the two documents and the model each belongs to. None needs anything from the kernel beyond messages and timers.
-
-| Mechanism | Source | Model |
-| --- | --- | --- |
-| A path chosen for each packet by an entropy value | MRC paper; UE 1.1 §3.6.16 | transport, switch |
-| Static source routes with SRv6 | MRC paper | switch |
-| ECN marking at dequeue | UE 1.1 §3.6.4.1 | port |
-| Packet trimming | UE 1.1 §4.1 | port |
-| Link layer retry and credit-based flow control | UE 1.1 §5.1, §5.2 | port |
-| Frames on 8-byte boundaries, with fewer idle bytes | UE 1.1 §5.5 | port |
-| Congestion signals in a link-layer tag | UE 1.1 §4.2 | port, transport |
-| NSCC and RCCC congestion control | UE 1.1 §3.6.13, §3.6.14 | transport |
-| Collectives computed in switches | UE 1.1 §2.4 | switch |
-
 Link layer retry shows why the kernel has no notion of a packet. Its acknowledgements and the credits of flow control are 8-byte control ordered sets sent between frames (UE 1.1 §6.2), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would have needed a change for each. Here both are messages on an edge, and the port models at the two ends give them meaning.
+
+### What the models must carry
+
+The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it, and HPCC, NDP and Opera were read for their terms. The other rows are from the papers as we know them and were not read again.
+
+| Mechanism | From | Needs | State |
+| --- | --- | --- | --- |
+| ECN marking by threshold or with a probability that rises to Pmax, at enqueue or dequeue, off on the last hop | DCTCP, DCQCN, UE 1.1 §3.6.4.1, MRC | a marking profile per queue | written, without Pmax |
+| Packet trimming into a higher traffic class | NDP, UE 1.1 §4.1, MRC | port | written |
+| In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | not written |
+| CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | not written |
+| Service order from the packet: remaining flow size, message priority | pFabric, Homa | a queue ordered by a rank the header gives | not written |
+| Packets a switch makes: return-to-sender, a congestion notice to the sender | NDP, Bolt | a header that can make a reply from itself | not written |
+| Weighted round robin between traffic classes | NDP (headers 10:1), UE traffic classes | queue discipline | strict priority only |
+| A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | not written |
+| PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | not written |
+| Credit-based flow control per virtual channel, link layer retry | UE 1.1 §5.2, §5.1 | the same with credits, and a link that retransmits | not written |
+| Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
+| Credit packets that switches rate-limit | ExpressPass | a rate limit on a queue | not written |
+| ECMP on a flow hash, packet spraying by entropy value | UET, MRC, NDP | switch | written |
+| Static source routes, one segment per switch (SRv6 uSID) | MRC | switch | written, as digits of the entropy value |
+| Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | not written |
+| Routes that change: failures, circuits | Opera, Jupiter | routes by message | not written |
+| A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | not written |
+| Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | not written |
+| Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | one event type holds timers and packets |
+| Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | not written |
+| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | NDP written |
+| Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | not written |
+| One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
+| Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
+| Partitions and threads chosen by a policy, heuristic or learned | Unison | a result that does not depend on the choice, and event counts per partition | the first holds |
+
+Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames, credits and the ordered sets of link layer retry are messages on the reverse edge, and they wait for the packet on the wire as they do in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
+
+The model interfaces do not hold. Six change before 0.1.0, the one that touches most code first.
+
+1. Host and address. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
+2. Application. A host is a transport and an application above it. The transport tells the application what arrived and what completed, and the application starts flows and sets timers. Input events go to the application. The ASTRA-sim binding is one application, and a collective is another.
+3. Queue and buffer. A port is a transmitter and a queue discipline, and a switch has a buffer policy across its ports and the state of flow control per link. The trait is settled once PFC with a shared buffer, pFabric's queue and weighted round robin are written against it, because they are unlike each other.
+4. Header. A transport's header takes part in what switches do: it is offered each hop's signals at dequeue, gives a rank to a queue that asks, and makes a reply for a switch that sends one back. Each has a default that does nothing, so a transport that uses none pays nothing.
+5. Forwarding. The choice among next hops is a policy with state, where it is an enum of two today.
+6. Scenario. Topology, workload and faults are data that the packet-level build reads, so that a model at another fidelity reads the same.
 
 ### Events per packet-hop
 

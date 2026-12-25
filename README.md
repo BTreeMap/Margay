@@ -99,7 +99,7 @@ The table gives each published result, what margay gets, and what it was compare
 - Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin and Kmax at enqueue or at dequeue, tail drop, and packet trimming.
 - Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
-- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. A UDP-like sender without feedback.
+- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
 - Topologies and workloads: leaf-spine, fat tree, Poisson flow arrivals from published flow size distributions.
 - Presets: every value taken from a paper, a kernel, a standard or a chip is named for its source, such as `dctcp_2010` or `linux_6_18`, with a note that says where it was read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
 
@@ -112,6 +112,7 @@ On a fabric of 8,192 hosts at 800 Gb/s, margay takes 341 ns per packet per hop o
 - The Ultra Ethernet transport with NSCC, and the other transports studies compare against.
 - Routes that change during a run, and a controller for optical circuit switches. Until then a design whose paths follow its circuits, such as Opera, cannot run.
 - PFC, credit-based flow control and shared switch buffers.
+- Hosts on several parallel planes, as in the MRC paper, and applications above the transport, such as a collective.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 
 [design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) defines the terms and says what is built and why. [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) says what 0.1.0 means.
