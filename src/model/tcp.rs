@@ -1,5 +1,6 @@
 //! TCP as a simulator needs it: NewReno (RFC 5681, RFC 6582) with the timer of
-//! RFC 6298, and DCTCP's use of marks (Alizadeh et al., SIGCOMM 2010) on top.
+//! RFC 6298, and DCTCP's use of marks on top, as its paper has it (Alizadeh et al.,
+//! SIGCOMM 2010) or as Linux does (`Shrink`).
 //! simplified: no handshake, no receive window, no selective or delayed
 //! acknowledgement, and every segment but a flow's last is full
 
@@ -22,8 +23,23 @@ pub struct Config {
     /// DCTCP: frames may be marked, and the window shrinks by half the share marked.
     /// the gain is 1 in 2 to this power: 4 in the paper
     pub dctcp: Option<u32>,
+    /// how a window shrinks for marks
+    pub shrink: Shrink,
     /// class of every frame at ports
     pub class: u8,
+}
+
+/// what a DCTCP sender does once marks tell it to shrink its window
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shrink {
+    /// at once, and the window grows again with the next acknowledgement: the paper's sender
+    AtOnce,
+    /// at once, and the window does not grow until everything sent before is
+    /// acknowledged: ns-3 with its classic recovery
+    Held,
+    /// over the round trip that follows, in step with what is acknowledged (RFC 6937), to
+    /// no less than two segments, and no growth meanwhile: Linux, and ns-3 as it ships
+    Spread,
 }
 
 /// bytes to send
@@ -81,7 +97,7 @@ pub enum Event {
         flow: u32,
         /// why
         cause: Cause,
-        /// the window after, in bytes
+        /// the window after, in bytes. for `Shrink::Spread`, the one it comes down to
         window: u64,
     },
     /// a flow is acknowledged in full
@@ -135,8 +151,7 @@ struct Sender {
     threshold: u64,
     /// acknowledgements of `base` in a row
     repeats: u32,
-    /// repairing a loss: `next` when it was found
-    recovering: Option<u64>,
+    phase: Phase,
     /// no loss is looked for by repeats before `base` reaches this
     after: u64,
     /// smoothed round trip and its variation in picoseconds, once there is a sample
@@ -164,6 +179,30 @@ struct Marks {
     cut_until: u64,
 }
 
+/// what a sender is in the middle of. one thing at a time
+#[derive(Clone)]
+enum Phase {
+    /// nothing: the window grows
+    Open,
+    /// marks cut its window, and what it sent before is not all acknowledged: no growth
+    Held,
+    /// the same, with the window still on its way down
+    Reducing(Reducing),
+    /// repairing a loss: `next` when it was found
+    Repairing(u64),
+}
+
+/// a window on its way down to `target`
+#[derive(Clone)]
+struct Reducing {
+    target: u64,
+    /// the window it started from
+    prior: u64,
+    /// bytes acknowledged, and bytes sent, since it started
+    delivered: u64,
+    out: u64,
+}
+
 const ONE: u64 = 1 << 20;
 /// RFC 6298 lets patience stop growing at a minute
 const LONGEST: Duration = Duration::from_s(60);
@@ -177,6 +216,7 @@ impl Config {
             window: 2,
             patience,
             dctcp,
+            shrink: Shrink::AtOnce,
             class: 0,
         }
     }
@@ -197,9 +237,37 @@ impl Tcp {
         let sender = self.sending.get(&flow)?;
         Some((sender.window, sender.marks.share))
     }
+
+    /// whether a flow it sends is repairing a loss
+    pub fn repairing(&self, flow: u32) -> Option<bool> {
+        let sender = self.sending.get(&flow)?;
+        Some(matches!(sender.phase, Phase::Repairing(_)))
+    }
 }
 
 impl Sender {
+    fn new(config: &Config, flow: Flow, began: Time) -> Sender {
+        Sender {
+            flow,
+            began,
+            base: 0,
+            next: 0,
+            top: 0,
+            window: u64::from(config.window) * u64::from(config.segment),
+            threshold: u64::MAX,
+            repeats: 0,
+            phase: Phase::Open,
+            after: 0,
+            trip: None,
+            patience: config.patience,
+            deadline: None,
+            timer: None,
+            marks: Marks::default(),
+            again: 0,
+            waits: 0,
+        }
+    }
+
     fn frame(&self, config: &Config, from: u64, nic: &Nic<Tcp>) -> Frame<Segment> {
         let length = u64::from(config.segment).min(self.flow.bytes - from) as u32;
         Frame {
@@ -232,6 +300,9 @@ impl Sender {
             }
             self.again += u32::from(self.next < self.top);
             nic.send(self.frame(config, self.next, nic));
+            if let Phase::Reducing(reducing) = &mut self.phase {
+                reducing.out += end - self.next;
+            }
             (self.next, self.top) = (end, self.top.max(end));
         }
         self.wait(nic);
@@ -283,18 +354,58 @@ impl Sender {
             marks.share = marks.share - (marks.share >> gain) + (share >> gain);
             (marks.seen, marks.until) = ((0, 0), self.top);
         }
-        if marked && self.base > marks.cut_until && self.recovering.is_none() {
+        if marked && self.base > marks.cut_until && !matches!(self.phase, Phase::Repairing(_)) {
             marks.cut_until = self.top;
             let less = self.window - (self.window * marks.share / ONE) / 2;
-            self.window = less.max(u64::from(config.segment));
-            self.threshold = self.window;
-            let (flow, cause, window) = (self.flow.id, Cause::Marks, self.window);
+            let segment = u64::from(config.segment);
+            if config.shrink == Shrink::Spread {
+                self.threshold = less.max(2 * segment);
+                self.phase = Phase::Reducing(Reducing {
+                    target: self.threshold,
+                    prior: self.window,
+                    delivered: 0,
+                    out: 0,
+                });
+                self.reduce(bytes, segment);
+            } else {
+                self.window = less.max(segment);
+                self.threshold = self.window;
+                if config.shrink == Shrink::Held {
+                    self.phase = Phase::Held;
+                }
+            }
+            let (flow, cause, window) = (self.flow.id, Cause::Marks, self.threshold);
             nic.record(|| Event::Cut {
                 flow,
                 cause,
                 window,
             });
         }
+    }
+
+    /// RFC 6937 on an acknowledgement of `bytes` while the window is on its way down: as
+    /// much may leave as keeps what is unacknowledged falling in step toward the target.
+    /// Linux's tcp_cwnd_reduction, in bytes
+    fn reduce(&mut self, bytes: u64, segment: u64) {
+        let Phase::Reducing(reducing) = &mut self.phase else {
+            return;
+        };
+        reducing.delivered += bytes;
+        let flight = self.top - self.base;
+        let may = if flight > reducing.target {
+            let share = (reducing.delivered * reducing.target).div_ceil(reducing.prior);
+            share.saturating_sub(reducing.out)
+        } else {
+            let behind = reducing.delivered.saturating_sub(reducing.out).max(bytes) + segment;
+            behind.min(reducing.target - flight)
+        };
+        // the first acknowledgement always lets a segment out
+        let may = if reducing.out == 0 {
+            may.max(segment)
+        } else {
+            may
+        };
+        self.window = flight + may;
     }
 
     fn acknowledged(&mut self, config: &Config, ack: Segment, nic: &mut Nic<Tcp>) -> bool {
@@ -313,20 +424,33 @@ impl Sender {
             (self.base, self.next) = (through, self.next.max(through));
             self.deadline = None;
             self.learn((nic.now() - sent).as_ps(), config.patience);
-            match self.recovering {
+            match self.phase {
                 // the loss is repaired
-                Some(found) if through >= found => {
+                Phase::Repairing(found) if through >= found => {
                     self.window = self.threshold.min(self.top - self.base + segment);
-                    (self.recovering, self.repeats) = (None, 0);
+                    (self.phase, self.repeats) = (Phase::Open, 0);
                 }
                 // one more segment was lost
-                Some(_) => {
+                Phase::Repairing(_) => {
                     self.window = self.window.saturating_sub(bytes) + segment;
                     self.repeat(config, nic);
                 }
-                None => {
+                _ => {
                     self.repeats = 0;
+                    // what was sent before the cut is acknowledged
+                    let passed = through > self.marks.cut_until;
+                    if let (Phase::Reducing(reducing), true) = (&self.phase, passed) {
+                        self.window = reducing.target;
+                    }
+                    if passed {
+                        self.phase = Phase::Open;
+                    }
+                    self.reduce(bytes, segment);
+                    // Linux starts the next reduction before it would grow the window
+                    let again = marked && passed && config.shrink == Shrink::Spread;
+                    let held = !matches!(self.phase, Phase::Open) || again;
                     self.window += match self.window < self.threshold {
+                        _ if held => 0,
                         true => bytes.min(segment),
                         false => (segment * segment / self.window).max(1),
                     };
@@ -337,12 +461,12 @@ impl Sender {
             }
         } else if through == self.base && self.base < self.top {
             self.repeats += 1;
-            if self.recovering.is_some() {
+            if matches!(self.phase, Phase::Repairing(_)) {
                 self.window += segment;
             } else if self.repeats == 3 && self.base >= self.after {
                 self.threshold = ((self.top - self.base) / 2).max(2 * segment);
                 self.window = self.threshold + 3 * segment;
-                (self.recovering, self.after) = (Some(self.top), self.top);
+                (self.phase, self.after) = (Phase::Repairing(self.top), self.top);
                 let (flow, cause, window) = (self.flow.id, Cause::Repeats, self.threshold);
                 nic.record(|| Event::Cut {
                     flow,
@@ -367,7 +491,7 @@ impl Sender {
             self.waits += 1;
             self.threshold = ((self.top - self.base) / 2).max(2 * segment);
             self.window = segment;
-            (self.recovering, self.repeats, self.after) = (None, 0, self.top);
+            (self.phase, self.repeats, self.after) = (Phase::Open, 0, self.top);
             self.next = self.base;
             self.patience = (self.patience * 2).min(LONGEST);
             self.deadline = None;
@@ -389,25 +513,7 @@ impl Transport for Tcp {
     type Record = Event;
 
     fn start(&mut self, flow: Flow, nic: &mut Nic<Tcp>) {
-        let mut sender = Sender {
-            flow,
-            began: nic.now(),
-            base: 0,
-            next: 0,
-            top: 0,
-            window: u64::from(self.config.window) * u64::from(self.config.segment),
-            threshold: u64::MAX,
-            repeats: 0,
-            recovering: None,
-            after: 0,
-            trip: None,
-            patience: self.config.patience,
-            deadline: None,
-            timer: None,
-            marks: Marks::default(),
-            again: 0,
-            waits: 0,
-        };
+        let mut sender = Sender::new(&self.config, flow, nic.now());
         sender.fill(&self.config, nic);
         if flow.bytes == 0 {
             let (to, flow, took) = (flow.to, flow.id, Duration::ZERO);
@@ -485,5 +591,84 @@ impl Transport for Tcp {
         if let Some(sender) = self.sending.get_mut(&flow) {
             sender.waited(&self.config, nic);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEGMENT: u64 = 1_460;
+
+    /// a sender with nine segments unacknowledged and its window on the way down to seven
+    fn nine_to_seven() -> Sender {
+        let config = Config::new(Duration::from_ms(10), Some(4));
+        let flow = Flow {
+            to: Address { switch: 0, port: 0 },
+            id: 0,
+            bytes: u64::MAX,
+            entropy: 0,
+        };
+        let mut sender = Sender::new(&config, flow, Time::ZERO);
+        (sender.window, sender.top) = (9 * SEGMENT, 9 * SEGMENT);
+        sender.phase = Phase::Reducing(Reducing {
+            target: 7 * SEGMENT,
+            prior: 9 * SEGMENT,
+            delivered: 0,
+            out: 0,
+        });
+        sender
+    }
+
+    /// one segment is acknowledged, and what the window then allows is sent, as `fill` would
+    fn acknowledge(sender: &mut Sender) -> u64 {
+        sender.base += SEGMENT;
+        sender.reduce(SEGMENT, SEGMENT);
+        let sent = (sender.base + sender.window - sender.top) / SEGMENT;
+        sender.top += sent * SEGMENT;
+        if let Phase::Reducing(reducing) = &mut sender.phase {
+            reducing.out += sent * SEGMENT;
+        }
+        sent
+    }
+
+    /// RFC 6937 by hand, nine segments to seven. the first acknowledgement lets one segment
+    /// out. after the second, 7/9 of 2,920 bytes is 2,271.1, so 2,272 may have left and
+    /// 1,460 have: 812 more, not a segment. the third finds seven unacknowledged, which is
+    /// the target, and from then on every acknowledgement lets one out
+    #[test]
+    fn a_window_comes_down_in_step_with_what_is_acknowledged() {
+        let mut sender = nine_to_seven();
+        assert_eq!(acknowledge(&mut sender), 1);
+        assert_eq!(sender.window, 9 * SEGMENT);
+        assert_eq!(acknowledge(&mut sender), 0);
+        assert_eq!(sender.window, 8 * SEGMENT + 812);
+        assert_eq!(acknowledge(&mut sender), 0);
+        assert_eq!(sender.window, 7 * SEGMENT);
+        for _ in 0..5 {
+            assert_eq!(acknowledge(&mut sender), 1);
+            assert_eq!(sender.window, 7 * SEGMENT);
+        }
+    }
+
+    /// below the target a window catches up by what was acknowledged and not yet sent for,
+    /// or by this acknowledgement if that is more, and one segment: never all at once
+    #[test]
+    fn a_window_below_its_target_catches_up_slowly() {
+        // five of the nine are acknowledged at once and nothing was sent: four are left,
+        // three short of seven
+        let mut sender = nine_to_seven();
+        sender.base = 5 * SEGMENT;
+        sender.reduce(5 * SEGMENT, SEGMENT);
+        assert_eq!(sender.window, 7 * SEGMENT);
+        // three unacknowledged, and as much was sent as acknowledged. one more is
+        // acknowledged: one for it and one more may leave, not the four it is short
+        let mut sender = nine_to_seven();
+        sender.base = 6 * SEGMENT;
+        if let Phase::Reducing(reducing) = &mut sender.phase {
+            (reducing.delivered, reducing.out) = (2 * SEGMENT, 3 * SEGMENT);
+        }
+        sender.reduce(SEGMENT, SEGMENT);
+        assert_eq!(sender.window, 3 * SEGMENT + 2 * SEGMENT);
     }
 }
