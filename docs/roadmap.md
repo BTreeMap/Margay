@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has them: two so far, NDP against htsim and DCTCP against the analysis in its paper.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has them: two so far, NDP against htsim, and DCTCP against the analysis in its paper and against ns-3.
 
 A reproduction takes a claim that a paper's authors tested on ns-2, ns-3, htsim or OMNeT++. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -12,10 +12,10 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 
 ## Order of work
 
-1. The classic results, in the order [reproductions.md](reproductions.md#next) gives: pFabric first, then Homa, HPCC and PowerTCP. With pFabric come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again. For DCTCP: delayed acknowledgements, and a run of ns-2 or ns-3 beside margay's.
+1. The classic results, in the order [reproductions.md](reproductions.md#next) gives: pFabric first, then Homa, HPCC and PowerTCP. With pFabric come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again. For DCTCP: delayed acknowledgements, and the 7% that remains between margay and ns-3 in the time between two cuts at 2 and 40 flows.
 2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
 3. The parallel executor where [performance.md](performance.md) shows it weak: a queue that keeps the few pending events of a part together, parts dealt to threads by which exchange the most events, and threads that stay between calls of `run`. On a fat tree of 432 hosts one thread in parts is slower than the sequential executor today.
-4. A comparison with ns-3 on one scenario and one machine, as htsim has now: the results each gives, the cost per packet-hop, and what each guarantees about repeating a run.
+4. ns-3 on a network of many switches. The comparison made so far is DCTCP through one link ([reproductions.md](reproductions.md#ns-3-on-the-same-scenario)). HPCC and PowerTCP give the next two, because their authors published the ns-3 code of their results.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
 6. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the steps above have stopped changing the kernel's interface.
 7. More models, the first three in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a buffer shared between ports, link layer retry and credit-based flow control, the time a host takes. Then MRC, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.

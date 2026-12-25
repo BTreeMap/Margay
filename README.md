@@ -2,7 +2,7 @@
 
 A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
 
-The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and two transports, NDP and TCP with DCTCP. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time. The queue of margay's DCTCP peaks within one packet of the analysis in the DCTCP paper ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
+The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and two transports, NDP and TCP with DCTCP. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time. The queue of margay's DCTCP peaks within one packet of the analysis in the DCTCP paper and within two of ns-3.49, which takes 46 to 59 times as long for the same simulated second ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
 
 ## Example
 
@@ -68,7 +68,7 @@ digest 4d0056e7f55d3846
 - `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
 - A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash, and waits for a whole frame or cuts through. Tests check these against arithmetic done by hand, to the picosecond.
 - Defaults for links and switches are those of hardware in production at the end of 2026, each with its source ([hardware](https://github.com/BTreeMap/Margay/blob/main/docs/hardware.md)).
-- TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top. Tests check its window growth and its recovery from loss against arithmetic done by hand.
+- TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top, with the sender of the DCTCP paper or the one of Linux. Tests check its window growth and its recovery from loss against arithmetic done by hand.
 - In a network of 8,192 hosts a frame costs 372 ns per link on `Sequential` and 107 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.2 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
 
 ## Not there yet

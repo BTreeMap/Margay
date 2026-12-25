@@ -91,7 +91,7 @@ Both print one line per flow with the time its last acknowledgement arrived, in 
 
 ## DCTCP
 
-[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%.
+[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%. ns-3.49 on the same scenario peaks within two packets of margay when margay's sender follows the rules of ns-3's, which are Linux's and not the paper's. For 10 flows the swing is then two packets apart and the period 0.7%. For 2 and 40 flows the periods are 7% apart. One simulated second takes ns-3 46 to 59 times as long as margay.
 
 ### What was run
 
@@ -115,21 +115,91 @@ No packet is dropped in any of the three, and the queue never empties, so the li
 
 The paper says of its ns-2 runs that the analysis predicts them well, best below 10 flows, and that at 40 flows the queue varies less than predicted because the flows fall out of step. In margay the queue at 40 flows varies 7% more than predicted and repeats 15% more slowly. A window is three packets there. We have not run ns-2, so we cannot say how far margay is from it at 40 flows.
 
+### ns-3 on the same scenario
+
+ns-3 is release 3.49. `reproductions/dctcp/ns-3.cc` builds the scenario from ns-3's own parts: point-to-point links, a RED queue with one threshold and no averaging, `TcpDctcp`, and a `BulkSendApplication` for each flow. Every packet is acknowledged, timestamps are off so that a packet is 1,500 bytes, and the rest of TCP is as ns-3 ships it. The queue is read at the same instants as margay's.
+
+ns-3 was run in two ways. As it ships, a sender brings its window down over the round trip after a cut (proportional rate reduction, RFC 6937) and does not grow it in that round trip. With `--prr=0` it cuts at once and still does not grow it. Linux does what ns-3 ships ([`tcp_cong_control` and `tcp_cwnd_reduction`](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp_input.c) in v6.18). The paper's sender cuts at once and grows its window with every acknowledgement.
+
+margay has all three as `Config::shrink`: `AtOnce` is the paper's sender, `Held` is ns-3 cutting at once, and `Spread` follows Linux's code, with its least window of two segments.
+
+The table shows the same three quantities for the five runs. Rows that follow the same rules are next to each other.
+
+| Flows | Sender | Most queued | Swing | Period |
+| --- | --- | --- | --- | --- |
+| 2 | margay, the paper's sender | 43 | 9 | 5.38 |
+| | margay, window held | 43 | 9 | 5.91 |
+| | ns-3, cut at once | 42 | 10 | 5.92 |
+| | margay, as Linux | 43 | 14 | 4.63 |
+| | ns-3 as it ships | 43 | 17 | 4.98 |
+| 10 | margay, the paper's sender | 51 | 24 | 2.48 |
+| | margay, window held | 51 | 29 | 3.08 |
+| | ns-3, cut at once | 51 | 28 | 3.04 |
+| | margay, as Linux | 51 | 32 | 2.88 |
+| | ns-3 as it ships | 50 | 34 | 2.86 |
+| 40 | margay, the paper's sender | 81 | 53 | 1.43 |
+| | margay, window held | 78 | 61 | 1.93 |
+| | ns-3, cut at once | 82 | 74 | 1.96 |
+| | margay, as Linux | 80 | 76 | 2.05 |
+| | ns-3 as it ships | 82 | 76 | 1.92 |
+
+With a window cut at once and held, the two simulators agree for 2 and 10 flows: one packet apart on the maximum, one on the swing, and 1.3% on the period.
+
+Holding the window is worth half a round trip a cut. It adds 0.50 to 0.60 round trips to the time between two cuts in margay, and ns-3 cutting at once is 0.53 to 0.56 above the paper's sender in margay. The paper's analysis has no such rule, so the paper's sender is the row that matches the analysis.
+
+Bringing the window down over a round trip cuts it twice where the paper's sender cuts it once. The queue stays above the threshold for longer, and the marks that keep arriving start a second reduction as the first ends. In a trace of one flow of two in ns-3, a window went from 65.8 packets to 58.8 in two reductions in a row, where one cut by half the share marked, 5.2% then, would have left 62.4. In margay it went from 65.4 to 59.3. The queue swings by 14 packets in margay and 17 in ns-3, where the analysis gives 11.1. With these rules the two agree for 10 flows to one packet on the maximum, two on the swing and 0.7% on the period. For 2 and 40 flows their periods are 7% apart, which is not traced. We did not run Linux.
+
+At 40 flows a window is about three packets, and the models round differently there. ns-3 sets no least window after a cut for marks, where margay stops at one packet or, as Linux, at two. ns-3 adds a packet once it has counted as many acknowledgements as the window has whole packets, where margay adds a fraction with each acknowledgement, as RFC 5681 has it. With both of ns-3's rules copied into the held sender for one experiment, its three numbers moved from 78, 61 and 1.93 to 82, 66 and 1.81, against 82, 74 and 1.96 for ns-3 cutting at once. The experiment is not in the code, and the rest of that difference is not traced. Three senders in ns-3 also entered loss recovery in that run though no packet was dropped.
+
+### Time taken
+
+The table shows the wall time of one simulated second, in which the link carries 833,000 packets. Both simulators ran on one thread on the machine of [performance.md](performance.md), in turn, three times each, and the fastest run is given. ns-3 is built with `-O3 -march=native` and without logging or assertions, margay with `cargo build --release`.
+
+| Flows | ns-3.49 | margay | Ratio |
+| --- | --- | --- | --- |
+| 2 | 9.95 s | 0.217 s | 46 |
+| 40 | 14.21 s | 0.241 s | 59 |
+
+ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay runs 4.5 million, at 48 to 54 ns each. The two do different work for a packet. ns-3 writes real headers into a buffer of bytes and passes them through an IP layer, a socket with its buffers and an application, which lets it write capture files and exchange packets with real hosts. margay passes a typed value from handler to handler, and its TCP is the rules of a sender and a receiver. A packet and its acknowledgement cross two links each. Counted as four packet-hops, a packet-hop costs 3.0 to 4.3 µs in ns-3 and 65 to 72 ns in margay. The ratio is for this scenario on this machine.
+
+### Repeating a run
+
+ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same line here. margay states more and tests it: a run gives the same digest on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
+
 ### Differences
 
-- The model acknowledges every packet. The paper's receiver acknowledges every second packet and at once when the mark changes.
+- The model acknowledges every packet. The paper's receiver acknowledges every second packet and at once when the mark changes. ns-3 was set to acknowledge every packet too.
 - The model has no handshake, no receive window and no selective acknowledgement.
+- `Shrink::Spread` is written from Linux's `tcp_cwnd_reduction` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was compared with ns-3 and not with Linux.
 - The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
+- A frame in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
 - Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.
-- No second simulator was run. ns-2 was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
+- ns-2, which the paper used, was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
 
 ### To run it again
 
 ```console
 $ cargo run --release --example dctcp
+$ cargo run --release --example dctcp -- 40 1
 ```
 
-The tests in `tests/tcp.rs` check the first two rows on every run of CI, and check the loss recovery of the model against arithmetic done by hand.
+The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
+
+ns-3 needs its libraries built first, and the program is then compiled against them:
+
+```console
+$ git clone --depth 1 --branch ns-3.49 https://github.com/nsnam/ns-3-dev-git ns-3
+$ cmake -S ns-3 -B ns-3/cmake-cache -G Ninja -DCMAKE_BUILD_TYPE=release -DNS3_NATIVE_OPTIMIZATIONS=ON \
+    -DNS3_ENABLED_MODULES="core;network;internet;point-to-point;traffic-control;applications"
+$ ninja -C ns-3/cmake-cache
+$ g++ -O3 -DNDEBUG -std=c++23 -march=native -I ns-3/build/include reproductions/dctcp/ns-3.cc -o dctcp-ns3 \
+    -L ns-3/build/lib -Wl,-rpath,$PWD/ns-3/build/lib $(ls ns-3/build/lib | sed -n 's/^lib\(ns3.*\)\.so$/-l\1/p')
+$ ./dctcp-ns3 --flows=2
+$ ./dctcp-ns3 --flows=2 --prr=0
+$ ./dctcp-ns3 --flows=40 --time=1
+```
+
+The second run cuts at once, and the third times one simulated second.
 
 ## Next
 
