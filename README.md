@@ -2,7 +2,7 @@
 
 A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
 
-The kernel is written: it orders events and delivers them to nodes. So are the first models: Ethernet ports with queues, switches, hosts, and a transport for tests that sends without acknowledgement. The Ultra Ethernet transport is not, so margay cannot yet answer a question about a real protocol. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
+The kernel is written: it orders events and delivers them to nodes. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and NDP as the first real transport. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
 
 ## Example
 
@@ -70,7 +70,8 @@ digest 4d0056e7f55d3846
 
 ## Not there yet
 
-- The Ultra Ethernet transport, and any other real one.
+- The Ultra Ethernet transport, and the other transports people compare against.
+- Enough reproduced results to rely on it: the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) asks for 30 to 50 papers, and one is done.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 - More than one thread.
 

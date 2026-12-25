@@ -1,6 +1,6 @@
 # Performance
 
-Two things are measured: the kernel alone, and a network of the first models. Both ran on one small machine, and neither has been compared with another simulator yet.
+Two things are measured here: the kernel alone, and a network of the first models, both on one small machine. A comparison with htsim on the same NDP flows is in [reproductions.md](reproductions.md#time-taken): margay takes a seventh to a quarter of htsim's time there.
 
 ## The kernel
 

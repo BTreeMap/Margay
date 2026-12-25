@@ -2,7 +2,7 @@
 
 margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
 
-The kernel, the sequential executor and the first models are implemented: port, switch, host, and a transport for tests. The UET transport, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
+The kernel, the sequential executor and the first models are implemented: port, switch, host, fat tree, and NDP, which is compared with htsim in [reproductions.md](reproductions.md). The UET transport, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
 
 ## Scope
 
