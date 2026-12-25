@@ -1,19 +1,82 @@
 # margay
 
-A packet-level network simulator, planned around a formally verified core.
+A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
 
-This version is documentation only. The design is in [docs/design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md), and there is no simulator to run yet.
+The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and two transports, NDP and TCP with DCTCP. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time. The queue of margay's DCTCP peaks within one packet of the analysis in the DCTCP paper and within two of ns-3.49, which takes 46 to 59 times as long for the same simulated second. Over two bottlenecks its senders get the throughputs the paper measured on a testbed to within 2.4% when they keep two segments in their window, where ns-3's own example for that figure gives one group less than half ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
 
-## Goals
+## Example
 
-- The same input and seed give the same result, on one thread or many.
-- Proofs cover the Rust code that runs. The first targets are event order, causality (no event affects an earlier one) and packet conservation (every packet sent is delivered, dropped or still in flight).
-- Each network model states what it simplifies.
-- Speed is a design requirement from the start, measured against ns-3 and htsim on the same workloads.
+A node is a piece of state with a handler. The kernel gives it one event at a time, and the handler answers with sends, timers and trace records. Here two nodes pass a ball over 2 m of cable.
 
-## What a proof can show
+```rust
+use margay::kernel::{Duration, Inputs, Node, Outbox, Outgoing, Sequential, Source, Time};
+use std::error::Error;
 
-A proof can show that the code follows its model. It cannot show that the model matches a real network, so models also need checking against measurements.
+const CABLE: Duration = Duration::from_ns(10);
+
+struct Player {
+    passes_left: u32,
+}
+
+impl Node for Player {
+    type Message = ();
+    type Record = u32;
+
+    fn handle(&mut self, _: Time, _: Source, ball: (), out: &mut Outbox<(), u32>) {
+        let left = self.passes_left;
+        out.record(|| left);
+        if left > 0 {
+            self.passes_left -= 1;
+            out.send(Outgoing(0), CABLE, ball);
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut inputs = Inputs::new();
+    let a = inputs.node(Player { passes_left: 2 })?;
+    let b = inputs.node(Player { passes_left: 1 })?;
+    inputs.edge(a, b, CABLE)?;
+    inputs.edge(b, a, CABLE)?;
+    inputs.event(Time::ZERO, a, ())?;
+
+    let mut run = Sequential::with_digest(inputs);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace)?;
+    for (time, node, left) in trace {
+        println!("{time}: node {} has the ball, {left} passes left", node.0);
+    }
+    println!("digest {}", run.digest().expect("the run hashes"));
+    Ok(())
+}
+```
+
+```console
+$ cargo run --example ball
+0 ps: node 0 has the ball, 2 passes left
+10000 ps: node 1 has the ball, 1 passes left
+20000 ps: node 0 has the ball, 1 passes left
+30000 ps: node 1 has the ball, 0 passes left
+digest 4d0056e7f55d3846
+```
+
+## What works
+
+- The kernel delivers each node's events in order of time, then of source: input events, the node's own timers, then its incoming edges by number. No tie is left to the order of scheduling.
+- It checks every send: the edge exists, the delay is at least the edge's minimum, and no message overtakes another on its edge. A broken rule stops the run and names the node and the time.
+- It hashes the events each node receives into a digest. CI gets one digest on x86-64 and on ARM64, in debug and in release builds.
+- `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
+- A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash, and waits for a whole frame or cuts through. Tests check these against arithmetic done by hand, to the picosecond.
+- Defaults for links and switches are those of hardware in production at the end of 2026, each with its source ([hardware](https://github.com/BTreeMap/Margay/blob/main/docs/hardware.md)).
+- Flows come from three published size distributions as a Poisson process, the same on every machine, onto a fat tree or a network of leaves and spines ([workloads](https://github.com/BTreeMap/Margay/blob/main/docs/workloads.md)).
+- TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top, with the sender of the DCTCP paper or the one of Linux, and receivers that answer every packet or every second one. Tests check its window growth and its recovery from loss against arithmetic done by hand.
+- In a network of 8,192 hosts a frame costs 372 ns per link on `Sequential` and 107 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.2 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
+
+## Not there yet
+
+- The Ultra Ethernet transport, and the other transports people compare against.
+- Enough reproduced results to rely on it: the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) asks for 30 to 50 papers, and two are done.
+- Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 
 ## License
 

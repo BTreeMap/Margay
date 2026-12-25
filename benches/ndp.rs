@@ -1,0 +1,110 @@
+//! cost per event of a transport: NDP on a fat tree of 432 hosts, htsim's network
+//! (100 Gb/s, 1 us a link, nothing inside a switch). every host sends 10 MB to the
+//! host half the network away. the sequential executor, then in parts on one
+//! thread and on two
+
+// the one place that may read the wall clock
+#![allow(clippy::disallowed_methods)]
+
+use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
+use margay::model::{
+    Among, Class, Device, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Trim,
+};
+use std::time::Instant;
+
+const LINE: Line = Line {
+    byte: Duration::from_ps(80),
+    preamble: 0,
+    gap: 0,
+    reach: Duration::from_us(1),
+};
+const HOST: [Class; 2] = [Class {
+    limit: u64::MAX,
+    mark: None,
+    trim: None,
+}; 2];
+/// htsim's queues: 15 packets of data that trim, twice that of headers
+const SWITCH: [Class; 2] = [
+    Class {
+        limit: 2 * 15 * 9_000,
+        mark: None,
+        trim: None,
+    },
+    Class {
+        limit: 15 * 9_000,
+        mark: None,
+        trim: Some(Trim {
+            bytes: 64,
+            class: 0,
+            newest: true,
+        }),
+    },
+];
+const K: u32 = 12;
+const BYTES: u64 = 10_000_000;
+
+fn inputs() -> Inputs<Device<Ndp>> {
+    let mut network = Network::new(1);
+    network.among(Among::Digit);
+    let config = NdpConfig::htsim(LINE.byte);
+    let host = |number| Ndp::new(config, Random::new(1, number, 0));
+    let tiers = (Duration::ZERO, LINE);
+    let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
+    let hosts = tree.hosts.len() as u32;
+    for from in 0..hosts {
+        let to = (from + hosts / 2) % hosts;
+        let flow = Flow {
+            to: tree.hosts[to as usize],
+            id: from,
+            bytes: BYTES,
+            paths: tree.paths(from, to),
+        };
+        let from = tree.hosts[from as usize];
+        network.start(Time::ZERO, from, flow).unwrap();
+    }
+    network.build().unwrap().inputs
+}
+
+/// nanoseconds, parts, events, last time. `threads` of none: the sequential executor
+fn once(threads: Option<usize>) -> (f64, usize, u64, Time) {
+    let inputs = inputs();
+    let start = Instant::now();
+    let (parts, events, end) = match threads {
+        None => {
+            let mut run = Sequential::new(inputs);
+            run.run(Time::MAX, &mut ()).unwrap();
+            (1, run.delivered(), run.now())
+        }
+        Some(threads) => {
+            let mut run = Parallel::new(inputs, threads);
+            run.run(Time::MAX, &mut ()).unwrap();
+            (run.parts(), run.delivered(), run.now())
+        }
+    };
+    (start.elapsed().as_nanos() as f64, parts, events, end)
+}
+
+fn main() {
+    println!(
+        "{:>6} {:>6} {:>7} {:>10} {:>8} {:>7} {:>12}",
+        "hosts", "parts", "threads", "events", "ns/event", "ms", "us simulated"
+    );
+    let mut same = None;
+    for threads in [None, Some(1), Some(2)] {
+        // the fastest of three runs: the machine is shared
+        let runs = [(); 3].map(|()| once(threads));
+        let (took, parts, events, end) = runs
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("three runs");
+        assert_eq!(*same.get_or_insert((events, end)), (events, end));
+        let threads = threads.map_or("-".to_string(), |threads| threads.to_string());
+        println!(
+            "{:>6} {parts:>6} {threads:>7} {events:>10} {:>8.1} {:>7.0} {:>12.0}",
+            K * K * K / 4,
+            took / events as f64,
+            took / 1e6,
+            end.as_ps() as f64 / 1e6,
+        );
+    }
+}

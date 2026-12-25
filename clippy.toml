@@ -1,0 +1,14 @@
+# a run is a function of its inputs: nothing below may reach a handler
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "wall clock" },
+    { path = "std::time::SystemTime::now", reason = "wall clock" },
+    { path = "std::env::var", reason = "input outside the inputs" },
+    { path = "std::env::var_os", reason = "input outside the inputs" },
+]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "order changes between runs: BTreeMap" },
+    { path = "std::collections::HashSet", reason = "order changes between runs: BTreeSet" },
+]
+disallowed-macros = [
+    { path = "std::thread_local", reason = "state outside the node" },
+]

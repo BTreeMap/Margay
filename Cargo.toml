@@ -1,11 +1,31 @@
 [package]
 name = "margay"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
-description = "Packet-level network simulator with a formally verified core (design stage, documentation only)"
+description = "Deterministic packet-level network simulator (early: kernel on one thread or several, ports, switches, NDP, TCP with DCTCP)"
 license = "MIT"
 repository = "https://github.com/BTreeMap/Margay"
 readme = "README.md"
 keywords = ["network", "simulator", "discrete-event", "verification"]
 categories = ["simulation"]
 include = ["/src", "/README.md", "/LICENSE"]
+
+[[bench]]
+name = "relay"
+harness = false
+
+[[bench]]
+name = "clos"
+harness = false
+
+[[bench]]
+name = "ndp"
+harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

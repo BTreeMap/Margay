@@ -2,7 +2,7 @@
 
 margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
 
-None of this is implemented yet. Every number below is arithmetic or comes from the source named beside it.
+The kernel, the sequential executor and the first models are implemented: port, switch, host, fat tree, and NDP, which is compared with htsim in [reproductions.md](reproductions.md). The UET transport, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
 
 ## Scope
 
@@ -49,21 +49,33 @@ For example, hosts A and B are each joined to switch S by 2 m of cable, and each
 
 ### Executors
 
-The sequential executor keeps all pending events in one queue and delivers the least. It is the definition in principle 2.
+There are two executors. They deliver the same events to each node in the same order, and they give the sink the same trace.
 
-A node is a unit of state, chosen by whoever writes a model. A partition is a set of nodes that one thread runs, chosen by an executor. A result can depend on how a model is divided into nodes and cannot depend on partitions.
+`Sequential` keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and compares two events only when they share a picosecond.
 
-A parallel executor may deliver an event at time t to a node once every node with an edge into it has passed t minus that edge's minimum delay. This is the conservative scheme of Chandy and Misra, with its proof on paper in [Misra's 1986 survey](https://doi.org/10.1145/6462.6485). [Unison](https://doi.org/10.1145/3627703.3629574) built a conservative parallel kernel for ns-3 that cuts the topology where link delays are long and balances the load between threads. Because an edge delivers in order, an edge between two threads is a queue with one writer and one reader.
+`Parallel` divides the nodes into parts and runs the parts on one or more threads. A node is a unit of state, chosen by whoever writes a model. A part is a set of nodes that advance together, chosen by the executor. A result can depend on how a model is divided into nodes and cannot depend on parts or threads.
+
+The rule is the conservative one of Chandy and Misra, with its proof on paper in [Misra's 1986 survey](https://doi.org/10.1145/6462.6485): a node may receive an event once no earlier event can still reach it. `Parallel` applies the rule to all parts at once. The window is the least minimum delay of an edge between two parts. If the earliest pending event is at time t, no event sent from t on reaches another part before t plus the window. Each part therefore delivers its own events before t plus the window, in the order `Sequential` would, without hearing from the others. When every part has finished, the events sent between parts are handed over and the next window starts at the earliest event then pending.
+
+Two rules say which nodes share a part. A node with a single neighbour joins that neighbour, because every event of the node comes from it or goes to it. A host is therefore in the part of its switch. The two ends of an edge shorter than half the median edge delay share a part, because an edge between parts that is much shorter than most would shorten the window of every part. In a network with 2 m of cable to each host, 50 m between switches and 250 ns inside a switch, every edge between two switches has a minimum delay of 500 ns. The parts are the racks and the spine switches, and the window is 500 ns.
+
+Parts are dealt to threads by weight. A part weighs its nodes plus the edges into them, the heaviest part is dealt first, and each goes to the thread that has the least so far. Which parts exchange the most events is not considered. [Unison](https://doi.org/10.1145/3627703.3629574), a conservative parallel kernel for ns-3, also cuts the topology where link delays are long and balances the load between threads.
+
+Each part keeps the records of a window. The calling thread sorts them by time and node and gives them to the sink, so a sink runs on one thread and sees the order of `Sequential`. A send that breaks a rule of the kernel stops the run at the end of its window. The run returns the violation `Sequential` would meet first, and the sink has received the records up to it and none after. A handler that panics on any thread ends the run with that panic.
+
+The executor has no unsafe code. Threads share one lock that starts and ends a window, and a mailbox for each pair of threads. Threads start with each call of `run` and end with it, so a caller that stops often pays for starting them each time.
 
 Optimistic execution, which runs ahead and rolls back when a message arrives late, is left out. It needs every model to save and restore its state, and it adds the rollback to what has to be proved.
 
-How much there is to gain depends on delay. A signal takes about 5 ns per metre of cable, so 2 m in a rack gives 10 ns. In 10 ns a 64-port switch at 800 Gb/s under full load receives about 16 frames of 4 KiB. Across 100 m, which gives 500 ns, it receives about 780. Partitions are therefore cut at long links, as in Unison.
+How much there is to gain depends on delay. A signal takes about 5 ns per metre of cable, so 2 m in a rack gives 10 ns. In 10 ns a 64-port switch at 800 Gb/s under full load receives about 16 frames of 4 KiB. Across 100 m, which gives 500 ns, it receives about 780. A part gains when its window holds many of its events: its state is read into the cache once for all of them. A window that holds about one event per part costs more than it saves ([performance.md](performance.md)).
 
 ## Models
 
 Everything a network engineer would name is a model: a port, a queue, a switch, a NIC, a transport, a workload. A node holds the state that has to change together with no delay. At first that makes a host one node and a switch one node.
 
 A link is two edges. It has no node and no events of its own, and the port model at the receiving end applies its loss and its failures.
+
+The time a switch takes inside, from the last bit of a frame to its place in a queue, is added to the delay of every edge into the switch. It then costs no event. It also lengthens the minimum delay of those edges, from the 10 ns of a rack cable to 260 ns for a switch that takes 250 ns ([Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), by Broadcom's figure), and that delay is what lets a parallel executor run a switch ahead of its neighbours. What this simplifies: a switch's queues see a frame only at the end of that time.
 
 The table lists mechanisms from the two documents and the model each belongs to. None needs anything from the kernel beyond messages and timers.
 
@@ -87,7 +99,7 @@ A frame that finds its output port idle costs one event per hop, its arrival. Th
 
 ### Purity
 
-Rust's types cannot enforce principle 5, so rules on model code support it. Model code uses integers for time and bytes. Randomness comes only from streams derived from the seed, the node and a stated purpose. Lints on model code forbid the wall clock, hash maps with random iteration order, and shared mutable state.
+Rust's types cannot enforce principle 5, so rules on model code support it. Model code uses integers for time and bytes, and a message has to be hashable, which a float is not. Randomness comes only from streams derived from the seed, the node and a stated purpose. Lints forbid the wall clock, the environment, hash maps with random iteration order, and thread-local state.
 
 The programmable congestion management of UE 1.1 has the same shape as a handler (§3.6.18). An algorithm runs on signal values that stay fixed while it runs. An implementation must offer integer types, and floating point is optional.
 
@@ -110,7 +122,7 @@ The table gives the basis of each property the design relies on.
 | A send respects its edge's minimum delay and order, and time does not overflow | checked on every send |
 | Input is well formed | checked before the first event |
 | The sequential executor delivers each node's events once, in order | assumed until proved |
-| A parallel executor delivers the same sequences as the sequential one | checked by digest; a proof is planned |
+| The parallel executor delivers the same sequences as the sequential one, and the same trace | assumed until proved; the tests compare the digests and the traces of both executors on every scenario they run |
 | Handlers are pure | assumed; the lints and the digest are evidence |
 | A model follows its specification | measured against the specification's text and a second implementation |
 | A model matches hardware | measured against published testbed results |
@@ -124,14 +136,14 @@ The proofs planned, in order:
 
 1. The event queue returns the least event and loses none.
 2. The sequential executor delivers each node's events once, in order, and no message arrives before it was sent.
-3. A parallel executor delivers the same sequences.
+3. The parallel executor delivers the same sequences.
 4. Every frame a port accepts is sent, dropped with a reason, or still held. This is a property of the port model.
 
 We found no machine-checked proof of a parallel simulation kernel in two searches, so the third may not succeed. If it does not, its basis stays checked.
 
 ### The digest
 
-A run can compute a digest over the events each node receives. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
+A run can compute a digest over the events each node receives: their times, their sources and their messages. The digest has 64 bits. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
 
 ### Measurement
 
@@ -145,7 +157,7 @@ For hardware, the MRC paper gives testbed results for the loss experiments above
 
 ### Input
 
-A run reads its inputs from files and checks all of them before the first event. The check establishes what the kernel requires: every edge joins two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. Once the kernel is proved, these are the preconditions of its proof, so no input reaches the kernel on trust. The file formats are not decided.
+A program gives the nodes, the edges and the input events, and each is checked when it is given. The check establishes what the kernel requires: every edge joins two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. Once the kernel is proved, these are the preconditions of its proof, so no input reaches the kernel on trust. A file format for inputs is not decided.
 
 ### C binding
 
@@ -171,11 +183,11 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. No measurement exists yet. The first will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 126 to 372 ns per packet-hop on the sequential executor, more as the network grows, and 70 to 107 ns on the parallel one with two threads ([performance.md](performance.md)). Two comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 59th to a 46th of ns-3's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 
-- Whether a switch is one node. Broadcom gives 250 ns of latency for its [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series) switch, against 10 ns for a rack cable. Dividing a switch at that delay would let a parallel executor cut there. The buffer that a switch's ports share would then be state on both sides of a cut. Measuring the sequential executor on a Clos topology decides whether this is worth solving.
-- Whether a parallel executor advances all partitions in windows or each at its own pace. The same measurement decides.
+- How a buffer shared between the ports of a switch is modelled. Each queue has its own limit today.
+- Whether parts should be coarser than racks when a window holds few events of each, and whether threads should get the parts that exchange the most events.
 - The formats of the input files and the trace.
 - Whether margay reads Chakra traces itself. That would remove the costs of the binding and repeat work ASTRA-sim has done. It waits until a run through the binding is too slow to be useful.

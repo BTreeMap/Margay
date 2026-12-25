@@ -1,0 +1,221 @@
+//! NDP against arithmetic done by hand, and against itself
+
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
+use margay::model::{
+    Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
+};
+
+/// htsim's network: 100 Gb/s, 1 us a link, no gap, nothing inside a switch
+const LINE: Line = Line {
+    byte: Duration::from_ps(80),
+    preamble: 0,
+    gap: 0,
+    reach: Duration::from_us(1),
+};
+const HOST: [Class; 2] = [Class {
+    limit: u64::MAX,
+    mark: None,
+    trim: None,
+}; 2];
+/// a packet and an answer on the wire
+const DATA: Duration = Duration::from_ps(80 * 9_064);
+const ANSWER: Duration = Duration::from_ps(80 * 64);
+
+fn switch(packets: u64) -> [Class; 2] {
+    let trim = Some(Trim {
+        bytes: 64,
+        class: 0,
+        newest: true,
+    });
+    [
+        Class {
+            limit: 2 * packets * 9_000,
+            mark: None,
+            trim: None,
+        },
+        Class {
+            limit: packets * 9_000,
+            mark: None,
+            trim,
+        },
+    ]
+}
+
+struct Ran {
+    done: Vec<(Time, NodeId, Done)>,
+    trimmed: u64,
+    dropped: u64,
+    digest: String,
+}
+
+/// a fat tree of `k`, flows as (from, to, bytes) between hosts by number, all at time zero
+fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
+    let mut network = Network::new(seed);
+    network.among(Among::Digit);
+    let config = NdpConfig::htsim(LINE.byte);
+    let host = |number| Ndp::new(config, Random::new(seed, number, 0));
+    let tree = FatTree::new(
+        &mut network,
+        k,
+        (Duration::ZERO, LINE),
+        (&switch(queue), &HOST),
+        host,
+    )
+    .unwrap();
+    for ((from, to, bytes), id) in flows.iter().zip(0..) {
+        let flow = Flow {
+            to: tree.hosts[*to as usize],
+            id,
+            bytes: *bytes,
+            paths: tree.paths(*from, *to),
+        };
+        network
+            .start(Time::ZERO, tree.hosts[*from as usize], flow)
+            .unwrap();
+    }
+    let mut run = Both::with_digest(network.build().unwrap().inputs);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let ports = run
+        .nodes()
+        .filter_map(Device::switch)
+        .flat_map(|switch| switch.ports());
+    let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
+        (
+            trimmed + port.counts().trimmed,
+            dropped + port.counts().dropped,
+        )
+    });
+    let done = trace
+        .into_iter()
+        .filter_map(|(time, node, record)| match record {
+            Record::Transport(done) => Some((time, node, done)),
+            _ => None,
+        });
+    Ran {
+        done: done.collect(),
+        trimmed,
+        dropped,
+        digest: run.digest().unwrap().to_string(),
+    }
+}
+
+/// two hosts on one edge switch: two links each way
+fn alone(packets: u64) -> Duration {
+    let ran = run(1, 4, 15, &[(0, 1, packets * 9_000)]);
+    assert_eq!((ran.done.len(), ran.trimmed, ran.dropped), (1, 0, 0));
+    assert_eq!(ran.done[0].2.again, 0);
+    ran.done[0].2.took
+}
+
+#[test]
+fn a_short_flow_alone_goes_at_the_rate_of_its_line() {
+    // the first window of 15 queues at the sender. pulls come 1% slower than the
+    // line sends, so for 740 pulls each finds packets still queued: all 223 leave
+    // back to back
+    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
+    assert_eq!(alone(223), forward + DATA * 222 + back);
+}
+
+#[test]
+fn a_long_flow_alone_goes_at_the_pace_of_its_pulls() {
+    // after 740 pulls the sender's queue is empty and a packet leaves when its pull
+    // arrives. the acknowledgement of packet 0 carries pull 1, pull p follows p - 1
+    // gaps later and frees packet p + 14, which is acknowledged a round trip on
+    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
+    let gap = NdpConfig::htsim(LINE.byte).pull_gap;
+    assert_eq!(gap, Duration::from_ps(732_444));
+    assert_eq!(
+        alone(2_000),
+        forward + gap * (2_000 - 15 - 1) + back + forward + back
+    );
+}
+
+#[test]
+fn an_incast_ends_when_the_last_link_has_carried_it() {
+    // fifteen hosts send 100 packets each to host 0: 1,500 packets through one link
+    let flows: Vec<_> = (1..16).map(|from| (from, 0, 900_000)).collect();
+    let ran = run(1, 4, 15, &flows);
+    assert_eq!((ran.done.len(), ran.dropped), (15, 0));
+    // what arrives trimmed is sent again, once for each time
+    let again: u64 = ran
+        .done
+        .iter()
+        .map(|(.., done)| u64::from(done.again))
+        .sum();
+    assert_eq!(again, ran.trimmed);
+    assert!(again > 100, "{again} sent again");
+    // no sooner than the link can carry the packets, and within 3% of that
+    let (last, best) = (
+        ran.done.iter().map(|(time, ..)| *time).max().unwrap(),
+        DATA * 1_500,
+    );
+    assert!(last >= Time::ZERO + best);
+    assert!(
+        last.as_ps() < best.as_ps() * 103 / 100,
+        "{last} against {best}"
+    );
+    // pulls go to the flows in turn, so none is done long before the others
+    let first = ran.done.iter().map(|(time, ..)| *time).min().unwrap();
+    assert!(first.as_ps() > last.as_ps() / 2, "{first} against {last}");
+}
+
+#[test]
+fn a_permutation_uses_the_network() {
+    // every host sends 2 MB to the host eight further: other pods, four paths each
+    let flows: Vec<_> = (0..16)
+        .map(|from| (from, (from + 8) % 16, 2_000_000))
+        .collect();
+    let ran = run(1, 4, 15, &flows);
+    // sixteen flows on shuffled paths never fill a queue of 15: htsim trims none either
+    assert_eq!((ran.done.len(), ran.dropped, ran.trimmed), (16, 0, 0));
+    // alone on the line a flow takes 223 packets' time. htsim's flows take up to 1.8 times that
+    let line = DATA * 223;
+    for (_, _, done) in &ran.done {
+        assert!(
+            done.took > line && done.took.as_ps() < line.as_ps() * 2,
+            "{}",
+            done.took
+        );
+    }
+}
+
+#[test]
+fn a_run_repeats_and_its_seed_counts() {
+    let flows: Vec<_> = (1..16).map(|from| (from, 0, 135_000)).collect();
+    let digest = |seed| run(seed, 4, 8, &flows).digest;
+    assert_eq!(digest(1), digest(1));
+    assert_ne!(digest(1), digest(2));
+    assert_eq!(digest(1), "c1baf6f5d7fcb75b");
+}
+
+/// the size of the comparison with htsim in docs/reproductions.md: 432 hosts
+#[test]
+fn many_senders_to_one_take_turns() {
+    let flows: Vec<_> = (1..432).map(|from| (from, 0, 135_000)).collect();
+    let ran = run(1, 12, 15, &flows);
+    assert_eq!((ran.done.len(), ran.dropped), (431, 0));
+    let times = ran.done.iter().map(|(time, ..)| time.as_ps());
+    let (first, last) = (times.clone().min().unwrap(), times.max().unwrap());
+    // htsim's first flow is done at 2,532 us of 4,769. a sender near the receiver
+    // must not finish early by sending faster than it is pulled
+    assert!(first > last / 2, "{first} against {last}");
+    // 6,465 packets through one link at 725,120 ps each
+    assert!(
+        last > 6_465 * DATA.as_ps() && last < 6_465 * DATA.as_ps() * 102 / 100,
+        "{last}"
+    );
+}
+
+#[test]
+fn first_windows_spread_over_the_paths() {
+    // 432 first windows at once. on shuffled paths no queue of 15 fills
+    let flows: Vec<_> = (0..432)
+        .map(|from| (from, (from + 216) % 432, 200_000))
+        .collect();
+    let ran = run(1, 12, 15, &flows);
+    assert_eq!((ran.done.len(), ran.dropped, ran.trimmed), (432, 0, 0));
+}
