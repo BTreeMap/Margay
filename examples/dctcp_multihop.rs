@@ -5,7 +5,10 @@
 //! the first (S2) each send to a receiver of their own at the second (R2). the line
 //! between the switches and the line to R1 are both asked for more than they carry, and
 //! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
-//! one of S3 and about 475 for one of S2, on a testbed
+//! one of S3 and about 475 for one of S2, on a testbed.
+//! with two arguments receivers answer every second segment, as the testbed's did:
+//!   cargo run --release --example dctcp_multihop -- 1 10
+//! is a wait of 1 ms for a lone segment, and a patience of 10 ms at least
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::tcp::{Config, Flow, Shrink, Tcp};
@@ -46,11 +49,14 @@ fn marking(packets: u64) -> [Class; 1] {
     }]
 }
 
+type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
+
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
-fn run(shrink: Shrink) -> Result<[Vec<f64>; 3], Box<dyn Error>> {
+fn run(shrink: Shrink, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
     let config = Config {
         shrink,
-        ..Config::new(Duration::from_ms(10), Some(4))
+        delayed,
+        ..Config::new(patience, Some(4))
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
     let (slow, fast) = (marking(20), marking(65));
@@ -115,6 +121,15 @@ fn run(shrink: Shrink) -> Result<[Vec<f64>; 3], Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let timers = match &args[1..] {
+        [] => (None, Duration::from_ms(10)),
+        [wait, patience] => (
+            Some(Duration::from_ms(wait.parse()?)),
+            Duration::from_ms(patience.parse()?),
+        ),
+        _ => return Err("usage: dctcp_multihop [wait_ms patience_ms]".into()),
+    };
     let senders = [
         (Shrink::AtOnce, "the paper's sender"),
         (Shrink::Spread, "Linux's sender"),
@@ -123,7 +138,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
     );
     for (shrink, name) in senders {
-        let [s1, s2, s3] = run(shrink)?;
+        let [s1, s2, s3] = run(shrink, timers)?;
         let show = |rates: &[f64]| {
             let mean = rates.iter().sum::<f64>() / rates.len() as f64;
             let least = rates.iter().copied().fold(f64::INFINITY, f64::min);
