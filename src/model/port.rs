@@ -24,7 +24,7 @@ pub struct Line {
 /// one queue of a port
 #[derive(Clone, Copy, Debug)]
 pub struct Class {
-    /// bytes it holds at most
+    /// bytes it holds at most, the frame on the wire counted until its last bit has left
     pub limit: u64,
     /// marks a capable frame that leaves more than the second behind,
     /// none that leaves the first or less, in between in proportion
@@ -78,6 +78,9 @@ pub struct Port<H> {
     classes: Vec<(Class, VecDeque<Frame<H>>, u64)>,
     /// when the frame on the wire has left, gap included
     free_at: Time,
+    /// the frame on the wire: when its last bit leaves, its class, its bytes.
+    /// it holds its place in the class until then
+    leaving: (Time, u8, u32),
     /// a `Free` timer is pending
     armed: bool,
     random: Random,
@@ -95,6 +98,7 @@ impl<H> Port<H> {
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
             free_at: Time::ZERO,
+            leaving: (Time::ZERO, 0, 0),
             armed: false,
             random,
             counts: Counts::default(),
@@ -113,7 +117,7 @@ impl<H> Port<H> {
             return Offer::Taken;
         }
         let mut offer = Offer::Taken;
-        if !self.fits(&frame) {
+        if !self.fits(now, &frame) {
             let class = self.classes.get_mut(usize::from(frame.class));
             let Some((
                 Class {
@@ -139,7 +143,7 @@ impl<H> Port<H> {
             }
             frame.bytes = frame.bytes.min(trim.bytes);
             (frame.class, frame.trimmed) = (trim.class, true);
-            if !self.fits(&frame) {
+            if !self.fits(now, &frame) {
                 return self.lose(frame, out);
             }
             self.counts.trimmed += 1;
@@ -214,14 +218,21 @@ impl<H> Port<H> {
         } = self.line;
         let sent = byte * u64::from(preamble + frame.bytes);
         self.free_at = now + sent + byte * u64::from(gap);
+        self.leaving = (now + sent, frame.class, frame.bytes);
         self.counts.frames += 1;
         self.counts.bytes += u64::from(frame.bytes);
         out.send(Outgoing(self.number), sent + reach, Signal::Frame(frame));
     }
 
-    fn fits(&self, frame: &Frame<H>) -> bool {
+    fn fits(&self, now: Time, frame: &Frame<H>) -> bool {
+        let (until, class, bytes) = self.leaving;
+        let leaving = if now < until && class == frame.class {
+            u64::from(bytes)
+        } else {
+            0
+        };
         (self.classes.get(usize::from(frame.class)))
-            .is_some_and(|(class, _, held)| held + u64::from(frame.bytes) <= class.limit)
+            .is_some_and(|(class, _, held)| held + leaving + u64::from(frame.bytes) <= class.limit)
     }
 
     fn lose<W, S, R>(

@@ -204,15 +204,16 @@ fn incast(frames: u64, class: Class) -> (Ran, Vec<Address>) {
 
 #[test]
 fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
-    // room for five frames. slot 0: one on the wire, one queued. each slot one more,
-    // five at slot 4. from slot 5 the first sender's frame takes the freed place
+    // room for five frames, the one on the wire counted. slot 0: one on the wire, one
+    // queued. each slot one more, five at slot 3. from slot 4 the first sender's frame
+    // takes the freed place
     let (ran, hosts) = incast(20, data(5_000));
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.frames, port.dropped, port.trimmed), (25, 15, 0));
+    assert_eq!((port.frames, port.dropped, port.trimmed), (24, 16, 0));
     assert_eq!(ran.host(2).arrived(hosts[0], 0), (20 * PAYLOAD, 20, 0));
-    assert_eq!(ran.host(2).arrived(hosts[1], 0), (5 * PAYLOAD, 5, 0));
+    assert_eq!(ran.host(2).arrived(hosts[1], 0), (4 * PAYLOAD, 4, 0));
     let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { from, bytes: 1_000, .. } if *from == hosts[1]));
-    assert_eq!(dropped.count(), 15);
+    assert_eq!(dropped.count(), 16);
 }
 
 #[test]
@@ -231,17 +232,16 @@ fn a_full_queue_trims_what_may_be_trimmed() {
         ran.host(2).arrived(hosts[0], 0),
         ran.host(2).arrived(hosts[1], 0),
     );
-    println!("first {first:?} second {second:?}");
     // nothing is lost: every frame arrives, whole or as its headers
     assert_eq!((port.frames, port.dropped), (40, 0));
     assert_eq!((first.1 + first.2, second.1 + second.2), (20, 20));
     assert_eq!(port.trimmed, first.2 + second.2);
     assert_eq!(port.bytes, (first.1 + second.1) * 1_000 + port.trimmed * 64);
-    // the 15 frames the test above drops are trimmed. two more of the first sender
+    // the 16 frames the test above drops are trimmed. two more of the first sender
     // are: the headers leave first, 840 ps each, and data falls behind by as much
     assert_eq!(
         (first, second),
-        ((18 * PAYLOAD, 18, 2), (5 * PAYLOAD, 5, 15))
+        ((18 * PAYLOAD, 18, 2), (4 * PAYLOAD, 4, 16))
     );
     // the last frame of the second sender is trimmed, and passes the queue it did not fit in
     let [(early, trimmed), (late, whole)] = ran.received()[..] else {
