@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
 };
-use margay::model::{Link, Loss, Network, Queue, Speed, Udp, udp};
+use margay::model::{Link, Loss, Network, OpenLoop, Queue, Speed, open_loop};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -230,7 +230,7 @@ fn two_tier(
     leaves: u32,
     each: u32,
     trunk: Duration,
-) -> Both<margay::model::Device<Udp>> {
+) -> Both<margay::model::Device<OpenLoop>> {
     let inside = Duration::from_ns(250);
     let mut network = Network::new(1);
     let spines: Vec<_> = (0..spines).map(|_| network.switch(inside)).collect();
@@ -245,7 +245,7 @@ fn two_tier(
             network.link(leaf, *spine, link, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = Udp::new(1_000, 64, 0, true);
+            let burst = OpenLoop::new(1_000, 64, 0, true);
             hosts.push(network.host(leaf, HOST, (&QUEUES, &QUEUES), burst).unwrap());
         }
     }
@@ -253,7 +253,7 @@ fn two_tier(
         .iter()
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
-        let message = udp::Flow {
+        let message = open_loop::Flow {
             dst: *to,
             id: 0,
             size: 20_000,

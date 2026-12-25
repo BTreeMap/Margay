@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Device, Link, Loss, Network, OcsCounters, OcsId, Queue, Record, Speed, SwitchId, Udp,
-    WhileDown, udp,
+    Address, Device, Link, Loss, Network, OcsCounters, OcsId, OpenLoop, Queue, Record, Speed,
+    SwitchId, WhileDown, open_loop,
 };
 
 /// 800 Gb/s
@@ -44,11 +44,11 @@ const QUEUES: [Queue; 2] = [
     },
 ];
 
-type Trace = Vec<(Time, NodeId, Record<udp::Done>)>;
+type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 
 /// switches with one host each at port 0, and fibers from each to one circuit switch
 struct Fabric {
-    network: Network<Udp>,
+    network: Network<OpenLoop>,
     hosts: Vec<Address>,
     ocs: OcsId,
 }
@@ -58,7 +58,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let ocs = network.ocs(moves);
     let hosts = (0..switches).map(|_| {
         let switch = network.switch(LATENCY);
-        let transport = Udp::new(1_000, 64, 1, false);
+        let transport = OpenLoop::new(1_000, 64, 1, false);
         let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         network.fiber(switch, ocs, LINK, &QUEUES, lock).unwrap();
         host.unwrap()
@@ -73,7 +73,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
 impl Fabric {
     /// `packets` full packets from host `from` to host `to`, from time zero
     fn send(&mut self, from: usize, to: usize, packets: u64) {
-        let message = udp::Flow {
+        let message = open_loop::Flow {
             dst: self.hosts[to],
             id: 0,
             size: packets * PAYLOAD,
@@ -116,7 +116,7 @@ impl Fabric {
 }
 
 struct Ran {
-    run: Both<Device<Udp>>,
+    run: Both<Device<OpenLoop>>,
     switches: Vec<NodeId>,
     hosts: Vec<NodeId>,
     ocs: Vec<NodeId>,
@@ -124,8 +124,8 @@ struct Ran {
 }
 
 impl Ran {
-    fn received(&self) -> Vec<(Time, udp::Done)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<udp::Done>)| match record {
+    fn received(&self) -> Vec<(Time, open_loop::Done)> {
+        let received = |(time, _, record): &(Time, NodeId, Record<open_loop::Done>)| match record {
             Record::Transport(received) => Some((*time, *received)),
             _ => None,
         };
@@ -159,11 +159,11 @@ impl Ran {
 }
 
 /// one flow from host 0 to host 1 as it arrives whole or in part
-fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
-    let received = udp::Done {
+fn arrived(packets: u64, took: Duration) -> Vec<(Time, open_loop::Done)> {
+    let received = open_loop::Done {
         src: Address { switch: 0, port: 0 },
         flow: 0,
-        arrived: udp::Arrived {
+        arrived: open_loop::Arrived {
             bytes: packets * PAYLOAD,
             packets,
             trimmed: 0,
@@ -198,7 +198,7 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     );
     let (packets, lost) = (9_000, 1_000);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
-    let lost = |(.., record): &&(Time, NodeId, Record<udp::Done>)| {
+    let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
         matches!(record, Record::Lost { bytes: 1_000, .. })
     };
     assert_eq!(ran.trace.iter().filter(lost).count(), 1_000);
@@ -315,9 +315,9 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
 /// as long as both fibers, record for record
 #[test]
 fn circuits_that_stay_are_cables() {
-    let traffic = |mut network: Network<Udp>, hosts: [Address; 2]| {
+    let traffic = |mut network: Network<OpenLoop>, hosts: [Address; 2]| {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
-            let message = udp::Flow {
+            let message = open_loop::Flow {
                 dst: hosts[to],
                 id: 7,
                 size: bytes * PAYLOAD,
@@ -338,7 +338,7 @@ fn circuits_that_stay_are_cables() {
     let mut cabled = Network::new(1);
     let hosts = [0, 1].map(|_| {
         let switch = cabled.switch(LATENCY);
-        let transport = Udp::new(1_000, 64, 1, false);
+        let transport = OpenLoop::new(1_000, 64, 1, false);
         let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         host.unwrap()
     });

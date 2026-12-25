@@ -6,13 +6,13 @@ mod leaf_spine;
 pub mod ndp;
 mod network;
 mod ocs;
+pub mod open_loop;
 mod packet;
 mod port;
 pub mod presets;
 mod random;
 mod switch;
 pub mod tcp;
-pub mod udp;
 pub mod workload;
 
 pub use fat_tree::FatTree;
@@ -21,6 +21,7 @@ pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
 pub use ocs::{Fiber, Ocs, OcsCounters};
+pub use open_loop::OpenLoop;
 pub use packet::{Address, Ecn, Packet};
 pub use port::{
     Admission, Counters, Link, Loss, MarkAt, Marking, Port, Queue, Speed, Trim, WhileDown, cable,
@@ -28,7 +29,6 @@ pub use port::{
 pub use random::Random;
 pub use switch::{Multipath, Switch};
 pub use tcp::Tcp;
-pub use udp::Udp;
 
 use crate::kernel::{Node, Outbox, Source, Time};
 

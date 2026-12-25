@@ -10,12 +10,12 @@ mod fabric;
 
 use fabric::{network, refuse, sizes, timed};
 use margay::kernel::{Parallel, Sequential, Time};
-use margay::model::{Device, Udp};
+use margay::model::{Device, OpenLoop};
 
 const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 
 /// packets each port sent
-fn hops<'a>(nodes: impl Iterator<Item = &'a Device<Udp>>) -> u64 {
+fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>) -> u64 {
     let ports = nodes.flat_map(|node| match (node.host(), node.switch()) {
         (Some(host), _) => vec![host.port().counters()],
         (_, Some(switch)) => switch.ports().iter().map(|port| port.counters()).collect(),

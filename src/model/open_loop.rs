@@ -1,5 +1,5 @@
-//! a sender without feedback: each flow goes out as full packets at link speed, one flow
-//! after another. no ACK, no retransmission, no congestion control. for tests of ports and
+//! an open-loop sender: each flow goes out as full packets at link speed, one flow after
+//! another. no ACK, no retransmission, no congestion control. for tests of ports and
 //! switches, and as the least example of a `Transport`
 
 use super::host::{Nic, Transport};
@@ -8,7 +8,7 @@ use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone)]
-pub struct Udp {
+pub struct OpenLoop {
     /// bytes of a full packet, of which `header` are not payload
     packet: u32,
     header: u32,
@@ -32,7 +32,7 @@ pub struct Flow {
 
 /// header of a packet. `flow` is `Flow::id`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Datagram {
+pub struct Segment {
     flow: u32,
     payload: u32,
     last: bool,
@@ -61,11 +61,11 @@ pub struct Done {
     pub fct: Duration,
 }
 
-impl Udp {
+impl OpenLoop {
     /// `packet` bytes to a full packet, `header` of them not payload
-    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> Udp {
+    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> OpenLoop {
         assert!(header < packet, "a packet longer than its header");
-        Udp {
+        OpenLoop {
             packet,
             header,
             class,
@@ -80,7 +80,7 @@ impl Udp {
         self.arrived.get(&(src, flow)).copied().unwrap_or_default()
     }
 
-    fn next(&mut self, nic: &mut Nic<Udp>) {
+    fn next(&mut self, nic: &mut Nic<OpenLoop>) {
         let Some((flow, began)) = self.waiting.front_mut() else {
             return;
         };
@@ -95,7 +95,7 @@ impl Udp {
             ecn: Ecn::Ect,
             trimmable: true,
             trimmed: false,
-            header: Datagram {
+            header: Segment {
                 flow: flow.id,
                 payload,
                 last: flow.size == 0,
@@ -113,21 +113,21 @@ impl Udp {
     }
 }
 
-impl Transport for Udp {
-    type Header = Datagram;
+impl Transport for OpenLoop {
+    type Header = Segment;
     type Timer = ();
     type Start = Flow;
     type Record = Done;
 
-    fn start(&mut self, flow: Flow, nic: &mut Nic<Udp>) {
+    fn start(&mut self, flow: Flow, nic: &mut Nic<OpenLoop>) {
         self.waiting.push_back((flow, nic.now()));
         if self.waiting.len() == 1 && nic.queue_length() == 0 {
             self.next(nic);
         }
     }
 
-    fn receive(&mut self, packet: Packet<Datagram>, nic: &mut Nic<Udp>) {
-        let Datagram {
+    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<OpenLoop>) {
+        let Segment {
             flow,
             payload,
             last,
@@ -152,9 +152,9 @@ impl Transport for Udp {
         }
     }
 
-    fn timer(&mut self, _: (), _: &mut Nic<Udp>) {}
+    fn timer(&mut self, _: (), _: &mut Nic<OpenLoop>) {}
 
-    fn port_idle(&mut self, nic: &mut Nic<Udp>) {
+    fn port_idle(&mut self, nic: &mut Nic<OpenLoop>) {
         self.next(nic);
     }
 }
