@@ -1,5 +1,5 @@
 //! NDP on a fat tree, with htsim's numbers and htsim's connection matrices:
-//!   cargo run --release --example ndp -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
+//!   cargo run --release --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
 //! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
 //! `threads=0` is the sequential executor; any other number gives the same lines
 
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
-            "usage: ndp <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
+            "usage: ndp_2017 <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
                     [window=15] [threads=0]"
                 .into(),
         );

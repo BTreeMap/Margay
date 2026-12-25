@@ -1,12 +1,12 @@
 //! the queue of DCTCP against its analysis (Alizadeh et al., SIGCOMM 2010, Section 3.3):
-//!   cargo run --release --example dctcp
+//!   cargo run --release --example dctcp_2010
 //! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
 //! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
 //! the table is printed for five senders: the paper's, ns-3's with its window cut at once
 //! and as it ships, Linux's, and the paper's with its window held for a round trip after
 //! a cut. each is a preset, with the scenario's patience and every packet answered. with
 //! two arguments it times a run instead, for the comparison with ns-3:
-//!   cargo run --release --example dctcp -- 40 1
+//!   cargo run --release --example dctcp_2010 -- 40 1
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Sequential, Time};
@@ -159,7 +159,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match &args[1..] {
         [] => {}
         [flows, seconds] => return time(flows.parse()?, seconds.parse()?),
-        _ => return Err("usage: dctcp [flows seconds]".into()),
+        _ => return Err("usage: dctcp_2010 [flows seconds]".into()),
     }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
     let held = |dctcp| Dctcp {

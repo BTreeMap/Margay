@@ -1,15 +1,17 @@
-// The scenario of margay's examples/dctcp.rs, written for ns-3.
+// SPDX-License-Identifier: MIT
+//
+// The scenario of margay's examples/dctcp_2010.rs, written for ns-3.
 //
 // N senders and one receiver hang off one router on links of 10 Gb/s. A packet and
 // its acknowledgement take 100 us with nothing queued. The router marks a packet
 // that finds more than 40 queued toward the receiver. Flows start 7 us apart and
 // never end.
 //
-// Two ways to run it:
+// Two ways to run it, with reproductions/ns-3.sh:
 //   --flows=N                 the queue from 50 ms to 150 ms, one line of numbers
 //   --flows=N --time=SECONDS  no tracing: the wall time of SECONDS of simulated time
-// --prr=0 cuts a window at once, as the paper's sender and margay's do. ns-3's default
-// brings it down over a round trip.
+// --prr=0 cuts a window at once and holds it for a round trip. ns-3's default brings it
+// down over that round trip.
 
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"

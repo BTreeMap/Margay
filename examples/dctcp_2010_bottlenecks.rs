@@ -1,5 +1,5 @@
 //! DCTCP over two bottlenecks (Alizadeh et al., SIGCOMM 2010, Section 4.1, Figure 17):
-//!   cargo run --release --example dctcp_multihop
+//!   cargo run --release --example dctcp_2010_bottlenecks
 //! two switches joined by 10 Gb/s, every host on 1 Gb/s. 10 senders at the first switch
 //! (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at
 //! the first (S2) each send to a receiver of their own at the second (R2). the line
@@ -7,7 +7,7 @@
 //! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
 //! one of S3 and about 475 for one of S2, on a testbed.
 //! with two arguments receivers answer every second segment, as the testbed's did:
-//!   cargo run --release --example dctcp_multihop -- 1 10
+//!   cargo run --release --example dctcp_2010_bottlenecks -- 1 10
 //! is a wait of 1 ms for a lone segment, and a patience of 10 ms at least
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
@@ -126,7 +126,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(Duration::from_ms(wait.parse()?)),
             Duration::from_ms(patience.parse()?),
         ),
-        _ => return Err("usage: dctcp_multihop [wait_ms patience_ms]".into()),
+        _ => return Err("usage: dctcp_2010_bottlenecks [wait_ms patience_ms]".into()),
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
     let paper = |least| Config {
