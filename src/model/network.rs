@@ -272,7 +272,8 @@ impl<T: Transport> Network<T> {
         Ok(())
     }
 
-    /// at `time`, `ocs` joins `port` to `to`, or to nothing
+    /// at `time`, `ocs` joins `port` to `to`, or to nothing. joined to `to` already, it
+    /// stays lit
     pub fn change(
         &mut self,
         time: Time,

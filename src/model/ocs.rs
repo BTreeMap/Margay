@@ -29,7 +29,8 @@ struct Circuit {
 struct Port {
     fiber: Fiber,
     circuit: Option<Circuit>,
-    /// the circuit before, and when it ended
+    /// the last circuit that ended after light had returned on it, and when it ended.
+    /// one is enough: of the circuits that end at one moment only the last was lit
     was: Option<(Circuit, Time)>,
 }
 
@@ -89,9 +90,10 @@ impl Ocs {
         }
     }
 
-    /// each of `a` and `b` leaves the partner it had. light returns at `lit`
+    /// each of `a` and `b` leaves the partner it had. light returns at `lit`. joined
+    /// already, they stay as they are
     fn join(&mut self, now: Time, (a, b): (u32, u32), lit: Option<Time>) {
-        if a == b || a.max(b) as usize >= self.ports.len() {
+        if a == b || a.max(b) as usize >= self.ports.len() || self.partner(a) == Some(b) {
             return;
         }
         for (port, to) in [(a, b), (b, a)] {
@@ -104,8 +106,11 @@ impl Ocs {
 
     fn part(&mut self, now: Time, port: u32) {
         for end in [self.partner(port), Some(port)].into_iter().flatten() {
-            if let Some(end) = self.ports.get_mut(end as usize) {
-                end.was = end.circuit.take().map(|circuit| (circuit, now)).or(end.was);
+            if let Some(end) = self.ports.get_mut(end as usize)
+                && let Some(circuit) = end.circuit.take()
+                && circuit.since < now
+            {
+                end.was = Some((circuit, now));
             }
         }
     }
@@ -199,5 +204,30 @@ mod tests {
         // the port that was left has no circuit, and one that never had one loses all
         assert_eq!(ocs.through(at(6_000_000), 1, 1_000), None);
         assert_eq!((ocs.partner(1), ocs.partner(2)), (None, Some(0)));
+    }
+
+    /// circuits made and ended in one moment, or ended while still dark, carried nothing:
+    /// a frame that ends as its own circuit does still passes on it
+    #[test]
+    fn a_circuit_that_was_never_lit_hides_none_before_it() {
+        let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 4]).joined(0, 1);
+        ocs.change(at(5_000_000), 0, Some(2));
+        ocs.change(at(5_000_000), 0, Some(3));
+        ocs.change(at(5_000_000), 3, None);
+        assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
+        ocs.change(at(5_000_000), 0, Some(2));
+        ocs.change(at(5_500_000), 0, Some(3));
+        assert_eq!(ocs.through(at(5_500_000), 0, 1_000), None);
+        assert_eq!(ocs.through(at(6_500_000 + FRAME), 0, 1_000), Some(3));
+    }
+
+    /// a circuit told to be what it is stays lit, said from either port
+    #[test]
+    fn joining_what_is_joined_changes_nothing() {
+        let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 2]).joined(0, 1);
+        ocs.change(at(5_000_000), 0, Some(1));
+        ocs.change(at(5_000_000), 1, Some(0));
+        assert_eq!(ocs.through(at(5_000_000 + FRAME), 0, 1_000), Some(1));
+        assert_eq!(ocs.through(at(5_000_000 + FRAME), 1, 1_000), Some(0));
     }
 }

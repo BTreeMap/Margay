@@ -83,6 +83,12 @@ impl Fabric {
             .unwrap();
     }
 
+    /// the circuit between ports 0 and 1 ends at `at` and is made again at once
+    fn remake(&mut self, at: Time) {
+        self.network.change(at, self.ocs, 0, None).unwrap();
+        self.network.change(at, self.ocs, 0, Some(1)).unwrap();
+    }
+
     fn run(self) -> Ran {
         self.run_until(Time::MAX).1
     }
@@ -171,8 +177,7 @@ fn alternating(period: u64, dark: Duration) -> Fabric {
     let mut fabric = fabric(2, dark, Duration::ZERO);
     fabric.network.join(fabric.ocs, 0, 1).unwrap();
     for change in 0..10 {
-        let at = Time::ZERO + FIRST + SLOT * (change * period);
-        fabric.network.change(at, fabric.ocs, 0, Some(1)).unwrap();
+        fabric.remake(Time::ZERO + FIRST + SLOT * (change * period));
     }
     fabric
 }
@@ -352,10 +357,7 @@ fn nothing_crosses_a_circuit_that_stays_dark() {
     let mut fabric = fabric(2, Duration::from_s(10), Duration::ZERO);
     fabric.network.join(fabric.ocs, 0, 1).unwrap();
     let change = Time::ZERO + FIRST + SLOT * 500;
-    fabric
-        .network
-        .change(change, fabric.ocs, 0, Some(1))
-        .unwrap();
+    fabric.remake(change);
     fabric.send(0, 1, 1_000);
     let (by_then, ran) = fabric.run_until(change);
     let (frames, lost) = (500, 500);
@@ -402,4 +404,25 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     assert_eq!(ran.received(), arrived(10, took));
     assert_eq!(ran.run.now(), late);
     ran.conserves();
+}
+
+/// a change that comes as a frame's last bit does lets the frame through on the circuit
+/// it crossed on, whether the change is said once or once from each of its two ports
+#[test]
+fn a_change_said_from_both_ports_is_one_change() {
+    for both in [false, true] {
+        let mut fabric = fabric(3, Duration::ZERO, Duration::ZERO);
+        fabric.network.join(fabric.ocs, 0, 1).unwrap();
+        let (ocs, at) = (fabric.ocs, Time::ZERO + FIRST + WIRE);
+        fabric.network.change(at, ocs, 0, Some(2)).unwrap();
+        if both {
+            fabric.network.change(at, ocs, 2, Some(0)).unwrap();
+        }
+        fabric.send(0, 1, 1);
+        let ran = fabric.run();
+        assert_eq!(ran.received(), arrived(1, FIRST + ONWARD), "both: {both}");
+        let (frames, lost) = (1, 0);
+        assert_eq!(ran.passed(), Passed { frames, lost }, "both: {both}");
+        ran.conserves();
+    }
 }
