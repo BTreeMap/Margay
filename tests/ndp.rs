@@ -6,8 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, Done, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed,
-    Trim,
+    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
 };
 
 /// htsim's network: 100 Gb/s, 1 us a link, no ifg, nothing inside a switch
@@ -48,7 +47,7 @@ fn switch(packets: u64) -> [Queue; 2] {
 }
 
 struct Ran {
-    done: Vec<(Time, NodeId, Done)>,
+    done: Vec<(Time, NodeId, ndp::Done)>,
     trimmed: u64,
     dropped: u64,
     checksum: String,
@@ -69,7 +68,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     )
     .unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
-        let flow = Flow {
+        let flow = ndp::Flow {
             dst: tree.hosts[*to as usize],
             id,
             bytes: *bytes,

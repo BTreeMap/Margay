@@ -3,7 +3,7 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Built, Burst, Link, Loss, Message, Network, Queue, Speed};
+use margay::model::{Built, Link, Loss, Network, Queue, Speed, Udp, udp};
 use std::time::Instant;
 
 pub const HOST: Link = Link {
@@ -37,7 +37,7 @@ pub const SEED: u64 = 1;
 
 /// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
-pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Burst> {
+pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
     let mut network = Network::new(SEED);
     let spines: Vec<_> = (0..each).map(|_| network.switch(INSIDE)).collect();
     let mut hosts = Vec::new();
@@ -47,13 +47,13 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Burst> {
             network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = Burst::new(PAYLOAD + HEADER, HEADER, 1, true);
+            let burst = Udp::new(PAYLOAD + HEADER, HEADER, 1, true);
             let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst);
             hosts.push(host.unwrap());
         }
     }
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
-        let message = Message {
+        let message = udp::Flow {
             dst: *to,
             flow: 0,
             bytes: packets * u64::from(PAYLOAD),

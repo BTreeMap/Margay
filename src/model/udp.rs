@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// sends messages one after another, counts what arrives
 #[derive(Clone)]
-pub struct Burst {
+pub struct Udp {
     /// length of a full packet
     packet: u32,
     /// of which headers
@@ -17,7 +17,7 @@ pub struct Burst {
     class: u8,
     /// a new path for every packet, or one path per message
     spray: bool,
-    waiting: VecDeque<(Message, Time)>,
+    waiting: VecDeque<(Flow, Time)>,
     sent: u32,
     /// per sender and message: payload bytes, packets whole, packets trimmed
     arrived: BTreeMap<(Address, u32), (u64, u64, u64)>,
@@ -25,7 +25,7 @@ pub struct Burst {
 
 /// a message to send
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Message {
+pub struct Flow {
     /// receiver
     pub dst: Address,
     /// number of the message at its sender
@@ -36,7 +36,7 @@ pub struct Message {
 
 /// header of a packet of a message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Part {
+pub struct Datagram {
     flow: u32,
     payload: u32,
     last: bool,
@@ -46,7 +46,7 @@ pub struct Part {
 
 /// written when the last packet of a message arrives
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Received {
+pub struct Done {
     /// sender
     pub src: Address,
     /// number of the message at its sender
@@ -61,11 +61,11 @@ pub struct Received {
     pub took: Duration,
 }
 
-impl Burst {
+impl Udp {
     /// packets of `packet` bytes with `header` bytes of headers, queued in `class`
-    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> Burst {
+    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> Udp {
         assert!(header < packet, "a packet longer than its headers");
-        Burst {
+        Udp {
             packet,
             header,
             class,
@@ -81,7 +81,7 @@ impl Burst {
         self.arrived.get(&(from, flow)).copied().unwrap_or_default()
     }
 
-    fn next(&mut self, nic: &mut Nic<Burst>) {
+    fn next(&mut self, nic: &mut Nic<Udp>) {
         let Some((message, began)) = self.waiting.front_mut() else {
             return;
         };
@@ -96,7 +96,7 @@ impl Burst {
             ecn: Ecn::Ect,
             trimmable: true,
             trimmed: false,
-            header: Part {
+            header: Datagram {
                 flow: message.flow,
                 payload,
                 last: message.bytes == 0,
@@ -114,21 +114,21 @@ impl Burst {
     }
 }
 
-impl Transport for Burst {
-    type Header = Part;
+impl Transport for Udp {
+    type Header = Datagram;
     type Timer = ();
-    type Start = Message;
-    type Record = Received;
+    type Start = Flow;
+    type Record = Done;
 
-    fn start(&mut self, message: Message, nic: &mut Nic<Burst>) {
+    fn start(&mut self, message: Flow, nic: &mut Nic<Udp>) {
         self.waiting.push_back((message, nic.now()));
         if self.waiting.len() == 1 && nic.queue_length() == 0 {
             self.next(nic);
         }
     }
 
-    fn receive(&mut self, packet: Packet<Part>, nic: &mut Nic<Burst>) {
-        let Part {
+    fn receive(&mut self, packet: Packet<Datagram>, nic: &mut Nic<Udp>) {
+        let Datagram {
             flow,
             payload,
             last,
@@ -142,7 +142,7 @@ impl Transport for Burst {
         if last {
             let (bytes, whole, trimmed) = (*bytes, *whole, *trimmed);
             let (from, took) = (packet.src, nic.now() - began);
-            nic.record(|| Received {
+            nic.record(|| Done {
                 src: from,
                 flow,
                 bytes,
@@ -153,9 +153,9 @@ impl Transport for Burst {
         }
     }
 
-    fn timer(&mut self, _: (), _: &mut Nic<Burst>) {}
+    fn timer(&mut self, _: (), _: &mut Nic<Udp>) {}
 
-    fn port_idle(&mut self, nic: &mut Nic<Burst>) {
+    fn port_idle(&mut self, nic: &mut Nic<Udp>) {
         self.next(nic);
     }
 }

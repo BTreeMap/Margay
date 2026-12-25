@@ -1,10 +1,9 @@
 //! packet networks on the kernel: packets, ports, switches, hosts, transports
 
-mod burst;
 mod fat_tree;
 mod host;
 mod leaf_spine;
-mod ndp;
+pub mod ndp;
 mod network;
 mod ocs;
 mod packet;
@@ -13,13 +12,13 @@ pub mod presets;
 mod random;
 mod switch;
 pub mod tcp;
+pub mod udp;
 pub mod workload;
 
-pub use burst::{Burst, Message, Part, Received};
 pub use fat_tree::FatTree;
 pub use host::{Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
-pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
+pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
 pub use ocs::{Fiber, Ocs, Passed};
 pub use packet::{Address, Ecn, Packet};
@@ -29,6 +28,7 @@ pub use port::{
 pub use random::Random;
 pub use switch::{Multipath, Switch};
 pub use tcp::Tcp;
+pub use udp::Udp;
 
 use crate::kernel::{Node, Outbox, Source, Time};
 

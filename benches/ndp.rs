@@ -9,7 +9,7 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed, Trim,
+    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed, Trim, ndp,
 };
 use std::time::Instant;
 
@@ -55,7 +55,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;
-        let flow = Flow {
+        let flow = ndp::Flow {
             dst: tree.hosts[to as usize],
             id: from,
             bytes,

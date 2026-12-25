@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Burst, Counters, Device, Link, Loss, MarkAt, Marking, Message, Network,
-    NetworkError, Queue, Received, Record, Speed, SwitchId, Trim, cable,
+    Address, Built, Counters, Device, Link, Loss, MarkAt, Marking, Network, NetworkError, Queue,
+    Record, Speed, SwitchId, Trim, Udp, cable, udp,
 };
 use std::num::NonZeroU64;
 
@@ -46,19 +46,19 @@ fn data(limit: u64) -> Queue {
     }
 }
 
-fn burst(spray: bool) -> Burst {
-    Burst::new(PACKET, 64, 1, spray)
+fn burst(spray: bool) -> Udp {
+    Udp::new(PACKET, 64, 1, spray)
 }
 
-type Trace = Vec<(Time, NodeId, Record<Received>)>;
+type Trace = Vec<(Time, NodeId, Record<udp::Done>)>;
 
 struct Ran {
-    run: Both<Device<Burst>>,
+    run: Both<Device<Udp>>,
     built: (Vec<NodeId>, Vec<NodeId>),
     trace: Trace,
 }
 
-fn run(network: Network<Burst>) -> Ran {
+fn run(network: Network<Udp>) -> Ran {
     let Built {
         inputs,
         switches,
@@ -81,7 +81,7 @@ impl Ran {
         self.run.node(node).switch().unwrap().ports()[port as usize].counters()
     }
 
-    fn host(&self, host: usize) -> &Burst {
+    fn host(&self, host: usize) -> &Udp {
         self.run
             .node(self.built.1[host])
             .host()
@@ -89,8 +89,8 @@ impl Ran {
             .transport()
     }
 
-    fn received(&self) -> Vec<(Time, Received)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<Received>)| match record {
+    fn received(&self) -> Vec<(Time, udp::Done)> {
+        let received = |(time, _, record): &(Time, NodeId, Record<udp::Done>)| match record {
             Record::Transport(received) => Some((*time, *received)),
             _ => None,
         };
@@ -103,7 +103,7 @@ impl Ran {
 }
 
 /// hosts on one switch, queues of `queues` everywhere
-fn star(hosts: u32, queues: &[Queue]) -> (Network<Burst>, Vec<Address>) {
+fn star(hosts: u32, queues: &[Queue]) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(1);
     let switch = network.switch(INSIDE);
     let hosts = (0..hosts)
@@ -123,7 +123,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
+            udp::Flow {
                 dst: hosts[1],
                 flow: 7,
                 bytes: PAYLOAD,
@@ -131,7 +131,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         )
         .unwrap();
     let ran = run(network);
-    let want = Received {
+    let want = udp::Done {
         src: hosts[0],
         flow: 7,
         bytes: PAYLOAD,
@@ -146,7 +146,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
 fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network.cut_through(0);
-    let message = Message {
+    let message = udp::Flow {
         dst: hosts[1],
         flow: 7,
         bytes: PAYLOAD,
@@ -162,7 +162,7 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
+            udp::Flow {
                 dst: hosts[1],
                 ..message
             },
@@ -179,14 +179,14 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let mut network = Network::new(1);
     let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
     network.cut_through(0);
-    let host = |network: &mut Network<Burst>| {
+    let host = |network: &mut Network<Udp>| {
         let burst = burst(false);
         network
             .host(switch, link, (&queues, &queues), burst)
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
-    let message = Message {
+    let message = udp::Flow {
         dst: to,
         flow: 0,
         bytes: PAYLOAD,
@@ -221,7 +221,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
         .start(
             begin,
             hosts[0],
-            Message {
+            udp::Flow {
                 dst: hosts[1],
                 flow: 0,
                 bytes: 10 * PAYLOAD,
@@ -230,7 +230,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
         .unwrap();
     let ran = run(network);
     let took = SLOT * 9 + ACROSS;
-    let want = Received {
+    let want = udp::Done {
         src: hosts[0],
         flow: 0,
         bytes: 10 * PAYLOAD,
@@ -252,7 +252,7 @@ fn a_short_frame_waits_behind_a_long_one() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
+            udp::Flow {
                 dst: hosts[1],
                 flow: 0,
                 bytes: PAYLOAD + 1,
@@ -272,7 +272,7 @@ fn a_short_frame_waits_behind_a_long_one() {
 fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
-        let message = Message {
+        let message = udp::Flow {
             dst: hosts[2],
             flow: 0,
             bytes: packets * PAYLOAD,
@@ -391,7 +391,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
             })
             .collect();
         for sender in [0, 1] {
-            let message = Message {
+            let message = udp::Flow {
                 dst: hosts[2],
                 flow: 0,
                 bytes: 500 * PAYLOAD,
@@ -409,7 +409,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
 }
 
 /// two hosts on a switch. the link from the first host to the switch loses packets
-fn lossy(seed: u64, loss: Loss) -> (Network<Burst>, Vec<Address>) {
+fn lossy(seed: u64, loss: Loss) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(seed);
     let switch = network.switch(INSIDE);
     let queues: &[Queue] = &[CONTROL, data(1 << 30)];
@@ -429,7 +429,7 @@ fn a_line_loses_every_third_frame_one_way() {
     let third = Loss::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
-        let message = Message {
+        let message = udp::Flow {
             dst: hosts[to],
             flow: 0,
             bytes: 10 * PAYLOAD,
@@ -440,7 +440,7 @@ fn a_line_loses_every_third_frame_one_way() {
     // packets 3, 6 and 9 are gone. the tenth comes when it would have: a lost packet takes
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
-    let received = |from: usize, whole: u64| Received {
+    let received = |from: usize, whole: u64| udp::Done {
         src: hosts[from],
         flow: 0,
         bytes: whole * PAYLOAD,
@@ -479,7 +479,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
         let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
-        let message = Message {
+        let message = udp::Flow {
             dst: hosts[1],
             flow: 0,
             bytes: 20_000 * PAYLOAD,
@@ -503,7 +503,7 @@ fn clos(
     leaves: u32,
     each: u32,
     spray: bool,
-) -> (Network<Burst>, Vec<Address>, Vec<SwitchId>) {
+) -> (Network<Udp>, Vec<Address>, Vec<SwitchId>) {
     let mut network = Network::new(seed);
     let queues = [CONTROL, data(1 << 30)];
     let spines: Vec<_> = (0..spines).map(|_| network.switch(INSIDE)).collect();
@@ -543,7 +543,7 @@ fn every_host_reaches_every_other() {
                 .start(
                     Time::ZERO,
                     *from,
-                    Message {
+                    udp::Flow {
                         dst: *to,
                         flow,
                         bytes: 3 * PAYLOAD,
@@ -576,7 +576,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             .start(
                 Time::ZERO,
                 hosts[0],
-                Message {
+                udp::Flow {
                     dst: hosts[1],
                     flow: 3,
                     bytes: 4_000 * PAYLOAD,
@@ -606,7 +606,7 @@ fn a_network_repeats_and_its_seed_counts() {
                 .start(
                     Time::ZERO,
                     *from,
-                    Message {
+                    udp::Flow {
                         dst: *to,
                         flow: 0,
                         bytes: 200 * PAYLOAD,
@@ -637,7 +637,7 @@ fn a_frame_for_nowhere_is_recorded() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
+            udp::Flow {
                 dst: far,
                 flow: 0,
                 bytes: 1,
@@ -670,7 +670,7 @@ fn a_description_is_checked() {
         NetworkError::NoSuchSwitch(nowhere)
     );
     let nobody = Address { switch: 0, port: 0 };
-    let message = Message {
+    let message = udp::Flow {
         dst: nobody,
         flow: 0,
         bytes: 1,

@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Burst, Device, Link, Loss, Message, Network, OcsId, Passed, Queue, Received, Record,
-    Speed, SwitchId, WhileDown,
+    Address, Device, Link, Loss, Network, OcsId, Passed, Queue, Record, Speed, SwitchId, Udp,
+    WhileDown, udp,
 };
 
 /// 800 Gb/s
@@ -44,11 +44,11 @@ const QUEUES: [Queue; 2] = [
     },
 ];
 
-type Trace = Vec<(Time, NodeId, Record<Received>)>;
+type Trace = Vec<(Time, NodeId, Record<udp::Done>)>;
 
 /// switches with one host each at port 0, and fibers from each to one circuit switch
 struct Fabric {
-    network: Network<Burst>,
+    network: Network<Udp>,
     hosts: Vec<Address>,
     ocs: OcsId,
 }
@@ -58,7 +58,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let ocs = network.ocs(moves);
     let hosts = (0..switches).map(|_| {
         let switch = network.switch(INSIDE);
-        let transport = Burst::new(1_000, 64, 1, false);
+        let transport = Udp::new(1_000, 64, 1, false);
         let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         network.fiber(switch, ocs, LINK, &QUEUES, lock).unwrap();
         host.unwrap()
@@ -73,7 +73,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
 impl Fabric {
     /// `packets` full packets from host `from` to host `to`, from time zero
     fn send(&mut self, from: usize, to: usize, packets: u64) {
-        let message = Message {
+        let message = udp::Flow {
             dst: self.hosts[to],
             flow: 0,
             bytes: packets * PAYLOAD,
@@ -116,7 +116,7 @@ impl Fabric {
 }
 
 struct Ran {
-    run: Both<Device<Burst>>,
+    run: Both<Device<Udp>>,
     switches: Vec<NodeId>,
     hosts: Vec<NodeId>,
     ocs: Vec<NodeId>,
@@ -124,8 +124,8 @@ struct Ran {
 }
 
 impl Ran {
-    fn received(&self) -> Vec<(Time, Received)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<Received>)| match record {
+    fn received(&self) -> Vec<(Time, udp::Done)> {
+        let received = |(time, _, record): &(Time, NodeId, Record<udp::Done>)| match record {
             Record::Transport(received) => Some((*time, *received)),
             _ => None,
         };
@@ -159,8 +159,8 @@ impl Ran {
 }
 
 /// one message from host 0 to host 1 as it arrives whole or in part
-fn arrived(packets: u64, took: Duration) -> Vec<(Time, Received)> {
-    let received = Received {
+fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
+    let received = udp::Done {
         src: Address { switch: 0, port: 0 },
         flow: 0,
         bytes: packets * PAYLOAD,
@@ -196,7 +196,7 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     );
     let (packets, lost) = (9_000, 1_000);
     assert_eq!(ran.passed(), Passed { packets, lost });
-    let lost = |(.., record): &&(Time, NodeId, Record<Received>)| {
+    let lost = |(.., record): &&(Time, NodeId, Record<udp::Done>)| {
         matches!(record, Record::Lost { bytes: 1_000, .. })
     };
     assert_eq!(ran.trace.iter().filter(lost).count(), 1_000);
@@ -310,9 +310,9 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
 /// as long as both fibers, record for record
 #[test]
 fn circuits_that_stay_are_cables() {
-    let traffic = |mut network: Network<Burst>, hosts: [Address; 2]| {
+    let traffic = |mut network: Network<Udp>, hosts: [Address; 2]| {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
-            let message = Message {
+            let message = udp::Flow {
                 dst: hosts[to],
                 flow: 7,
                 bytes: bytes * PAYLOAD,
@@ -333,7 +333,7 @@ fn circuits_that_stay_are_cables() {
     let mut cabled = Network::new(1);
     let hosts = [0, 1].map(|_| {
         let switch = cabled.switch(INSIDE);
-        let transport = Burst::new(1_000, 64, 1, false);
+        let transport = Udp::new(1_000, 64, 1, false);
         let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         host.unwrap()
     });

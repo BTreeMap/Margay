@@ -6,8 +6,7 @@
 use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, Done, FatTree, Flow, Link, Loss, Multipath, Ndp, NdpConfig, Network, Queue, Random,
-    Record, Speed, Trim,
+    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
 };
 use std::error::Error;
 
@@ -78,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (seed, link) = (option("seed", 1)?, link(option("gbps", 100)?));
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
-    let config = NdpConfig {
+    let config = ndp::Config {
         window: option("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)
     };
@@ -108,7 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let (from, to): (u32, u32) = (from.parse()?, to.parse()?);
         let start: f64 = after("start").ok_or("no start")?.parse()?;
-        let flow = Flow {
+        let flow = ndp::Flow {
             dst: tree.hosts[to as usize],
             id: flows.len() as u32,
             bytes: after("size").ok_or("no size")?.parse()?,
@@ -134,10 +133,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     for (time, _, record) in &trace {
-        if let Record::Transport(Done { flow, again, .. }) = record {
+        if let Record::Transport(ndp::Done { flow, again, .. }) = record {
             let (from, to) = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
-            println!("Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
+            println!("ndp::Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
         }
     }
     let checksum = checksum.ok_or("no checksum")?;
