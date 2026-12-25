@@ -2,7 +2,7 @@
 
 margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
 
-None of this is implemented yet. Every number below is arithmetic or comes from the source named beside it.
+The kernel and the sequential executor are implemented, and the models and the interfaces are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
 
 ## Scope
 
@@ -49,7 +49,7 @@ For example, hosts A and B are each joined to switch S by 2 m of cable, and each
 
 ### Executors
 
-The sequential executor keeps all pending events in one queue and delivers the least. It is the definition in principle 2.
+The sequential executor keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and compares none.
 
 A node is a unit of state, chosen by whoever writes a model. A partition is a set of nodes that one thread runs, chosen by an executor. A result can depend on how a model is divided into nodes and cannot depend on partitions.
 
@@ -87,7 +87,7 @@ A frame that finds its output port idle costs one event per hop, its arrival. Th
 
 ### Purity
 
-Rust's types cannot enforce principle 5, so rules on model code support it. Model code uses integers for time and bytes. Randomness comes only from streams derived from the seed, the node and a stated purpose. Lints on model code forbid the wall clock, hash maps with random iteration order, and shared mutable state.
+Rust's types cannot enforce principle 5, so rules on model code support it. Model code uses integers for time and bytes, and a message has to be hashable, which a float is not. Randomness comes only from streams derived from the seed, the node and a stated purpose. Lints forbid the wall clock, the environment, hash maps with random iteration order, and thread-local state.
 
 The programmable congestion management of UE 1.1 has the same shape as a handler (§3.6.18). An algorithm runs on signal values that stay fixed while it runs. An implementation must offer integer types, and floating point is optional.
 
@@ -131,7 +131,7 @@ We found no machine-checked proof of a parallel simulation kernel in two searche
 
 ### The digest
 
-A run can compute a digest over the events each node receives. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
+A run can compute a digest over the events each node receives: their times, their sources and their messages. The digest has 64 bits. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
 
 ### Measurement
 
@@ -145,7 +145,7 @@ For hardware, the MRC paper gives testbed results for the loss experiments above
 
 ### Input
 
-A run reads its inputs from files and checks all of them before the first event. The check establishes what the kernel requires: every edge joins two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. Once the kernel is proved, these are the preconditions of its proof, so no input reaches the kernel on trust. The file formats are not decided.
+A program gives the nodes, the edges and the input events, and each is checked when it is given. The check establishes what the kernel requires: every edge joins two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. Once the kernel is proved, these are the preconditions of its proof, so no input reaches the kernel on trust. A file format for inputs is not decided.
 
 ### C binding
 
@@ -171,7 +171,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. No measurement exists yet. The first will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. The kernel alone costs 41 to 193 ns per event on a small cloud machine ([performance.md](performance.md)). No model exists, so no cost per packet-hop is measured. That measurement will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 
