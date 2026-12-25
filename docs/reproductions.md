@@ -91,7 +91,7 @@ Both print one line per flow with the time its last acknowledgement arrived, in 
 
 ## DCTCP
 
-[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%. ns-3.49 on the same scenario peaks within two packets of margay when margay's sender follows the rules of ns-3's, which are Linux's and not the paper's. For 10 flows the swing is then two packets apart and the period 0.7%. For 2 and 40 flows the periods are 7% apart. One simulated second takes ns-3 46 to 59 times as long as margay.
+[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%. On the paper's testbed with two bottlenecks margay gives each group of senders the measured throughput to within 2.4%. ns-3.49 on the scenario of the analysis peaks within two packets of margay when margay's sender follows the rules of ns-3's, which are Linux's and not the paper's. For 10 flows the swing is then two packets apart and the period 0.7%. For 2 and 40 flows the periods are 7% apart. One simulated second takes ns-3 46 to 59 times as long as margay.
 
 ### What was run
 
@@ -162,6 +162,32 @@ The table shows the wall time of one simulated second, in which the link carries
 
 ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay runs 4.5 million, at 48 to 54 ns each. The two do different work for a packet. ns-3 writes real headers into a buffer of bytes and passes them through an IP layer, a socket with its buffers and an application, which lets it write capture files and exchange packets with real hosts. margay passes a typed value from handler to handler, and its TCP is the rules of a sender and a receiver. A packet and its acknowledgement cross two links each. Counted as four packet-hops, a packet-hop costs 3.0 to 4.3 µs in ns-3 and 65 to 72 ns in margay. The ratio is for this scenario on this machine.
 
+### Two bottlenecks
+
+Section 4.1 of the paper measures DCTCP on a testbed where some flows cross two bottlenecks (its Figure 17). margay gives each of the three groups of senders the measured throughput to within 2.4%. ns-3's example for this figure gives the group that crosses both bottlenecks less than half of it.
+
+Two switches are joined by 10 Gb/s and every host has 1 Gb/s. Ten senders at the first switch (S1) and ten at the second (S3) send to one receiver at the second. Twenty more at the first (S2) each send to a receiver of their own at the second. The line between the switches and the line to the one receiver are both asked for more than they carry, and the flows of S1 cross both. Switches mark above 20 packets at 1 Gb/s and above 65 at 10 Gb/s, as the paper sets them. The paper does not give its cables, and margay takes 10 µs a link from ns-3's example. The 40 flows start over the first second.
+
+The table gives megabits a second on the wire from one sender, averaged over its group, in the fifth second. ns-3 reports the bytes its applications receive. Its numbers are scaled by 1502/1448 here, the frame over its payload.
+
+| Run | S1, across both | S3, across one | S2 |
+| --- | --- | --- | --- |
+| Paper, testbed | 46 | 54 | about 475 |
+| margay, the paper's sender | 44.9 | 55.1 | 477.6 |
+| margay, as Linux | 45.2 | 54.8 | 477.4 |
+| ns-3.49, its example unchanged | 21.7 | 78.3 | 489.0 |
+| ns-3.49, with a device queue of one packet | 7.1 | 92.9 | 496.3 |
+| ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
+| ns-3.49, and every packet acknowledged | 37.8 | 62.2 | 480.9 |
+
+ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold, and its receivers acknowledge every second packet.
+
+The three changed runs take the example toward the paper's setting one step at a time. A network device in ns-3 has a queue of 100 packets of its own below the RED queue, which RED does not count. With that queue at one packet, and then with the paper's thresholds, the senders of S1 get almost nothing. With an acknowledgement for every packet as well, they get 37.8 Mb/s. The round trip of an S3 flow holds 5.4 packets with nothing queued, so 20 flows share about 25 packets at the threshold, and a window is one or two packets. We take it that a sender with one packet out then waits for the receiver's delayed acknowledgement, and did not trace it.
+
+margay's receivers acknowledge every packet. That it matches a testbed whose receivers acknowledged every second packet may owe something to this, and delayed acknowledgements in margay would tell.
+
+On the machine of [performance.md](performance.md), ns-3's example takes 177 s for the five simulated seconds and margay's takes 2.0 s. The two are not the same model, as the table shows.
+
 ### Repeating a run
 
 ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same line here. margay states more and tests it: a run gives the same digest on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
@@ -181,9 +207,10 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 ```console
 $ cargo run --release --example dctcp
 $ cargo run --release --example dctcp -- 40 1
+$ cargo run --release --example dctcp_multihop
 ```
 
-The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
+The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and a test checks them in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
 
 ns-3 needs its libraries built first, and the program is then compiled against them:
 
@@ -199,7 +226,7 @@ $ ./dctcp-ns3 --flows=2 --prr=0
 $ ./dctcp-ns3 --flows=40 --time=1
 ```
 
-The second run cuts at once, and the third times one simulated second.
+The second run cuts at once, and the third times one simulated second. ns-3's example for the two bottlenecks compiles the same way from `ns-3/examples/tcp/dctcp-example.cc` and takes no arguments. The three changed runs edit a copy of it: `ns3::DropTailQueue<Packet>::MaxSize` becomes `1p`, then both thresholds of every RED queue become 19 packets at 1 Gb/s and 64 at 10 Gb/s, then `ns3::TcpSocket::DelAckCount` becomes 1. The thresholds are one below the paper's because the device queue holds a packet that RED does not count, as in `ns-3.cc`.
 
 ## Next
 
