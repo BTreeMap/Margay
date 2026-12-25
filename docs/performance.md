@@ -12,8 +12,8 @@ Each benchmark runs on `Sequential`, then on `Parallel` with one thread and with
 
 The least of a few runs cannot show a change of a few percent, so two builds are compared in two other ways.
 
-- Runs in turn. The two builds run one after the other a dozen times or more, so that both meet the machine in the same state, and the least and the median of each are compared.
-- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run. Here it simulates the caches of one core, 48 KiB and 2 MiB. The network and the transport benchmark run once at a given size on request (`cargo bench --bench clos -- 128 64 600` for leaves, hosts at each and frames, `cargo bench --bench ndp -- 10000000` for bytes a host, and in parts with a number of threads after that). Two such runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels.
+- Runs in turn. The two builds run one after the other a dozen times or more, so that both meet the machine in the same state, and the least and the median of each are compared (`benches/turns.sh`).
+- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run. Here it simulates the caches of one core, 48 KiB and 2 MiB. The network and the transport benchmark run once at a given size on request (`cargo bench --bench clos -- 128 64 600` for leaves, hosts at each and frames, `cargo bench --bench ndp -- 10000000` for bytes a host, and in parts with a number of threads after that). Two such runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels (`benches/count.sh`).
 
 A count of instructions is not a time. [Counting many events of one time](#many-events-at-one-time) took 31% of the instructions off a packet-hop at 8,192 hosts and 5% to 10% off its time.
 
