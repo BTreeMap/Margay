@@ -1,0 +1,181 @@
+# Design
+
+margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
+
+None of this is implemented yet. Every number below is arithmetic or comes from the source named beside it.
+
+## Scope
+
+margay is designed first for the networks that connect accelerators in AI training clusters. Two public documents describe how those networks work in late 2026: the [Ultra Ethernet](https://ultraethernet.org/) Specification v1.1 of October 2026 (UE 1.1 below), and the paper [Resilient AI Supercomputer Networking using MRC and SRv6](https://arxiv.org/abs/2605.04333) (the MRC paper below). Both send the packets of one flow over many paths and recover from loss at the endpoints. The MRC paper describes a training job on 75,000 GPUs.
+
+The design assumes the following.
+
+- The unit is a packet on a link. Bits and symbols are not simulated, and the physical layer appears as a frame loss ratio.
+- Links are wired. Each has fixed ends and a delay above zero, and delivers frames in the order they were sent.
+- Hosts are models. No operating system, driver or application binary runs inside a simulation.
+- The size to plan for is 100,000 endpoints at 800 Gb/s.
+
+## Principles
+
+1. A run is a function of its inputs. The inputs are the topology, the models and their parameters, the traffic, the faults and one seed. The same inputs give the same output bit for bit, on any number of threads.
+2. One executor defines the result. An executor is the program that delivers events to models. The sequential executor is the definition, and a faster one is correct when every node receives the same events in the same order. A method that changes the result is an approximation: it is written as a model and reports its error.
+3. Delay is the only source of independence. Two events at different nodes can run in either order, or at once, when the delay between the nodes is longer than the gap between the events. Nothing else permits parallel execution, and nothing is rolled back.
+4. The kernel knows no protocol. It has nodes, edges, messages and timers. Frames, queues, headers and flow control are models.
+5. A model is a pure program. What a handler does depends on the node's state and the event it was given, and on nothing else. Models are the part a user reads and changes, so each is written to be compared with its specification.
+6. Every guarantee has a stated basis: proved, checked, measured or assumed. The output of a run says which applies to it.
+7. Faults are inputs. A failed link, a loss rate or a switch that stops forwarding is given with a time, as traffic is.
+8. Cost is counted per packet-hop. An event exists only where the outcome is not already determined.
+9. The trace is the result. Every statistic is computed from the trace, and the choice of what to record cannot change what happens.
+
+A new feature is a model, or a program that reads the trace. A feature that needs a change to the kernel shows a fault in the kernel's design, and that is settled before the feature is added.
+
+## The kernel
+
+The kernel is the core that the README refers to. It consists of the following.
+
+- Time is an unsigned 64-bit count of picoseconds, which covers 213 days. One byte takes a whole number of picoseconds at every Ethernet rate from 1 Gb/s (8,000 ps) to 1.6 Tb/s (5 ps), so serialization times add up without rounding.
+- A node has private state and a handler.
+- An edge goes from one node to another and has a minimum delay of at least 1 ps.
+- A message is sent on an edge with a delay no shorter than the edge's minimum. Messages on one edge arrive in the order they were sent, so a medium that reorders is modelled at the receiving node.
+- A timer is an event a node sets for itself, at least 1 ps ahead.
+
+A run starts from input events, each for one node at one time. The handler receives one event at a time. It may change the node's state, send messages on the node's outgoing edges, set timers and emit trace records, and it can do nothing else. The kernel does not read what a message contains.
+
+A node receives its events in order of time. Events at the same time are ordered by where they came from: input events first, then the node's own timers, then its incoming edges by number. Events from one place keep the order in which they were sent. This order is fixed by what was sent, whichever thread ran first.
+
+Principle 1 follows by induction on time. Every delay is at least 1 ps, so the events any node receives at time t were all sent before t. Two runs that agree on everything before t agree on the events at t and on their order, and pure handlers then produce the same sends.
+
+For example, hosts A and B are each joined to switch S by 2 m of cable, and each sends a frame that reaches S at the same picosecond. S receives A's frame first on every run, because A's edge has the lower number. A simulator that breaks ties by the order in which events were scheduled gives whichever event a thread scheduled first. The fixed order is repeatable and biased: the lower-numbered edge wins every tie. Inputs that would put many events on one picosecond, such as every host starting at time zero, should spread the start times with the seed.
+
+### Executors
+
+The sequential executor keeps all pending events in one queue and delivers the least. It is the definition in principle 2.
+
+A node is a unit of state, chosen by whoever writes a model. A partition is a set of nodes that one thread runs, chosen by an executor. A result can depend on how a model is divided into nodes and cannot depend on partitions.
+
+A parallel executor may deliver an event at time t to a node once every node with an edge into it has passed t minus that edge's minimum delay. This is the conservative scheme of Chandy and Misra, with its proof on paper in [Misra's 1986 survey](https://doi.org/10.1145/6462.6485). [Unison](https://doi.org/10.1145/3627703.3629574) built a conservative parallel kernel for ns-3 that cuts the topology where link delays are long and balances the load between threads. Because an edge delivers in order, an edge between two threads is a queue with one writer and one reader.
+
+Optimistic execution, which runs ahead and rolls back when a message arrives late, is left out. It needs every model to save and restore its state, and it adds the rollback to what has to be proved.
+
+How much there is to gain depends on delay. A signal takes about 5 ns per metre of cable, so 2 m in a rack gives 10 ns. In 10 ns a 64-port switch at 800 Gb/s under full load receives about 16 frames of 4 KiB. Across 100 m, which gives 500 ns, it receives about 780. Partitions are therefore cut at long links, as in Unison.
+
+## Models
+
+Everything a network engineer would name is a model: a port, a queue, a switch, a NIC, a transport, a workload. A node holds the state that has to change together with no delay. At first that makes a host one node and a switch one node.
+
+A link is two edges. It has no node and no events of its own, and the port model at the receiving end applies its loss and its failures.
+
+The table lists mechanisms from the two documents and the model each belongs to. None needs anything from the kernel beyond messages and timers.
+
+| Mechanism | Source | Model |
+| --- | --- | --- |
+| A path chosen for each packet by an entropy value | MRC paper; UE 1.1 §3.6.16 | transport, switch |
+| Static source routes with SRv6 | MRC paper | switch |
+| ECN marked when a packet leaves the queue | UE 1.1 §3.6.4.1 | port |
+| A packet cut to its headers where it would be dropped | UE 1.1 §4.1 | port |
+| Link layer retry and credit-based flow control | UE 1.1 §5.1, §5.2 | port |
+| Frames on 8-byte boundaries, with fewer idle bytes | UE 1.1 §5.5 | port |
+| Congestion signals in a link-layer tag | UE 1.1 §4.2 | port, transport |
+| NSCC and RCCC congestion control | UE 1.1 §3.6.13, §3.6.14 | transport |
+| Collectives computed in switches | UE 1.1 §2.4 | switch |
+
+Link layer retry shows why the kernel has no notion of a frame. Its acknowledgements and the credits of flow control are 8-byte control ordered sets sent between frames (UE 1.1 §6.2). They are not frames. The bytes a frame takes on the wire depend on where the frame before it ended, so a minimum frame takes 80 or 88 bytes (§5.5). A kernel that counted frames or wire bytes would have needed a change for each. Here a frame and an ordered set are both messages on an edge, and the port models at the two ends give them meaning.
+
+### Events per hop
+
+A frame that finds its output port idle costs one event per hop, its arrival. The handler works out when the frame will have left and sends it. A frame that has to wait costs a second event, a timer at the moment the port is free. The second event is needed because ECN is marked from the state of the queue when the packet leaves, and that state is not known when the packet arrives.
+
+### Purity
+
+Rust's types cannot enforce principle 5, so rules on model code support it. Model code uses integers for time and bytes. Randomness comes only from streams derived from the seed, the node and a stated purpose. Lints on model code forbid the wall clock, hash maps with random iteration order, and shared mutable state.
+
+The programmable congestion management of UE 1.1 has the same shape as a handler (§3.6.18). An algorithm runs on signal values that stay fixed while it runs. An implementation must offer integer types, and floating point is optional.
+
+### Approximation
+
+A model may approximate: a fluid queue, a host that works in flows, a region whose steady state is skipped as in Wormhole (NSDI '26). The kernel runs such a model exactly as it runs any other. Its error is measured against the packet-level model on the same inputs and reported with every result that used it.
+
+### Faults
+
+A fault schedule is a list of input events: which node, at what time, what happens. The faults reported in the MRC paper are of this kind: 20% loss on one path, 0.1% and 1% random loss at every NIC, a switch that stops forwarding during a job. Random loss draws from the seed, so a run with faults repeats like any other.
+
+## How each guarantee is established
+
+Proved means a machine-checked proof about the Rust code that runs. Checked means the program tests the property during the run and stops if it fails. Measured means compared with something outside margay, with the difference reported. Assumed means taken on trust and listed. Tests are evidence for an assumption and leave its basis unchanged.
+
+The table gives the basis of each property the design relies on.
+
+| Property | Basis |
+| --- | --- |
+| A send respects its edge's minimum delay and order, and time does not overflow | checked on every send |
+| Input is well formed | checked before the first event |
+| The sequential executor delivers each node's events once, in order | assumed until proved |
+| A parallel executor delivers the same sequences as the sequential one | checked by digest; a proof is planned |
+| Handlers are pure | assumed; the lints and the digest are evidence |
+| A model follows its specification | measured against the specification's text and a second implementation |
+| A model matches hardware | measured against published testbed results |
+| Code behind the C binding repeats and keeps to the binding's contract | assumed |
+
+### Proofs
+
+Proofs are written in [Verus](https://github.com/verus-lang/verus), at a pinned version, on the Rust code that runs. Nothing is proved today. Proofs start when the first models and the C binding have stopped changing the kernel's interface, because proof is the expensive part: the case studies in the [Verus paper](https://doi.org/10.1145/3694715.3695952) have 31,000 lines of proof for 6,100 lines of code. Principle 4 bounds that cost. The kernel's proof mentions no protocol, so it is written once and no model can break it.
+
+The proofs planned, in order:
+
+1. The event queue returns the least event and loses none.
+2. The sequential executor delivers each node's events once, in order, and no message arrives before it was sent.
+3. A parallel executor delivers the same sequences.
+4. Every frame a port accepts is sent, dropped with a reason, or still held. This is a property of the port model.
+
+We found no machine-checked proof of a parallel simulation kernel in two searches, so the third may not succeed. If it does not, its basis stays checked.
+
+### The digest
+
+A run can compute a digest over the events each node receives. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
+
+### Measurement
+
+A proof shows that code follows its model. It cannot show that the model matches a network, so models are measured.
+
+For UET the first reference is the text of UE 1.1. The second is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the consortium's fork of htsim, whose README says it may differ from the specification. The consortium's [reference provider](https://github.com/ultraethernet/uet-ref-prov) also has NSCC code. Its README calls that code partial and based on version 0.6 of the specification, so it is not used.
+
+For hardware, the MRC paper gives testbed results for the loss experiments above. We have not yet checked that it gives every parameter a reproduction needs.
+
+## Interfaces
+
+### Input
+
+A run reads its inputs from files and checks all of them before the first event. The check establishes what the kernel requires: every edge joins two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. Once the kernel is proved, these are the preconditions of its proof, so no input reaches the kernel on trust. The file formats are not decided.
+
+### C binding
+
+The kernel and the models are Rust only. C and C++ are allowed in bindings that let an existing program use margay, and nowhere else.
+
+The first such program is [ASTRA-sim](https://github.com/astra-sim/astra-sim). It turns a [Chakra](https://github.com/mlcommons/chakra) trace of a training workload into messages between hosts and leaves their delivery to a network backend. Its backend interface has four main operations: send a number of bytes from one host to another and call back on delivery, expect a message, call back after a delay, and read the clock. Nothing in it names a packet or a protocol. At commit `4ce9ecf` of September 2026, ASTRA-sim has an analytical backend, an ns-3 backend and an htsim backend, and the htsim backend offers TCP only.
+
+The binding exports those operations from Rust with a C ABI. A C++ class in ASTRA-sim's tree forwards to them, as its htsim frontend does in about 800 lines.
+
+The binding has costs. The foreign code runs as one node on the sequential executor: it can answer a delivery with a new message at once, so by principle 3 no other node can run ahead of it. The kernel also cannot see whether foreign code is pure, so the output of such a run lists repeatability as assumed.
+
+### Trace
+
+Models emit records, and the trace is those records in order of time and node. A run chooses which records to keep. The choice is an input that no handler can read, so it changes what is written and nothing else. The file format is not decided.
+
+## Cost
+
+The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s, with 4 KiB packets and four links per path, at three costs per packet-hop. Acknowledgements are not counted.
+
+| Cost per packet-hop | One simulated second at full rate, 9.8 × 10¹² packet-hops | One transfer of 1 GB per endpoint, 9.8 × 10¹⁰ packet-hops |
+| --- | --- | --- |
+| 10 ns | 27 core-hours | 16 core-minutes |
+| 100 ns | 270 core-hours | 2.7 core-hours |
+| 1 µs | 2,700 core-hours | 27 core-hours |
+
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. No measurement exists yet. The first will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+
+## Not decided
+
+- Whether a switch is one node. Broadcom gives 250 ns of latency for its [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series) switch, against 10 ns for a rack cable. Dividing a switch at that delay would let a parallel executor cut there. The buffer that a switch's ports share would then be state on both sides of a cut. Measuring the sequential executor on a Clos topology decides whether this is worth solving.
+- Whether a parallel executor advances all partitions in windows or each at its own pace. The same measurement decides.
+- The formats of the input files and the trace.
+- Whether margay reads Chakra traces itself. That would remove the costs of the binding and repeat work ASTRA-sim has done. It waits until a run through the binding is too slow to be useful.

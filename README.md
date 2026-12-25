@@ -2,7 +2,7 @@
 
 A packet-level network simulator, planned around a formally verified core.
 
-This version is documentation only. The design is in progress and there is no simulator to run yet.
+This version is documentation only. The design is in [docs/design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md), and there is no simulator to run yet.
 
 ## Goals
 
