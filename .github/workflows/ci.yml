@@ -79,7 +79,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked --no-verify
 
-  tag:
+  # the tag, held by a release: with immutable releases on, GitHub locks it
+  release:
     needs: publish
     if: needs.publish.outputs.version
     runs-on: ubuntu-24.04
@@ -90,4 +91,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.publish.outputs.version }}
     steps:
-      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" --silent
+      # the commit by its hash: main may have moved on
+      - run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$TAG" -f "name=$TAG" \
+            -f "target_commitish=$GITHUB_SHA" -F generate_release_notes=true --jq .html_url
