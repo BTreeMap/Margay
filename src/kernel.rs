@@ -4,8 +4,10 @@ mod error;
 mod inputs;
 mod node;
 mod time;
+mod trace;
 
 pub use error::{InputError, Rule, Violation};
 pub use inputs::Inputs;
 pub use node::{Incoming, Node, NodeId, Outbox, Outgoing, Source};
 pub use time::{Duration, Time};
+pub use trace::Sink;
