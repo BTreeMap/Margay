@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Shrink};
+use crate::model::tcp::{Config, Dctcp, Growth, Shrink};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -24,6 +24,8 @@ pub const DCTCP: Dctcp = Dctcp {
 pub const TCP: Config = Config {
     window: 10,
     delayed: Some(Duration::from_ms(200)),
+    abc: u32::MAX,
+    growth: Growth::Stepped { restart: false },
     ..Config::new(Duration::from_s(1), None)
 };
 

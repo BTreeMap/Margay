@@ -2,15 +2,15 @@
 //!   cargo run --release --example dctcp
 //! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
 //! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
-//! the table is printed three times: for the paper's sender, for one that holds its
-//! window for a round trip after a cut, and for Linux's, which also brings it down over
-//! that round trip. senders and their numbers are presets. with two arguments it times a run instead, for the
-//! comparison with ns-3:
+//! the table is printed for five senders: the paper's, ns-3's with its window cut at once
+//! and as it ships, Linux's, and the paper's with its window held for a round trip after
+//! a cut. each is a preset, with the scenario's patience and every packet answered. with
+//! two arguments it times a run instead, for the comparison with ns-3:
 //!   cargo run --release --example dctcp -- 40 1
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Sequential, Time};
-use margay::model::presets::{dctcp_2010, linux_6_18};
+use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
 use margay::model::{Built, Class, Line, Loss, Mark, Network, Record};
 use std::error::Error;
@@ -48,7 +48,16 @@ struct Seen {
     dropped: u64,
 }
 
-fn network(flows: u32, dctcp: Dctcp) -> Result<Built<Tcp>, Box<dyn Error>> {
+/// the sender of a preset in this scenario: its patience, and every packet answered
+const fn sender(preset: Config) -> Config {
+    Config {
+        patience: dctcp_2010::PATIENCE,
+        delayed: None,
+        ..preset
+    }
+}
+
+fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
     let marking = [Class {
         limit: 1_000 * PACKET,
         mark: Some(Mark {
@@ -58,7 +67,6 @@ fn network(flows: u32, dctcp: Dctcp) -> Result<Built<Tcp>, Box<dyn Error>> {
         }),
         trim: None,
     }];
-    let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp));
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
@@ -77,8 +85,8 @@ fn network(flows: u32, dctcp: Dctcp) -> Result<Built<Tcp>, Box<dyn Error>> {
     Ok(network.build()?)
 }
 
-fn run(flows: u32, dctcp: Dctcp, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
-    let built = network(flows, dctcp)?;
+fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
+    let built = network(flows, config)?;
     let mut run = Sequential::new(built.inputs);
     let mut trace = Vec::new();
     run.run(Time::ZERO + from, &mut ())?;
@@ -122,7 +130,10 @@ fn run(flows: u32, dctcp: Dctcp, from: Duration, to: Duration) -> Result<Seen, B
     reason = "the clock is read outside the run"
 )]
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
-    let built = network(flows, dctcp_2010::DCTCP)?;
+    let built = network(
+        flows,
+        Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP)),
+    )?;
     let mut run = Sequential::new(built.inputs);
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
@@ -151,22 +162,33 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("usage: dctcp [flows seconds]".into()),
     }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
-    let held = Dctcp {
+    let held = |dctcp| Dctcp {
         shrink: Shrink::Held,
-        ..dctcp_2010::DCTCP
+        ..dctcp
+    };
+    let paper = Config::new(dctcp_2010::PATIENCE, None);
+    let with = |dctcp, tcp| Config {
+        dctcp: Some(dctcp),
+        ..tcp
     };
     let senders = [
-        (dctcp_2010::DCTCP, "dctcp-2010:"),
+        (with(dctcp_2010::DCTCP, paper), "dctcp-2010:"),
         (
-            held,
+            with(held(ns_3_49::DCTCP), ns_3_49::TCP),
+            "ns-3.49, the window cut at once:",
+        ),
+        (ns_3_49::TCP_DCTCP, "ns-3.49:"),
+        (linux_6_18::TCP_DCTCP, "linux-6.18:"),
+        (
+            with(held(dctcp_2010::DCTCP), paper),
             "dctcp-2010, the window held for a round trip after a cut:",
         ),
-        (linux_6_18::DCTCP, "linux-6.18:"),
     ];
-    for (dctcp, name) in senders {
+    for (config, name) in senders {
+        let config = sender(config);
         println!("{name}");
         for flows in [2u32, 10, 40] {
-            let seen = run(flows, dctcp, Duration::from_ms(50), Duration::from_ms(150))?;
+            let seen = run(flows, config, Duration::from_ms(50), Duration::from_ms(150))?;
             assert_eq!(seen.dropped, 0, "marks keep the queue far below its limit");
             // packets a round trip of 100 us carries, plus the threshold
             let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;

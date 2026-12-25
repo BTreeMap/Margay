@@ -49,10 +49,12 @@ fn marking(mark: Mark) -> [Class; 1] {
 type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
-fn run(dctcp: Dctcp, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
+fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
+    // the timers are the scenario's
     let config = Config {
         delayed,
-        ..Config::new(patience, Some(dctcp))
+        patience,
+        ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
     let (slow, fast) = (marking(dctcp_2010::MARK_1G), marking(dctcp_2010::MARK_10G));
@@ -126,14 +128,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         _ => return Err("usage: dctcp_multihop [wait_ms patience_ms]".into()),
     };
-    let two = Dctcp {
-        least: 2,
-        ..dctcp_2010::DCTCP
+    // the paper's sender, an acknowledgement counted for the two segments it may cover
+    let paper = |least| Config {
+        abc: 2,
+        ..Config::new(
+            timers.1,
+            Some(Dctcp {
+                least,
+                ..dctcp_2010::DCTCP
+            }),
+        )
     };
     let senders = [
-        (dctcp_2010::DCTCP, "dctcp-2010"),
-        (two, "dctcp-2010, two segments kept"),
-        (linux_6_18::DCTCP, "linux-6.18"),
+        (paper(1), "dctcp-2010"),
+        (paper(2), "dctcp-2010, two segments kept"),
+        (linux_6_18::TCP_DCTCP, "linux-6.18"),
     ];
     println!(
         "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"

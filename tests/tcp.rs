@@ -7,6 +7,7 @@ use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
 use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
 use margay::model::{Address, Class, Device, Line, Loss, Mark, Network, Record};
+use std::num::NonZeroU64;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
 const PACKET: u64 = 1_500;
@@ -492,9 +493,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(PATIENCE, Shrink::AtOnce).2, digest);
     assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, digest);
-    assert_eq!(digest, "ad7ec8a6da8becc5");
-    assert_eq!(run(PATIENCE, Shrink::Held).2, "00ebe9ea822b0179");
-    assert_eq!(run(PATIENCE, Shrink::Spread).2, "013682339f239b83");
+    assert_eq!(digest, "11d949a0d4d075be");
+    assert_eq!(run(PATIENCE, Shrink::Held).2, "e7398732686a2f55");
+    assert_eq!(run(PATIENCE, Shrink::Spread).2, "08171c8f3b40b2d0");
 }
 
 /// RFC 3168 has one cut a window, for a loss or for marks. three flows through a queue of
@@ -590,6 +591,7 @@ fn two_bottlenecks(shrink: Shrink, least: u32, delayed: Option<Duration>) -> [f6
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
         delayed,
+        abc: 2,
         ..Config::new(PATIENCE, sender(shrink, least))
     };
     let mut network = Network::new(1);
@@ -675,6 +677,7 @@ fn a_receiver_answers_every_second_segment() {
     let trip = DATA * 2 + ACK * 2 + reach * 4;
     let config = Config {
         delayed: Some(wait),
+        abc: 2,
         ..Config::new(PATIENCE, None)
     };
     let took = |segments: u64| {
@@ -711,6 +714,7 @@ fn delayed_answers_do_not_delay_repeats() {
     let fast = line(Duration::from_ps(80), reach);
     let config = Config {
         delayed: Some(Duration::from_ms(1)),
+        abc: 2,
         ..Config::new(PATIENCE, None)
     };
     let mut network = dumbbell(config, fast, &queue(20, None), reach);
@@ -738,6 +742,7 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     let config = Config {
         window: 4,
         delayed: Some(wait),
+        abc: 2,
         ..Config::new(PATIENCE, Some(dctcp_2010::DCTCP))
     };
     let four = || {
@@ -868,4 +873,90 @@ fn repeats_after_a_wait_do_not_cut() {
     let why: Vec<Cause> = causes(&trace, 1).iter().map(|(_, cause)| *cause).collect();
     assert_eq!(why, [Cause::Silence, Cause::Silence, Cause::Repeats]);
     assert_eq!(causes(&trace, 0).len(), 1);
+}
+
+/// one long flow, 30 ms each way at 100 Gb/s: a round trip of 60 ms with nothing queued.
+/// the line from the sender loses every packet whose count is a multiple of `one_in`.
+/// from the 10th cut to the last before 400 s: the round trips between two cuts, least
+/// and most, the window a cut leaves, and the segments that arrive in a round trip times
+/// the root of the share lost, which is the C of Mathis et al.
+fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
+    let byte = Duration::from_ps(80);
+    let way = line(byte, Duration::from_ms(15));
+    let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), Tcp::new(config));
+    let lines = [way, Line { loss, ..way }];
+    let sender = network.host(switch, lines, (&ROOMY, &ROOMY), Tcp::new(config));
+    let flow = Flow {
+        to: receiver.unwrap(),
+        id: 0,
+        bytes: 1 << 50,
+        entropy: 0,
+    };
+    network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
+    let mut run = Sequential::new(network.build().unwrap().inputs);
+    let mut trace = Trace::new();
+    run.run(Time::ZERO + Duration::from_s(400), &mut trace)
+        .unwrap();
+    assert_eq!(cuts(&trace, Cause::Silence), 0);
+    let frame = u64::from(config.segment + config.header);
+    let trip = Duration::from_ms(60) + byte * (2 * frame + 2 * u64::from(config.header));
+    let cut = |(time, _, record): &(Time, NodeId, Record<Event>)| match record {
+        Record::Transport(Event::Cut { window, .. }) => {
+            Some((time.as_ps() as f64 / trip.as_ps() as f64, *window))
+        }
+        _ => None,
+    };
+    let (at, left): (Vec<f64>, Vec<u64>) = trace.iter().filter_map(cut).skip(10).unzip();
+    assert!(left.iter().all(|window| *window == left[0]), "{left:?}");
+    let between = || at.windows(2).map(|pair| pair[1] - pair[0]);
+    // of the packets of a cycle one is lost, and one is that one sent again
+    let arrived = (at.len() - 1) as f64 * (one_in - 1) as f64;
+    let c = arrived / (at[at.len() - 1] - at[0]) / (one_in as f64).sqrt();
+    let between = (
+        between().fold(f64::MAX, f64::min),
+        between().fold(0.0, f64::max),
+    );
+    (between, left[0], c)
+}
+
+/// Mathis, Semke, Mahdavi and Ott, CCR 1997: with one packet in 1/p lost, a flow sends
+/// C / sqrt(p) segments a round trip, and C is sqrt(3/2) when every packet is acknowledged
+/// and sqrt(3/4) when every second is (their Table 1). that is a sawtooth without rounds.
+/// with rounds, and a loss every 1,000 packets: a cut finds 50 segments unacknowledged and
+/// leaves 25. the round of repair sends 25, the next 25 rounds send 25 to 49, and the round
+/// the next loss is in sends 50: 1,000 packets in 27 round trips, and C is 999 / 27 /
+/// sqrt(1,000), or 1.170 against 1.225
+#[test]
+fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
+    let config = Config::new(Duration::from_s(1), None);
+    let ((least, most), left, every) = sawtooth(config, 1_000);
+    assert!((least - 27.0).abs() < 1e-3 && (most - 27.0).abs() < 1e-3);
+    assert_eq!(left, 25 * 1_460);
+    assert!(
+        (every - 999.0 / 27.0 / 1_000f64.sqrt()).abs() < 1e-4,
+        "{every}"
+    );
+    // the law has no segment size in its C
+    let small = Config {
+        segment: 536,
+        ..config
+    };
+    let (_, left, c) = sawtooth(small, 1_000);
+    assert_eq!(left, 25 * 536);
+    assert!((c / every - 1.0).abs() < 1e-4, "{c}");
+    // every second packet acknowledged, each acknowledgement counted once: the window
+    // grows half as fast, and C falls by about the root of two
+    let delayed = Config {
+        delayed: Some(Duration::from_ms(40)),
+        ..config
+    };
+    let (_, _, c) = sawtooth(delayed, 1_000);
+    assert!((0.66..0.72).contains(&(c / every)), "{c}");
+    // counted for the two segments it covers, as RFC 3465 allows: as fast as before
+    let counted = Config { abc: 2, ..delayed };
+    let (_, _, c) = sawtooth(counted, 1_000);
+    assert!((0.98..1.0).contains(&(c / every)), "{c}");
 }
