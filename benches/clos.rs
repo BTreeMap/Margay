@@ -145,6 +145,14 @@ fn measure(leaves: u32, each: u32, frames: u64, threads: Option<usize>) {
 }
 
 fn main() {
+    // one run of one size, for a tool that counts instructions
+    let sizes: Vec<u64> = std::env::args()
+        .filter_map(|size| size.parse().ok())
+        .collect();
+    if let [leaves, each, frames] = sizes[..] {
+        let ran = once(leaves as u32, each as u32, frames, None);
+        return println!("{} packet-hops, {} events", ran.hops, ran.events);
+    }
     println!(
         "{:>6} {:>8} {:>6} {:>7} {:>11} {:>10} {:>7} {:>8} {:>12}",
         "hosts",
