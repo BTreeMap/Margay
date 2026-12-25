@@ -2,7 +2,11 @@
 //! last it took, so no comparison tree is needed: an event waits in the slot
 //! named by the highest digit of its time that differs from `base`, and moves
 //! to a lower level when `base` reaches that digit. cost per event is the
-//! same at a thousand pending events and at ten million
+//! same at a thousand pending events and at ten million.
+//!
+//! events of one time leave in order of place, then seq. few are sorted. many
+//! are put in order by counting, a byte of place at a time, which costs the
+//! same per event however many there are
 
 use std::mem;
 
@@ -10,6 +14,8 @@ use std::mem;
 const DIGIT: u32 = 6;
 const SLOTS: usize = 1 << DIGIT;
 const LEVELS: usize = u64::BITS.div_ceil(DIGIT) as usize;
+/// events of one time from which counting costs less than sorting
+const MANY: usize = 64;
 
 /// place of an event in the order of a run
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -29,6 +35,8 @@ pub(super) struct Queue<M> {
     slots: Vec<Vec<(Key, M)>>,
     /// per level, emptied slots: their memory serves the next slot filled there
     spare: [Vec<Vec<(Key, M)>>; LEVELS],
+    /// place and index of each event of a crowded time, and room to count them into
+    order: [Vec<(u64, usize)>; 2],
 }
 
 impl<M> Queue<M> {
@@ -38,6 +46,7 @@ impl<M> Queue<M> {
             held: [0; LEVELS],
             slots: (0..LEVELS * SLOTS).map(|_| Vec::new()).collect(),
             spare: [const { Vec::new() }; LEVELS],
+            order: [Vec::new(), Vec::new()],
         }
     }
 
@@ -72,7 +81,10 @@ impl<M> Queue<M> {
                 self.held[0] &= !(1 << slot);
                 self.base = floor;
                 mem::swap(batch, held);
-                batch.sort_unstable_by_key(|(key, _)| (key.place, key.seq));
+                match batch.len() {
+                    ..MANY => batch.sort_unstable_by_key(|(key, _)| (key.place, key.seq)),
+                    _ => count(batch, &mut self.order),
+                }
                 return;
             }
             if let [(key, _)] = held[..] {
@@ -105,6 +117,54 @@ impl<M> Queue<M> {
         let slot = self.held[level].trailing_zeros() as usize;
         let times = self.slots[level * SLOTS + slot].iter();
         times.map(|(key, _)| key.time).min()
+    }
+}
+
+/// puts events of one time in order of place, then seq, as sorting would. out of line:
+/// most times have few events and do not come here
+#[inline(never)]
+fn count<M>(batch: &mut [(Key, M)], [order, room]: &mut [Vec<(u64, usize)>; 2]) {
+    let places = || batch.iter().map(|(key, _)| key.place);
+    order.clear();
+    order.extend(places().zip(0..));
+    if room.len() < batch.len() {
+        room.resize(batch.len(), (0, 0));
+    }
+    let (mut order, mut room) = (&mut order[..], &mut room[..batch.len()]);
+    let differ = places().fold(0, |differ, place| differ | (place ^ batch[0].0.place));
+    // least byte first, each pass keeping the order of the pass before
+    for shift in (0..u64::BITS).step_by(8) {
+        let byte = |place: u64| (place >> shift) as usize & 0xff;
+        if byte(differ) == 0 {
+            continue;
+        }
+        let mut next = [0; 256];
+        order.iter().for_each(|(place, _)| next[byte(*place)] += 1);
+        let mut before = 0;
+        for count in &mut next {
+            (*count, before) = (before, before + *count);
+        }
+        for entry in order.iter() {
+            let at = &mut next[byte(entry.0)];
+            room[*at] = *entry;
+            *at += 1;
+        }
+        mem::swap(&mut order, &mut room);
+    }
+    for same in order.chunk_by_mut(|a, b| a.0 == b.0) {
+        if same.len() > 1 {
+            same.sort_unstable_by_key(|(_, index)| batch[*index].0.seq);
+        }
+    }
+    // each event to its place by swaps. an index below `at` names a place already
+    // filled: what was there has moved on, to where that place's own index says
+    for at in 0..order.len() {
+        let mut from = order[at].1;
+        while from < at {
+            from = order[from].1;
+        }
+        order[at].1 = from;
+        batch.swap(at, from);
     }
 }
 
@@ -141,15 +201,13 @@ mod tests {
             }
         }
 
+        /// seq differs for each push and does not rise with them
         fn push(&mut self, time: u64, place: u64) {
             self.seq += 1;
-            let key = Key {
-                time,
-                place,
-                seq: self.seq,
-            };
-            self.queue.push(key, self.seq);
-            self.heap.push(Reverse((key, self.seq)));
+            let seq = self.seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let key = Key { time, place, seq };
+            self.queue.push(key, seq);
+            self.heap.push(Reverse((key, seq)));
         }
 
         /// pops both while the queue gives an event at or before `limit`
@@ -193,6 +251,31 @@ mod tests {
                 }
             }
             assert!(pair.heap.is_empty());
+        }
+    }
+
+    /// one time with few events and with thousands, at places that differ in one byte, in
+    /// every byte and in none, and with many events at one place
+    #[test]
+    fn orders_a_crowded_time() {
+        let masks = [
+            0,
+            0xff,
+            0x3,
+            0xff00_0000_00ff,
+            u64::MAX,
+            0x8000_0001_0000_0100,
+        ];
+        for (seed, crowd) in (0..).zip([1, 2, MANY - 1, MANY, MANY + 1, 300, 5_000]) {
+            for mask in masks {
+                let (mut dice, mut pair) = (seed, Pair::new());
+                for _ in 0..crowd {
+                    pair.push(7, random(&mut dice) & mask);
+                    pair.push(8 + random(&mut dice) % 2, random(&mut dice) & mask);
+                }
+                let popped = std::iter::from_fn(|| pair.pop(u64::MAX)).count();
+                assert_eq!(popped, 2 * crowd);
+            }
         }
     }
 

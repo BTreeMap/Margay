@@ -63,6 +63,7 @@ fn run(network: Network<Burst>) -> Ran {
         inputs,
         switches,
         hosts,
+        ..
     } = network.build().unwrap();
     let mut run = Both::with_digest(inputs);
     let mut trace = Trace::new();

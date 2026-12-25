@@ -7,6 +7,7 @@ mod host;
 mod leaf_spine;
 mod ndp;
 mod network;
+mod ocs;
 mod port;
 pub mod presets;
 mod random;
@@ -20,8 +21,9 @@ pub use frame::{Address, Ecn, Frame};
 pub use host::{Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
-pub use network::{Built, Network, NetworkError, SwitchId};
-pub use port::{Class, Counts, Line, Loss, Mark, Offer, Port, Trim, cable};
+pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
+pub use ocs::{Fiber, Ocs, Passed};
+pub use port::{Class, Counts, Line, Loss, Mark, Offer, Port, Trim, WhileDown, cable};
 pub use random::Random;
 pub use switch::{Among, Switch};
 pub use tcp::Tcp;
@@ -39,6 +41,22 @@ pub enum Signal<H, W, S> {
     Wake(W),
     /// input to a transport
     Start(S),
+    /// input to an optical circuit switch: join `port` to `to`, or to nothing
+    Circuit {
+        /// number of the port
+        port: u32,
+        /// its partner from now
+        to: Option<u32>,
+    },
+    /// input to a host or a switch: the link at `port` is down until `until`
+    Down {
+        /// number of the port. a host has one
+        port: u32,
+        /// when it may send again
+        until: Time,
+        /// what it does with the frames it is given meanwhile
+        frames: WhileDown,
+    },
 }
 
 /// entry of the trace of a network
@@ -53,7 +71,7 @@ pub enum Record<R> {
         /// its length
         bytes: u32,
     },
-    /// a line lost the frame on the way
+    /// the frame was lost on the way: by a line, or at a circuit switch with no lit circuit
     Lost {
         /// where it was going
         to: Address,
@@ -92,6 +110,8 @@ pub enum Device<T: Transport> {
     Host(Host<T>),
     /// forwards frames
     Switch(Switch<T::Header>),
+    /// steers light
+    Ocs(Ocs),
 }
 
 impl<T: Transport> Device<T> {
@@ -99,7 +119,7 @@ impl<T: Transport> Device<T> {
     pub fn host(&self) -> Option<&Host<T>> {
         match self {
             Device::Host(host) => Some(host),
-            Device::Switch(_) => None,
+            _ => None,
         }
     }
 
@@ -107,7 +127,15 @@ impl<T: Transport> Device<T> {
     pub fn switch(&self) -> Option<&Switch<T::Header>> {
         match self {
             Device::Switch(switch) => Some(switch),
-            Device::Host(_) => None,
+            _ => None,
+        }
+    }
+
+    /// the optical circuit switch, if it is one
+    pub fn ocs(&self) -> Option<&Ocs> {
+        match self {
+            Device::Ocs(ocs) => Some(ocs),
+            _ => None,
         }
     }
 }
@@ -120,6 +148,7 @@ impl<T: Transport> Node for Device<T> {
         match self {
             Device::Host(host) => host.handle(now, from, signal, out),
             Device::Switch(switch) => switch.handle(now, signal, out),
+            Device::Ocs(ocs) => ocs.handle(now, from, signal, out),
         }
     }
 }

@@ -53,7 +53,7 @@ For example, hosts A and B are each joined to switch S by 2 m of cable, and each
 
 There are two executors. They deliver the same events to each node in the same order, and they give the sink the same trace.
 
-`Sequential` keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and compares two events only when they share a picosecond.
+`Sequential` keeps all pending events in one queue and delivers the least. It is the definition in principle 2. A run only adds events later than the one it is delivering, so the queue files each event by the digits of its time and puts events in order among themselves only when they share a picosecond: a few by sorting, 64 or more by counting ([performance.md](performance.md#many-events-at-one-time)).
 
 `Parallel` divides the nodes into parts and runs the parts on one or more threads. A node is a unit of state, chosen by whoever writes a model. A part is a set of nodes that advance together, chosen by the executor. A result can depend on how a model is divided into nodes and cannot depend on parts or threads.
 
@@ -113,9 +113,11 @@ A model may approximate: a fluid queue, a host that works in flows, a region who
 
 A fault schedule is a list of input events: which node, at what time, what happens. The faults reported in the MRC paper are of this kind: 20% loss on one path, 0.1% and 1% random loss at every NIC, a switch that stops forwarding during a job. Random loss draws from the seed, so a run with faults repeats like any other.
 
+A link that goes down is such an event at the port that sends on it. The event says until when, and whether the port holds the frames it is given meanwhile or drops them. The frame on the wire goes on. A later event may lengthen the time, shorten it or end it at once. The port keeps one time, the moment it may next send, and that time covers both the frame on the wire and the link, so a port whose link never goes down does the work it did before on the path of a frame that is sent at once. `tests/port.rs` gives a port 200 random schedules of frames and of such events and compares every departure and every drop with arithmetic that reads the whole schedule ahead.
+
 ### Optical circuit switches
 
-An optical circuit switch steers light and does nothing else. It reads no header and stores nothing, and it joins each of its ports to at most one other at a time. None of this section is written. It is here so that what is written before it fits.
+An optical circuit switch steers light and does nothing else. It reads no header and stores nothing, and it joins each of its ports to at most one other at a time.
 
 The model rests on three statements that follow from what the device is.
 
@@ -123,37 +125,43 @@ The model rests on three statements that follow from what the device is.
 - A circuit that changes is dark for a time. A frame is lost if any part of it crosses the switch while its circuit is dark, and the time that counts is the frame's time at the switch, which is not its time at the sender.
 - Nothing knows the demand elsewhere without a message, and a message takes the time of its cable. A controller is a node with cables of its own.
 
-In the kernel such a switch is a node and its fibers are edges. The matching is state of the node, and a change of circuits is an event the node handles. Nothing in the kernel changes. Edges stay as they were made, so the parts and the windows of the parallel executor stay too, and a run in which circuits change has one digest on every executor.
+In the kernel such a switch is a node and its fibers are edges. The matching is state of the node, and a change of circuits is an event the node handles. The kernel is as it was. Edges stay as they were made, so the parts and the windows of the parallel executor stay too, and a run in which circuits change has one digest on every executor.
+
+A frame reaches the switch as one event, at its last bit. The switch knows the frame's length and the rate of the line it came on, so it knows when its first bit came. The frame passes if its circuit was lit from the first bit to the last, and is lost otherwise, with a record in the trace. A new circuit is lit once the switch has moved the light and the receiver at the far end has locked. A command to join two ports that are joined changes nothing.
 
 What a change costs is not one number. Three intervals go by the name of reconfiguration time: the gap at one endpoint between the last valid payload on the old circuit and the first on the new, the time from the decision to that first payload, and the time until an operator has full capacity back. Published values differ by many orders of magnitude, because they measure different intervals on different hardware: about 10 µs for the switches [Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette) assumes, and on the order of an hour for a change of Jupiter's topology, which is made in stages with links drained and tested. In the model each step is a parameter of the thing that spends the time, steps may overlap, and the three intervals are outputs of a run.
 
+The table lists the steps of a change, what spends the time of each, and what the model has for it.
+
 | Step | What spends the time | In the model |
 | --- | --- | --- |
-| Deciding | a controller | a node, and the time its policy takes |
-| The command | the cable from the controller | the delay of an edge |
-| Moving the light | the switch | the time a circuit is dark |
-| Locking | the receiver at each end | a time at a port after light returns, in which what arrives is lost |
-| Bringing the link up | the interface at each end | a time at a port before it sends again, and whether it holds or drops what it is given meanwhile |
-| Draining, and putting routes back | switches and the controller | messages that change routes during a run |
+| Deciding | a controller | nothing: changes are a schedule given before the run |
+| The command | the cable from the controller | nothing, for the same reason |
+| Moving the light | the switch | a time of the switch for which a new circuit is dark |
+| Locking | the receiver at each end | a time of each fiber, added to the dark time of a circuit that ends there |
+| Bringing the link up | the interface at each end | a port told that its link is down until a time, which holds or drops what it is given meanwhile |
+| Draining, and putting routes back | switches and the controller | nothing: routes are those of the circuits joined before the run |
 
 Most of these values are what today's products do and not what physics requires, so each is a preset named for its source, as every such number is.
 
-The models lack three things for this, and each is needed for more than circuits:
+The limits, the one that rules out most first:
 
-1. A port has no state of its link. It will have one: up, or down until a time, holding its queue or dropping. Link layer retry and failed links need the same.
-2. Routes are fixed when a network is built. Switches will take routes by message during a run. Failures and the paths of MRC need the same.
-3. No node is a controller. A controller is the part of a network a study of circuits changes, as a transport is the part a study of congestion changes, and it gets a trait of its own.
+1. Routes do not change during a run. After a change a switch still sends a frame to the port its first route named, and the light takes the frame wherever that port now leads. This rules out every design in which paths follow the circuits, Opera and RotorNet among them. It is a limit of what is written. Switches will take routes by message, which failures and the paths of MRC need as well.
+2. No node is a controller, so a schedule cannot depend on what the run does. A controller is the part of a network a study of circuits changes, as a transport is the part a study of congestion changes, and it gets a trait of its own.
+3. A port does not see its light go. Whoever writes the schedule of the circuits writes the schedule of the links.
+4. A host cannot hang off a circuit switch.
+5. A frame through a circuit switch is heard at its last bit, so a switch behind it that cuts through hears the frame one frame time late.
+6. A circuit switch is one node. That adds an event to every frame through it, and the switch cannot be divided between threads. If measurement shows this to matter, each port becomes a node on its own fiber.
 
-Two simplifications are made at first. A frame through such a switch is heard at its last bit, so a switch behind it that cuts through hears the frame one frame time late. And a circuit switch is one node, which adds an event to every frame through it and cannot be divided between threads. If measurement shows that to matter, each port of the switch becomes a node on its own fiber.
+The model is done when six tests hold, each against arithmetic. Five hold, in `tests/circuit.rs`, on every executor:
 
-The model is done when six tests hold, each against arithmetic:
-
-- A circuit that is asked for more than it carries, lit for T and dark for d in turn, carries T/(T + d) of its line.
-- A transfer of S bytes at rate R is k times as slow on the fixed network. With one change whose gap is (k - 1)S/R it ends when the transfer without the change ends.
+- A circuit that is asked for more than it carries, lit for T and dark for d in turn, passes T/(T + d) of the frames sent into it. That holds when T and d are whole numbers of frame times and frames begin as the circuit is lit: 9,000 of 10,000 frames pass a circuit that is dark for 100 frame times in every 1,000. In general a lit time passes the frames that fit in it whole, which is fewer: a lit time of one and a half frames in every two passes one frame in two.
+- A transfer of S bytes at rate R is k times as slow on the fixed network. With one change whose gap is (k - 1)S/R, its last frame reaches the receiver when the last frame of the transfer without the change does, once the fixed delays of the two paths are taken off. The test holds the frames at the port during the gap, and a gap one frame time longer ends one frame time later.
 - With changes off, a run gives the trace of the same network with fixed cables.
-- A circuit whose gap outlasts the run delivers nothing after its change begins.
-- With no gap and no control delay, a run gives what a switch with queues at its inputs gives under the same matchings.
-- At every instant the frames sent are those delivered, lost, queued and in flight.
+- Once the change of a circuit whose gap outlasts the run has begun, no frame crosses the switch on it. Frames that crossed before still arrive.
+- At the end of a run the frames hosts sent are those delivered, dropped at a port and lost at the circuit switch. Every test of the file checks this but the comparison with cables, whose two traces are equal.
+
+The sixth does not hold yet: with no gap and no control delay, a run gives what a switch with queues at its inputs gives under the same matchings. It needs hosts that keep a queue for each destination.
 
 A study of circuits reports its result over the gap, from nanoseconds to seconds, at two line rates or more, because a design that is worth having at one gap is often worth nothing a hundred times away.
 
@@ -241,7 +249,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 126 to 372 ns per packet-hop on the sequential executor, more as the network grows, and 70 to 107 ns on the parallel one with two threads ([performance.md](performance.md)). Three comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 56th to a 45th of ns-3's. On hundreds of TCP flows through one buffer it takes a fifth to a third of ns-2's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine with two cores a frame through the first models costs 110 to 341 ns per packet-hop on the sequential executor, more as the network grows, and 64 to 110 ns on the parallel one with two threads ([performance.md](performance.md)). Three comparisons with other simulators are made, each on one scenario and one machine, and [reproductions.md](reproductions.md) has the scenarios with the results. On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's time. On DCTCP through one link it takes a 56th to a 45th of ns-3's. On hundreds of TCP flows through one buffer it takes a fifth to a third of ns-2's. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 

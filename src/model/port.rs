@@ -84,6 +84,15 @@ pub struct Trim {
     pub newest: bool,
 }
 
+/// what a port does with the frames it is given while its link is down
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WhileDown {
+    /// queues them
+    Hold,
+    /// drops them
+    Drop,
+}
+
 /// what a port did with a frame
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Offer {
@@ -112,21 +121,29 @@ pub struct Counts {
     pub lost: u64,
 }
 
+/// a class at a port: its rules, the frames that wait, and their bytes
+type Waiting<H> = (Class, VecDeque<Frame<H>>, u64);
+
 /// sending end of a link
 #[derive(Clone)]
 pub struct Port<H> {
     number: u32,
     line: Line,
-    classes: Vec<(Class, VecDeque<Frame<H>>, u64)>,
+    /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
+    /// with them a port lies across more lines of the cache
+    classes: Box<[Waiting<H>]>,
     /// bytes of a frame the far end waits for before it acts on the frame
     head: u32,
-    /// when the frame on the wire has left, gap included
+    /// when it may next send: the frame on the wire has left, gap included, and the
+    /// link is up
     free_at: Time,
     /// the frame on the wire: when its last bit leaves, its class, its bytes.
     /// it holds its place in the class until then
     leaving: (Time, u8, u32),
     /// a `Free` timer is pending
     armed: bool,
+    /// the link is down until then, and what is offered meanwhile is dropped
+    drops: Time,
     random: Random,
     counts: Counts,
 }
@@ -145,6 +162,7 @@ impl<H> Port<H> {
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
+            drops: Time::ZERO,
             random,
             counts: Counts::default(),
         }
@@ -167,6 +185,9 @@ impl<H> Port<H> {
         if now >= self.free_at && !self.armed {
             self.put(now, frame, out);
             return Offer::Taken;
+        }
+        if now < self.drops {
+            return self.lose(frame, out);
         }
         let mut offer = Offer::Taken;
         if !self.fits(now, &frame) {
@@ -211,32 +232,68 @@ impl<H> Port<H> {
         offer
     }
 
-    /// on the timer `Free` of this port: the next frame goes on the wire
-    pub fn free<W, S, R>(&mut self, now: Time, out: &mut Outbox<Signal<H, W, S>, Record<R>>) {
-        self.armed = false;
-        let Some((_, queue, held)) =
-            (self.classes.iter_mut()).find(|(_, queue, _)| !queue.is_empty())
-        else {
-            return;
-        };
-        let Some(mut frame) = queue.pop_front() else {
-            return;
-        };
-        *held -= u64::from(frame.bytes);
-        let left = *held;
-        self.mark(false, left, &mut frame);
-        self.put(now, frame, out);
-        if self.backlog() > 0 {
-            self.arm(now, out);
+    /// on the timer `Free` of this port: the next frame goes on the wire. false if the
+    /// port may not send yet: `down` has moved that time since the timer was set
+    pub fn free<W, S, R>(
+        &mut self,
+        now: Time,
+        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+    ) -> bool {
+        if now < self.free_at {
+            return false;
         }
+        self.armed = false;
+        let waiting = (self.classes.iter_mut()).find(|(_, queue, _)| !queue.is_empty());
+        if let Some((_, queue, held)) = waiting
+            && let Some(mut frame) = queue.pop_front()
+        {
+            *held -= u64::from(frame.bytes);
+            let left = *held;
+            self.mark(false, left, &mut frame);
+            self.put(now, frame, out);
+            if self.backlog() > 0 {
+                self.arm(now, out);
+            }
+        }
+        true
     }
 
-    /// asks for the timer `Free` when the wire is next free
+    /// asks for the timer `Free` when the port may next send
     pub fn arm<W, S, R>(&mut self, now: Time, out: &mut Outbox<Signal<H, W, S>, Record<R>>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
             out.timer(self.free_at - now, Signal::Free(self.number));
         }
+    }
+
+    /// the link is down until `until`, or up if that is not after `now`. the frame on
+    /// the wire goes on, and what is queued waits. true if the port sends from now, as
+    /// on its timer `Free`
+    pub fn down<W, S, R>(
+        &mut self,
+        now: Time,
+        (until, frames): (Time, WhileDown),
+        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+    ) -> bool {
+        let Line { byte, gap, .. } = self.line;
+        let wire = match self.counts.frames {
+            0 => Time::ZERO,
+            _ => self.leaving.0 + byte * u64::from(gap),
+        };
+        let was = std::mem::replace(&mut self.free_at, wire.max(until));
+        self.drops = match frames {
+            WhileDown::Hold => Time::ZERO,
+            WhileDown::Drop => until,
+        };
+        if !self.armed || self.free_at == was {
+            return false;
+        }
+        if self.free_at > now {
+            // the timer set for `was` is still to come. `free` ignores it if it comes first
+            out.timer(self.free_at - now, Signal::Free(self.number));
+            return false;
+        }
+        self.free(now, out)
     }
 
     /// bytes queued, the frame on the wire not counted

@@ -674,7 +674,6 @@ impl Transport for Tcp {
             } => {
                 let receiver = self.receiving.entry((frame.from, flow)).or_default();
                 let before = receiver.through;
-                // the next segment, with none waiting beyond it
                 let in_order = from == before && receiver.beyond.is_empty();
                 if from > before {
                     receiver.beyond.insert(from, length);

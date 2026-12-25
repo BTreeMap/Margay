@@ -92,17 +92,26 @@ impl<T: Transport> Host<T> {
             Signal::Wake(wake) => transport.wake(wake, &mut nic),
             Signal::Start(start) => transport.start(start, &mut nic),
             Signal::Free(_) => {
-                nic.port.free(now, nic.out);
-                if *nic.pulled && nic.port.backlog() == 0 {
-                    *nic.pulled = false;
-                    transport.ready(&mut nic);
-                }
+                let freed = nic.port.free(now, nic.out);
+                nic.freed(freed, transport);
             }
+            Signal::Down { until, frames, .. } => {
+                let freed = nic.port.down(now, (until, frames), nic.out);
+                nic.freed(freed, transport);
+            }
+            Signal::Circuit { .. } => {}
         }
     }
 }
 
 impl<T: Transport> Nic<'_, T> {
+    fn freed(&mut self, freed: bool, transport: &mut T) {
+        if freed && *self.pulled && self.port.backlog() == 0 {
+            *self.pulled = false;
+            transport.ready(self);
+        }
+    }
+
     /// time of the event
     pub fn now(&self) -> Time {
         self.now

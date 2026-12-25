@@ -62,8 +62,21 @@ impl<H> Switch<H> {
     ) {
         let mut frame = match signal {
             Signal::Frame(frame) => frame,
-            Signal::Free(port) => return self.ports[port as usize].free(now, out),
-            Signal::Wake(_) | Signal::Start(_) => return,
+            Signal::Free(port) => {
+                self.ports[port as usize].free(now, out);
+                return;
+            }
+            Signal::Down {
+                port,
+                until,
+                frames,
+            } => {
+                if let Some(port) = self.ports.get_mut(port as usize) {
+                    port.down(now, (until, frames), out);
+                }
+                return;
+            }
+            Signal::Wake(_) | Signal::Start(_) | Signal::Circuit { .. } => return,
         };
         match self
             .toward(&mut frame)
