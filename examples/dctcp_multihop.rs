@@ -52,9 +52,10 @@ fn marking(packets: u64) -> [Class; 1] {
 type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
-fn run(shrink: Shrink, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
+fn run((shrink, least): (Shrink, u32), (delayed, patience): (Option<Duration>, Duration)) -> Rates {
     let config = Config {
         shrink,
+        least,
         delayed,
         ..Config::new(patience, Some(4))
     };
@@ -131,14 +132,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("usage: dctcp_multihop [wait_ms patience_ms]".into()),
     };
     let senders = [
-        (Shrink::AtOnce, "the paper's sender"),
-        (Shrink::Spread, "Linux's sender"),
+        ((Shrink::AtOnce, 1), "the paper's sender"),
+        ((Shrink::AtOnce, 2), "the paper's sender, two segments kept"),
+        ((Shrink::Spread, 2), "Linux's sender"),
     ];
     println!(
         "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
     );
-    for (shrink, name) in senders {
-        let [s1, s2, s3] = run(shrink, timers)?;
+    for (sender, name) in senders {
+        let [s1, s2, s3] = run(sender, timers)?;
         let show = |rates: &[f64]| {
             let mean = rates.iter().sum::<f64>() / rates.len() as f64;
             let least = rates.iter().copied().fold(f64::INFINITY, f64::min);

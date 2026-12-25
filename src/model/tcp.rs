@@ -25,6 +25,9 @@ pub struct Config {
     pub dctcp: Option<u32>,
     /// how a window shrinks for marks
     pub shrink: Shrink,
+    /// segments a window keeps when marks cut it: one at least. Linux keeps two, and so
+    /// does `Shrink::Spread` whatever this says
+    pub least: u32,
     /// delayed acknowledgements (RFC 1122, RFC 5681): a receiver answers every second
     /// segment, and a lone one after this long. keep it below `patience`. with DCTCP it
     /// also answers the segment it holds when the next is marked otherwise (the paper's
@@ -253,6 +256,7 @@ impl Config {
             patience,
             dctcp,
             shrink: Shrink::AtOnce,
+            least: 1,
             delayed: None,
             class: 0,
         }
@@ -395,8 +399,9 @@ impl Sender {
             marks.cut_until = self.top;
             let less = self.window - (self.window * marks.share / ONE) / 2;
             let segment = u64::from(config.segment);
+            let least = u64::from(config.least.max(1)) * segment;
             if config.shrink == Shrink::Spread {
-                self.threshold = less.max(2 * segment);
+                self.threshold = less.max(least).max(2 * segment);
                 self.phase = Phase::Reducing(Reducing {
                     target: self.threshold,
                     prior: self.window,
@@ -405,7 +410,7 @@ impl Sender {
                 });
                 self.reduce(bytes, segment);
             } else {
-                self.window = less.max(segment);
+                self.window = less.max(least);
                 self.threshold = self.window;
                 if config.shrink == Shrink::Held {
                     self.phase = Phase::Held;

@@ -212,10 +212,11 @@ fn a_tenth_of_a_millisecond() -> Duration {
     Duration::from_ps((Duration::from_us(100) - DATA * 2 - ACK * 2).as_ps() / 4)
 }
 
-fn dctcp(flows: u32, shrink: Shrink) -> Seen {
+fn dctcp(flows: u32, shrink: Shrink, least: u32) -> Seen {
     let reach = a_tenth_of_a_millisecond();
     let config = Config {
         shrink,
+        least,
         ..Config::new(PATIENCE, Some(4))
     };
     let mut network = dumbbell(config, line(BYTE, reach), &queue(1_000, Some(40)), reach);
@@ -257,7 +258,7 @@ fn dctcp(flows: u32, shrink: Shrink) -> Seen {
 fn the_queue_of_dctcp_follows_its_analysis() {
     let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + 40.0;
     for flows in [2u32, 10] {
-        let seen = dctcp(flows, Shrink::AtOnce);
+        let seen = dctcp(flows, Shrink::AtOnce, 1);
         let swing = 0.5 * (2.0 * f64::from(flows) * pipe).sqrt();
         let period = 0.5 * (2.0 * pipe / f64::from(flows)).sqrt();
         assert_eq!(seen.dropped, 0);
@@ -336,7 +337,7 @@ fn a_held_window_waits_out_the_round_trip_after_a_cut() {
     let (aim, as_cut, later) = after_a_cut(Shrink::Held);
     assert_eq!((as_cut, later), (aim, aim));
     // over many cuts: the same peak, and more time between two cuts
-    let (held, free) = (dctcp(2, Shrink::Held), dctcp(2, Shrink::AtOnce));
+    let (held, free) = (dctcp(2, Shrink::Held, 1), dctcp(2, Shrink::AtOnce, 1));
     assert_eq!((held.most, held.dropped), (free.most, 0));
     let longer = held.period / free.period;
     assert!(longer > 1.05 && longer < 1.2, "{longer}");
@@ -349,7 +350,7 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     let (aim, as_cut, later) = after_a_cut(Shrink::Spread);
     assert!(as_cut > aim + 1_460, "{aim} {as_cut}");
     assert!(later >= aim && later < as_cut, "{aim} {as_cut} {later}");
-    let (spread, held) = (dctcp(2, Shrink::Spread), dctcp(2, Shrink::Held));
+    let (spread, held) = (dctcp(2, Shrink::Spread, 1), dctcp(2, Shrink::Held, 1));
     assert_eq!((spread.most, spread.dropped), (held.most, 0));
     assert!(
         spread.swing >= held.swing + 3,
@@ -402,13 +403,17 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     assert!(as_cut > aim && as_cut <= before, "{before} {aim} {as_cut}");
 }
 
-/// Linux keeps a window at two segments or more when marks cut it. the paper's sender
-/// goes down to one. 40 flows share 123 packets here, so both get there
+/// Linux keeps a window at two segments or more when marks cut it, and a sender may be
+/// set to keep one. 40 flows share 123 packets here, so every sender gets to its least
 #[test]
-fn a_spread_cut_leaves_two_segments() {
-    assert_eq!(dctcp(40, Shrink::Spread).least, 2 * 1_460);
-    let least = dctcp(40, Shrink::AtOnce).least;
+fn a_cut_leaves_the_least_window() {
+    assert_eq!(dctcp(40, Shrink::Spread, 1).least, 2 * 1_460);
+    assert_eq!(dctcp(40, Shrink::Spread, 3).least, 3 * 1_460);
+    assert_eq!(dctcp(40, Shrink::AtOnce, 2).least, 2 * 1_460);
+    let least = dctcp(40, Shrink::AtOnce, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
+    // none is one
+    assert_eq!(dctcp(40, Shrink::AtOnce, 0).least, least);
 }
 
 #[test]
@@ -529,11 +534,12 @@ fn a_wait_in_vain_ends_the_hold() {
 /// first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20
 /// at the first) each to a receiver of their own at the second
 #[cfg(not(debug_assertions))]
-fn two_bottlenecks(shrink: Shrink, delayed: Option<Duration>) -> [f64; 3] {
+fn two_bottlenecks(shrink: Shrink, least: u32, delayed: Option<Duration>) -> [f64; 3] {
     let reach = Duration::from_us(10);
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
         shrink,
+        least,
         delayed,
         ..Config::new(PATIENCE, Some(4))
     };
@@ -587,26 +593,28 @@ fn two_bottlenecks(shrink: Shrink, delayed: Option<Duration>) -> [f64; 3] {
 #[cfg(not(debug_assertions))]
 #[test]
 fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
-    let near = |shrink, delayed| {
-        let [s1, s2, s3] = two_bottlenecks(shrink, delayed);
+    let near = |shrink, least, delayed| {
+        let [s1, s2, s3] = two_bottlenecks(shrink, least, delayed);
         assert!((s1 / 46.0 - 1.0).abs() < 0.05, "{shrink:?} {s1}");
         assert!((s3 / 54.0 - 1.0).abs() < 0.05, "{shrink:?} {s3}");
         assert!((s2 / 475.0 - 1.0).abs() < 0.02, "{shrink:?} {s2}");
     };
-    near(Shrink::AtOnce, None);
-    near(Shrink::Spread, None);
-    // the testbed's receivers answered every second segment
-    near(Shrink::Spread, Some(Duration::from_ms(1)));
+    near(Shrink::AtOnce, 1, None);
+    near(Shrink::Spread, 1, None);
+    // the testbed's receivers answered every second segment: a sender must keep two
+    let wait = Some(Duration::from_ms(1));
+    near(Shrink::Spread, 1, wait);
+    near(Shrink::AtOnce, 2, wait);
 }
 
 /// a window here is one or two segments. a sender that marks have cut to one segment has
 /// one out, and its answer waits for the receiver's timer: the flows across both
 /// bottlenecks, which see the most marks, get less than half of what the testbed measured.
-/// Linux keeps two segments, and the second brings the answer
+/// with two segments kept, the second brings the answer
 #[cfg(not(debug_assertions))]
 #[test]
 fn a_window_of_one_segment_waits_for_delayed_answers() {
-    let [s1, _, s3] = two_bottlenecks(Shrink::AtOnce, Some(Duration::from_ms(1)));
+    let [s1, _, s3] = two_bottlenecks(Shrink::AtOnce, 1, Some(Duration::from_ms(1)));
     assert!(s1 < 23.0 && s3 > 70.0, "{s1} {s3}");
 }
 
