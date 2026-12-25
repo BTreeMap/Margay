@@ -1,0 +1,87 @@
+//! the network `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts per
+//! leaf. every host sends one flow to the host half the network away, each packet on
+//! its own path
+
+use margay::kernel::{Duration, Time};
+use margay::model::{Built, Link, Loss, Network, Queue, Speed, Udp, udp};
+use std::time::Instant;
+
+pub const HOST: Link = Link {
+    speed: Speed::gbps(800),
+    preamble: 8,
+    ifg: 12,
+    delay: Duration::from_ns(10),
+    loss: Loss::None,
+};
+pub const TRUNK: Link = Link {
+    delay: Duration::from_ns(250),
+    ..HOST
+};
+pub const LATENCY: Duration = Duration::from_ns(250);
+const QUEUES: [Queue; 2] = [
+    Queue {
+        size: 1 << 20,
+        marking: None,
+        trim: None,
+    },
+    Queue {
+        size: 1 << 30,
+        marking: None,
+        trim: None,
+    },
+];
+/// bytes of a packet
+pub const PAYLOAD: u32 = 4_096;
+pub const HEADER: u32 = 64;
+pub const SEED: u64 = 1;
+
+/// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
+/// `each + h` to its host `h`. spine port `l` goes to leaf `l`
+pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
+    let mut network = Network::new(SEED);
+    let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
+    let mut hosts = Vec::new();
+    for _ in 0..leaves {
+        let leaf = network.switch(LATENCY);
+        for spine in &spines {
+            network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
+        }
+        for _ in 0..each {
+            let burst = Udp::new(PAYLOAD + HEADER, HEADER, 1, true);
+            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst);
+            hosts.push(host.unwrap());
+        }
+    }
+    for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
+        let message = udp::Flow {
+            dst: *to,
+            id: 0,
+            size: packets * u64::from(PAYLOAD),
+        };
+        network.start(Time::ZERO, *from, message).unwrap();
+    }
+    network.build().unwrap()
+}
+
+/// nanoseconds
+pub fn timed(run: impl FnOnce()) -> f64 {
+    let start = Instant::now();
+    run();
+    start.elapsed().as_nanos() as f64
+}
+
+/// numbers on the command line. skips `--bench`, which cargo adds. exits with status 2
+/// on any other word
+pub fn sizes(usage: &str) -> Vec<u64> {
+    let words = std::env::args()
+        .skip(1)
+        .filter(|word| !word.starts_with("--"));
+    words
+        .map(|word| word.parse().unwrap_or_else(|_| refuse(usage)))
+        .collect()
+}
+
+pub fn refuse(usage: &str) -> ! {
+    eprintln!("{usage}");
+    std::process::exit(2)
+}

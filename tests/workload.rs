@@ -6,11 +6,11 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{Config, Event, Flow, Tcp};
+use margay::model::tcp::{self, Config, Flow, Tcp};
 use margay::model::workload::{self, Arrival};
-use margay::model::{Class, LeafSpine, Line, Loss, Mark, Network, Record};
+use margay::model::{LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 
-/// the network of pFabric: 144 hosts on lines of 10 Gb/s
+/// the network of pFabric: 144 hosts on links of 10 Gb/s
 const HOSTS: u32 = 144;
 const TEN_GIGABITS: u64 = 10_000_000_000;
 
@@ -25,7 +25,7 @@ fn poisson_flows_ask_for_their_load() {
     let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
     assert!(flows.len().abs_diff(52_593) < 1_052, "{}", flows.len());
     // 5 Gb/s from each of 144 hosts for a second, in bytes
-    let (asked, bytes) = (90_000_000_000u64, flows.iter().map(|flow| flow.bytes).sum());
+    let (asked, bytes) = (90_000_000_000u64, flows.iter().map(|flow| flow.size).sum());
     assert!(asked.abs_diff(bytes) < asked / 20, "{bytes}");
     // a tenth of the load is a tenth of the flows
     let light = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 50), second());
@@ -37,21 +37,21 @@ fn flows_come_in_order_from_every_host_to_another() {
     let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
     assert!(flows.windows(2).all(|pair| pair[0].at <= pair[1].at));
     assert!(flows.iter().all(|flow| flow.at < second()));
-    assert!(flows.iter().all(|flow| flow.from != flow.to));
+    assert!(flows.iter().all(|flow| flow.src != flow.dst));
     assert!(
         flows
             .iter()
-            .all(|flow| flow.from < HOSTS && flow.to < HOSTS)
+            .all(|flow| flow.src < HOSTS && flow.dst < HOSTS)
     );
     assert!(
         flows
             .iter()
-            .all(|flow| (1..30_000_000).contains(&flow.bytes))
+            .all(|flow| (1..30_000_000).contains(&flow.size))
     );
     for host in 0..HOSTS {
         // 365 on average each way. 250 is six deviations below
-        let sent = flows.iter().filter(|flow| flow.from == host).count();
-        let received = flows.iter().filter(|flow| flow.to == host).count();
+        let sent = flows.iter().filter(|flow| flow.src == host).count();
+        let received = flows.iter().filter(|flow| flow.dst == host).count();
         assert!(sent > 250 && received > 250, "{host} {sent} {received}");
     }
 }
@@ -59,12 +59,7 @@ fn flows_come_in_order_from_every_host_to_another() {
 /// every number of a flow, folded into one
 fn fold(flows: &[Arrival]) -> u64 {
     flows.iter().fold(0, |sum: u64, flow| {
-        let numbers = [
-            flow.at.as_ps(),
-            flow.from.into(),
-            flow.to.into(),
-            flow.bytes,
-        ];
+        let numbers = [flow.at.as_ps(), flow.src.into(), flow.dst.into(), flow.size];
         numbers.iter().fold(sum, |sum, number| {
             (sum ^ number).wrapping_mul(0x0000_0100_0000_01b3)
         })
@@ -82,53 +77,53 @@ fn a_workload_is_a_function_of_its_seed() {
 
 #[test]
 fn nothing_arrives_without_load_or_a_second_host() {
-    let flows = |hosts, line| workload::poisson(1, hosts, WEB_SEARCH, line, second());
+    let flows = |hosts, link| workload::poisson(1, hosts, WEB_SEARCH, link, second());
     assert_eq!(flows(1, (TEN_GIGABITS, 500)), []);
     assert_eq!(flows(HOSTS, (TEN_GIGABITS, 0)), []);
     assert_eq!(flows(HOSTS, (0, 500)), []);
     let two = flows(2, (TEN_GIGABITS, 500));
-    assert!(two.len() > 600 && two.iter().all(|flow| flow.to == 1 - flow.from));
+    assert!(two.len() > 600 && two.iter().all(|flow| flow.dst == 1 - flow.src));
 }
 
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
-const ACCESS: Line = Line {
-    byte: Duration::from_ps(800),
+const ACCESS: Link = Link {
+    speed: Speed::gbps(10),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
 /// 40 Gb/s
-const TRUNK: Line = Line {
-    byte: Duration::from_ps(200),
+const TRUNK: Link = Link {
+    speed: Speed::gbps(40),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(2),
+    ifg: 0,
+    delay: Duration::from_us(2),
     loss: Loss::None,
 };
 
-type Trace = Vec<(Time, NodeId, Record<Event>)>;
+type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
-fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
-    let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP));
+fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
+    let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
-    let lines = (Duration::ZERO, ACCESS, TRUNK);
+    let links = (Duration::ZERO, ACCESS, TRUNK);
     let host = |_| Tcp::new(config);
     let shape = pfabric_2013::SHAPE;
-    let fabric = LeafSpine::new(&mut network, shape, lines, (switch, &ROOMY), host).unwrap();
+    let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow {
-            to: fabric.hosts[arrival.to as usize],
+            dst: fabric.hosts[arrival.dst as usize],
             id,
-            bytes: arrival.bytes,
+            size: arrival.size,
             entropy: id,
         };
-        let from = fabric.hosts[arrival.from as usize];
+        let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }
     let mut run = Both::new(network.build().unwrap().inputs);
@@ -139,29 +134,33 @@ fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpin
 
 fn took(trace: &Trace) -> Vec<Duration> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(Event::Done { took, waits: 0, .. }) => Some(*took),
+        Record::Transport(tcp::Record::Done {
+            fct: took,
+            timeouts: 0,
+            ..
+        }) => Some(*took),
         _ => None,
     });
     done.collect()
 }
 
-/// one segment and its acknowledgement. under one leaf: two lines of 10 Gb/s each way
-/// and four cables of 1 us. over a spine: two lines of 40 Gb/s and four cables of 2 us more
+/// one segment and its acknowledgement. under one leaf: two links of 10 Gb/s each way
+/// and four cables of 1 us. over a spine: two links of 40 Gb/s and four cables of 2 us more
 #[test]
 fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     let one = |to| Arrival {
         at: Time::ZERO,
-        from: 0,
-        to,
-        bytes: 1_460,
+        src: 0,
+        dst: to,
+        size: 1_460,
     };
     let (data, ack) = (1_500, 40);
     let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(1)]);
-    let near = ACCESS.byte * (2 * data + 2 * ack) + ACCESS.reach * 4;
+    let near = ACCESS.speed.byte() * (2 * data + 2 * ack) + ACCESS.delay * 4;
     assert_eq!(took(&trace), [near]);
     assert_eq!((fabric.hosts.len(), fabric.paths(0, 1)), (144, 1));
     let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(16)]);
-    let far = near + TRUNK.byte * (2 * data + 2 * ack) + TRUNK.reach * 4;
+    let far = near + TRUNK.speed.byte() * (2 * data + 2 * ack) + TRUNK.delay * 4;
     assert_eq!(took(&trace), [far]);
     assert_eq!((fabric.paths(0, 16), fabric.paths(15, 16)), (4, 4));
 }
@@ -170,12 +169,12 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
 /// ends without a wait, on every executor alike
 #[test]
 fn a_workload_runs_to_its_end() {
-    let marking = [Class {
-        limit: 1_000 * 1_500,
-        mark: Some(Mark {
-            none: 65 * 1_500,
-            all: 65 * 1_500,
-            on_arrival: true,
+    let marking = [Queue {
+        size: 1_000 * 1_500,
+        marking: Some(Marking {
+            kmin: 65 * 1_500,
+            kmax: 65 * 1_500,
+            at: MarkAt::Enqueue,
         }),
         trim: None,
     }];

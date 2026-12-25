@@ -26,7 +26,7 @@ The GitHub release has notes and no files. The crate is on crates.io, and it nam
 
 ## How crates.io knows the workflow
 
-The repository stores no crates.io token. crates.io lists `BTreeMap/Margay` with `ci.yml` as a trusted publisher of the crate. In a run, GitHub signs an identity token that names the repository and the workflow file, crates.io answers it with a publish token for this crate, and the action revokes that token when the job ends.
+The repository stores no crates.io token. crates.io lists `BTreeMap/Margay` with `ci.yml` as a trusted publisher of the crate. In a run, GitHub signs an identity token that names the repository and the workflow file, crates.io ACKs it with a publish token for this crate, and the action revokes that token when the job ends.
 
 crates.io checks the repository and the workflow file, not the branch. Whoever can push a branch to `BTreeMap/Margay` can therefore publish.
 

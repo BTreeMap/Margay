@@ -1,23 +1,22 @@
-//! flows as measured networks carry them: sizes from a distribution, starts as a
-//! Poisson process at every host. integers only, so that a workload is the same on every
-//! machine. `presets` has published distributions
+//! flow arrivals: sizes from a flow size distribution, starts as a Poisson process at
+//! every host. integers only, so a workload is the same on every machine. `presets` has
+//! published distributions
 
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 
-/// one in a cumulative distribution
+/// probabilities are in parts of this
 const WHOLE: u32 = 10_000;
 /// no flow is larger: 2^50 bytes
 const LARGEST: u64 = 1 << 50;
 
-/// sizes of flows as a cumulative distribution: of every 10,000 flows, `.1` have `.0` bytes
-/// or fewer. between two points sizes are spread evenly
+/// CDF of flow sizes: of every 10,000 flows, `.1` have `.0` bytes or fewer. linear
+/// between two points
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Sizes<'a>(&'a [(u64, u32)]);
+pub struct FlowSizeCdf<'a>(&'a [(u64, u32)]);
 
-/// why points are no distribution
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SizesError {
+pub enum CdfError {
     /// the first point is not at 0 of 10,000, or the last not at 10,000
     Ends,
     /// a point is not above the one before it, in bytes and in flows
@@ -26,32 +25,30 @@ pub enum SizesError {
     Large,
 }
 
-impl Sizes<'static> {
+impl FlowSizeCdf<'static> {
     /// points read from a published file. a test checks each preset with `new`
-    pub(crate) const fn read(points: &'static [(u64, u32)]) -> Sizes<'static> {
-        Sizes(points)
+    pub(crate) const fn read(points: &'static [(u64, u32)]) -> FlowSizeCdf<'static> {
+        FlowSizeCdf(points)
     }
 }
 
-impl<'a> Sizes<'a> {
-    /// its points
+impl<'a> FlowSizeCdf<'a> {
     pub fn points(&self) -> &'a [(u64, u32)] {
         self.0
     }
 
-    /// the distribution through `points`: bytes, and flows of 10,000 that are no larger
-    pub fn new(points: &'a [(u64, u32)]) -> Result<Sizes<'a>, SizesError> {
+    pub fn new(points: &'a [(u64, u32)]) -> Result<FlowSizeCdf<'a>, CdfError> {
         let ends = (points.first(), points.last());
         if !matches!(ends, (Some((_, 0)), Some((_, WHOLE)))) {
-            return Err(SizesError::Ends);
+            return Err(CdfError::Ends);
         }
         let rising = |pair: &[(u64, u32)]| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1;
         if !points.windows(2).all(rising) {
-            return Err(SizesError::Order);
+            return Err(CdfError::Order);
         }
         match points.iter().all(|(bytes, _)| *bytes <= LARGEST) {
-            true => Ok(Sizes(points)),
-            false => Err(SizesError::Large),
+            true => Ok(FlowSizeCdf(points)),
+            false => Err(CdfError::Large),
         }
     }
 
@@ -63,13 +60,13 @@ impl<'a> Sizes<'a> {
         self.0.windows(2).map(part).sum()
     }
 
-    /// mean size in bytes, rounded down
+    /// in bytes, rounded down
     pub fn mean(&self) -> u64 {
         (self.weight() / u128::from(2 * WHOLE)) as u64
     }
 
-    /// the size no more than `share` in 2^64 of flows are below. never 0 bytes
-    pub fn at(&self, share: u64) -> u64 {
+    /// the size at probability `share` in 2^64. never 0 bytes
+    pub fn quantile(&self, share: u64) -> u64 {
         // a point's flows of 10,000, in 2^64
         let scaled = |flows: u32| (u128::from(flows) << 64) / u128::from(WHOLE);
         let share = u128::from(share);
@@ -80,9 +77,8 @@ impl<'a> Sizes<'a> {
         (less + between as u64).max(1)
     }
 
-    /// a size
-    pub fn draw(&self, random: &mut Random) -> u64 {
-        self.at(random.next())
+    pub fn sample(&self, random: &mut Random) -> u64 {
+        self.quantile(random.next())
     }
 }
 
@@ -111,17 +107,15 @@ pub fn exponential(mean: Duration, random: &mut Random) -> Duration {
     }
 }
 
-/// a flow to start
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arrival {
-    /// when
+    /// start time
     pub at: Time,
-    /// number of the sending host
-    pub from: u32,
-    /// number of the receiving host
-    pub to: u32,
-    /// payload
-    pub bytes: u64,
+    /// host number
+    pub src: u32,
+    pub dst: u32,
+    /// payload bytes
+    pub size: u64,
 }
 
 /// stream of a host's arrivals
@@ -129,12 +123,12 @@ const ARRIVALS: u32 = u32::MAX - 1;
 
 /// flows that start before `until`, in order of time. every one of `hosts` hosts is a
 /// Poisson source of flows with sizes from `sizes`, each to a host drawn evenly from the
-/// others. together a host's flows ask for `load` of every 1,000 bits its line of
+/// others. together a host's flows ask for `load` of every 1,000 bits its link of
 /// `bits_per_second` can carry. nothing with one host, or no load
 pub fn poisson(
     seed: u64,
     hosts: u32,
-    sizes: Sizes,
+    sizes: FlowSizeCdf,
     (bits_per_second, load): (u64, u32),
     until: Time,
 ) -> Vec<Arrival> {
@@ -158,16 +152,16 @@ pub fn poisson(
             // one of the others: numbers from `from` on stand for the host one above
             let other = random.below(u64::from(hosts - 1)) as u32;
             let to = other + u32::from(other >= from);
-            let bytes = sizes.draw(&mut random);
+            let bytes = sizes.sample(&mut random);
             arrivals.push(Arrival {
                 at,
-                from,
-                to,
-                bytes,
+                src: from,
+                dst: to,
+                size: bytes,
             });
         }
     }
-    arrivals.sort_by_key(|arrival| (arrival.at, arrival.from));
+    arrivals.sort_by_key(|arrival| (arrival.at, arrival.src));
     arrivals
 }
 
@@ -177,28 +171,28 @@ mod tests {
 
     #[test]
     fn points_are_checked() {
-        assert_eq!(Sizes::new(&[]), Err(SizesError::Ends));
-        assert_eq!(Sizes::new(&[(0, 1), (9, WHOLE)]), Err(SizesError::Ends));
-        assert_eq!(Sizes::new(&[(0, 0), (9, 9_999)]), Err(SizesError::Ends));
+        assert_eq!(FlowSizeCdf::new(&[]), Err(CdfError::Ends));
+        assert_eq!(FlowSizeCdf::new(&[(0, 1), (9, WHOLE)]), Err(CdfError::Ends));
+        assert_eq!(FlowSizeCdf::new(&[(0, 0), (9, 9_999)]), Err(CdfError::Ends));
         let flat = [(0, 0), (5, 5_000), (5, WHOLE)];
-        assert_eq!(Sizes::new(&flat), Err(SizesError::Order));
+        assert_eq!(FlowSizeCdf::new(&flat), Err(CdfError::Order));
         let back = [(0, 0), (5, 5_000), (9, 5_000), (10, WHOLE)];
-        assert_eq!(Sizes::new(&back), Err(SizesError::Order));
+        assert_eq!(FlowSizeCdf::new(&back), Err(CdfError::Order));
         let large = [(0, 0), ((1 << 50) + 1, WHOLE)];
-        assert_eq!(Sizes::new(&large), Err(SizesError::Large));
-        assert!(Sizes::new(&[(0, 0), (1 << 50, WHOLE)]).is_ok());
+        assert_eq!(FlowSizeCdf::new(&large), Err(CdfError::Large));
+        assert!(FlowSizeCdf::new(&[(0, 0), (1 << 50, WHOLE)]).is_ok());
     }
 
     /// between two points sizes are spread evenly. half the flows here are below 1,000
     /// bytes, so a quarter are below 500, and three quarters below 2,000
     #[test]
     fn a_size_lies_between_its_two_points() {
-        let sizes = Sizes::new(&[(0, 0), (1_000, 5_000), (3_000, WHOLE)]).unwrap();
-        assert_eq!(sizes.at(0), 1);
-        assert_eq!(sizes.at(1 << 62), 500);
-        assert_eq!(sizes.at(1 << 63), 1_000);
-        assert_eq!(sizes.at(3 << 62), 2_000);
-        assert_eq!(sizes.at(u64::MAX), 2_999);
+        let sizes = FlowSizeCdf::new(&[(0, 0), (1_000, 5_000), (3_000, WHOLE)]).unwrap();
+        assert_eq!(sizes.quantile(0), 1);
+        assert_eq!(sizes.quantile(1 << 62), 500);
+        assert_eq!(sizes.quantile(1 << 63), 1_000);
+        assert_eq!(sizes.quantile(3 << 62), 2_000);
+        assert_eq!(sizes.quantile(u64::MAX), 2_999);
         assert_eq!(sizes.mean(), 1_250);
     }
 

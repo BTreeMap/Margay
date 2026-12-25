@@ -5,16 +5,11 @@ use super::time::{Duration, Time};
 use std::error::Error;
 use std::fmt;
 
-/// input refused before the first event
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InputError {
-    /// no node has this id
     NoSuchNode(NodeId),
-    /// edge with a minimum delay of zero
     ZeroDelay {
-        /// sending end
         from: NodeId,
-        /// receiving end
         to: NodeId,
     },
     /// more nodes or edges than 32 bits count
@@ -24,38 +19,26 @@ pub enum InputError {
 /// a handler broke a rule of the kernel. the run is over
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Violation {
-    /// time of the event being handled
     pub time: Time,
-    /// node whose handler it was
     pub node: NodeId,
-    /// what it did
     pub rule: Rule,
 }
 
-/// rule a handler can break
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rule {
-    /// send on an edge the node does not have
     NoSuchEdge(Outgoing),
-    /// send with less than the edge's minimum delay
     ShortDelay {
-        /// edge sent on
         edge: Outgoing,
-        /// delay asked for
         delay: Duration,
-        /// least the edge allows
         minimum: Duration,
     },
     /// send that would arrive before an earlier one on the same edge
     OutOfOrder {
-        /// edge sent on
         edge: Outgoing,
-        /// arrival asked for
         arrival: Time,
         /// arrival of the send before
         last: Time,
     },
-    /// timer with no delay
     ZeroTimer,
     /// arrival past the last instant
     TimeOverflow,

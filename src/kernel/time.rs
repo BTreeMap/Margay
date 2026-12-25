@@ -7,22 +7,19 @@ use std::ops::{Add, Mul, Sub};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Time(u64);
 
-/// span between two instants, in picoseconds
+/// picoseconds
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Duration(u64);
 
 impl Time {
-    /// start of every run
     pub const ZERO: Time = Time(0);
-    /// last instant. as a limit: run until no event is left
+    /// as a limit: run until no event is left
     pub const MAX: Time = Time(u64::MAX);
 
-    /// instant `ps` picoseconds after the start
     pub const fn from_ps(ps: u64) -> Time {
         Time(ps)
     }
 
-    /// picoseconds since the start
     pub const fn as_ps(self) -> u64 {
         self.0
     }
@@ -37,35 +34,28 @@ impl Time {
 }
 
 impl Duration {
-    /// no time
     pub const ZERO: Duration = Duration(0);
 
-    /// `ps` picoseconds
     pub const fn from_ps(ps: u64) -> Duration {
         Duration(ps)
     }
 
-    /// `ns` nanoseconds
     pub const fn from_ns(ns: u64) -> Duration {
         Duration::scaled(ns, 1_000)
     }
 
-    /// `us` microseconds
     pub const fn from_us(us: u64) -> Duration {
         Duration::scaled(us, 1_000_000)
     }
 
-    /// `ms` milliseconds
     pub const fn from_ms(ms: u64) -> Duration {
         Duration::scaled(ms, 1_000_000_000)
     }
 
-    /// `s` seconds
     pub const fn from_s(s: u64) -> Duration {
         Duration::scaled(s, 1_000_000_000_000)
     }
 
-    /// length in picoseconds
     pub const fn as_ps(self) -> u64 {
         self.0
     }

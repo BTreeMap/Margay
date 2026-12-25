@@ -1,7 +1,7 @@
 //! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
 //!   cargo run --release --example mathis_1997
-//! one long flow crosses a line that loses its packets and is never short of room. the
-//! paper says its rate is MSS/RTT times C over the square root of the share lost, and
+//! one long flow crosses a link that loses its packets and is never short of room. the
+//! paper says its rate is MSS/RTT times C over the square root of the loss rate, and
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
@@ -12,21 +12,21 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
 use margay::model::tcp::{Config, Flow, Tcp};
-use margay::model::{Built, Class, Line, Loss, Network};
+use margay::model::{Built, Link, Loss, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
-/// 100 Gb/s: the line is never the limit
+/// 100 Gb/s: the link is never the limit
 const BYTE: Duration = Duration::from_ps(80);
 const HEADER: u32 = 40;
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
-/// RFC 6298's least patience. above every round trip here
-const PATIENCE: Duration = Duration::from_s(1);
-/// a lone segment is answered after this long
+/// RFC 6298's minimum RTO. above every round trip here
+const MIN_RTO: Duration = Duration::from_s(1);
+/// a lone segment is acknowledged after this long
 const WAIT: Duration = Duration::from_ms(40);
 
 #[derive(Clone, Copy)]
@@ -35,7 +35,7 @@ struct Case {
     chance: bool,
     /// one packet in this many is lost
     one_in: u64,
-    /// segments a receiver takes before it answers: 1 or 2
+    /// segments a receiver takes before it acknowledges: 1 or 2
     answers: u32,
     /// segments an acknowledgement counts for as the window grows
     abc: u32,
@@ -46,7 +46,7 @@ struct Case {
 
 /// what a run measured
 struct Seen {
-    /// the paper's C: segments a round trip, times the root of the share lost
+    /// the paper's C: segments a round trip, times the root of the loss rate
     c: f64,
     /// one packet in this many was lost
     one_in: f64,
@@ -55,40 +55,40 @@ struct Seen {
 
 fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let lost = match case.chance {
-        true => Loss::Chance(((1u64 << 32) / case.one_in) as u32),
+        true => Loss::Bernoulli(((1u64 << 32) / case.one_in) as u32),
         false => Loss::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
     };
-    let line = Line {
-        byte: BYTE,
+    let link = Link {
+        speed: Speed::per_byte(BYTE),
         preamble: 0,
-        gap: 0,
-        reach: Duration::from_ps(case.one_way.as_ps() / 2),
+        ifg: 0,
+        delay: Duration::from_ps(case.one_way.as_ps() / 2),
         loss: Loss::None,
     };
     let config = Config {
-        segment: case.segment,
+        mss: case.segment,
         header: HEADER,
-        delayed: (case.answers == 2).then_some(WAIT),
-        abc: case.abc,
-        ..Config::new(PATIENCE, None)
+        delayed_ack: (case.answers == 2).then_some(WAIT),
+        abc_limit: case.abc,
+        ..Config::new(MIN_RTO, None)
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, line, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config))?;
     // the way from the sender to the switch loses
-    let lines = [line, Line { loss: lost, ..line }];
-    let sender = network.host(switch, lines, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let links = [link, Link { loss: lost, ..link }];
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config))?;
     let flow = Flow {
-        to: receiver,
+        dst: receiver,
         id: 0,
-        bytes: 1 << 50,
+        size: 1 << 50,
         entropy: 0,
     };
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
     let mut run = Sequential::new(inputs);
-    let frame = u64::from(case.segment + HEADER);
-    let trip = case.one_way * 2 + BYTE * (2 * frame + 2 * u64::from(HEADER));
+    let packet = u64::from(case.segment + HEADER);
+    let trip = case.one_way * 2 + BYTE * (2 * packet + 2 * u64::from(HEADER));
     let segment = u64::from(case.segment);
     // the first loss finds a window far above where it settles: let it come down
     let warm = 50 * case.one_in * segment;
@@ -96,27 +96,27 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let mut step = |until: u64, trace: &mut Vec<_>| -> Result<_, Box<dyn Error>> {
         loop {
             let host = run.node(hosts[1]).host().ok_or("a host")?;
-            let done = host.transport().acknowledged(0).unwrap_or(0);
+            let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
-                return Ok((run.now(), done, host.port().counts()));
+                return Ok((run.now(), done, host.port().counters()));
             }
             run.run(run.now() + trip * 100, trace)?;
         }
     };
-    let (from, before, counts) = step(warm, &mut Vec::new())?;
+    let (from, before, counters) = step(warm, &mut Vec::new())?;
     let mut trace = Vec::new();
     let (to, after, counted) = step(enough, &mut trace)?;
     let waits = trace
         .iter()
         .filter(|(.., record)| {
             use margay::model::Record::Transport;
-            use margay::model::tcp::{Cause, Event};
-            let cause = Cause::Silence;
-            matches!(record, Transport(Event::Cut { cause: c, .. }) if *c == cause)
+            use margay::model::tcp::{self, Cause};
+            let cause = Cause::Timeout;
+            matches!(record, Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
         })
         .count() as u32;
     let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;
-    let share = (counted.lost - counts.lost) as f64 / (counted.frames - counts.frames) as f64;
+    let share = (counted.lost - counters.lost) as f64 / (counted.packets - counters.packets) as f64;
     Ok(Seen {
         c: (after - before) as f64 / segment as f64 / trips * share.sqrt(),
         one_in: 1.0 / share,

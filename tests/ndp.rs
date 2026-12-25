@@ -6,48 +6,48 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, Network, Random, Record, Trim,
+    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
 };
 
-/// htsim's network: 100 Gb/s, 1 us a link, no gap, nothing inside a switch
-const LINE: Line = Line {
-    byte: Duration::from_ps(80),
+/// htsim's network: 100 Gb/s, 1 us a link, no IFG, no switch latency
+const LINK: Link = Link {
+    speed: Speed::gbps(100),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Class; 2] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const HOST: [Queue; 2] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }; 2];
-/// a packet and an answer on the wire
+/// a packet and an ACK on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
 
-fn switch(packets: u64) -> [Class; 2] {
+fn switch(packets: u64) -> [Queue; 2] {
     let trim = Some(Trim {
         bytes: 64,
         class: 0,
         newest: true,
     });
     [
-        Class {
-            limit: 2 * packets * 9_000,
-            mark: None,
+        Queue {
+            size: 2 * packets * 9_000,
+            marking: None,
             trim: None,
         },
-        Class {
-            limit: packets * 9_000,
-            mark: None,
+        Queue {
+            size: packets * 9_000,
+            marking: None,
             trim,
         },
     ]
 }
 
 struct Ran {
-    done: Vec<(Time, NodeId, Done)>,
+    done: Vec<(Time, NodeId, ndp::Done)>,
     trimmed: u64,
     dropped: u64,
     checksum: String,
@@ -56,22 +56,22 @@ struct Ran {
 /// a fat tree of `k`, flows as (from, to, bytes) between hosts by number, all at time zero
 fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
-    network.among(Among::Digit);
-    let config = csg_htsim_841d9e7::ndp(LINE.byte);
+    network.multipath(Multipath::SourceRouting);
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let tree = FatTree::new(
         &mut network,
         k,
-        (Duration::ZERO, LINE),
+        (Duration::ZERO, LINK),
         (&switch(queue), &HOST),
         host,
     )
     .unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
-        let flow = Flow {
-            to: tree.hosts[*to as usize],
+        let flow = ndp::Flow {
+            dst: tree.hosts[*to as usize],
             id,
-            bytes: *bytes,
+            size: *bytes,
             paths: tree.paths(*from, *to),
         };
         network
@@ -87,8 +87,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
         .flat_map(|switch| switch.ports());
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
         (
-            trimmed + port.counts().trimmed,
-            dropped + port.counts().dropped,
+            trimmed + port.counters().trimmed,
+            dropped + port.counters().dropped,
         )
     });
     let done = trace
@@ -109,16 +109,16 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
 fn alone(packets: u64) -> Duration {
     let ran = run(1, 4, 15, &[(0, 1, packets * 9_000)]);
     assert_eq!((ran.done.len(), ran.trimmed, ran.dropped), (1, 0, 0));
-    assert_eq!(ran.done[0].2.again, 0);
-    ran.done[0].2.took
+    assert_eq!(ran.done[0].2.retransmits, 0);
+    ran.done[0].2.fct
 }
 
 #[test]
 fn a_short_flow_alone_goes_at_the_rate_of_its_line() {
     // the first window of 15 queues at the sender. pulls come 1% slower than the
-    // line sends, so for 740 pulls each finds packets still queued: all 223 leave
+    // link sends, so for 740 pulls each finds packets still queued: all 223 leave
     // back to back
-    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
+    let (forward, back) = ((DATA + LINK.delay) * 2, (ANSWER + LINK.delay) * 2);
     assert_eq!(alone(223), forward + DATA * 222 + back);
 }
 
@@ -127,8 +127,8 @@ fn a_long_flow_alone_goes_at_the_pace_of_its_pulls() {
     // after 740 pulls the sender's queue is empty and a packet leaves when its pull
     // arrives. the acknowledgement of packet 0 carries pull 1, pull p follows p - 1
     // gaps later and frees packet p + 14, which is acknowledged a round trip on
-    let (forward, back) = ((DATA + LINE.reach) * 2, (ANSWER + LINE.reach) * 2);
-    let gap = csg_htsim_841d9e7::ndp(LINE.byte).pull_gap;
+    let (forward, back) = ((DATA + LINK.delay) * 2, (ANSWER + LINK.delay) * 2);
+    let gap = csg_htsim_841d9e7::ndp(LINK.speed).pull_interval;
     assert_eq!(gap, Duration::from_ps(732_444));
     assert_eq!(
         alone(2_000),
@@ -146,7 +146,7 @@ fn an_incast_ends_when_the_last_link_has_carried_it() {
     let again: u64 = ran
         .done
         .iter()
-        .map(|(.., done)| u64::from(done.again))
+        .map(|(.., done)| u64::from(done.retransmits))
         .sum();
     assert_eq!(again, ran.trimmed);
     assert!(again > 100, "{again} sent again");
@@ -174,13 +174,13 @@ fn a_permutation_uses_the_network() {
     let ran = run(1, 4, 15, &flows);
     // sixteen flows on shuffled paths never fill a queue of 15: htsim trims none either
     assert_eq!((ran.done.len(), ran.dropped, ran.trimmed), (16, 0, 0));
-    // alone on the line a flow takes 223 packets' time. htsim's flows take up to 1.8 times that
-    let line = DATA * 223;
+    // alone on the link a flow takes 223 packets' time. htsim's flows take up to 1.8 times that
+    let link = DATA * 223;
     for (_, _, done) in &ran.done {
         assert!(
-            done.took > line && done.took.as_ps() < line.as_ps() * 2,
+            done.fct > link && done.fct.as_ps() < link.as_ps() * 2,
             "{}",
-            done.took
+            done.fct
         );
     }
 }

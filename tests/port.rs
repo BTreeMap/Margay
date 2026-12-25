@@ -5,26 +5,26 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Inputs, Node, NodeId, Outbox, Source, Time};
 use margay::model::{
-    Address, Class, Ecn, Frame, Line, Loss, Port, Random, Record, Signal, WhileDown,
+    Address, Ecn, Event, Link, Loss, Packet, Port, Queue, Random, Record, Speed, WhileDown,
 };
 
-type Event = Signal<(), (), ()>;
+type PortEvent = Event<(), (), ()>;
 
 /// 800 Gb/s
-const LINE: Line = Line {
-    byte: Duration::from_ps(10),
+const LINK: Link = Link {
+    speed: Speed::gbps(800),
     preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
+    ifg: 12,
+    delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const ROOM: Class = Class {
-    limit: 1 << 40,
-    mark: None,
+const ROOM: Queue = Queue {
+    size: 1 << 40,
+    marking: None,
     trim: None,
 };
 
-/// a port, and the far end of its line, which writes down each frame as its last bit comes
+/// a port, and the far end of its link, which writes down each packet as its last bit comes
 #[derive(Clone)]
 enum End {
     Near(Port<()>),
@@ -32,27 +32,33 @@ enum End {
 }
 
 impl Node for End {
-    type Message = Event;
+    type Message = PortEvent;
     type Record = Record<u32>;
 
-    fn handle(&mut self, now: Time, _: Source, event: Event, out: &mut Outbox<Event, Record<u32>>) {
+    fn handle(
+        &mut self,
+        now: Time,
+        _: Source,
+        event: PortEvent,
+        out: &mut Outbox<PortEvent, Record<u32>>,
+    ) {
         match (self, event) {
-            (End::Near(port), Signal::Frame(frame)) => {
-                port.offer(now, frame, out);
+            (End::Near(port), Event::Packet(packet)) => {
+                port.enqueue(now, packet, out);
             }
-            (End::Near(port), Signal::Free(_)) => {
-                port.free(now, out);
+            (End::Near(port), Event::TxDone(_)) => {
+                port.tx_done(now, out);
             }
-            (End::Near(port), Signal::Down { until, frames, .. }) => {
-                port.down(now, (until, frames), out);
+            (End::Near(port), Event::LinkDown { until, packets, .. }) => {
+                port.link_down(now, (until, packets), out);
             }
-            (End::Far, Signal::Frame(frame)) => out.record(|| Record::Transport(frame.from.port)),
+            (End::Far, Event::Packet(packet)) => out.record(|| Record::Transport(packet.src.port)),
             _ => {}
         }
     }
 }
 
-/// what a port did: the frames whose last bit reached the far end and the frames it
+/// what a port did: the packets whose last bit reached the far end and the packets it
 /// dropped, each with its time and its number
 #[derive(PartialEq, Debug)]
 struct Seen {
@@ -60,7 +66,7 @@ struct Seen {
     dropped: Vec<(u64, u32)>,
 }
 
-/// a frame given to the port
+/// a packet given to the port
 struct Given {
     at: u64,
     bytes: u32,
@@ -70,11 +76,11 @@ struct Given {
 struct Word {
     at: u64,
     until: u64,
-    frames: WhileDown,
+    packets: WhileDown,
 }
 
-/// frames at even times, a few thousand bytes of them waiting at the busiest, and words at
-/// odd times: up at once, down for about a frame, or down for a hundred
+/// packets at even times, a few thousand bytes of them waiting at the busiest, and words at
+/// odd times: up at once, down for about a packet, or down for a hundred
 fn schedule(seed: u64) -> (Vec<Given>, Vec<Word>) {
     let (mut dice, mut at) = (Random::new(seed, 0, 1), 0);
     let given = (0..400).map(|_| {
@@ -87,8 +93,8 @@ fn schedule(seed: u64) -> (Vec<Given>, Vec<Word>) {
     let words = (0..80).map(|_| {
         at += 2 * dice.below(50_000);
         let until = at + [0, dice.below(20_000), dice.below(1_000_000)][dice.below(3) as usize];
-        let frames = [WhileDown::Hold, WhileDown::Drop][dice.below(2) as usize];
-        Word { at, until, frames }
+        let packets = [WhileDown::Hold, WhileDown::Drop][dice.below(2) as usize];
+        Word { at, until, packets }
     });
     (given, words.collect())
 }
@@ -112,21 +118,21 @@ fn up_from(words: &[Word], mut time: u64) -> u64 {
     time
 }
 
-/// a frame given while the link is down under a word that drops is dropped. the others
+/// a packet given while the link is down under a word that drops is dropped. the others
 /// leave in the order given, each at the first moment the link is up once it is given and
-/// the frame before it has left
+/// the packet before it has left
 fn expected(given: &[Given], words: &[Word]) -> Seen {
     let (mut arrived, mut dropped, mut free) = (Vec::new(), Vec::new(), 0);
-    for (number, frame) in (0..).zip(given) {
-        let drops = said(words, frame.at).is_some_and(|last| {
-            words[last].frames == WhileDown::Drop && frame.at < words[last].until
+    for (number, packet) in (0..).zip(given) {
+        let drops = said(words, packet.at).is_some_and(|last| {
+            words[last].packets == WhileDown::Drop && packet.at < words[last].until
         });
         if drops {
-            dropped.push((frame.at, number));
+            dropped.push((packet.at, number));
             continue;
         }
-        let sent = up_from(words, frame.at.max(free));
-        let last_bit = sent + 10 * u64::from(8 + frame.bytes);
+        let sent = up_from(words, packet.at.max(free));
+        let last_bit = sent + 10 * u64::from(8 + packet.bytes);
         free = last_bit + 10 * 12;
         arrived.push((last_bit + 10_000, number));
     }
@@ -135,11 +141,11 @@ fn expected(given: &[Given], words: &[Word]) -> Seen {
 
 fn run(given: &[Given], words: &[Word]) -> Seen {
     let mut inputs = Inputs::new();
-    let port = Port::new(0, LINE, &[ROOM], Random::new(0, 0, 0));
+    let port = Port::new(0, LINK, &[ROOM], Random::new(0, 0, 0));
     let near = inputs.node(End::Near(port)).unwrap();
     let far = inputs.node(End::Far).unwrap();
-    inputs.edge(near, far, LINE.reach).unwrap();
-    for (number, frame) in (0..).zip(given) {
+    inputs.edge(near, far, LINK.delay).unwrap();
+    for (number, packet) in (0..).zip(given) {
         let (to, from) = (
             Address { switch: 0, port: 0 },
             Address {
@@ -147,25 +153,25 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
                 port: number,
             },
         );
-        let frame = Frame {
-            to,
-            from,
-            bytes: frame.bytes,
+        let packet = Packet {
+            dst: to,
+            src: from,
+            bytes: packet.bytes,
             entropy: 0,
             class: 0,
-            ecn: Ecn::No,
+            ecn: Ecn::NotEct,
             trimmable: false,
             trimmed: false,
             header: (),
         };
         let at = Time::from_ps(given[number as usize].at);
-        inputs.event(at, near, Signal::Frame(frame)).unwrap();
+        inputs.event(at, near, Event::Packet(packet)).unwrap();
     }
     for word in words {
-        let down = Signal::Down {
+        let down = Event::LinkDown {
             port: 0,
             until: Time::from_ps(word.until),
-            frames: word.frames,
+            packets: word.packets,
         };
         inputs.event(Time::from_ps(word.at), near, down).unwrap();
     }
@@ -177,7 +183,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     for (time, _, record) in trace {
         match record {
             Record::Transport(number) => arrived.push((time.as_ps(), number)),
-            Record::Dropped { from, .. } => dropped.push((time.as_ps(), from.port)),
+            Record::Dropped { src: from, .. } => dropped.push((time.as_ps(), from.port)),
             other => panic!("{other:?}"),
         }
     }
@@ -185,7 +191,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
 }
 
 /// words that lengthen a down time, cut it short, end it at once and change what happens
-/// to frames, in any order, while frames wait and while none does
+/// to packets, in any order, while packets wait and while none does
 #[test]
 fn a_port_sends_when_its_link_is_up_and_its_wire_free() {
     for seed in 0..200 {

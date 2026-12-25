@@ -1,6 +1,16 @@
 # Reproductions
 
-Each section takes results that were obtained on another simulator and gives margay's beside them. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Four are here, and the last section lists the next.
+Each section takes a published result, runs its scenario on margay, and gives margay's numbers beside the published ones and beside a new run of the original simulator where it still builds. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Four are here, and the last section lists the next.
+
+The table gives each result, what margay gets, and what it was compared with.
+
+| Result | margay | Compared with |
+| --- | --- | --- |
+| [NDP](#ndp) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
+| [DCTCP](#dctcp) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
+| DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
+| TCP throughput against loss rate, [Mathis et al.](#the-square-root-law) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
+| Link utilization with small buffers, [Appenzeller et al.](#buffer-sizing) | within 0.6 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
 
 ## NDP
 
@@ -55,7 +65,7 @@ Three differences remain, and their causes are not all known.
 - The random numbers differ, and so does the order of events that fall in the same picosecond. Per-flow times therefore differ, and only statistics over flows are compared.
 - With 431 senders in the paper's setting no flow completes in either simulator. The first windows overflow the queue of headers, and a packet whose header is lost is never sent again. The paper recovers such packets by returning headers to the sender, which margay does not model, and htsim's retransmission timer is switched off in this version.
 
-One difference was found by this comparison and removed. A port in margay did not count the frame on the wire against the limit of its queue, and htsim does. With queues of 8 packets margay then trimmed a third fewer packets than htsim. A port now counts that frame until its last bit has left.
+One difference was found by this comparison and removed. A port in margay did not count the packet on the wire against the limit of its queue, and htsim does. With queues of 8 packets margay then trimmed a third fewer packets than htsim. A port now counts that packet until its last bit has left.
 
 ### Time taken
 
@@ -87,7 +97,7 @@ $ cargo run --release --example ndp_2017 -- 12 perm.cm seed=1
 $ cargo run --release --example ndp_2017 -- 12 perm.cm seed=1 gbps=10 queue=8 window=30
 ```
 
-Both print one line per flow with the time its last acknowledgement arrived, in microseconds. With `threads=2` margay runs in parts on two threads and prints the same lines.
+Both print one line per flow with the time its last acknowledgement arrived, in microseconds. With `threads=2` margay runs in partitions on two threads and prints the same lines.
 
 ## DCTCP
 
@@ -97,7 +107,7 @@ Both print one line per flow with the time its last acknowledgement arrived, in 
 
 margay is `examples/dctcp_2010.rs`. The model is `src/model/tcp.rs`: NewReno with DCTCP's use of marks, written from RFC 5681, RFC 6582, RFC 6298 and the paper. Every sender below is a preset.
 
-The scenario is the paper's. N senders and one receiver hang off one switch on links of 10 Gb/s. The cables are cut so that a packet and its acknowledgement take 100 µs with nothing queued. Packets are 1,500 bytes. The switch marks a packet that finds more than K = 40 packets in the queue toward the receiver, and the gain is 1/16. Flows start 7 µs apart and never end. The queue is read once for every packet the link can carry, from 50 ms to 150 ms.
+The scenario is the paper's. N senders and one receiver attach to one switch on links of 10 Gb/s. The cables are cut so that a packet and its acknowledgement take 100 µs with nothing queued. Packets are 1,500 bytes. The switch marks a packet that finds more than K = 40 packets in the queue toward the receiver, and the gain is 1/16. Flows start 7 µs apart and never end. The queue is read once for every packet the link can carry, from 50 ms to 150 ms.
 
 The analysis gives three numbers, with C × RTT the 83.3 packets a round trip carries: the queue peaks at K + N packets, it swings by ½√(2N(C × RTT + K)) packets, and it repeats every ½√(2(C × RTT + K)/N) round trips.
 
@@ -121,7 +131,7 @@ ns-3 is release 3.49. `reproductions/dctcp-2010/ns-3.cc` builds the scenario fro
 
 ns-3 was run in two ways. As it ships, a sender brings its window down over the round trip after a cut (proportional rate reduction, RFC 6937) and does not grow it in that round trip. With `--prr=0` it cuts at once and still does not grow it. Linux does what ns-3 ships ([`tcp_cong_control` and `tcp_cwnd_reduction`](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp_input.c) in v6.18). The paper's sender cuts at once and grows its window with every acknowledgement.
 
-margay has all three as the field `shrink` of its DCTCP numbers. ns-3's sender differs from the paper's in four more rules, each read from its code and listed in the preset `ns-3.49`. It starts from a share of all marks. It grows a window by a segment once a window of segments is acknowledged, and keeps that count across a cut. It counts every segment an acknowledgement covers. It starts with ten segments. margay's rows for ns-3 use that preset, with `shrink` set to `Held` for the run that cuts at once. `linux-6.18` differs from `ns-3.49` in two rules: its count starts again at a cut, and its window keeps two segments.
+margay has all three as the field `reduction` of its DCTCP numbers. ns-3's sender differs from the paper's in four more rules, each read from its code and listed in the preset `ns-3.49`. It starts from a share of all marks. It grows a window by a segment once a window of segments is acknowledged, and keeps that count across a cut. It counts every segment an acknowledgement covers. It starts with ten segments. margay's rows for ns-3 use that preset, with `reduction` set to `Held` for the run that cuts at once. `linux-6.18` differs from `ns-3.49` in two rules: its count starts again at a cut, and its window keeps two segments.
 
 The table shows the same three quantities for six runs. A row of ns-3 follows margay's row under the same rules.
 
@@ -150,7 +160,7 @@ With a window cut at once the two simulators are at most one packet apart on the
 
 Holding the window is worth half a round trip a cut. The paper's sender with its window held, which the example also prints, repeats every 5.91, 3.09 and 1.93 round trips, 0.49 to 0.60 more than without. ns-3 cutting at once is 0.52 to 0.60 above the paper's sender in margay. The paper's analysis has no such rule, so the paper's sender is the row that matches the analysis.
 
-Bringing the window down over a round trip cuts it twice where the paper's sender cuts it once. The queue stays above the threshold for longer, and the marks that keep arriving start a second reduction as the first ends. In a trace of one flow of two in ns-3, a window went from 65.8 packets to 58.8 in two reductions in a row, where one cut by half the share marked, 5.2% then, would have left 62.4. margay's `Shrink::Spread` does the same. With `ns-3.49` its queue swings by 14 packets and ns-3's by 17, where the analysis gives 11.1. For 10 flows the two agree to one packet on the maximum, two on the swing and 0.4% on the period. For 2 and 40 flows their periods are 7.8% and 6.8% apart, which is not traced. We did not run Linux, so the rows of `linux-6.18` stand beside no measurement.
+Bringing the window down over a round trip cuts it twice where the paper's sender cuts it once. The queue stays above the threshold for longer, and the marks that keep arriving start a second reduction as the first ends. In a trace of one flow of two in ns-3, a window went from 65.8 packets to 58.8 in two reductions in a row, where one cut by half the fraction marked, 5.2% then, would have left 62.4. margay's `Reduction::Prr` does the same. With `ns-3.49` its queue swings by 14 packets and ns-3's by 17, where the analysis gives 11.1. For 10 flows the two agree to one packet on the maximum, two on the swing and 0.4% on the period. For 2 and 40 flows their periods are 7.8% and 6.8% apart, which is not traced. We did not run Linux, so the rows of `linux-6.18` stand beside no measurement.
 
 At 40 flows a window is about three packets. ns-3 sets no least window after a cut for marks, where margay keeps one segment. With a window cut at once the queue swings by 61 packets in margay and by 74 in ns-3, which is not traced. Three senders in ns-3 also entered loss recovery in that run though no packet was dropped.
 
@@ -167,50 +177,50 @@ ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay run
 
 ### Two bottlenecks
 
-Section 4.1 of the paper measures DCTCP on a testbed where some flows cross two bottlenecks (its Figure 17). margay gives each of the three groups of senders the measured throughput to within 2.6%, except when its senders keep only one segment while receivers answer every second packet. ns-3's example for this figure gives the group that crosses both bottlenecks less than half of what was measured.
+Section 4.1 of the paper measures DCTCP on a testbed where some flows cross two bottlenecks (its Figure 17). margay gives each of the three groups of senders the measured throughput to within 2.6%, except when its senders keep only one segment while receivers acknowledge every second packet. ns-3's example for this figure gives the group that crosses both bottlenecks less than half of what was measured.
 
-Two switches are joined by 10 Gb/s and every host has 1 Gb/s. Ten senders at the first switch (S1) and ten at the second (S3) send to one receiver at the second. Twenty more at the first (S2) each send to a receiver of their own at the second. The line between the switches and the line to the one receiver are both asked for more than they carry, and the flows of S1 cross both. Switches mark above 20 packets at 1 Gb/s and above 65 at 10 Gb/s, as the paper sets them. The paper does not give its cables, and margay takes 10 µs a link from ns-3's example. The 40 flows start over the first second.
+Two switches are connected by 10 Gb/s and every host has 1 Gb/s. Ten senders at the first switch (S1) and ten at the second (S3) send to one receiver at the second. Twenty more at the first (S2) each send to a receiver of their own at the second. The link between the switches and the link to the one receiver are both asked for more than they carry, and the flows of S1 cross both. Switches mark above 20 packets at 1 Gb/s and above 65 at 10 Gb/s, as the paper sets them. The paper does not give its cables, and margay takes 10 µs a link from ns-3's example. The 40 flows start over the first second.
 
-The table gives megabits a second on the wire from one sender, averaged over its group, in the fifth second. ns-3 reports the bytes its applications receive. Its numbers are scaled by 1502/1448 here, the frame over its payload. The testbed's receivers answered every second packet, and so do ns-3's unless a row says otherwise. In margay's rows that say so, a lone packet is answered after 200 ms and a sender waits 1 s at least, which are ns-3's timers, and an acknowledgement of the paper's sender counts for the two segments it may cover. The rows of `linux-6.18` are that preset with the timers of the row.
+The table gives megabits a second on the wire from one sender, averaged over its group, in the fifth second. ns-3 reports the bytes its applications receive. Its numbers are scaled by 1502/1448 here, the packet over its payload. The testbed's receivers acknowledged every second packet, and so do ns-3's unless a row says otherwise. In margay's rows that say so, a lone packet is acknowledged after 200 ms and a sender waits 1 s at least, which are ns-3's timers, and an acknowledgement of the paper's sender counts for the two segments it may cover. The rows of `linux-6.18` are that preset with the timers of the row.
 
 | Run | S1, across both | S3, across one | S2 |
 | --- | --- | --- | --- |
 | Paper, testbed | 46 | 54 | about 475 |
-| margay, `dctcp-2010`, every packet answered | 44.8 | 55.2 | 477.6 |
-| margay, `linux-6.18`, every packet answered | 45.3 | 54.7 | 477.3 |
-| margay, `linux-6.18`, every second packet answered | 45.3 | 54.7 | 477.3 |
-| margay, `dctcp-2010`, every second packet answered | 0.1 | 99.9 | 500.0 |
-| margay, `dctcp-2010` keeping two segments, every second packet answered | 44.9 | 55.1 | 477.6 |
+| margay, `dctcp-2010`, every packet acknowledged | 44.8 | 55.2 | 477.6 |
+| margay, `linux-6.18`, every packet acknowledged | 45.3 | 54.7 | 477.3 |
+| margay, `linux-6.18`, every second packet acknowledged | 45.3 | 54.7 | 477.3 |
+| margay, `dctcp-2010`, every second packet acknowledged | 0.1 | 99.9 | 500.0 |
+| margay, `dctcp-2010` keeping two segments, every second packet acknowledged | 44.9 | 55.1 | 477.6 |
 | ns-3.49, its example unchanged | 21.7 | 78.3 | 489.0 |
 | ns-3.49, with a device queue of one packet | 7.1 | 92.9 | 496.3 |
 | ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
-| ns-3.49, and every packet answered | 37.8 | 62.2 | 480.9 |
+| ns-3.49, and every packet acknowledged | 37.8 | 62.2 | 480.9 |
 | ns-3.49, the paper's thresholds and two segments kept | 1.3 | 98.7 | 499.2 |
 
-A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, so the result depends on the least window a sender keeps.
+A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no acknowledge until the receiver's timer ends, so the result depends on the least window a sender keeps.
 
-The field `least` is the number of segments a sender keeps when marks cut its window. The paper gives none, so `dctcp-2010` has one, and `linux-6.18` has Linux's two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 0.7 with a wait of 40 ms and a patience of 200 ms, and 11.6 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
+The field `min_cwnd` is the number of segments a sender keeps when marks cut its window. The paper gives none, so `dctcp-2010` has one, and `linux-6.18` has Linux's two (`dctcp_ssthresh`). With every second packet acknowledged, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 0.7 with a wait of 40 ms and a minimum RTO of 200 ms, and 11.6 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
 
 ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold. A network device in ns-3 also has a queue of 100 packets of its own below the RED queue, which RED does not count, so its queues are longer than its thresholds say.
 
-The first three changed rows take the example toward the paper's setting one step at a time. With the device queue at one packet, and then with the paper's thresholds, the senders of S1 get almost nothing, as margay's do when they keep one segment. With an answer for every packet they get 37.8 Mb/s.
+The first three changed rows take the example toward the paper's setting one step at a time. With the device queue at one packet, and then with the paper's thresholds, the senders of S1 get almost nothing, as margay's do when they keep one segment. With an ACK for every packet they get 37.8 Mb/s.
 
-In ns-3 a least window of two segments is not enough. `TcpDctcp` sets no least window after a cut for marks, and a subclass that keeps its threshold at two segments, run with the paper's thresholds and every second packet answered, still gives S1 1.3 Mb/s: the last row. A trace of one of its senders shows why. It sent two segments together, and both were answered 200.6 ms later, by the receiver's timer of 200 ms. When the mark changes between the two segments of a pair, ns-3's receiver sends an acknowledgement for what came before (`TcpDctcp::CeState0to1`), which in the trace covered neither segment, and sending any acknowledgement clears the count of segments that wait for one (`TcpSocketBase::SendEmptyPacket`). The pair then waits for a third segment, which a window of two cannot send. This is our reading of the two functions and of one trace, and ns-3's authors have not seen it. margay's receiver answers the segment it holds with that segment's own mark and holds the new one, so the answer lets the next segment out.
+In ns-3 a least window of two segments is not enough. `TcpDctcp` sets no least window after a cut for marks, and a subclass that keeps its threshold at two segments, run with the paper's thresholds and every second packet acknowledged, still gives S1 1.3 Mb/s: the last row. A trace of one of its senders shows why. It sent two segments together, and both were acknowledged 200.6 ms later, by the receiver's timer of 200 ms. When the mark changes between the two segments of a pair, ns-3's receiver sends an acknowledgement for what came before (`TcpDctcp::CeState0to1`), which in the trace covered neither segment, and sending any acknowledgement clears the count of segments that wait for one (`TcpSocketBase::SendEmptyPacket`). The pair then waits for a third segment, which a window of two cannot send. This is our reading of the two functions and of one trace, and ns-3's authors have not seen it. margay's receiver ACKs the segment it holds with that segment's own mark and holds the new one, so the ACK lets the next segment out.
 
 On the machine of [performance.md](performance.md), ns-3's example takes 177 s for the five simulated seconds and one run of margay's takes 2.0 s. The two are not the same model, as the table shows.
 
 ### Repeating a run
 
-ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same line here. margay states more and tests it: a run gives the same checksum on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
+ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same link here. margay states more and tests it: a run gives the same checksum on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
 
 ### Differences
 
-- The model acknowledges every packet unless `delayed` is set. Then a receiver answers every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet answered in both simulators.
+- The model acknowledges every packet unless `delayed_ack` is set. Then a receiver ACKs every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet acknowledged in both simulators.
 - The model has no handshake, no receive window and no selective acknowledgement.
 - `linux-6.18` is written from Linux's `tcp_cwnd_reduction`, `tcp_cong_avoid_ai` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was not compared with Linux. `ns-3.49` is written from ns-3's code and compared with ns-3 above.
 - The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same checksum on every machine.
-- The paper gives the share of marks no first value. `dctcp-2010` starts from none, so its first cut changes nothing, and `linux-6.18` and ns-3 start from all (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start, and the start still moves the period of `dctcp-2010`, by 0.4% with 2 flows and by 3% with 40. For short flows the start will matter more.
-- A frame in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
+- The paper gives the fraction of bytes marked no first value. `dctcp-2010` starts from none, so its first cut changes nothing, and `linux-6.18` and ns-3 start from all (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start, and the start still moves the period of `dctcp-2010`, by 0.4% with 2 flows and by 3% with 40. For short flows the start will matter more.
+- A packet in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
 - Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.
 - ns-2, which the paper used, was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
 
@@ -223,7 +233,7 @@ $ cargo run --release --example dctcp_2010_bottlenecks
 $ cargo run --release --example dctcp_2010_bottlenecks -- 200 1000
 ```
 
-The first prints three rows for each of five senders. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet answered: the wait for a lone packet and the least patience of a sender, in milliseconds. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
+The first prints three rows for each of five senders. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet acknowledged: the wait for a lone packet and the least minimum RTO of a sender, in milliseconds. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
 
 ```console
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2
@@ -236,7 +246,7 @@ $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3-example.patch --deviceQueu
 
 `reproductions/ns-3.sh` fetches ns-3 at the commit of release 3.49 into `target/ns-3`, builds it, compiles the program it is given against it, and runs it. The first run took 4 minutes 22 seconds on two cores here, and later runs skip the build. It needs git, cmake, ninja, patch and a g++ with C++23. `NS3` names another directory to keep ns-3 in. A program runs in a directory of its own under `target/reproductions`, where its output files land.
 
-The second run cuts at once, and the third times one simulated second. The fourth is ns-3's example for the two bottlenecks, `examples/tcp/dctcp-example.cc`, which writes its averages to `dctcp-example-fairness.dat`. `ns-3-example.patch` is applied to a copy of it and adds the switches the table needs: `--deviceQueue`, the two thresholds of the RED queues at each speed, `--delAckCount`, and `--leastWindow` for a sender that keeps that many segments. Without switches it gives the numbers of the unchanged example. The fifth is the row with every packet answered. The thresholds are one below the paper's because the device queue holds a packet that RED does not count, as in `ns-3.cc`.
+The second run cuts at once, and the third times one simulated second. The fourth is ns-3's example for the two bottlenecks, `examples/tcp/dctcp-example.cc`, which writes its averages to `dctcp-example-fairness.dat`. `ns-3-example.patch` is applied to a copy of it and adds the switches the table needs: `--deviceQueue`, the two thresholds of the RED queues at each speed, `--delAckCount`, and `--leastWindow` for a sender that keeps that many segments. Without switches it gives the numbers of the unchanged example. The fifth is the row with every packet acknowledged. The thresholds are one below the paper's because the device queue holds a packet that RED does not count, as in `ns-3.cc`.
 
 The crate is `src/` and is under the MIT licence. `ns-3.cc` is ours, under the same licence, and links ns-3. The patch changes a file of ns-3 and is under GPL-2.0-only, as that file is.
 
@@ -246,15 +256,15 @@ The crate is `src/` and is under the MIT licence. `ns-3.cc` is ours, under the s
 
 ### What was run
 
-margay is `examples/mathis_1997.rs`. One sender and one receiver hang off one switch on lines of 100 Gb/s, so that nothing queues, as in the paper's Section 3.1. The line from the sender loses packets, either every nth or each with the same chance. Acknowledgements return on a line that loses nothing. The paper does not say whether its link lost acknowledgements.
+margay is `examples/mathis_1997.rs`. One sender and one receiver attach to one switch on links of 100 Gb/s, so that nothing queues, as in the paper's Section 3.1. The link from the sender loses packets, either every nth or each with the same chance. Acknowledgements return on a link that loses nothing. The paper does not say whether its link lost acknowledgements.
 
-The sender is NewReno as `Config::new` gives it, with a patience of 1 s at least. Segments are 1,460 bytes and a round trip is 60 ms unless stated. A run lets 50 losses pass and then measures 400 for losses every so many packets and 4,000 for losses by chance. C is the segments acknowledged in a round trip, times the root of the share of packets the line lost.
+The sender is NewReno as `Config::new` gives it, with a minimum RTO of 1 s at least. Segments are 1,460 bytes and a round trip is 60 ms unless stated. A run lets 50 losses pass and then measures 400 for losses every so many packets and 4,000 for losses by chance. C is the segments acknowledged in a round trip, times the root of the share of packets the link lost.
 
 ### Results
 
-The table gives C. In the third column a receiver answers every second packet and the sender counts each acknowledgement once, as the paper's derivation has it. In the fourth the sender counts it for the two segments it covers (RFC 3465).
+The table gives C. In the third column a receiver ACKs every second packet and the sender counts each acknowledgement once, as the paper's derivation has it. In the fourth the sender counts it for the two segments it covers (RFC 3465).
 
-| Losses | One packet lost in | Every packet answered | Every second | Every second, counted for two |
+| Losses | One packet lost in | Every packet acknowledged | Every second | Every second, counted for two |
 | --- | --- | --- | --- | --- |
 | Every so many | derived in the paper | 1.22 | 0.87 | |
 | | 100 | 1.076 | 0.761 | 1.043 |
@@ -271,13 +281,13 @@ The table gives C. In the third column a receiver answers every second packet an
 
 With segments of 536, 1,460 and 4,312 bytes and with 3, 30 and 300 ms each way, a loss every 1,000 packets gives a C of 1.1700 in all nine runs.
 
-The law leaves out the times a sender waits in vain. With losses by chance at one in 100, margay's sender does so 62 to 123 times in the 4,000 losses measured. At one in 1,000 it does so 6 or 7 times, and at one in 10,000 at most once. With a loss every so many packets it never does.
+The law leaves out the times a sender RTOs. With losses by chance at one in 100, margay's sender does so 62 to 123 times in the 4,000 losses measured. At one in 1,000 it does so 6 or 7 times, and at one in 10,000 at most once. With a loss every so many packets it never does.
 
 The law's sawtooth has no round trips in it, and a real one does. For a loss every 1,000 packets the arithmetic is short. A cut finds 50 segments unacknowledged and leaves 25. The round trip of the repair sends 25, the next 25 send 25 to 49, and the one the next loss falls in sends 50. That is 1,000 packets in 27 round trips, and C is 999/27/√1000, or 1.170. The law's own sawtooth takes 25.8. `tests/tcp.rs` checks the 27 round trips, the 25 segments and the C on every run of CI.
 
-The paper's 0.87 and 0.93 hold for a sender that counts an acknowledgement once, however many segments it covers. Linux and ns-3 count every segment covered (`tcp_cong_avoid_ai`, `TcpLinuxReno`). Counted for two, C is within 1% of the column with every packet answered from one in 300 on.
+The paper's 0.87 and 0.93 hold for a sender that counts an acknowledgement once, however many segments it covers. Linux and ns-3 count every segment covered (`tcp_cong_avoid_ai`, `TcpLinuxReno`). Counted for two, C is within 1% of the column with every packet acknowledged from one in 300 on.
 
-Section 3.5 of the paper fits C to its own simulations. For NewReno it gives 1.357 ± 0.055 with every packet answered and 0.935 ± 0.045 with every second. margay's 1.292 and 0.909 are 5% and 3% below. The paper's fits are over runs at many shares lost, and leave out runs in which a sender waited in vain. We did not build ns version 1, and the difference is not traced.
+Section 3.5 of the paper fits C to its own simulations. For NewReno it gives 1.357 ± 0.055 with every packet acknowledged and 0.935 ± 0.045 with every second. margay's 1.292 and 0.909 are 5% and 3% below. The paper's fits are over runs at many shares lost, and leave out runs in which a sender timed out. We did not build ns version 1, and the difference is not traced.
 
 This comparison found one error, which is removed. A window grew by RFC 5681's equation 3 in whole bytes, which loses half a byte with each acknowledgement, of the 9 bytes an acknowledgement is worth at 160 segments. C at one in 10,000 was 1.176. A window now keeps the part of a byte (`Growth::Smooth`), or grows by a segment once a window is acknowledged, as the RFC recommends and Linux and ns-3 do (`Growth::Stepped`).
 
@@ -285,7 +295,7 @@ This comparison found one error, which is removed. A window grew by RFC 5681's e
 
 - The sender is NewReno. The paper also fits Tahoe, Reno, SACK and FACK, which margay does not have.
 - Sections 3.2 and 3.3 of the paper, where queues add to the round trip, and its measurements on the Internet are not reproduced.
-- The share lost is counted on the sender's line, where it is the share set to within 1%.
+- The share lost is counted on the sender's link, where it is the share set to within 1%.
 
 ### To run it again
 
@@ -294,21 +304,21 @@ $ cargo run --release --example mathis_1997
 $ cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
 ```
 
-The first prints the table and takes about a minute. The second prints one run: losses by chance of one packet in 1,000, every second packet answered, segments of 1,460 bytes and 30 ms each way.
+The first prints the table and takes about a minute. The second prints one run: losses by chance of one packet in 1,000, every second packet acknowledged, segments of 1,460 bytes and 30 ms each way.
 
 ## Buffer sizing
 
-[Appenzeller, Keslassy and McKeown](https://doi.org/10.1145/1015467.1015499) (SIGCOMM 2004) say that n long TCP flows keep a line busy behind a buffer of RTT × C/√n packets, where the rule of the time asked for RTT × C. They check it in ns-2 and on a router. margay and ns-2.35 run the same scenario here, and agree on the share of the line used to 0.6 points in all 16 rows of the paper's table. Both confirm the rule: 97.8% or more of the line is used with the rule's buffer and 99.7% or more with twice it. With half of it both give 90% to 95%, where the paper's ns-2 column has 94.7% to 99.2%. The paper does not give the round trips of its flows, and their spread alone moves that number by ten points in both simulators.
+[Appenzeller, Keslassy and McKeown](https://doi.org/10.1145/1015467.1015499) (SIGCOMM 2004) say that n long TCP flows keep a link busy behind a buffer of RTT × C/√n packets, where the rule of the time asked for RTT × C. They check it in ns-2 and on a router. margay and ns-2.35 run the same scenario here, and agree on the share of the link used to 0.6 points in all 16 rows of the paper's table. Both confirm the rule: 97.8% or more of the link is used with the rule's buffer and 99.7% or more with twice it. With half of it both give 90% to 95%, where the paper's ns-2 column has 94.7% to 99.2%. The paper does not give the round trips of its flows, and their spread alone moves that number by ten points in both simulators.
 
 ### What was run
 
-margay is `examples/appenzeller_2004.rs`, and ns-2 is `reproductions/appenzeller-2004/ns-2.tcl`, on ns-2.35 as Ubuntu 24.04 packages it. Senders at one switch send to a receiver at another over a line of 155 Mb/s with packets of 1,500 bytes, as in the paper's Section 5.2. The buffer is the paper's, in packets, and drops an arrival when it is full. The paper's RTT × C of 1,291 packets is a round trip of 100 ms at that speed.
+margay is `examples/appenzeller_2004.rs`, and ns-2 is `reproductions/appenzeller-2004/ns-2.tcl`, on ns-2.35 as Ubuntu 24.04 packages it. Senders at one switch send to a receiver at another over a link of 155 Mb/s with packets of 1,500 bytes, as in the paper's Section 5.2. The buffer is the paper's, in packets, and drops an arrival when it is full. The paper's RTT × C of 1,291 packets is a round trip of 100 ms at that speed.
 
-The paper gives nothing else about the runs behind its table, so the rest is our choice, the same in both simulators. Round trips are uniform from 80 to 120 ms. Flows start over the first 20 s, and the line is watched from 100 s to 400 s. The sender is NewReno with no limit on its window and a least timeout of 1 s, which ns-2 took as its default in 2001. ns-2.35 has 200 ms. ns-2's sender is `Agent/TCP/Newreno` without limited transmit, which margay does not have. The paper used TCP Reno.
+The paper gives nothing else about the runs behind its table, so the rest is our choice, the same in both simulators. Round trips are uniform from 80 to 120 ms. Flows start over the first 20 s, and the link is watched from 100 s to 400 s. The sender is NewReno with no limit on its window and a least timeout of 1 s, which ns-2 took as its default in 2001. ns-2.35 has 200 ms. ns-2's sender is `Agent/TCP/Newreno` without limited transmit, which margay does not have. The paper used TCP Reno.
 
 ### Results
 
-The table gives the percent of the line used. The first three columns of numbers are the paper's: the least its model allows, its ns-2 runs, and its router, a Cisco GSR 12410.
+The table gives the percent of the link used. The first three columns of numbers are the paper's: the least its model allows, its ns-2 runs, and its router, a Cisco GSR 12410.
 
 | Flows | Buffer, times the rule | Packets | Model | ns-2 | Router | ns-2.35 here | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -345,7 +355,7 @@ The spread of round trips decides how far the flows fall into step. The table gi
 | 60 to 140 | 87.7 / 89.4 | 97.2 / 97.8 | 94.1 / 93.6 | 99.0 / 98.9 |
 | 20 to 180 | 90.7 / 93.4 | 97.3 / 98.5 | 94.4 / 94.0 | 98.6 / 98.6 |
 
-With round trips all alike, every flow loses a packet in the same round trip and the line empties. A spread of a few percent is enough to end that, and a wider one lowers the share used again when the buffer is half the rule's. The two simulators follow each other through all of it: within 0.6 points from the second row to the fifth, within 1.7 in the sixth and within 2.7 in the last. With the rule's buffer or more, the spread matters little once it is not zero.
+With round trips all alike, every flow loses a packet in the same round trip and the link empties. A spread of a few percent is enough to end that, and a wider one lowers the share used again when the buffer is half the rule's. The two simulators follow each other through all of it: within 0.6 points from the second row to the fifth, within 1.7 in the sixth and within 2.7 in the last. With the rule's buffer or more, the spread matters little once it is not zero.
 
 The sender matters as much. ns-2.35 was also run with the senders the paper may have had, with round trips from 80 to 120 ms. The columns are the same four rows.
 
@@ -360,7 +370,7 @@ The sender matters as much. ns-2.35 was also run with the senders the paper may 
 | Reno, all of that, and a least timeout of 200 ms | 85.6 | 96.5 | 97.1 | 99.9 |
 | The paper's ns-2 column | 94.7 | 99.3 | 99.2 | 99.8 |
 
-Reno, which the paper names, uses 5 to 10 points less of the line than NewReno behind half the rule's buffer. No row reaches the paper's column in all four places. With round trips from 90 to 110 ms NewReno gives 95.3, 98.3, 96.4 and 99.9. We cannot say what the paper ran, and its conclusion does not depend on it: with the rule's buffer every sender but Reno uses 98% or more.
+Reno, which the paper names, uses 5 to 10 points less of the link than NewReno behind half the rule's buffer. No row reaches the paper's column in all four places. With round trips from 90 to 110 ms NewReno gives 95.3, 98.3, 96.4 and 99.9. We cannot say what the paper ran, and its conclusion does not depend on it: with the rule's buffer every sender but Reno uses 98% or more.
 
 ### Time taken
 
@@ -391,11 +401,11 @@ The table lists results chosen for reproduction, with what each paper says about
 
 | Paper | Simulator of its authors | Simulated network | Claim to reproduce |
 | --- | --- | --- | --- |
-| [Fine-grained TCP retransmissions](https://www.pdl.cmu.edu/ftp/Storage/sigcomm147-vasudevan.pdf), SIGCOMM 2009 | ns-2, and two clusters | One client and 4 to 128 servers on one switch at 1 Gb/s, 32 kB of buffer a port, a round trip of 100 µs; a block of 1 MB striped over the servers and asked for again when it has arrived, 200 times | With a least timeout of 200 ms goodput falls by nearly an order of magnitude at 8 servers. With 1 ms the client's line is full for 8 to 16 servers and half used at 128 |
+| [Fine-grained TCP retransmissions](https://www.pdl.cmu.edu/ftp/Storage/sigcomm147-vasudevan.pdf), SIGCOMM 2009 | ns-2, and two clusters | One client and 4 to 128 servers on one switch at 1 Gb/s, 32 kB of buffer a port, a round trip of 100 µs; a block of 1 MB striped over the servers and asked for again when it has arrived, 200 times | With a least timeout of 200 ms goodput falls by nearly an order of magnitude at 8 servers. With 1 ms the client's link is full for 8 to 16 servers and half used at 128 |
 | [pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf), SIGCOMM 2013 | ns-2 | 144 hosts, 9 leaf and 4 spine switches, 10 Gb/s to hosts and 40 Gb/s between switches; flows from the web search and data mining size distributions, arriving as a Poisson process | Average completion time within 0.7% to 17.8% of an ideal scheduler for web search and 1.7% to 10.6% for data mining, at loads from 10% to 80% |
-| [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of messages is at most 2.2 |
+| [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of flows is at most 2.2 |
 | [HPCC](https://liyuliang001.github.io/projects/hpcc/index.html), SIGCOMM 2019 | ns-3, [published](https://github.com/alibaba-edu/High-Precision-Congestion-Control) | Web search and Hadoop flows at 30%, 50% and 70% load, against DCQCN and TIMELY | Completion times up to 95% shorter than with DCQCN, as its project page sums up |
-| [Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette), NSDI 2020 | htsim, [published](https://github.com/TritonNetworking/opera-sim) | 648 hosts in 108 racks at 10 Gb/s, joined by 6 circuit switches that change one at a time; NDP for flows under 15 MB and RotorLB above. In the paper (Section 4) a switch changes every 6ε with ε = 90 µs, a change takes on the order of 10 µs, and a cycle through all circuits takes 10.8 ms. The topology file that the simulator's scripts load differs: a step every 60.5 µs, of which 10 µs is the change, each switch every sixth step, and a cycle of 6.534 ms | With data mining flows it serves 40% load where a folded Clos and an expander of the same cost saturate past 25%. In a shuffle of 100 kB flows the 99th percentile completes in 60 ms against 227 ms and 223 ms |
+| [Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette), NSDI 2020 | htsim, [published](https://github.com/TritonNetworking/opera-sim) | 648 hosts in 108 racks at 10 Gb/s, connected by 6 circuit switches that change one at a time; NDP for flows under 15 MB and RotorLB above. In the paper (Section 4) a switch changes every 6ε with ε = 90 µs, a change takes on the order of 10 µs, and a cycle through all circuits takes 10.8 ms. The topology file that the simulator's scripts load differs: a step every 60.5 µs, of which 10 µs is the change, each switch every sixth step, and a cycle of 6.534 ms | With data mining flows it serves 40% load where a folded Clos and an expander of the same cost saturate past 25%. In a shuffle of 100 kB flows the 99th percentile completes in 60 ms against 227 ms and 223 ms |
 | [PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki), NSDI 2022 | ns-3, [published](https://github.com/inet-tub/ns3-datacenter) | Against DCQCN, TIMELY and HPCC at 60% load | Tail completion times of short flows 80% lower than DCQCN and TIMELY and 33% lower than HPCC |
 
 ns-2, which four of these papers used, runs here as Ubuntu packages it, so each of them can be compared with a new run of its own simulator. Incast needs little beyond the TCP sender that is written: a client that asks again when a block has arrived, which the inputs of a run cannot yet say. Opera is the first result on a network whose circuits change, and waits for the model of [design.md](design.md#optical-circuit-switches). pFabric comes next among the others: Homa uses its network, compares against it, and shares its web search workload. Its network, the two size distributions and Poisson arrivals are written ([workloads.md](workloads.md)). It still needs a queue that serves and drops by a priority carried in the packet, its sender, completion times by flow size, and the ideal scheduler its results are measured against.

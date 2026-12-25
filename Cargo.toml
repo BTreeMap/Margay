@@ -1,6 +1,6 @@
 [package]
 name = "margay"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 description = "Deterministic packet-level network simulator (early: kernel on one thread or several, ports, switches, optical circuit switches, NDP, TCP with DCTCP)"
 license = "MIT"
@@ -19,6 +19,10 @@ name = "clos"
 harness = false
 
 [[bench]]
+name = "floor"
+harness = false
+
+[[bench]]
 name = "ndp"
 harness = false
 
@@ -28,7 +32,6 @@ harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
-missing_docs = "warn"
 
 [profile.release]
 lto = "fat"

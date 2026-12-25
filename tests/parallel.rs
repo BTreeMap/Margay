@@ -1,4 +1,4 @@
-//! `Parallel` against `Sequential`: the same events and the same trace, whatever the parts
+//! `Parallel` against `Sequential`: the same events and the same trace, whatever the partitions
 
 mod common;
 
@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
 };
-use margay::model::{Burst, Class, Line, Loss, Message, Network};
+use margay::model::{Link, Loss, Network, Queue, Speed, Udp, udp};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -34,7 +34,7 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
     for seed in 0..40 {
         let groups = [3, 7, 40, 120][seed as usize % 4];
         let mut run = Both::on(grouped(seed, groups, |_| None), &[1, 2, 3, 5]);
-        let (parts, window) = run.parts();
+        let (parts, window) = run.partitions();
         assert!(
             parts.iter().all(|parts| *parts >= groups as usize),
             "{parts:?}"
@@ -69,7 +69,7 @@ fn the_first_violation_of_one_is_the_violation_of_all() {
         Break::TimeOverflow,
     ];
     for seed in 0..40 {
-        // several nodes break rules, in several parts, some in the same window
+        // several nodes break rules, in several partitions, some in the same window
         let breaks = |node: u32| {
             let rule = rules[(node as usize + seed as usize) % rules.len()];
             (node % 9 == seed as u32 % 9).then_some((2 + u64::from(node % 5), rule))
@@ -136,7 +136,10 @@ fn ring(nodes: u32, panics: Option<u32>) -> Inputs<Ring> {
 #[test]
 fn a_panic_on_any_thread_ends_the_run() {
     let mut whole = Parallel::new(ring(8, None), 2);
-    assert_eq!((whole.parts(), whole.window()), (8, Duration::from_ns(1)));
+    assert_eq!(
+        (whole.partitions(), whole.lookahead()),
+        (8, Duration::from_ns(1))
+    );
     whole.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(whole.delivered(), 101);
     // nodes are dealt in turn: node 0 runs on the calling thread, node 1 on the other
@@ -157,7 +160,10 @@ fn a_panic_on_any_thread_ends_the_run() {
 fn few_nodes_or_none() {
     let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
-    assert_eq!((none.parts(), none.delivered(), none.next()), (0, 0, None));
+    assert_eq!(
+        (none.partitions(), none.delivered(), none.next()),
+        (0, 0, None)
+    );
     assert_eq!(
         none.checksum(),
         Sequential::<Ring>::with_checksum(Inputs::new()).checksum()
@@ -197,7 +203,7 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     // an event at the last time there is
     inputs.event(Time::MAX, NodeId(3), 0).unwrap();
     let mut run = Both::on(inputs, &[1, 2, 3]);
-    assert_eq!(run.parts().0, [5, 5, 5]);
+    assert_eq!(run.partitions().0, [5, 5, 5]);
     let mut trace = Vec::new();
     run.run(Time::from_ps(40), &mut trace).unwrap();
     run.run(Time::MAX, &mut trace).unwrap();
@@ -205,16 +211,16 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 
-const HOST: Line = Line {
-    byte: Duration::from_ps(10),
+const HOST: Link = Link {
+    speed: Speed::gbps(800),
     preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
+    ifg: 12,
+    delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const CLASSES: [Class; 1] = [Class {
-    limit: 1 << 20,
-    mark: None,
+const QUEUES: [Queue; 1] = [Queue {
+    size: 1 << 20,
+    marking: None,
     trim: None,
 }];
 
@@ -224,7 +230,7 @@ fn two_tier(
     leaves: u32,
     each: u32,
     trunk: Duration,
-) -> Both<margay::model::Device<Burst>> {
+) -> Both<margay::model::Device<Udp>> {
     let inside = Duration::from_ns(250);
     let mut network = Network::new(1);
     let spines: Vec<_> = (0..spines).map(|_| network.switch(inside)).collect();
@@ -232,29 +238,25 @@ fn two_tier(
     for _ in 0..leaves {
         let leaf = network.switch(inside);
         for spine in &spines {
-            let line = Line {
-                reach: trunk,
+            let link = Link {
+                delay: trunk,
                 ..HOST
             };
-            network.trunk(leaf, *spine, line, &CLASSES).unwrap();
+            network.link(leaf, *spine, link, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = Burst::new(1_000, 64, 0, true);
-            hosts.push(
-                network
-                    .host(leaf, HOST, (&CLASSES, &CLASSES), burst)
-                    .unwrap(),
-            );
+            let burst = Udp::new(1_000, 64, 0, true);
+            hosts.push(network.host(leaf, HOST, (&QUEUES, &QUEUES), burst).unwrap());
         }
     }
     for (from, to) in hosts
         .iter()
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
-        let message = Message {
-            to: *to,
-            flow: 0,
-            bytes: 20_000,
+        let message = udp::Flow {
+            dst: *to,
+            id: 0,
+            size: 20_000,
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }
@@ -265,13 +267,16 @@ fn two_tier(
 fn a_host_shares_the_part_of_its_switch() {
     // into a host 10 ns, into a switch 250 ns more, between switches 300 ns
     let mut run = two_tier(4, 6, 8, Duration::from_ns(50));
-    assert_eq!(run.parts(), (vec![10, 10, 10], Duration::from_ns(300)));
+    assert_eq!(run.partitions(), (vec![10, 10, 10], Duration::from_ns(300)));
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     assert!(run.delivered() > 5_000);
 
     // no trunks: every edge is short or leads to the one switch
     let mut star = two_tier(0, 1, 8, Duration::from_ns(50));
-    assert_eq!(star.parts(), (vec![1, 1, 1], Duration::from_ps(u64::MAX)));
+    assert_eq!(
+        star.partitions(),
+        (vec![1, 1, 1], Duration::from_ps(u64::MAX))
+    );
     star.run(Time::MAX, &mut trace).unwrap();
 }

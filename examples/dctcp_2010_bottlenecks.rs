@@ -1,47 +1,47 @@
 //! DCTCP over two bottlenecks (Alizadeh et al., SIGCOMM 2010, Section 4.1, Figure 17):
 //!   cargo run --release --example dctcp_2010_bottlenecks
-//! two switches joined by 10 Gb/s, every host on 1 Gb/s. 10 senders at the first switch
+//! two switches with a 10 Gb/s link between them, every host on 1 Gb/s. 10 senders at the first switch
 //! (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at
-//! the first (S2) each send to a receiver of their own at the second (R2). the line
-//! between the switches and the line to R1 are both asked for more than they carry, and
+//! the first (S2) each send to a receiver of their own at the second (R2). the link
+//! between the switches and the link to R1 are both asked for more than they carry, and
 //! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
 //! one of S3 and about 475 for one of S2, on a testbed.
-//! with two arguments receivers answer every second segment, as the testbed's did:
+//! with two arguments receivers acknowledge every second segment, as the testbed's did:
 //!   cargo run --release --example dctcp_2010_bottlenecks -- 1 10
-//! is a wait of 1 ms for a lone segment, and a patience of 10 ms at least
+//! is a wait of 1 ms for a lone segment, and a RTO of 10 ms at least
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
-use margay::model::{Address, Class, Device, Line, Loss, Mark, Network};
+use margay::model::{Address, Device, Link, Loss, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
 const BUFFER: u64 = 4_000_000;
 /// 10 us, as in the example of ns-3 for this figure. the paper does not give its cables
 const CABLE: Duration = Duration::from_us(10);
-const HOST: Line = Line {
-    byte: Duration::from_ps(8_000),
+const HOST: Link = Link {
+    speed: Speed::gbps(1),
     preamble: 0,
-    gap: 0,
-    reach: CABLE,
+    ifg: 0,
+    delay: CABLE,
     loss: Loss::None,
 };
-const TRUNK: Line = Line {
-    byte: Duration::from_ps(800),
+const TRUNK: Link = Link {
+    speed: Speed::gbps(10),
     ..HOST
 };
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
 /// a queue that marks as `mark` says
-fn marking(mark: Mark) -> [Class; 1] {
-    [Class {
-        limit: BUFFER,
-        mark: Some(mark),
+fn marking(mark: Marking) -> [Queue; 1] {
+    [Queue {
+        size: BUFFER,
+        marking: Some(mark),
         trim: None,
     }]
 }
@@ -52,16 +52,19 @@ type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
     // the timers are the scenario's
     let config = Config {
-        delayed,
-        patience,
+        delayed_ack: delayed,
+        min_rto: patience,
         ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
-    let (slow, fast) = (marking(dctcp_2010::MARK_1G), marking(dctcp_2010::MARK_10G));
+    let (slow, fast) = (
+        marking(dctcp_2010::MARKING_1G),
+        marking(dctcp_2010::MARKING_10G),
+    );
     let mut network = Network::new(1);
     let first = network.switch(Duration::ZERO);
     let second = network.switch(Duration::ZERO);
-    network.trunk(first, second, TRUNK, &fast)?;
+    network.link(first, second, TRUNK, &fast)?;
     let mut hosts = |switch, count: u32| -> Result<Vec<Address>, Box<dyn Error>> {
         let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config));
         Ok((0..count).map(host).collect::<Result<_, _>>()?)
@@ -72,9 +75,9 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut starts = (0..).map(|flow| Time::ZERO + Duration::from_ms(25 * flow));
     let mut start = |from: &Address, to: &Address| {
         let flow = Flow {
-            to: *to,
+            dst: *to,
             id: 0,
-            bytes: 1 << 50,
+            size: 1 << 50,
             entropy: 0,
         };
         network.start(starts.next().unwrap_or(Time::ZERO), *from, flow)
@@ -96,7 +99,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut run = Sequential::new(built.inputs);
     let sent = |run: &Sequential<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
-        Ok::<u64, Box<dyn Error>>(host.port().counts().bytes)
+        Ok::<u64, Box<dyn Error>>(host.port().counters().bytes)
     };
     run.run(Time::ZERO + Duration::from_s(4), &mut ())?;
     let mut before = Vec::new();
@@ -121,7 +124,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let timers = match &args[1..] {
-        [] => (None, dctcp_2010::PATIENCE),
+        [] => (None, dctcp_2010::MIN_RTO),
         [wait, patience] => (
             Some(Duration::from_ms(wait.parse()?)),
             Duration::from_ms(patience.parse()?),
@@ -130,11 +133,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
     let paper = |least| Config {
-        abc: 2,
+        abc_limit: 2,
         ..Config::new(
             timers.1,
             Some(Dctcp {
-                least,
+                min_cwnd: least,
                 ..dctcp_2010::DCTCP
             }),
         )

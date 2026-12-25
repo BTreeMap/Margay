@@ -6,7 +6,6 @@ use crate::rapid;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-/// checksum of a run so far
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Checksum(pub u64);
 
@@ -41,12 +40,11 @@ impl Checksums {
         self.chains[node] = rapid::hash(&self.words, self.chains[node]);
     }
 
-    /// the chain of each node, in order
     pub(super) fn chains(&self) -> &[u64] {
         &self.chains
     }
 
-    /// the checksum of a run from the chains of its nodes, in order of their ids
+    /// from the chains of all nodes, in order of their ids
     pub(super) fn total(chains: impl IntoIterator<Item = u64>) -> Checksum {
         let chains: Vec<u64> = chains.into_iter().collect();
         Checksum(rapid::hash(&chains, 0))

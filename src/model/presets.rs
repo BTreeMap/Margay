@@ -52,7 +52,8 @@ pub const ALL: [&Source; 12] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::workload::Sizes;
+    use crate::model::MarkAt;
+    use crate::model::workload::FlowSizeCdf;
 
     /// the published sizes are distributions, and their means by hand: each stretch has
     /// half the sum of its two sizes for its share of flows
@@ -67,36 +68,48 @@ mod tests {
                 1_000_000_000,
             ),
         ] {
-            assert_eq!(Sizes::new(sizes.points()), Ok(sizes));
+            assert_eq!(FlowSizeCdf::new(sizes.points()), Ok(sizes));
             assert_eq!(sizes.mean(), mean);
-            assert_eq!(sizes.at(u64::MAX), largest - 1);
+            assert_eq!(sizes.quantile(u64::MAX), largest - 1);
         }
     }
 
     /// the paper's thresholds are in packets of 1,500 bytes, and the kernel's times in ms
     #[test]
     fn presets_say_what_their_notes_say() {
-        assert_eq!(dctcp_2010::MARK_1G.none, 30_000);
-        let ten = dctcp_2010::MARK_10G;
-        assert_eq!((ten.none, ten.all, ten.on_arrival), (97_500, 97_500, true));
+        assert_eq!(dctcp_2010::MARKING_1G.kmin, 30_000);
+        let ten = dctcp_2010::MARKING_10G;
+        assert_eq!(
+            (ten.kmin, ten.kmax, ten.at),
+            (97_500, 97_500, MarkAt::Enqueue)
+        );
         let linux = linux_6_18::TCP_DCTCP;
-        assert_eq!(linux.window, 10);
-        assert_eq!(linux.patience.as_ps(), 200_000_000_000);
-        assert_eq!(linux.delayed.map(|wait| wait.as_ps()), Some(40_000_000_000));
+        assert_eq!(linux.initial_window, 10);
+        assert_eq!(linux.min_rto.as_ps(), 200_000_000_000);
+        assert_eq!(
+            linux.delayed_ack.map(|wait| wait.as_ps()),
+            Some(40_000_000_000)
+        );
         assert_eq!(linux.dctcp, Some(linux_6_18::DCTCP));
         assert_eq!(linux_6_18::TCP.dctcp, None);
-        assert_eq!(ns_3_49::TCP_DCTCP.patience.as_ps(), 1_000_000_000_000);
+        assert_eq!(ns_3_49::TCP_DCTCP.min_rto.as_ps(), 1_000_000_000_000);
         assert_eq!(
-            ndp_2017::ndp(crate::kernel::Duration::from_ps(800)).window,
+            ndp_2017::ndp(crate::model::Speed::gbps(10)).initial_window,
             30
         );
-        let htsim = csg_htsim_841d9e7::ndp(crate::kernel::Duration::from_ps(80));
-        // 9,064 bytes at 80 ps each, over 0.99
-        assert_eq!((htsim.window, htsim.pull_gap.as_ps()), (15, 732_444));
+        let htsim = csg_htsim_841d9e7::ndp(crate::model::Speed::gbps(100));
+        // 9,064 bytes at 100 Gb/s, over 0.99
+        assert_eq!(
+            (htsim.initial_window, htsim.pull_interval.as_ps()),
+            (15, 732_444)
+        );
         let (leaves, _, hosts) = pfabric_2013::SHAPE;
         assert_eq!(leaves * hosts, 144);
-        let line = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::INSIDE);
-        assert_eq!((line.byte.as_ps(), line.preamble, line.gap), (10, 8, 12));
+        let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::LATENCY);
+        assert_eq!(
+            (link.speed.byte().as_ps(), link.preamble, link.ifg),
+            (10, 8, 12)
+        );
     }
 
     /// a name is the same everywhere: lower case letters, digits and dots in words joined

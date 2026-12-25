@@ -1,6 +1,6 @@
 //! random numbers that repeat: a stream is a function of seed, node and purpose
 
-/// one stream. splitmix64
+/// splitmix64
 #[derive(Clone, Debug)]
 pub struct Random(u64);
 
@@ -13,7 +13,6 @@ impl Random {
         stream
     }
 
-    /// next 64 bits
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -26,7 +25,6 @@ impl Random {
     }
 }
 
-/// 64 bits to 64 bits, each output bit depending on every input bit
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

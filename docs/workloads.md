@@ -20,11 +20,11 @@ A file gives points of a cumulative distribution: a size in bytes, and the share
 
 How a stretch is filled in matters most where the points are far apart. In `DATA_MINING` the last stretch runs from 100 MB to 1 GB. It holds 2% of the flows and 87% of the bytes.
 
-`Sizes::new` takes points of your own. It refuses points that do not start at no flows and end at all of them, points that do not rise, and sizes above 2⁵⁰ bytes.
+`FlowSizeCdf::new` takes points of your own. It refuses points that do not start at no flows and end at all of them, points that do not rise, and sizes above 2⁵⁰ bytes.
 
 ## How flows arrive
 
-`workload::poisson` makes every host a Poisson source. A flow goes to a host drawn evenly from the others. The load is the share of a host line's rate that the host's flows ask for, so the mean time between two flows of a host is the mean size in bits over the rate times the load. HPCC's generator defines load the same way.
+`workload::poisson` makes every host a Poisson source. A flow goes to a host drawn evenly from the others. The load is the share of a host link's rate that the host's flows ask for, so the mean time between two flows of a host is the mean size in bits over the rate times the load. HPCC's generator defines load the same way.
 
 At half load on 10 Gb/s, a host starts a web search flow every 2.738 ms on average. That is 365 flows a second for a host and 52,593 for the 144 hosts of pFabric's network. A test checks the count and the bytes asked for.
 
@@ -36,7 +36,7 @@ The times between flows come from von Neumann's method ("Various techniques used
 
 ## The network of pFabric
 
-`LeafSpine` builds two tiers: every leaf switch has a line to every spine, and hosts hang off the leaves. pFabric's network is 9 leaves, 4 spines and 16 hosts a leaf, with 10 Gb/s to hosts and 40 Gb/s between switches. A test sends one segment under one leaf and one over a spine and checks both times against arithmetic done by hand.
+`LeafSpine` builds two tiers: every leaf switch has a link to every spine, and hosts attach to the leaves. pFabric's network is 9 leaves, 4 spines and 16 hosts a leaf, with 10 Gb/s to hosts and 40 Gb/s between switches. A test sends one segment under one leaf and one over a spine and checks both times against arithmetic done by hand.
 
 ## What is not here
 

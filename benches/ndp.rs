@@ -1,6 +1,6 @@
 //! cost per event of a transport: NDP on a fat tree of 432 hosts, htsim's network
-//! (100 Gb/s, 1 us a link, nothing inside a switch). every host sends 10 MB to the
-//! host half the network away. the sequential executor, then in parts on one
+//! (100 Gb/s, 1 us a link, no switch latency). every host sends 10 MB to the
+//! host half the network away. the sequential executor, then in partitions on one
 //! thread and on two
 
 // the one place that may read the wall clock
@@ -8,31 +8,33 @@
 
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
-use margay::model::{Among, Class, Device, FatTree, Flow, Line, Loss, Ndp, Network, Random, Trim};
+use margay::model::{
+    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed, Trim, ndp,
+};
 use std::time::Instant;
 
-const LINE: Line = Line {
-    byte: Duration::from_ps(80),
+const LINK: Link = Link {
+    speed: Speed::gbps(100),
     preamble: 0,
-    gap: 0,
-    reach: Duration::from_us(1),
+    ifg: 0,
+    delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Class; 2] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const HOST: [Queue; 2] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }; 2];
 /// htsim's queues: 15 packets of data that trim, twice that of headers
-const SWITCH: [Class; 2] = [
-    Class {
-        limit: 2 * 15 * 9_000,
-        mark: None,
+const SWITCH: [Queue; 2] = [
+    Queue {
+        size: 2 * 15 * 9_000,
+        marking: None,
         trim: None,
     },
-    Class {
-        limit: 15 * 9_000,
-        mark: None,
+    Queue {
+        size: 15 * 9_000,
+        marking: None,
         trim: Some(Trim {
             bytes: 64,
             class: 0,
@@ -45,18 +47,18 @@ const BYTES: u64 = 10_000_000;
 
 fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
-    network.among(Among::Digit);
-    let config = csg_htsim_841d9e7::ndp(LINE.byte);
+    network.multipath(Multipath::SourceRouting);
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| Ndp::new(config, Random::new(1, number, 0));
-    let tiers = (Duration::ZERO, LINE);
+    let tiers = (Duration::ZERO, LINK);
     let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;
-        let flow = Flow {
-            to: tree.hosts[to as usize],
+        let flow = ndp::Flow {
+            dst: tree.hosts[to as usize],
             id: from,
-            bytes,
+            size: bytes,
             paths: tree.paths(from, to),
         };
         let from = tree.hosts[from as usize];
@@ -65,7 +67,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     network.build().unwrap().inputs
 }
 
-/// nanoseconds, parts, events, last time. `threads` of none: the sequential executor
+/// nanoseconds, partitions, events, last time. `threads` of none: the sequential executor
 fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     let inputs = inputs(bytes);
     let start = Instant::now();
@@ -78,7 +80,7 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
             run.run(Time::MAX, &mut ()).unwrap();
-            (run.parts(), run.delivered(), run.now())
+            (run.partitions(), run.delivered(), run.now())
         }
     };
     (start.elapsed().as_nanos() as f64, parts, events, end)

@@ -4,16 +4,16 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `DCTCP.gain` | 4, a gain of 1/16 | `DctcpShiftG` is 0.0625 in `tcp-dctcp.cc` |
-| `DCTCP.start` | 1,024, all | `DctcpAlphaOnInit` is 1.0 |
-| `DCTCP.shrink` | `Spread` | `RecoveryType` is `TcpPrrRecovery` in `tcp-l4-protocol.cc`, and a socket does not grow its window while it reduces it |
-| `DCTCP.least` | 1 | ns-3 has none: `TcpDctcp::GetSsThresh` sets no least window after a cut for marks. One segment is the least margay can say |
-| `TCP.window` | 10 segments | `InitialCwnd` in `tcp-socket.cc` |
-| `TCP.patience` | 1 s | `MinRto` in `tcp-socket-base.cc` |
-| `TCP.delayed` | 200 ms | `DelAckTimeout`, with a `DelAckCount` of 2, in `tcp-socket.cc` |
-| `TCP.abc` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
-| `TCP.growth` | `Stepped`, the count kept at a cut | `TcpLinuxReno::CongestionAvoidance` adds a segment once `m_cWndCnt` reaches the window, and nothing in `tcp-linux-reno.cc` sets that count to 0 at a cut |
-| `TCP.segment`, `TCP.header` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
+| `DCTCP.shift_g` | 4, a gain of 1/16 | `DctcpShiftG` is 0.0625 in `tcp-dctcp.cc` |
+| `DCTCP.initial_alpha` | 1,024, all | `DctcpAlphaOnInit` is 1.0 |
+| `DCTCP.reduction` | `Prr` | `RecoveryType` is `TcpPrrRecovery` in `tcp-l4-protocol.cc`, and a socket does not grow its window while it reduces it |
+| `DCTCP.min_cwnd` | 1 | ns-3 has none: `TcpDctcp::GetSsThresh` sets no least window after a cut for marks. One segment is the least margay can say |
+| `TCP.initial_window` | 10 segments | `InitialCwnd` in `tcp-socket.cc` |
+| `TCP.min_rto` | 1 s | `MinRto` in `tcp-socket-base.cc` |
+| `TCP.delayed_ack` | 200 ms | `DelAckTimeout`, with a `DelAckCount` of 2, in `tcp-socket.cc` |
+| `TCP.abc_limit` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
+| `TCP.increase` | `PerWindow`, the count kept at a cut | `TcpLinuxReno::CongestionAvoidance` adds a segment once `m_cWndCnt` reaches the window, and nothing in `tcp-linux-reno.cc` sets that count to 0 at a cut |
+| `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
 
 A socket of ns-3 is `TcpCubic` unless a program sets `SocketType` (`tcp-l4-protocol.cc`). margay has NewReno and DCTCP, so `TCP` is ns-3's timers and first window on NewReno.
 

@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Burst, Class, Counts, Device, Line, Loss, Mark, Message, Network, NetworkError,
-    Received, Record, SwitchId, Trim, cable,
+    Address, Built, Counters, Device, Link, Loss, MarkAt, Marking, Network, NetworkError, Queue,
+    Record, Speed, SwitchId, Trim, Udp, cable, udp,
 };
 use std::num::NonZeroU64;
 
@@ -16,49 +16,49 @@ use std::num::NonZeroU64;
 const BYTE: Duration = Duration::from_ps(10);
 /// 2 m
 const CABLE: Duration = Duration::from_ns(10);
-const INSIDE: Duration = Duration::from_ns(250);
-const LINE: Line = Line {
-    byte: BYTE,
+const LATENCY: Duration = Duration::from_ns(250);
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
     preamble: 8,
-    gap: 12,
-    reach: CABLE,
+    ifg: 12,
+    delay: CABLE,
     loss: Loss::None,
 };
-/// a full frame: 64 bytes of headers, 936 of payload
-const FRAME: u32 = 1_000;
+/// a full packet: 64 bytes of headers, 936 of payload
+const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
-/// from one frame's first bit to the next frame's
+/// from one packet's first bit to the next packet's
 const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
-/// one frame from host to host through one switch: twice its bytes, both cables, the switch
+/// one packet from host to host through one switch: twice its bytes, both cables, the switch
 const ACROSS: Duration = Duration::from_ps(2 * 10 * (8 + 1_000) + 2 * 10_000 + 250_000);
 
-const CONTROL: Class = Class {
-    limit: 1 << 20,
-    mark: None,
+const CONTROL: Queue = Queue {
+    size: 1 << 20,
+    marking: None,
     trim: None,
 };
 
-fn data(limit: u64) -> Class {
-    Class {
-        limit,
-        mark: None,
+fn data(limit: u64) -> Queue {
+    Queue {
+        size: limit,
+        marking: None,
         trim: None,
     }
 }
 
-fn burst(spray: bool) -> Burst {
-    Burst::new(FRAME, 64, 1, spray)
+fn burst(spray: bool) -> Udp {
+    Udp::new(PACKET, 64, 1, spray)
 }
 
-type Trace = Vec<(Time, NodeId, Record<Received>)>;
+type Trace = Vec<(Time, NodeId, Record<udp::Done>)>;
 
 struct Ran {
-    run: Both<Device<Burst>>,
+    run: Both<Device<Udp>>,
     built: (Vec<NodeId>, Vec<NodeId>),
     trace: Trace,
 }
 
-fn run(network: Network<Burst>) -> Ran {
+fn run(network: Network<Udp>) -> Ran {
     let Built {
         inputs,
         switches,
@@ -76,12 +76,12 @@ fn run(network: Network<Burst>) -> Ran {
 }
 
 impl Ran {
-    fn port(&self, switch: SwitchId, port: u32) -> Counts {
+    fn port(&self, switch: SwitchId, port: u32) -> Counters {
         let node = self.built.0[switch.0 as usize];
-        self.run.node(node).switch().unwrap().ports()[port as usize].counts()
+        self.run.node(node).switch().unwrap().ports()[port as usize].counters()
     }
 
-    fn host(&self, host: usize) -> &Burst {
+    fn host(&self, host: usize) -> &Udp {
         self.run
             .node(self.built.1[host])
             .host()
@@ -89,8 +89,8 @@ impl Ran {
             .transport()
     }
 
-    fn received(&self) -> Vec<(Time, Received)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<Received>)| match record {
+    fn received(&self) -> Vec<(Time, udp::Done)> {
+        let received = |(time, _, record): &(Time, NodeId, Record<udp::Done>)| match record {
             Record::Transport(received) => Some((*time, *received)),
             _ => None,
         };
@@ -102,14 +102,14 @@ impl Ran {
     }
 }
 
-/// hosts on one switch, queues of `classes` everywhere
-fn star(hosts: u32, classes: &[Class]) -> (Network<Burst>, Vec<Address>) {
+/// hosts on one switch, queues of `queues` everywhere
+fn star(hosts: u32, queues: &[Queue]) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(1);
-    let switch = network.switch(INSIDE);
+    let switch = network.switch(LATENCY);
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINE, (classes, classes), burst(false))
+                .host(switch, LINK, (queues, queues), burst(false))
                 .unwrap()
         })
         .collect();
@@ -123,21 +123,19 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
-                to: hosts[1],
-                flow: 7,
-                bytes: PAYLOAD,
+            udp::Flow {
+                dst: hosts[1],
+                id: 7,
+                size: PAYLOAD,
             },
         )
         .unwrap();
     let ran = run(network);
-    let want = Received {
-        from: hosts[0],
+    let want = udp::Done {
+        src: hosts[0],
         flow: 7,
-        bytes: PAYLOAD,
-        whole: 1,
-        trimmed: 0,
-        took: ACROSS,
+        arrived: arrived(PAYLOAD, 1, 0),
+        fct: ACROSS,
     };
     assert_eq!(ran.received(), [(Time::ZERO + ACROSS, want)]);
 }
@@ -146,14 +144,14 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
 fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network.cut_through(0);
-    let message = Message {
-        to: hosts[1],
-        flow: 7,
-        bytes: PAYLOAD,
+    let message = udp::Flow {
+        dst: hosts[1],
+        id: 7,
+        size: PAYLOAD,
     };
     network.start(Time::ZERO, hosts[0], message).unwrap();
-    // the frame's own bytes count once, on the way out of the switch
-    let took = Duration::from_ps(ACROSS.as_ps() - BYTE.as_ps() * u64::from(FRAME));
+    // the packet's own bytes count once, on the way out of the switch
+    let took = Duration::from_ps(ACROSS.as_ps() - BYTE.as_ps() * u64::from(PACKET));
     assert_eq!(run(network).received()[0].0, Time::ZERO + took);
     // with 64 bytes to read first, those count twice
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
@@ -162,8 +160,8 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
-                to: hosts[1],
+            udp::Flow {
+                dst: hosts[1],
                 ..message
             },
         )
@@ -174,25 +172,25 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
 #[test]
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out
-    let line = ethernet(800, cable(2));
-    let classes = [CONTROL, data(1 << 20)];
+    let link = ethernet(800, cable(2));
+    let queues = [CONTROL, data(1 << 20)];
     let mut network = Network::new(1);
-    let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
+    let switch = network.switch(tomahawk_ultra_bcm78920::LATENCY);
     network.cut_through(0);
-    let host = |network: &mut Network<Burst>| {
+    let host = |network: &mut Network<Udp>| {
         let burst = burst(false);
         network
-            .host(switch, line, (&classes, &classes), burst)
+            .host(switch, link, (&queues, &queues), burst)
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
-    let message = Message {
-        to,
-        flow: 0,
-        bytes: PAYLOAD,
+    let message = udp::Flow {
+        dst: to,
+        id: 0,
+        size: PAYLOAD,
     };
     network.start(Time::ZERO, from, message).unwrap();
-    // preamble, cable, switch, then the whole frame and the second cable
+    // preamble, cable, switch, then the whole packet and the second cable
     let first_bit_out = Duration::from_ps(8 * 10 + 10_000 + 250_000);
     let rest = Duration::from_ps(10 * (8 + 1_000) + 10_000);
     assert_eq!(
@@ -204,10 +202,10 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
 #[test]
 fn a_byte_takes_whole_picoseconds_at_every_standard_speed() {
     for gbps in SPEEDS {
-        let line = ethernet(gbps, cable(1));
-        assert_eq!(line.byte.as_ps() * gbps, 8_000, "{gbps} Gb/s");
+        let link = ethernet(gbps, cable(1));
+        assert_eq!(link.speed.byte().as_ps() * gbps, 8_000, "{gbps} Gb/s");
         assert_eq!(
-            (line.preamble, line.gap, line.reach),
+            (link.preamble, link.ifg, link.delay),
             (8, 12, Duration::from_ns(5))
         );
     }
@@ -221,84 +219,93 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
         .start(
             begin,
             hosts[0],
-            Message {
-                to: hosts[1],
-                flow: 0,
-                bytes: 10 * PAYLOAD,
+            udp::Flow {
+                dst: hosts[1],
+                id: 0,
+                size: 10 * PAYLOAD,
             },
         )
         .unwrap();
     let ran = run(network);
     let took = SLOT * 9 + ACROSS;
-    let want = Received {
-        from: hosts[0],
+    let want = udp::Done {
+        src: hosts[0],
         flow: 0,
-        bytes: 10 * PAYLOAD,
-        whole: 10,
-        trimmed: 0,
-        took,
+        arrived: arrived(10 * PAYLOAD, 10, 0),
+        fct: took,
     };
     assert_eq!(ran.received(), [(begin + took, want)]);
-    assert_eq!(ran.port(SwitchId(0), 1).frames, 10);
-    // the start, nine timers at the sender for the next frame, an arrival at each of two hops
+    assert_eq!(ran.port(SwitchId(0), 1).packets, 10);
+    // the start, nine timers at the sender for the next packet, an arrival at each of two hops
     assert_eq!(ran.run.delivered(), 1 + 9 + 2 * 10);
 }
 
 #[test]
 fn a_short_frame_waits_behind_a_long_one() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
-    // a full frame, then one of a single byte of payload: 65 bytes
+    // a full packet, then one of a single byte of payload: 65 bytes
     network
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
-                to: hosts[1],
-                flow: 0,
-                bytes: PAYLOAD + 1,
+            udp::Flow {
+                dst: hosts[1],
+                id: 0,
+                size: PAYLOAD + 1,
             },
         )
         .unwrap();
     let ran = run(network);
-    // it reaches the switch 730 ps after its start in slot 1, before the full frame
-    // has left there with its gap: one slot after that frame was queued
+    // it reaches the switch 730 ps after its start in slot 1, before the full packet
+    // has left there with its ifg: one slot after that packet was queued
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
-    assert_eq!(ran.received()[0].1.took, took);
+    assert_eq!(ran.received()[0].1.fct, took);
     assert_eq!(ran.run.delivered(), 1 + 1 + 2 * 2 + 1);
 }
 
-/// two senders at full rate into one port. each slot two frames come and one leaves
-fn incast(frames: u64, class: Class) -> (Ran, Vec<Address>) {
+/// two senders at full rate into one port. each slot two packets come and one leaves
+fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
-        let message = Message {
-            to: hosts[2],
-            flow: 0,
-            bytes: frames * PAYLOAD,
+        let message = udp::Flow {
+            dst: hosts[2],
+            id: 0,
+            size: packets * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[sender], message).unwrap();
     }
     (run(network), hosts)
 }
 
+fn arrived(bytes: u64, packets: u64, trimmed: u64) -> udp::Arrived {
+    udp::Arrived {
+        bytes,
+        packets,
+        trimmed,
+    }
+}
+
 #[test]
 fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
-    // room for five frames, the one on the wire counted. slot 0: one on the wire, one
-    // queued. each slot one more, five at slot 3. from slot 4 the first sender's frame
+    // room for five packets, the one on the wire counted. slot 0: one on the wire, one
+    // queued. each slot one more, five at slot 3. from slot 4 the first sender's packet
     // takes the freed place
     let (ran, hosts) = incast(20, data(5_000));
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.frames, port.dropped, port.trimmed), (24, 16, 0));
-    assert_eq!(ran.host(2).arrived(hosts[0], 0), (20 * PAYLOAD, 20, 0));
-    assert_eq!(ran.host(2).arrived(hosts[1], 0), (4 * PAYLOAD, 4, 0));
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { from, bytes: 1_000, .. } if *from == hosts[1]));
+    assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
+    assert_eq!(
+        ran.host(2).arrived(hosts[0], 0),
+        arrived(20 * PAYLOAD, 20, 0)
+    );
+    assert_eq!(ran.host(2).arrived(hosts[1], 0), arrived(4 * PAYLOAD, 4, 0));
+    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { src: from, bytes: 1_000, .. } if *from == hosts[1]));
     assert_eq!(dropped.count(), 16);
 }
 
 #[test]
 fn a_full_queue_trims_what_may_be_trimmed() {
-    let class = Class {
+    let class = Queue {
         trim: Some(Trim {
             bytes: 64,
             class: 0,
@@ -312,69 +319,73 @@ fn a_full_queue_trims_what_may_be_trimmed() {
         ran.host(2).arrived(hosts[0], 0),
         ran.host(2).arrived(hosts[1], 0),
     );
-    // nothing is lost: every frame arrives, whole or as its headers
-    assert_eq!((port.frames, port.dropped), (40, 0));
-    assert_eq!((first.1 + first.2, second.1 + second.2), (20, 20));
-    assert_eq!(port.trimmed, first.2 + second.2);
-    assert_eq!(port.bytes, (first.1 + second.1) * 1_000 + port.trimmed * 64);
-    // the 16 frames the test above drops are trimmed. two more of the first sender
+    // nothing is lost: every packet arrives, whole or as its headers
+    assert_eq!((port.packets, port.dropped), (40, 0));
+    let all = |arrived: udp::Arrived| arrived.packets + arrived.trimmed;
+    assert_eq!((all(first), all(second)), (20, 20));
+    assert_eq!(port.trimmed, first.trimmed + second.trimmed);
+    assert_eq!(
+        port.bytes,
+        (first.packets + second.packets) * 1_000 + port.trimmed * 64
+    );
+    // the 16 packets the test above drops are trimmed. two more of the first sender
     // are: the headers leave first, 840 ps each, and data falls behind by as much
     assert_eq!(
         (first, second),
-        ((18 * PAYLOAD, 18, 2), (4 * PAYLOAD, 4, 16))
+        (arrived(18 * PAYLOAD, 18, 2), arrived(4 * PAYLOAD, 4, 16))
     );
-    // the last frame of the second sender is trimmed, and passes the queue it did not fit in
+    // the last packet of the second sender is trimmed, and passes the queue it did not fit in
     let [(early, trimmed), (late, whole)] = ran.received()[..] else {
         panic!("two messages")
     };
-    assert_eq!((trimmed.from, whole.from), (hosts[1], hosts[0]));
+    assert_eq!((trimmed.src, whole.src), (hosts[1], hosts[0]));
     assert!(early < late);
 }
 
 #[test]
 fn a_frame_is_marked_by_what_it_leaves_behind() {
-    // marked when more than two frames stay. ten slots fill: the frame leaving in
+    // marked when more than two packets stay. ten slots fill: the packet leaving in
     // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark
-    let class = Class {
-        mark: Some(Mark {
-            none: 2_000,
-            all: 2_000,
-            on_arrival: false,
+    let class = Queue {
+        marking: Some(Marking {
+            kmin: 2_000,
+            kmax: 2_000,
+            at: MarkAt::Dequeue,
         }),
         ..data(1 << 20)
     };
     let (ran, _) = incast(10, class);
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.frames, port.marked, port.dropped), (20, 6 + 7, 0));
+    assert_eq!((port.packets, port.marked, port.dropped), (20, 6 + 7, 0));
 }
 
 #[test]
 fn a_frame_is_marked_by_what_it_finds() {
-    // marked when it finds more than two frames, the one on the wire counted. in slot j the
+    // marked when it finds more than two packets, the one on the wire counted. in slot j the
     // first of the two arrivals finds j - 1 and the second j: marks from slot 4 and from slot 3
-    let class = Class {
-        mark: Some(Mark {
-            none: 2_000,
-            all: 2_000,
-            on_arrival: true,
+    let class = Queue {
+        marking: Some(Marking {
+            kmin: 2_000,
+            kmax: 2_000,
+            at: MarkAt::Enqueue,
         }),
         ..data(1 << 20)
     };
     let (ran, _) = incast(10, class);
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.frames, port.marked, port.dropped), (20, 7 + 8, 0));
+    assert_eq!((port.packets, port.marked, port.dropped), (20, 7 + 8, 0));
 }
 
 #[test]
 fn marks_between_the_thresholds_follow_the_seed() {
     let marked = |seed| {
         let mut network = Network::new(seed);
-        let switch = network.switch(INSIDE);
-        let class = Class {
-            mark: Some(Mark {
-                none: 0,
-                all: 1 << 20,
-                on_arrival: false,
+        let switch = network.switch(LATENCY);
+        let class = Queue {
+            marking: Some(Marking {
+                kmin: 0,
+                kmax: 1 << 20,
+                at: MarkAt::Dequeue,
             }),
             ..data(1 << 20)
         };
@@ -383,7 +394,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
                 network
                     .host(
                         switch,
-                        LINE,
+                        LINK,
                         (&[CONTROL, class], &[CONTROL, class]),
                         burst(false),
                     )
@@ -391,10 +402,10 @@ fn marks_between_the_thresholds_follow_the_seed() {
             })
             .collect();
         for sender in [0, 1] {
-            let message = Message {
-                to: hosts[2],
-                flow: 0,
-                bytes: 500 * PAYLOAD,
+            let message = udp::Flow {
+                dst: hosts[2],
+                id: 0,
+                size: 500 * PAYLOAD,
             };
             network.start(Time::ZERO, hosts[sender], message).unwrap();
         }
@@ -402,22 +413,22 @@ fn marks_between_the_thresholds_follow_the_seed() {
         (ran.port(switch, 2).marked, ran.checksum())
     };
     let (some, checksum) = marked(1);
-    // the queue reaches 500 frames of the 1,048 that would mark every frame
+    // the queue reaches 500 packets of the 1,048 that would mark every packet
     assert!((100..400).contains(&some), "{some} marked");
     assert_eq!(marked(1), (some, checksum));
     assert_ne!(marked(2).1, checksum);
 }
 
-/// two hosts on a switch. the line from the first host to the switch loses frames
-fn lossy(seed: u64, loss: Loss) -> (Network<Burst>, Vec<Address>) {
+/// two hosts on a switch. the link from the first host to the switch loses packets
+fn lossy(seed: u64, loss: Loss) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(seed);
-    let switch = network.switch(INSIDE);
-    let classes: &[Class] = &[CONTROL, data(1 << 30)];
-    let up = Line { loss, ..LINE };
-    let hosts = [[LINE, up], [LINE, LINE]]
-        .map(|lines| {
+    let switch = network.switch(LATENCY);
+    let queues: &[Queue] = &[CONTROL, data(1 << 30)];
+    let up = Link { loss, ..LINK };
+    let hosts = [[LINK, up], [LINK, LINK]]
+        .map(|links| {
             network
-                .host(switch, lines, (classes, classes), burst(false))
+                .host(switch, links, (queues, queues), burst(false))
                 .unwrap()
         })
         .to_vec();
@@ -429,24 +440,22 @@ fn a_line_loses_every_third_frame_one_way() {
     let third = Loss::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
-        let message = Message {
-            to: hosts[to],
-            flow: 0,
-            bytes: 10 * PAYLOAD,
+        let message = udp::Flow {
+            dst: hosts[to],
+            id: 0,
+            size: 10 * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[from], message).unwrap();
     }
     let ran = run(network);
-    // frames 3, 6 and 9 are gone. the tenth comes when it would have: a lost frame takes
+    // packets 3, 6 and 9 are gone. the tenth comes when it would have: a lost packet takes
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
-    let received = |from: usize, whole: u64| Received {
-        from: hosts[from],
+    let received = |from: usize, whole: u64| udp::Done {
+        src: hosts[from],
         flow: 0,
-        bytes: whole * PAYLOAD,
-        whole,
-        trimmed: 0,
-        took,
+        arrived: arrived(whole * PAYLOAD, whole, 0),
+        fct: took,
     };
     let at = Time::ZERO + took;
     assert_eq!(
@@ -462,12 +471,12 @@ fn a_line_loses_every_third_frame_one_way() {
         lost,
         [2, 5, 8].map(|slot| (Time::ZERO + SLOT * slot, first))
     );
-    let counts = |host: usize| {
+    let counters = |host: usize| {
         let node = ran.run.node(ran.built.1[host]);
-        node.host().unwrap().port().counts()
+        node.host().unwrap().port().counters()
     };
-    assert_eq!((counts(0).frames, counts(0).lost), (10, 3));
-    assert_eq!((counts(1).frames, counts(1).lost), (10, 0));
+    assert_eq!((counters(0).packets, counters(0).lost), (10, 3));
+    assert_eq!((counters(1).packets, counters(1).lost), (10, 0));
     assert_eq!(
         ran.port(SwitchId(0), 0).lost + ran.port(SwitchId(0), 1).lost,
         0
@@ -477,20 +486,20 @@ fn a_line_loses_every_third_frame_one_way() {
 #[test]
 fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
-        // one frame in ten
-        let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
-        let message = Message {
-            to: hosts[1],
-            flow: 0,
-            bytes: 20_000 * PAYLOAD,
+        // one packet in ten
+        let (mut network, hosts) = lossy(seed, Loss::Bernoulli(429_496_730));
+        let message = udp::Flow {
+            dst: hosts[1],
+            id: 0,
+            size: 20_000 * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port().counts().lost, ran.checksum())
+        (node.host().unwrap().port().counters().lost, ran.checksum())
     };
     let (some, checksum) = lost(1);
-    // of 20,000 frames 2,000 on average, with a deviation of 42
+    // of 20,000 packets 2,000 on average, with a deviation of 42
     assert!((1_800..2_200).contains(&some), "{some} lost");
     assert_eq!(lost(1), (some, checksum));
     assert_ne!(lost(2).1, checksum);
@@ -503,30 +512,30 @@ fn clos(
     leaves: u32,
     each: u32,
     spray: bool,
-) -> (Network<Burst>, Vec<Address>, Vec<SwitchId>) {
+) -> (Network<Udp>, Vec<Address>, Vec<SwitchId>) {
     let mut network = Network::new(seed);
-    let classes = [CONTROL, data(1 << 30)];
-    let spines: Vec<_> = (0..spines).map(|_| network.switch(INSIDE)).collect();
-    let leaves: Vec<_> = (0..leaves).map(|_| network.switch(INSIDE)).collect();
+    let queues = [CONTROL, data(1 << 30)];
+    let spines: Vec<_> = (0..spines).map(|_| network.switch(LATENCY)).collect();
+    let leaves: Vec<_> = (0..leaves).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
     for leaf in &leaves {
         for spine in &spines {
             network
-                .trunk(
+                .link(
                     *leaf,
                     *spine,
-                    Line {
-                        reach: CABLE * 10,
-                        ..LINE
+                    Link {
+                        delay: CABLE * 10,
+                        ..LINK
                     },
-                    &classes,
+                    &queues,
                 )
                 .unwrap();
         }
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINE, (&classes, &classes), burst(spray))
+                    .host(*leaf, LINK, (&queues, &queues), burst(spray))
                     .unwrap(),
             );
         }
@@ -543,10 +552,10 @@ fn every_host_reaches_every_other() {
                 .start(
                     Time::ZERO,
                     *from,
-                    Message {
-                        to: *to,
-                        flow,
-                        bytes: 3 * PAYLOAD,
+                    udp::Flow {
+                        dst: *to,
+                        id: flow,
+                        size: 3 * PAYLOAD,
                     },
                 )
                 .unwrap();
@@ -558,7 +567,7 @@ fn every_host_reaches_every_other() {
     assert!(
         received
             .iter()
-            .all(|(_, received)| (received.bytes, received.whole) == (3 * PAYLOAD, 3))
+            .all(|(_, received)| received.arrived == arrived(3 * PAYLOAD, 3, 0))
     );
     assert!(
         !ran.trace.iter().any(|(.., record)| matches!(
@@ -576,20 +585,20 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             .start(
                 Time::ZERO,
                 hosts[0],
-                Message {
-                    to: hosts[1],
-                    flow: 3,
-                    bytes: 4_000 * PAYLOAD,
+                udp::Flow {
+                    dst: hosts[1],
+                    id: 3,
+                    size: 4_000 * PAYLOAD,
                 },
             )
             .unwrap();
         let ran = run(network);
-        assert_eq!(ran.host(1).arrived(hosts[0], 3).1, 4_000);
-        [0, 1, 2, 3].map(|port| ran.port(leaves[0], port).frames)
+        assert_eq!(ran.host(1).arrived(hosts[0], 3).packets, 4_000);
+        [0, 1, 2, 3].map(|port| ran.port(leaves[0], port).packets)
     };
     let sprayed = uplinks(true);
     assert!(
-        sprayed.iter().all(|frames| (900..1_100).contains(frames)),
+        sprayed.iter().all(|packets| (900..1_100).contains(packets)),
         "{sprayed:?}"
     );
     let mut one = uplinks(false);
@@ -606,10 +615,10 @@ fn a_network_repeats_and_its_seed_counts() {
                 .start(
                     Time::ZERO,
                     *from,
-                    Message {
-                        to: *to,
-                        flow: 0,
-                        bytes: 200 * PAYLOAD,
+                    udp::Flow {
+                        dst: *to,
+                        id: 0,
+                        size: 200 * PAYLOAD,
                     },
                 )
                 .unwrap();
@@ -624,11 +633,11 @@ fn a_network_repeats_and_its_seed_counts() {
 #[test]
 fn a_frame_for_nowhere_is_recorded() {
     let (mut network, hosts) = star(1, &[CONTROL, data(1 << 20)]);
-    let island = network.switch(INSIDE);
+    let island = network.switch(LATENCY);
     let far = network
         .host(
             island,
-            LINE,
+            LINK,
             (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
             burst(false),
         )
@@ -637,10 +646,10 @@ fn a_frame_for_nowhere_is_recorded() {
         .start(
             Time::ZERO,
             hosts[0],
-            Message {
-                to: far,
-                flow: 0,
-                bytes: 1,
+            udp::Flow {
+                dst: far,
+                id: 0,
+                size: 1,
             },
         )
         .unwrap();
@@ -650,42 +659,42 @@ fn a_frame_for_nowhere_is_recorded() {
         .iter()
         .map(|(_, node, record)| (*node, record.clone()))
         .collect();
-    assert_eq!(lost, [(ran.built.0[0], Record::Unroutable { to: far })]);
+    assert_eq!(lost, [(ran.built.0[0], Record::Unroutable { dst: far })]);
 }
 
 #[test]
 fn a_description_is_checked() {
     let mut network = Network::new(1);
-    let switch = network.switch(INSIDE);
+    let switch = network.switch(LATENCY);
     let nowhere = SwitchId(1);
-    let classes = [CONTROL];
+    let queues = [CONTROL];
     assert_eq!(
-        network.trunk(switch, nowhere, LINE, &classes).unwrap_err(),
+        network.link(switch, nowhere, LINK, &queues).unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
     assert_eq!(
         network
-            .host(nowhere, LINE, (&classes, &classes), burst(false))
+            .host(nowhere, LINK, (&queues, &queues), burst(false))
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
     let nobody = Address { switch: 0, port: 0 };
-    let message = Message {
-        to: nobody,
-        flow: 0,
-        bytes: 1,
+    let message = udp::Flow {
+        dst: nobody,
+        id: 0,
+        size: 1,
     };
     assert_eq!(
         network.start(Time::ZERO, nobody, message).unwrap_err(),
         NetworkError::NoSuchHost(nobody)
     );
-    // no cable and nothing inside the host: no delay
-    let line = Line {
-        reach: Duration::ZERO,
-        ..LINE
+    // no cable and no host latency: no delay
+    let link = Link {
+        delay: Duration::ZERO,
+        ..LINK
     };
     network
-        .host(switch, line, (&classes, &classes), burst(false))
+        .host(switch, link, (&queues, &queues), burst(false))
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),

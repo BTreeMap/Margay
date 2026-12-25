@@ -1,24 +1,24 @@
-//! which nodes advance together. each part runs a window on its own: the least
-//! delay of an edge between parts. two rules say which edges never lie between parts:
+//! which nodes advance together. each partition runs one lookahead on its own: the
+//! least delay of an edge between partitions. two rules say which edges never lie between partitions:
 //! the one edge pair of a node with a single neighbour, since every event of that
 //! node comes from or goes to the neighbour; and an edge shorter than half the
-//! median, since it would shorten the window of every part
+//! median, since it would shorten the lookahead of every partition
 
 use super::inputs::Sealed;
 use super::node::Node;
 use std::cmp::Reverse;
 
-pub(super) struct Parts {
+pub(super) struct Partitions {
     /// per node
-    pub(super) part_of: Vec<u32>,
-    /// parts of thread `t`: `first[t]..first[t + 1]`
+    pub(super) partition_of: Vec<u32>,
+    /// partitions of thread `t`: `first[t]..first[t + 1]`
     pub(super) first: Vec<usize>,
-    /// least delay of an edge between parts
-    pub(super) window: u64,
+    /// least delay of an edge between partitions
+    pub(super) lookahead: u64,
 }
 
-/// groups the nodes into parts, then deals the parts to `threads`
-pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Parts {
+/// groups the nodes into partitions, then deals the partitions to `threads`
+pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Partitions {
     let nodes = sealed.nodes.len();
     let edges = || {
         let from = (0..nodes).flat_map(|node| {
@@ -32,7 +32,7 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Parts {
     delays.sort_unstable();
     let median = delays.get(delays.len() / 2).copied().unwrap_or(0);
 
-    // the least node of a part stands for it
+    // the least node of a partition stands for it
     let mut head: Vec<u32> = (0..nodes as u32).collect();
     let mut join = |a: u32, b: u32| {
         let (a, b) = (find(&mut head, a), find(&mut head, b));
@@ -80,17 +80,18 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Parts {
     heads.sort_by_key(|head| (thread[*head as usize], *head));
     let mut number = vec![0u32; nodes];
     let mut first = vec![0; load.len() + 1];
-    for (part, head) in heads.iter().enumerate() {
-        number[*head as usize] = part as u32;
-        first[thread[*head as usize] + 1] = part + 1;
+    for (partition, head) in heads.iter().enumerate() {
+        number[*head as usize] = partition as u32;
+        first[thread[*head as usize] + 1] = partition + 1;
     }
-    let part_of: Vec<u32> = head.iter().map(|head| number[*head as usize]).collect();
-    let between = edges().filter(|(from, to, _)| part_of[*from as usize] != part_of[*to as usize]);
-    let window = between.map(|(_, _, delay)| delay).min().unwrap_or(u64::MAX);
-    Parts {
-        part_of,
+    let partition_of: Vec<u32> = head.iter().map(|head| number[*head as usize]).collect();
+    let between =
+        edges().filter(|(from, to, _)| partition_of[*from as usize] != partition_of[*to as usize]);
+    let lookahead = between.map(|(_, _, delay)| delay).min().unwrap_or(u64::MAX);
+    Partitions {
+        partition_of,
         first,
-        window,
+        lookahead,
     }
 }
 
@@ -135,7 +136,7 @@ mod tests {
     }
 
     /// edges as (from, to, delay in ps)
-    fn planned(nodes: u32, edges: &[(u32, u32, u64)], threads: usize) -> Parts {
+    fn planned(nodes: u32, edges: &[(u32, u32, u64)], threads: usize) -> Partitions {
         let mut inputs = Inputs::new();
         for _ in 0..nodes {
             inputs.node(Still).unwrap();
@@ -161,13 +162,13 @@ mod tests {
         let mut edges = both_ways(&[(0, 1, 50), (1, 2, 50), (2, 3, 50), (3, 0, 50), (0, 4, 50)]);
         // its edge to itself is no neighbour
         edges.push((4, 4, 50));
-        let parts = planned(5, &edges, 1);
-        assert_eq!(parts.part_of, [0, 1, 2, 3, 0]);
-        assert_eq!((parts.first, parts.window), (vec![0, 4], 50));
+        let partitions = planned(5, &edges, 1);
+        assert_eq!(partitions.partition_of, [0, 1, 2, 3, 0]);
+        assert_eq!((partitions.first, partitions.lookahead), (vec![0, 4], 50));
         // two nodes are each the other's one neighbour, self loops or not
         let pair = planned(2, &[(0, 1, 7), (1, 0, 9), (1, 1, 1), (1, 1, 100)], 4);
         assert_eq!(
-            (pair.part_of, pair.first, pair.window),
+            (pair.partition_of, pair.first, pair.lookahead),
             (vec![0, 0], vec![0, 1], u64::MAX)
         );
     }
@@ -177,9 +178,9 @@ mod tests {
         // a ring of six: delays 100, but 49 one way between 2 and 3 and 50 between 4 and 5
         let mut edges = both_ways(&[(0, 1, 100), (1, 2, 100), (3, 4, 100), (5, 0, 100)]);
         edges.extend([(2, 3, 49), (3, 2, 100), (4, 5, 50), (5, 4, 100)]);
-        let parts = planned(6, &edges, 1);
-        assert_eq!(parts.part_of, [0, 1, 2, 2, 3, 4]);
-        assert_eq!(parts.window, 50);
+        let partitions = planned(6, &edges, 1);
+        assert_eq!(partitions.partition_of, [0, 1, 2, 2, 3, 4]);
+        assert_eq!(partitions.lookahead, 50);
     }
 
     #[test]
@@ -188,13 +189,16 @@ mod tests {
         let mut pairs: Vec<(u32, u32, u64)> = (0..5).map(|hub| (hub, (hub + 1) % 5, 10)).collect();
         let hub_of = [1, 2, 2, 3, 3, 3, 4, 4, 4, 4];
         pairs.extend((5..).zip(hub_of).map(|(leaf, hub)| (hub, leaf, 10)));
-        let parts = planned(15, &both_ways(&pairs), 2);
+        let partitions = planned(15, &both_ways(&pairs), 2);
         // weights 3, 5, 7, 9, 11: thread 0 takes 11, 5 and 3, thread 1 takes 9 and 7
         let hub_part = [0, 1, 3, 4, 2];
-        assert_eq!(parts.part_of[..5], hub_part);
+        assert_eq!(partitions.partition_of[..5], hub_part);
         let leaves: Vec<u32> = hub_of.iter().map(|hub| hub_part[*hub as usize]).collect();
-        assert_eq!(parts.part_of[5..], leaves);
-        assert_eq!((parts.first, parts.window), (vec![0, 3, 5], 10));
+        assert_eq!(partitions.partition_of[5..], leaves);
+        assert_eq!(
+            (partitions.first, partitions.lookahead),
+            (vec![0, 3, 5], 10)
+        );
         // four nodes alone, three of them with an edge into node 0: what comes in weighs
         let alone = [
             (1, 0, 10),
@@ -205,8 +209,8 @@ mod tests {
             (2, 3, 10),
             (3, 1, 10),
         ];
-        assert_eq!(planned(4, &alone, 2).part_of, [0, 2, 3, 1]);
-        // more threads than parts: one part each
+        assert_eq!(planned(4, &alone, 2).partition_of, [0, 2, 3, 1]);
+        // more threads than partitions: one partition each
         assert_eq!(planned(15, &both_ways(&pairs), 9).first, [0, 1, 2, 3, 4, 5]);
         assert_eq!(planned(0, &[], 3).first, [0, 0]);
     }

@@ -101,7 +101,7 @@ impl<M> Queue<M> {
             }
             self.held[level] &= !(1 << slot);
             let mut moved = mem::take(held);
-            // not past `limit`: an event of another part may still come for any time after it
+            // not past `limit`: an event of another partition may still come for any time after it
             let least = moved.iter().map(|(key, _)| key.time).min();
             self.base = least.unwrap_or(self.base).min(limit.saturating_add(1));
             // each differs from the new base in a lower digit: none comes back here
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(times, [0, 0, 1 << 63, u64::MAX, u64::MAX]);
     }
 
-    /// as a part of a run does: pops up to a limit, then takes events from
+    /// as a partition of a run does: pops up to a limit, then takes events from
     /// elsewhere for any time after that limit, earlier than some it holds
     #[test]
     fn takes_late_arrivals_after_a_limit() {

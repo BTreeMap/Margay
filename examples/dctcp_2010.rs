@@ -2,17 +2,17 @@
 //!   cargo run --release --example dctcp_2010
 //! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
 //! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
-//! the table is printed for five senders: the paper's, ns-3's with its window cut at once
+//! the table is printed for five senders: the paper's, ns-3's with its window reduction at once
 //! and as it ships, Linux's, and the paper's with its window held for a round trip after
-//! a cut. each is a preset, with the scenario's patience and every packet answered. with
+//! a reduction. each is a preset, with the scenario's RTO and every packet acknowledged. with
 //! two arguments it times a run instead, for the comparison with ns-3:
 //!   cargo run --release --example dctcp_2010 -- 40 1
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
-use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
-use margay::model::{Built, Class, Line, Loss, Mark, Network, Record};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Reduction, Tcp};
+use margay::model::{Built, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -23,16 +23,16 @@ const BYTE: Duration = Duration::from_ps(800);
 const MARK_ABOVE: u64 = 40;
 /// four cables and two packets and two acknowledgements on the wire: 100 us
 const CABLE: Duration = Duration::from_ps((100_000_000 - 2 * 800 * 1_500 - 2 * 800 * 40) / 4);
-const LINE: Line = Line {
-    byte: BYTE,
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
     preamble: 0,
-    gap: 0,
-    reach: CABLE,
+    ifg: 0,
+    delay: CABLE,
     loss: Loss::None,
 };
-const ROOMY: [Class; 1] = [Class {
-    limit: u64::MAX,
-    mark: None,
+const ROOMY: [Queue; 1] = [Queue {
+    size: u64::MAX,
+    marking: None,
     trim: None,
 }];
 
@@ -43,39 +43,39 @@ struct Seen {
     low: u64,
     high: u64,
     mean: f64,
-    /// time between two cuts of one flow, on average
+    /// time between two reductions of one flow, on average
     period: Duration,
     dropped: u64,
 }
 
-/// the sender of a preset in this scenario: its patience, and every packet answered
+/// the sender of a preset in this scenario: its RTO, and every packet acknowledged
 const fn sender(preset: Config) -> Config {
     Config {
-        patience: dctcp_2010::PATIENCE,
-        delayed: None,
+        min_rto: dctcp_2010::MIN_RTO,
+        delayed_ack: None,
         ..preset
     }
 }
 
 fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
-    let marking = [Class {
-        limit: 1_000 * PACKET,
-        mark: Some(Mark {
-            none: MARK_ABOVE * PACKET,
-            all: MARK_ABOVE * PACKET,
-            on_arrival: true,
+    let marking = [Queue {
+        size: 1_000 * PACKET,
+        marking: Some(Marking {
+            kmin: MARK_ABOVE * PACKET,
+            kmax: MARK_ABOVE * PACKET,
+            at: MarkAt::Enqueue,
         }),
         trim: None,
     }];
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, LINK, (&marking, &ROOMY), Tcp::new(config))?;
     for id in 0..flows {
-        let sender = network.host(switch, LINE, (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config))?;
         let flow = Flow {
-            to: receiver,
+            dst: receiver,
             id,
-            bytes: 1 << 50,
+            size: 1 << 50,
             entropy: id,
         };
         // not all in the same picosecond
@@ -100,27 +100,27 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
             .switch()
             .ok_or("a switch")?
             .ports()[0];
-        samples.push(port.backlog() / PACKET);
+        samples.push(port.queue_length() / PACKET);
     }
     samples.sort_unstable();
     let cut = |(_, _, record): &(Time, _, _)| {
-        let cause = Cause::Marks;
-        matches!(record, Record::Transport(Event::Cut { cause: c, .. }) if *c == cause)
+        let cause = Cause::Ecn;
+        matches!(record, Record::Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
-    let counts = run
+    let counters = run
         .node(built.switches[0])
         .switch()
         .ok_or("a switch")?
         .ports()[0]
-        .counts();
+        .counters();
     Ok(Seen {
         most: samples[samples.len() - 1],
         low: samples[samples.len() / 100],
         high: samples[samples.len() * 99 / 100],
         mean: samples.iter().sum::<u64>() as f64 / samples.len() as f64,
         period: Duration::from_ps((to - from).as_ps() * u64::from(flows) / cuts.max(1)),
-        dropped: counts.dropped,
+        dropped: counters.dropped,
     })
 }
 
@@ -132,24 +132,24 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let built = network(
         flows,
-        Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP)),
+        Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP)),
     )?;
     let mut run = Sequential::new(built.inputs);
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
     let wall = start.elapsed();
-    let counts = run
+    let counters = run
         .node(built.switches[0])
         .switch()
         .ok_or("a switch")?
         .ports()[0]
-        .counts();
+        .counters();
     println!(
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),
         run.delivered(),
-        counts.frames,
-        counts.dropped,
+        counters.packets,
+        counters.dropped,
     );
     Ok(())
 }
@@ -163,10 +163,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
     let held = |dctcp| Dctcp {
-        shrink: Shrink::Held,
+        reduction: Reduction::Cwr,
         ..dctcp
     };
-    let paper = Config::new(dctcp_2010::PATIENCE, None);
+    let paper = Config::new(dctcp_2010::MIN_RTO, None);
     let with = |dctcp, tcp| Config {
         dctcp: Some(dctcp),
         ..tcp

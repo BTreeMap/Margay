@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Growth, Shrink};
+use crate::model::tcp::{Config, Dctcp, Increase, Reduction};
 
 /// the kernel
 pub const SOURCE: Source = Source {
@@ -14,19 +14,19 @@ pub const SOURCE: Source = Source {
 
 /// DCTCP as `tcp_dctcp.c` and `tcp_input.c` have it
 pub const DCTCP: Dctcp = Dctcp {
-    gain: 4,
-    start: 1_024,
-    shrink: Shrink::Spread,
-    least: 2,
+    shift_g: 4,
+    initial_alpha: 1_024,
+    reduction: Reduction::Prr,
+    min_cwnd: 2,
 };
 
 /// TCP without DCTCP: a first window of 10 segments, a patience of 200 ms at least, a
 /// lone segment answered after 40 ms, and growth by every segment acknowledged
 pub const TCP: Config = Config {
-    window: 10,
-    delayed: Some(Duration::from_ms(40)),
-    abc: u32::MAX,
-    growth: Growth::Stepped { restart: true },
+    initial_window: 10,
+    delayed_ack: Some(Duration::from_ms(40)),
+    abc_limit: u32::MAX,
+    increase: Increase::PerWindow { restart: true },
     ..Config::new(Duration::from_ms(200), None)
 };
 

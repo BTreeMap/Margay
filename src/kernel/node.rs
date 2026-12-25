@@ -3,26 +3,23 @@
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
-/// position of a node, in the order nodes were added
+/// in the order nodes were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct NodeId(pub u32);
 
-/// incoming edge of a node, in the order its edges were added
+/// in the order the node's incoming edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Incoming(pub u32);
 
-/// outgoing edge of a node, in the order its edges were added
+/// in the order the node's outgoing edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Outgoing(pub u32);
 
-/// where an event came from. same-time events at a node arrive in this order
+/// same-time events at a node arrive in this order
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Source {
-    /// given before the run
     Input,
-    /// set by the node itself
     Timer,
-    /// sent by the node at the other end
     Edge(Incoming),
 }
 

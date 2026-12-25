@@ -1,85 +1,120 @@
 # margay
 
-A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
+A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, optical circuit switches, hosts, a fat tree, and two transports, NDP and TCP with DCTCP. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time. The queue of margay's DCTCP peaks within one packet of the analysis in the DCTCP paper and within three of ns-3.49, which takes 45 to 56 times as long for the same simulated second. Over two bottlenecks its senders get the throughputs the paper measured on a testbed to within 2.6% when they keep two segments in their window, where ns-3's own example for that figure gives one group less than half. A flow over a line that loses one packet in 10,000 follows the square root law of Mathis et al., 1.3% to 2.3% below the constants they derive. Hundreds of flows behind a small buffer use a line as ns-2.35 says they do, to 0.6 points in the 16 rows of the table of Appenzeller et al. ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). An optical circuit switch passes a frame while its circuit is lit, with routes that stay as they began. The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
+A run is a function of its inputs. The sequential executor defines the order of events, and the parallel executor delivers the same events in the same order on any number of threads. CI checks that a run has one checksum on x86-64 and on ARM64. Each model is compared with a published result before it is relied on.
+
+margay is early: the interfaces change until 0.1.0, and four published results are reproduced so far.
 
 ## Example
 
-A node is a piece of state with a handler. The kernel gives it one event at a time, and the handler answers with sends, timers and trace records. Here two nodes pass a ball over 2 m of cable.
+Four DCTCP flows of 10 MB cross a leaf-spine fabric at 10 Gb/s, with the marking threshold and the sender of the DCTCP paper.
 
 ```rust
-use margay::kernel::{Duration, Inputs, Node, Outbox, Outgoing, Sequential, Source, Time};
+use margay::kernel::{Sequential, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
+use margay::model::tcp::{self, Config, Flow, Tcp};
+use margay::model::{LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
-const CABLE: Duration = Duration::from_ns(10);
-
-struct Player {
-    passes_left: u32,
-}
-
-impl Node for Player {
-    type Message = ();
-    type Record = u32;
-
-    fn handle(&mut self, _: Time, _: Source, ball: (), out: &mut Outbox<(), u32>) {
-        let left = self.passes_left;
-        out.record(|| left);
-        if left > 0 {
-            self.passes_left -= 1;
-            out.send(Outgoing(0), CABLE, ball);
-        }
-    }
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut inputs = Inputs::new();
-    let a = inputs.node(Player { passes_left: 2 })?;
-    let b = inputs.node(Player { passes_left: 1 })?;
-    inputs.edge(a, b, CABLE)?;
-    inputs.edge(b, a, CABLE)?;
-    inputs.event(Time::ZERO, a, ())?;
+    let queue = [Queue {
+        size: 1 << 20,
+        marking: Some(dctcp_2010::MARKING_10G),
+        trim: None,
+    }];
+    let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+    let mut network = Network::new(1);
+    let (leaves, spines, hosts_per_leaf) = (2, 2, 4);
+    let fabric = LeafSpine::new(
+        &mut network,
+        (leaves, spines, hosts_per_leaf),
+        (
+            tomahawk_ultra_bcm78920::LATENCY,
+            ethernet(10, cable(2)),
+            ethernet(10, cable(50)),
+        ),
+        (&queue, &queue),
+        |_| Tcp::new(dctcp),
+    )?;
+    // each host of the first leaf sends 10 MB to a host of the second
+    for host in 0..4 {
+        let flow = Flow {
+            dst: fabric.hosts[4 + host],
+            id: 0,
+            size: 10_000_000,
+            entropy: host as u32,
+        };
+        network.start(Time::ZERO, fabric.hosts[host], flow)?;
+    }
 
-    let mut run = Sequential::with_checksum(inputs);
+    let mut run = Sequential::new(network.build()?.inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
-    for (time, node, left) in trace {
-        println!("{time}: node {} has the ball, {left} passes left", node.0);
+    for (_, _, record) in trace {
+        match record {
+            Record::Transport(tcp::Record::Done { dst, fct, .. }) => {
+                let ms = fct.as_ps() as f64 / 1e9;
+                println!(
+                    "flow to switch {} port {}: FCT {ms:.3} ms",
+                    dst.switch, dst.port
+                );
+            }
+            Record::Transport(tcp::Record::CwndReduced { .. }) => {}
+            other => println!("{other:?}"),
+        }
     }
-    println!("checksum {}", run.checksum().expect("the run hashes"));
+    println!("{} events", run.delivered());
     Ok(())
 }
 ```
 
 ```console
-$ cargo run --example ball
-0 ps: node 0 has the ball, 2 passes left
-10000 ps: node 1 has the ball, 1 passes left
-20000 ps: node 0 has the ball, 1 passes left
-30000 ps: node 1 has the ball, 0 passes left
-checksum 52faa963902e1c33
+$ cargo run --release --example dctcp_leaf_spine
+flow to switch 3 port 2: FCT 16.452 ms
+flow to switch 3 port 3: FCT 16.452 ms
+flow to switch 3 port 4: FCT 16.667 ms
+flow to switch 3 port 5: FCT 16.667 ms
+253546 events
 ```
 
-## What works
+ECMP puts two flows on each uplink, so each gets 5 Gb/s.
 
-- The kernel delivers each node's events in order of time, then of source: input events, the node's own timers, then its incoming edges by number. No tie is left to the order of scheduling.
-- It checks every send: the edge exists, the delay is at least the edge's minimum, and no message overtakes another on its edge. A broken rule stops the run and names the node and the time.
-- It hashes the events each node receives into a checksum. CI gets one checksum on x86-64 and on ARM64, in debug and in release builds.
-- `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
-- A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A line can lose frames, every nth or by chance, one way or both. A switch spreads frames over the shortest paths by a hash, and waits for a whole frame or cuts through. Tests check these against arithmetic done by hand, to the picosecond.
-- A link goes down at a moment given before the run, until another, and its port holds the frames it is given meanwhile or drops them. An optical circuit switch joins its ports in pairs and changes the pairs on a schedule. A new circuit is dark while the switch moves the light and the far receiver locks, and a frame is lost unless its circuit is lit from its first bit to its last. Tests check both against arithmetic, a port on 200 random schedules ([design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md#optical-circuit-switches)).
-- Numbers read from papers, kernels, standards and chips are presets. Each is named for its source, `dctcp-2010` or `linux-6.18`, and has a file that says where every number stands ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
-- Links and switches can be those of hardware in production at the end of 2026 ([hardware](https://github.com/BTreeMap/Margay/blob/main/docs/hardware.md)).
-- Flows come from three published size distributions as a Poisson process, the same on every machine, onto a fat tree or a network of leaves and spines ([workloads](https://github.com/BTreeMap/Margay/blob/main/docs/workloads.md)).
-- TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top, with the rules of the DCTCP paper, of Linux or of ns-3, and receivers that answer every packet or every second one. Tests check its window growth and its recovery from loss against arithmetic done by hand.
-- In a network of 8,192 hosts a frame costs 341 ns per link on `Sequential` and 110 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.3 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
+## Results reproduced
+
+The table gives each published result, what margay gets, and what it was compared with. [reproductions.md](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md) has the scenarios, the commands and the differences traced to their causes.
+
+| Result | margay | Compared with |
+| --- | --- | --- |
+| NDP flow completion times (Handley et al., SIGCOMM 2017) | within 0.5%, in a seventh to a quarter of the run time | htsim on the same flows |
+| DCTCP queue length at 2 to 40 flows (Alizadeh et al., SIGCOMM 2010) | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
+| DCTCP throughput over two bottlenecks (same paper, testbed) | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
+| TCP throughput against loss rate (Mathis et al., 1997) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
+| Link utilization with small buffers (Appenzeller et al., SIGCOMM 2004) | within 0.6 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
+
+## What it models
+
+- Links with a speed, a propagation delay, Ethernet preamble and IFG, and loss. A link can go down and come back at set times.
+- Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin and Kmax at enqueue or at dequeue, tail drop, and packet trimming.
+- Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
+- Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
+- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. A UDP-like sender without feedback.
+- Topologies and workloads: leaf-spine, fat tree, Poisson flow arrivals from published flow size distributions.
+- Presets: every value taken from a paper, a kernel, a standard or a chip is named for its source, such as `dctcp_2010` or `linux_6_18`, with a note that says where it was read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
+
+## Speed
+
+On a fabric of 8,192 hosts at 800 Gb/s, margay takes 341 ns per packet per hop on one thread and 110 ns on two, on a cloud machine with two cores. A program written by hand for that one network takes 28 ns. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and the other sizes.
 
 ## Not there yet
 
-- The Ultra Ethernet transport, and the other transports people compare against.
-- Routes that change during a run, and a controller that decides the circuits of an optical circuit switch from what the run does. Until then no design whose paths follow its circuits can run, Opera among them ([limits](https://github.com/BTreeMap/Margay/blob/main/docs/design.md#optical-circuit-switches)).
-- Enough reproduced results to rely on it: the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) asks for 30 to 50 papers, and four are done.
+- The Ultra Ethernet transport with NSCC, and the other transports studies compare against.
+- Routes that change during a run, and a controller for optical circuit switches. Until then a design whose paths follow its circuits, such as Opera, cannot run.
+- PFC, credit-based flow control and shared switch buffers.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
+
+[design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) defines the terms and says what is built and why. [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) says what 0.1.0 means.
 
 ## License
 

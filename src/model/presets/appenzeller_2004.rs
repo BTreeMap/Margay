@@ -11,19 +11,19 @@ pub const SOURCE: Source = Source {
     notes: include_str!("appenzeller-2004.md"),
 };
 
-/// time of a byte on the line of 155 Mb/s, to the picosecond
+/// time of a byte on the link of 155 Mb/s, to the picosecond
 pub const BYTE: Duration = Duration::from_ps(51_613);
 
 /// bytes of a packet
 pub const PACKET: u64 = 1_500;
 
-/// packets a round trip of the line holds: RTT x C
+/// packets a round trip of the link holds: RTT x C
 pub const PIPE: u64 = 1_291;
 
 /// the least a sender waits for an acknowledgement: ns-2's default from 2001
-pub const PATIENCE: Duration = Duration::from_s(1);
+pub const MIN_RTO: Duration = Duration::from_s(1);
 
-/// a row of the paper's table for a line card of 155 Mb/s
+/// a row of the paper's table for a link card of 155 Mb/s
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row {
     /// long TCP flows
@@ -32,7 +32,7 @@ pub struct Row {
     pub times: f64,
     /// the buffer, in packets
     pub packets: u64,
-    /// percent of the line used: the least the paper's model allows
+    /// percent of the link used: the least the paper's model allows
     pub model: f64,
     /// in ns-2
     pub ns2: f64,

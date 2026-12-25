@@ -1,13 +1,12 @@
 //! the fat tree of Al-Fares, Loukissas and Vahdat (SIGCOMM 2008): switches of
 //! `k` ports in three tiers, `k^3 / 4` hosts, every link alike
 
-use super::frame::Address;
 use super::host::Transport;
 use super::network::{Network, NetworkError};
-use super::port::{Class, Line};
+use super::packet::Address;
+use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
-/// a fat tree in a network
 pub struct FatTree {
     half: u32,
     /// edge switch by edge switch, pod by pod
@@ -15,13 +14,13 @@ pub struct FatTree {
 }
 
 impl FatTree {
-    /// adds the tree to `network`. `transport` makes the transport of each host from its number.
-    /// queues: of every switch port, of every host port
+    /// `transport` makes the transport of each host from its number. queues: of every
+    /// switch port, then of every host port
     pub fn new<T: Transport>(
         network: &mut Network<T>,
         k: u32,
-        (inside, line): (Duration, Line),
-        (switch, host): (&[Class], &[Class]),
+        (inside, link): (Duration, Link),
+        (switch, host): (&[Queue], &[Queue]),
         mut transport: impl FnMut(u32) -> T,
     ) -> Result<FatTree, NetworkError> {
         let half = k / 2;
@@ -32,23 +31,23 @@ impl FatTree {
             for _edge in 0..half {
                 let edge = network.switch(inside);
                 for up in &aggregation {
-                    network.trunk(edge, *up, line, switch)?;
+                    network.link(edge, *up, link, switch)?;
                 }
                 for _ in 0..half {
                     let number = hosts.len() as u32;
-                    hosts.push(network.host(edge, line, (switch, host), transport(number))?);
+                    hosts.push(network.host(edge, link, (switch, host), transport(number))?);
                 }
             }
             for (up, cores) in aggregation.iter().zip(cores.chunks(half as usize)) {
                 for core in cores {
-                    network.trunk(*up, *core, line, switch)?;
+                    network.link(*up, *core, link, switch)?;
                 }
             }
         }
         Ok(FatTree { half, hosts })
     }
 
-    /// shortest paths between two hosts, by their numbers
+    /// number of shortest paths between two hosts, by host number
     pub fn paths(&self, from: u32, to: u32) -> u32 {
         let (edge, pod) = (self.half, self.half * self.half);
         match (from / edge == to / edge, from / pod == to / pod) {

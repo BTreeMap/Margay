@@ -4,6 +4,6 @@ Broadcom's Tomahawk Ultra switch chip, the BCM78920 series, <https://www.broadco
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `INSIDE` | 250 ns | Broadcom gives 250 ns of latency at full load. A [summary of its presentation](https://vimeo.com/1118828682) says they run from the first bit in to the first bit out |
+| `LATENCY` | 250 ns | Broadcom gives 250 ns of latency at full load. A [summary of its presentation](https://vimeo.com/1118828682) says they run from the first bit in to the first bit out |
 
-A switch in margay counts its time inside from the last bit of a frame unless `Network::cut_through(0)` is set, which counts it from the first, as this figure does. The chip also has link layer retry and credit-based flow control, which margay does not model.
+A switch in margay counts its latency from the last bit of a packet unless `Network::cut_through(0)` is set, which counts it from the first, as this figure does. The chip also has link layer retry and credit-based flow control, which margay does not model.

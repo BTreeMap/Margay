@@ -1,7 +1,7 @@
 #![doc = include_str!("hpcc-2019.md")]
 
 use super::Source;
-use crate::model::workload::Sizes;
+use crate::model::workload::FlowSizeCdf;
 
 /// the repository of the paper's authors
 pub const SOURCE: Source = Source {
@@ -12,7 +12,7 @@ pub const SOURCE: Source = Source {
 };
 
 /// flow sizes of a web search cluster, as the DCTCP paper measured it
-pub const WEB_SEARCH: Sizes<'static> = Sizes::read(&[
+pub const WEB_SEARCH: FlowSizeCdf<'static> = FlowSizeCdf::read(&[
     (0, 0),
     (10_000, 1_500),
     (20_000, 2_000),
@@ -28,7 +28,7 @@ pub const WEB_SEARCH: Sizes<'static> = Sizes::read(&[
 ]);
 
 /// flow sizes of a Hadoop cluster at Facebook
-pub const HADOOP: Sizes<'static> = Sizes::read(&[
+pub const HADOOP: FlowSizeCdf<'static> = FlowSizeCdf::read(&[
     (0, 0),
     (100, 100),
     (200, 200),
