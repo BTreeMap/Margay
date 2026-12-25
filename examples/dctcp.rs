@@ -1,12 +1,19 @@
 //! the queue of DCTCP against its analysis (Alizadeh et al., SIGCOMM 2010, Section 3.3):
 //!   cargo run --release --example dctcp
 //! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
-//! switch marks a packet that finds more than 40 queued, and the gain is 1/16
+//! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
+//! the table is printed three times: for the paper's sender, for one that holds its
+//! window for a round trip after a cut, and for one that also brings it down over that
+//! round trip, as Linux does. with two arguments it times a run instead, for the
+//! comparison with ns-3:
+//!   cargo run --release --example dctcp -- 40 1
+//! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Sequential, Time};
-use margay::model::tcp::{Cause, Config, Event, Flow, Tcp};
-use margay::model::{Class, Line, Mark, Network, Record};
+use margay::model::tcp::{Cause, Config, Event, Flow, Shrink, Tcp};
+use margay::model::{Built, Class, Line, Mark, Network, Record};
 use std::error::Error;
+use std::time::Instant;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
 const PACKET: u64 = 1_500;
@@ -39,7 +46,7 @@ struct Seen {
     dropped: u64,
 }
 
-fn run(flows: u32, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
+fn network(flows: u32, shrink: Shrink) -> Result<Built<Tcp>, Box<dyn Error>> {
     let marking = [Class {
         limit: 1_000 * PACKET,
         mark: Some(Mark {
@@ -49,7 +56,10 @@ fn run(flows: u32, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>>
         }),
         trim: None,
     }];
-    let config = Config::new(Duration::from_ms(10), Some(4));
+    let config = Config {
+        shrink,
+        ..Config::new(Duration::from_ms(10), Some(4))
+    };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
@@ -65,7 +75,11 @@ fn run(flows: u32, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>>
         let start = Time::ZERO + Duration::from_us(u64::from(id) * 7);
         network.start(start, sender, flow)?;
     }
-    let built = network.build()?;
+    Ok(network.build()?)
+}
+
+fn run(flows: u32, shrink: Shrink, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
+    let built = network(flows, shrink)?;
     let mut run = Sequential::new(built.inputs);
     let mut trace = Vec::new();
     run.run(Time::ZERO + from, &mut ())?;
@@ -103,24 +117,71 @@ fn run(flows: u32, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>>
     })
 }
 
+/// wall time of `seconds` of `flows` flows, nothing recorded
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the clock is read outside the run"
+)]
+fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
+    let built = network(flows, Shrink::AtOnce)?;
+    let mut run = Sequential::new(built.inputs);
+    let start = Instant::now();
+    run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
+    let wall = start.elapsed();
+    let counts = run
+        .node(built.switches[0])
+        .switch()
+        .ok_or("a switch")?
+        .ports()[0]
+        .counts();
+    println!(
+        "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
+        wall.as_secs_f64(),
+        run.delivered(),
+        counts.frames,
+        counts.dropped,
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    match &args[1..] {
+        [] => {}
+        [flows, seconds] => return time(flows.parse()?, seconds.parse()?),
+        _ => return Err("usage: dctcp [flows seconds]".into()),
+    }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
-    for flows in [2u32, 10, 40] {
-        let seen = run(flows, Duration::from_ms(50), Duration::from_ms(150))?;
-        assert_eq!(seen.dropped, 0, "marks keep the queue far below its limit");
-        // packets a round trip of 100 us carries, plus the threshold
-        let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;
-        let swing = 0.5 * (2.0 * f64::from(flows) * pipe).sqrt();
-        let period = 0.5 * (2.0 * pipe / f64::from(flows)).sqrt();
-        // a round trip takes the queue's time too
-        let trip = 100.0 + seen.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
-        println!(
-            "{flows:>5} {:>12} ({:>3}) {:>11} ({swing:>4.1}) {:>18.2} ({period:.2})",
-            seen.most,
-            MARK_ABOVE + u64::from(flows),
-            seen.high - seen.low,
-            seen.period.as_ps() as f64 / 1e6 / trip,
-        );
+    let senders = [
+        (Shrink::AtOnce, "the paper's sender:"),
+        (
+            Shrink::Held,
+            "the window held for a round trip after a cut:",
+        ),
+        (
+            Shrink::Spread,
+            "and brought down over that round trip, as in Linux:",
+        ),
+    ];
+    for (shrink, name) in senders {
+        println!("{name}");
+        for flows in [2u32, 10, 40] {
+            let seen = run(flows, shrink, Duration::from_ms(50), Duration::from_ms(150))?;
+            assert_eq!(seen.dropped, 0, "marks keep the queue far below its limit");
+            // packets a round trip of 100 us carries, plus the threshold
+            let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;
+            let swing = 0.5 * (2.0 * f64::from(flows) * pipe).sqrt();
+            let period = 0.5 * (2.0 * pipe / f64::from(flows)).sqrt();
+            // a round trip takes the queue's time too
+            let trip = 100.0 + seen.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
+            println!(
+                "{flows:>5} {:>12} ({:>3}) {:>11} ({swing:>4.1}) {:>18.2} ({period:.2})",
+                seen.most,
+                MARK_ABOVE + u64::from(flows),
+                seen.high - seen.low,
+                seen.period.as_ps() as f64 / 1e6 / trip,
+            );
+        }
     }
     Ok(())
 }
