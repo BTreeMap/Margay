@@ -70,11 +70,12 @@ fn run(network: Network<Burst>) -> Ran {
 impl Ran {
     fn port(&self, switch: SwitchId, port: u32) -> Counts {
         let node = self.built.0[switch.0 as usize];
-        self.run.nodes()[node.0 as usize].switch().unwrap().ports()[port as usize].counts()
+        self.run.node(node).switch().unwrap().ports()[port as usize].counts()
     }
 
     fn host(&self, host: usize) -> &Burst {
-        self.run.nodes()[self.built.1[host].0 as usize]
+        self.run
+            .node(self.built.1[host])
             .host()
             .unwrap()
             .transport()

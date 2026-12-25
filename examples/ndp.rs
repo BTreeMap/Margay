@@ -115,7 +115,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let ports = run
         .nodes()
-        .iter()
         .filter_map(Device::switch)
         .flat_map(|switch| switch.ports());
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {

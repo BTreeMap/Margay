@@ -78,7 +78,6 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run
         .nodes()
-        .iter()
         .filter_map(Device::switch)
         .flat_map(|switch| switch.ports());
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {

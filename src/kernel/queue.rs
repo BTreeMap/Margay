@@ -22,7 +22,7 @@ pub(super) struct Key {
 }
 
 pub(super) struct Queue<M> {
-    /// no pending event is earlier. in each slot of level 0, one time
+    /// no event in a slot is earlier. in each slot of level 0, one time
     base: u64,
     /// per level, a bit per slot that holds events
     held: [u64; LEVELS],
@@ -41,7 +41,7 @@ impl<M> Queue<M> {
         }
     }
 
-    /// `key.time` no earlier than the last time taken
+    /// `key.time` after the last time taken, and after any limit that left `take` empty
     pub(super) fn push(&mut self, key: Key, message: M) {
         debug_assert!(key.time >= self.base);
         let level = match key.time ^ self.base {
@@ -57,20 +57,40 @@ impl<M> Queue<M> {
         held.push((key, message));
     }
 
-    /// moves the least events to level 0. to call after pushes, before `next`
-    pub(super) fn settle(&mut self) {
-        while self.held[0] == 0 {
-            let Some(level) = self.held.iter().position(|held| *held != 0) else {
-                return;
-            };
+    /// every event of the least time, in order, if that time is at or before `limit`.
+    /// `batch` comes empty
+    pub(super) fn take(&mut self, limit: u64, batch: &mut Vec<(Key, M)>) {
+        while let Some(level) = self.held.iter().position(|held| *held != 0) {
             let slot = self.held[level].trailing_zeros() as usize;
+            let shift = level as u32 * DIGIT;
+            let floor = ((self.base >> shift >> DIGIT << DIGIT) | slot as u64) << shift;
+            if floor > limit {
+                return;
+            }
+            let held = &mut self.slots[level * SLOTS + slot];
+            if level == 0 {
+                self.held[0] &= !(1 << slot);
+                self.base = floor;
+                mem::swap(batch, held);
+                batch.sort_unstable_by_key(|(key, _)| (key.place, key.seq));
+                return;
+            }
+            if let [(key, _)] = held[..] {
+                // alone in the least slot: the least event, without going down the levels
+                if key.time > limit {
+                    return;
+                }
+                self.held[level] &= !(1 << slot);
+                self.base = key.time;
+                batch.extend(held.pop());
+                self.spare[level].push(mem::take(held));
+                return;
+            }
             self.held[level] &= !(1 << slot);
-            let mut moved = mem::take(&mut self.slots[level * SLOTS + slot]);
-            self.base = moved
-                .iter()
-                .map(|(key, _)| key.time)
-                .min()
-                .unwrap_or(self.base);
+            let mut moved = mem::take(held);
+            // not past `limit`: an event of another part may still come for any time after it
+            let least = moved.iter().map(|(key, _)| key.time).min();
+            self.base = least.unwrap_or(self.base).min(limit.saturating_add(1));
             // each differs from the new base in a lower digit: none comes back here
             for (key, message) in moved.drain(..) {
                 self.push(key, message);
@@ -80,23 +100,11 @@ impl<M> Queue<M> {
     }
 
     /// time of the least event
-    pub(super) fn next(&self) -> Option<u64> {
-        match self.held[0] {
-            0 => None,
-            held => Some(self.base - self.base % SLOTS as u64 + u64::from(held.trailing_zeros())),
-        }
-    }
-
-    /// swaps every event of the least time into `batch`, in order. `batch` comes empty
-    pub(super) fn take(&mut self, batch: &mut Vec<(Key, M)>) {
-        let Some(time) = self.next() else {
-            return;
-        };
-        let slot = self.held[0].trailing_zeros() as usize;
-        self.held[0] &= !(1 << slot);
-        self.base = time;
-        mem::swap(batch, &mut self.slots[slot]);
-        batch.sort_unstable_by_key(|(key, _)| (key.place, key.seq));
+    pub(super) fn least(&self) -> Option<u64> {
+        let level = self.held.iter().position(|held| *held != 0)?;
+        let slot = self.held[level].trailing_zeros() as usize;
+        let times = self.slots[level * SLOTS + slot].iter();
+        times.map(|(key, _)| key.time).min()
     }
 }
 
@@ -114,70 +122,122 @@ mod tests {
         x ^ (x >> 31)
     }
 
-    /// against a binary heap: pushes ahead of the time taken, delays of every size
-    #[test]
-    fn gives_what_a_heap_gives() {
-        for seed in 0..50 {
-            let mut dice = seed;
-            let (mut queue, mut heap) = (Queue::new(), BinaryHeap::new());
-            let (mut batch, mut seq) = (Vec::new(), 0);
-            let mut add =
-                |queue: &mut Queue<u64>, heap: &mut BinaryHeap<_>, now: u64, dice: &mut u64| {
-                    let ahead = (random(dice) >> (random(dice) % 64)).max(1);
-                    let Some(time) = now.checked_add(ahead) else {
-                        return;
-                    };
-                    seq += 1;
-                    let key = Key {
-                        time,
-                        place: random(dice) % 4,
-                        seq,
-                    };
-                    queue.push(key, seq);
-                    heap.push(Reverse((key, seq)));
-                };
-            for _ in 0..1 + seed * 7 {
-                add(&mut queue, &mut heap, 0, &mut dice);
+    /// a queue and the heap it must agree with
+    struct Pair {
+        queue: Queue<u64>,
+        heap: BinaryHeap<Reverse<(Key, u64)>>,
+        /// taken and not yet compared, last first
+        batch: Vec<(Key, u64)>,
+        seq: u64,
+    }
+
+    impl Pair {
+        fn new() -> Pair {
+            Pair {
+                queue: Queue::new(),
+                heap: BinaryHeap::new(),
+                batch: Vec::new(),
+                seq: 0,
             }
-            let mut taken = 0;
-            queue.settle();
-            while let Some(time) = queue.next() {
-                assert_eq!(Some(time), heap.peek().map(|Reverse((key, _))| key.time));
-                queue.take(&mut batch);
-                for (key, message) in batch.drain(..) {
-                    assert_eq!(heap.pop(), Some(Reverse((key, message))));
-                    taken += 1;
-                    for _ in 0..random(&mut dice) % 3 * u64::from(taken < 20_000) {
-                        add(&mut queue, &mut heap, time, &mut dice);
-                    }
-                }
-                queue.settle();
+        }
+
+        fn push(&mut self, time: u64, place: u64) {
+            self.seq += 1;
+            let key = Key {
+                time,
+                place,
+                seq: self.seq,
+            };
+            self.queue.push(key, self.seq);
+            self.heap.push(Reverse((key, self.seq)));
+        }
+
+        /// pops both while the queue gives an event at or before `limit`
+        fn pop(&mut self, limit: u64) -> Option<u64> {
+            let least = self.heap.peek().map(|Reverse((key, _))| key.time);
+            if self.batch.is_empty() {
+                assert_eq!(self.queue.least(), least);
             }
-            assert!(heap.is_empty());
+            if self.batch.is_empty() {
+                self.queue.take(limit, &mut self.batch);
+                self.batch.reverse();
+            }
+            let popped = self.batch.pop();
+            match least.filter(|least| *least <= limit) {
+                Some(_) => assert_eq!(popped, self.heap.pop().map(|Reverse(event)| event)),
+                None => assert_eq!(popped, None),
+            }
+            popped.map(|(key, _)| key.time)
         }
     }
 
+    /// pushes ahead of the time popped, delays of every size, slots of few events and of many
     #[test]
-    fn takes_the_first_and_the_last_instant() {
-        let mut queue = Queue::new();
-        let mut batch = Vec::new();
+    fn gives_what_a_heap_gives() {
+        for seed in 0..60 {
+            let (mut dice, mut pair, mut popped) = (seed, Pair::new(), 0);
+            // odd seeds crowd a narrow range of times, so slots hold more than a few
+            let spread = |dice: &mut u64| match seed % 2 {
+                0 => (random(dice) >> (random(dice) % 64)).max(1),
+                _ => 1 + random(dice) % 3_000,
+            };
+            for _ in 0..1 + seed * 40 {
+                pair.push(spread(&mut dice), random(&mut dice) % 4);
+            }
+            while let Some(time) = pair.pop(u64::MAX) {
+                popped += 1;
+                for _ in 0..random(&mut dice) % 3 * u64::from(popped < 20_000) {
+                    if let Some(time) = time.checked_add(spread(&mut dice)) {
+                        pair.push(time, random(&mut dice) % 4);
+                    }
+                }
+            }
+            assert!(pair.heap.is_empty());
+        }
+    }
+
+    /// the mistake an executor could make: an event for a time already taken
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic]
+    fn refuses_the_past() {
+        let mut pair = Pair::new();
+        pair.push(64, 0);
+        pair.push(69, 0);
+        assert_eq!(pair.pop(u64::MAX), Some(64));
+        assert_eq!(pair.pop(u64::MAX), Some(69));
+        pair.push(68, 0);
+    }
+
+    #[test]
+    fn pops_the_first_and_the_last_instant() {
+        let mut pair = Pair::new();
         for time in [u64::MAX, 0, u64::MAX, 1 << 63, 0] {
-            queue.push(
-                Key {
-                    time,
-                    place: 0,
-                    seq: time,
-                },
-                (),
-            );
+            pair.push(time, 0);
         }
-        let mut times = Vec::new();
-        queue.settle();
-        while queue.next().is_some() {
-            queue.take(&mut batch);
-            times.extend(batch.drain(..).map(|(key, _)| key.time));
-            queue.settle();
-        }
+        let times: Vec<u64> = std::iter::from_fn(|| pair.pop(u64::MAX)).collect();
         assert_eq!(times, [0, 0, 1 << 63, u64::MAX, u64::MAX]);
+    }
+
+    /// as a part of a run does: pops up to a limit, then takes events from
+    /// elsewhere for any time after that limit, earlier than some it holds
+    #[test]
+    fn takes_late_arrivals_after_a_limit() {
+        for seed in 0..60 {
+            let (mut dice, mut pair, mut limit) = (seed, Pair::new(), 0u64);
+            for _ in 0..2_000 {
+                for _ in 0..random(&mut dice) % (4 + seed % 2 * 60) {
+                    let ahead = (random(&mut dice) >> (random(&mut dice) % 64)) % (1 << 40);
+                    pair.push(limit + 1 + ahead, random(&mut dice) % 4);
+                }
+                limit += 1 + (random(&mut dice) >> (20 + random(&mut dice) % 44));
+                while let Some(time) = pair.pop(limit) {
+                    // its own events, some within the limit
+                    if random(&mut dice).is_multiple_of(4) {
+                        pair.push(time + random(&mut dice) % 5_000, 9);
+                    }
+                }
+            }
+        }
     }
 }

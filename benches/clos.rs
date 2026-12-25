@@ -75,7 +75,6 @@ fn measure(leaves: u32, each: u32, frames: u64, digest: bool) {
     let took = start.elapsed().as_nanos() as f64;
     let ports = run
         .nodes()
-        .iter()
         .flat_map(|node| match (node.host(), node.switch()) {
             (Some(host), _) => vec![host.port().counts()],
             (_, Some(switch)) => switch.ports().iter().map(|port| port.counts()).collect(),

@@ -475,7 +475,7 @@ fn chattered(seed: u64) -> (Digest, u64) {
         records: 0,
     };
     run.run(Time::MAX, &mut sink).unwrap();
-    let sent: u64 = run.nodes().iter().map(|node| node.sent).sum();
+    let sent: u64 = run.nodes().map(|node| node.sent).sum();
     assert_eq!(run.delivered(), u64::from(nodes) + sent, "every event once");
     assert_eq!(sink.records, run.delivered());
     (run.digest().unwrap(), run.delivered())

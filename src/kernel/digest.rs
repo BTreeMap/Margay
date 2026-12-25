@@ -30,10 +30,16 @@ impl Digests {
         self.0[node] = chain.0;
     }
 
-    pub(super) fn total(&self) -> Digest {
+    /// the chain of each node, in order
+    pub(super) fn chains(&self) -> &[u64] {
+        &self.0
+    }
+
+    /// the digest of a run from the chains of its nodes, in order of their ids
+    pub(super) fn total(chains: impl IntoIterator<Item = u64>) -> Digest {
         let mut chain = Chain(0);
-        for node in &self.0 {
-            chain.write_u64(*node);
+        for node in chains {
+            chain.write_u64(node);
         }
         Digest(chain.0)
     }
@@ -104,7 +110,7 @@ mod tests {
         for (node, time, rank, message) in events {
             digests.event(*node, *time, *rank, message);
         }
-        digests.total()
+        Digests::total(digests.chains().iter().copied())
     }
 
     #[test]
