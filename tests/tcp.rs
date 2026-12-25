@@ -493,9 +493,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(PATIENCE, Shrink::AtOnce).2, digest);
     assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, digest);
-    assert_eq!(digest, "11d949a0d4d075be");
-    assert_eq!(run(PATIENCE, Shrink::Held).2, "e7398732686a2f55");
-    assert_eq!(run(PATIENCE, Shrink::Spread).2, "08171c8f3b40b2d0");
+    assert_eq!(digest, "d526c4fe63d77ee6");
+    assert_eq!(run(PATIENCE, Shrink::Held).2, "e0cca51923b70cfd");
+    assert_eq!(run(PATIENCE, Shrink::Spread).2, "058324cf71c163c4");
 }
 
 /// RFC 3168 has one cut a window, for a loss or for marks. three flows through a queue of

@@ -57,7 +57,7 @@ $ cargo run --example ball
 10000 ps: node 1 has the ball, 1 passes left
 20000 ps: node 0 has the ball, 1 passes left
 30000 ps: node 1 has the ball, 0 passes left
-digest 4d0056e7f55d3846
+digest 52faa963902e1c33
 ```
 
 ## What works

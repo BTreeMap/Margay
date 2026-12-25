@@ -105,6 +105,18 @@ Rust's types cannot enforce principle 5, so rules on model code support it. Mode
 
 The programmable congestion management of UE 1.1 has the same shape as a handler (§3.6.18). An algorithm runs on signal values that stay fixed while it runs. An implementation must offer integer types, and floating point is optional.
 
+### Hashes and random numbers
+
+margay hashes for three purposes and has one algorithm for each. `benches/mixers.rs` is the measurement behind each choice, and it checks the two published hashes it compares against outputs of their C code.
+
+- A path among equals. A switch hashes both addresses of a frame and its entropy with [RapidhashNano](https://github.com/Nicoshev/rapidhash), seeded with a salt of the switch, and the high bits of the hash name the path. On keys as a switch sees them it takes 2.9 ns where two rounds of the SplitMix64 mixer take 6.6 and XXH3-64 takes 4.5. The three spread frames over 2 to 128 paths, keep two switches in a row independent, and change output bits for input bits equally well. A single multiplication fails the last two. In a run the difference in time does not show.
+- The digest of a run, [below](#the-digest), with the same hash: 9 ns for an event of ten words where a SplitMix64 step for each word takes 37.
+- Random numbers. A stream is SplitMix64 from a start that is a function of seed, node and purpose. A counter folded by one multiplication, as wyrand does, takes 0.9 ns a number where SplitMix64 takes 1.1. No run draws often enough for that to show, and SplitMix64 gives each value once in its period, so it stays. All streams walk one cycle of 2^64 numbers from different starts. Two of s streams that draw n numbers each overlap with a chance of about s²n/2^64, which is 5 in 10,000 for 10,000 streams of 10^8 numbers. A study far beyond that needs streams of different strides.
+
+Nothing in margay today needs a hash that holds against someone who chooses its input. What does will use BLAKE3 with all 256 bits. The first such use is the identity of a run that a result publishes for others to check: the BLAKE3 of the files that describe the run, taken once, and not the digest.
+
+Maps in model code are B-trees. A hash map of the standard library is fast enough, but its order differs from run to run, and a lint keeps it out.
+
 ### Approximation
 
 A model may approximate: a fluid queue, a host that works in flows, a region whose steady state is skipped as in Wormhole (NSDI '26). The kernel runs such a model exactly as it runs any other. Its error is measured against the packet-level model on the same inputs and reported with every result that used it.
@@ -209,7 +221,9 @@ We found no machine-checked proof of a parallel simulation kernel in two searche
 
 ### The digest
 
-A run can compute a digest over the events each node receives: their times, their sources and their messages. The digest has 64 bits. Equal digests from two executors mean equal sequences, unless the hash collides. The digest costs time on every event, so a run may leave it out, and its output then says so.
+A run can compute a digest over the events each node receives: their times, their sources and their messages. Each node has a chain of 64 bits. An event makes the chain the hash of the event's words with the chain as seed, and the digest of the run is the hash of the chains in order of node. Equal digests from two executors mean equal sequences, unless 64 bits collide by chance.
+
+That is what the digest is for: it catches an executor, a build or a machine that delivers something else. It is not an identity of a run. Whoever chooses the events can make two runs agree, and the words hashed are those Rust writes for a message, which another compiler may write differently. The digest costs time on every event, so a run may leave it out, and its output then says so.
 
 ### Measurement
 

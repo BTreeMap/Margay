@@ -1,6 +1,8 @@
-//! hash of the events each node receives, in order.
-//! equal digests: equal sequences, unless 64 bits collide
+//! hash of the events each node receives, in order. equal digests: equal sequences,
+//! unless 64 bits collide by chance. not for security: who chooses the events can make
+//! two runs agree
 
+use crate::rapid;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -15,51 +17,54 @@ impl fmt::Display for Digest {
 }
 
 /// one chain per node: the order across nodes is not part of the result
-pub(super) struct Digests(Vec<u64>);
+pub(super) struct Digests {
+    chains: Vec<u64>,
+    /// the words of the event being added
+    words: Vec<u64>,
+}
 
 impl Digests {
     pub(super) fn new(nodes: usize) -> Digests {
-        Digests(vec![0; nodes])
+        Digests {
+            chains: vec![0; nodes],
+            words: Vec::new(),
+        }
     }
 
+    /// the chain of `node` becomes the hash of the event, with the chain as its seed
     pub(super) fn event<M: Hash>(&mut self, node: usize, time: u64, rank: u32, message: &M) {
-        let mut chain = Chain(self.0[node]);
-        chain.write_u64(time);
-        chain.write_u32(rank);
-        message.hash(&mut chain);
-        self.0[node] = chain.0;
+        self.words.clear();
+        let mut event = Chain(&mut self.words);
+        event.write_u64(time);
+        event.write_u32(rank);
+        message.hash(&mut event);
+        self.chains[node] = rapid::hash(&self.words, self.chains[node]);
     }
 
     /// the chain of each node, in order
     pub(super) fn chains(&self) -> &[u64] {
-        &self.0
+        &self.chains
     }
 
     /// the digest of a run from the chains of its nodes, in order of their ids
     pub(super) fn total(chains: impl IntoIterator<Item = u64>) -> Digest {
-        let mut chain = Chain(0);
-        for node in chains {
-            chain.write_u64(node);
-        }
-        Digest(chain.0)
+        let chains: Vec<u64> = chains.into_iter().collect();
+        Digest(rapid::hash(&chains, 0))
     }
 }
 
-struct Chain(u64);
+/// what `Hash` writes, as words
+struct Chain<'a>(&'a mut Vec<u64>);
 
-impl Chain {
-    /// splitmix64 step: a bijection of the state for each word
+impl Chain<'_> {
     fn word(&mut self, word: u64) {
-        let mut x = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ word;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        self.0 = x ^ (x >> 31);
+        self.0.push(word);
     }
 }
 
-impl Hasher for Chain {
+impl Hasher for Chain<'_> {
     fn finish(&self) -> u64 {
-        self.0
+        rapid::hash(self.0, 0)
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -139,9 +144,9 @@ mod tests {
 
     #[test]
     fn bytes_keep_their_length() {
-        let (mut short, mut long) = (Chain(0), Chain(0));
-        short.write(&[0; 3]);
-        long.write(&[0; 4]);
-        assert_ne!(short.0, long.0);
+        let (mut short, mut long) = (Vec::new(), Vec::new());
+        Chain(&mut short).write(&[0; 3]);
+        Chain(&mut long).write(&[0; 4]);
+        assert_ne!(short, long);
     }
 }

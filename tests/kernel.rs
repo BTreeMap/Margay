@@ -367,5 +367,5 @@ fn the_same_inputs_give_the_same_digest() {
 /// the same on every machine CI has. a change of the model above changes it
 #[test]
 fn the_digest_does_not_depend_on_the_machine() {
-    assert_eq!(chattered(1).0.to_string(), "301fd236ba51aaf1");
+    assert_eq!(chattered(1).0.to_string(), "41a37666d39b2995");
 }

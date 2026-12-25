@@ -191,7 +191,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let digest = |seed| run(seed, 4, 8, &flows).digest;
     assert_eq!(digest(1), digest(1));
     assert_ne!(digest(1), digest(2));
-    assert_eq!(digest(1), "c1baf6f5d7fcb75b");
+    assert_eq!(digest(1), "89750e9842a04cf5");
 }
 
 /// the size of the comparison with htsim in docs/reproductions.md: 432 hosts
