@@ -327,7 +327,7 @@ impl Sender {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
         Packet {
             dst: self.flow.dst,
-            src: nic.address(),
+            src: nic.address(0),
             bytes: len + config.header,
             entropy: self.flow.entropy,
             class: config.class,
@@ -354,7 +354,7 @@ impl Sender {
                 break;
             }
             self.retransmits += u32::from(self.snd_nxt < self.snd_max);
-            nic.send(self.packet(config, self.snd_nxt, nic));
+            nic.send(0, self.packet(config, self.snd_nxt, nic));
             if let State::Prr(prr) = &mut self.state {
                 prr.prr_out += end - self.snd_nxt;
             }
@@ -365,7 +365,7 @@ impl Sender {
 
     fn retransmit(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
         self.retransmits += 1;
-        nic.send(self.packet(config, self.snd_una, nic));
+        nic.send(0, self.packet(config, self.snd_una, nic));
     }
 
     /// keeps a timer pending for `rto_at` while anything is unacknowledged
@@ -608,7 +608,7 @@ impl Transport for Tcp {
         self.senders.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<Tcp>) {
+    fn receive(&mut self, _: u32, packet: Packet<Segment>, nic: &mut Nic<Tcp>) {
         match packet.header {
             Segment::Data { flow, seq, len, ts } => {
                 let receiver = self.receivers.entry((packet.src, flow)).or_default();
@@ -629,22 +629,25 @@ impl Transport for Tcp {
                 let ce = packet.ecn == Ecn::Ce;
                 let (rcv_nxt, delayed) = (receiver.rcv_nxt, receiver.delayed.take());
                 let send_ack = |nic: &mut Nic<Tcp>, rcv_nxt, ts, ce| {
-                    nic.send(Packet {
-                        dst: packet.src,
-                        src: nic.address(),
-                        bytes: self.config.header,
-                        entropy: packet.entropy,
-                        class: self.config.class,
-                        ecn: Ecn::NotEct,
-                        trimmable: false,
-                        trimmed: false,
-                        header: Segment::Ack {
-                            flow,
-                            ack: rcv_nxt,
-                            ts_echo: ts,
-                            ece: ce,
+                    nic.send(
+                        0,
+                        Packet {
+                            dst: packet.src,
+                            src: nic.address(0),
+                            bytes: self.config.header,
+                            entropy: packet.entropy,
+                            class: self.config.class,
+                            ecn: Ecn::NotEct,
+                            trimmable: false,
+                            trimmed: false,
+                            header: Segment::Ack {
+                                flow,
+                                ack: rcv_nxt,
+                                ts_echo: ts,
+                                ece: ce,
+                            },
                         },
-                    });
+                    );
                 };
                 // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
                 let first = match delayed {
@@ -713,22 +716,25 @@ impl Transport for Tcp {
                 // a timer for a segment acknowledged since is left to fire
                 if let Some(delayed) = receiver.delayed.filter(|delayed| delayed.due <= nic.now()) {
                     receiver.delayed = None;
-                    nic.send(Packet {
-                        dst: src,
-                        src: nic.address(),
-                        bytes: self.config.header,
-                        entropy: delayed.entropy,
-                        class: self.config.class,
-                        ecn: Ecn::NotEct,
-                        trimmable: false,
-                        trimmed: false,
-                        header: Segment::Ack {
-                            flow,
-                            ack: receiver.rcv_nxt,
-                            ts_echo: delayed.ts,
-                            ece: delayed.ce,
+                    nic.send(
+                        0,
+                        Packet {
+                            dst: src,
+                            src: nic.address(0),
+                            bytes: self.config.header,
+                            entropy: delayed.entropy,
+                            class: self.config.class,
+                            ecn: Ecn::NotEct,
+                            trimmable: false,
+                            trimmed: false,
+                            header: Segment::Ack {
+                                flow,
+                                ack: receiver.rcv_nxt,
+                                ts_echo: delayed.ts,
+                                ece: delayed.ce,
+                            },
                         },
-                    });
+                    );
                 }
             }
         }

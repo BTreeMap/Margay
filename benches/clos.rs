@@ -17,7 +17,7 @@ const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 /// packets each port sent
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>) -> u64 {
     let ports = nodes.flat_map(|node| match (node.host(), node.switch()) {
-        (Some(host), _) => vec![host.port().counters()],
+        (Some(host), _) => vec![host.port(0).counters()],
         (_, Some(switch)) => switch.ports().iter().map(|port| port.counters()).collect(),
         _ => vec![],
     });

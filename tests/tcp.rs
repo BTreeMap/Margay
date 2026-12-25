@@ -630,7 +630,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     let mut run = Sequential::new(built.inputs);
     // hosts are numbered as they were made: S1, S2, S3, then the receivers
     let sent = |run: &Sequential<Device<Tcp>>| -> Vec<u64> {
-        let host = |host: &NodeId| run.node(*host).host().unwrap().port().counters().bytes;
+        let host = |host: &NodeId| run.node(*host).host().unwrap().port(0).counters().bytes;
         built.hosts[..40].iter().map(host).collect()
     };
     run.run(Time::ZERO + Duration::from_s(1), &mut ()).unwrap();

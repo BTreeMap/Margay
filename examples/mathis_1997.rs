@@ -98,7 +98,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
             let host = run.node(hosts[1]).host().ok_or("a host")?;
             let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
-                return Ok((run.now(), done, host.port().counters()));
+                return Ok((run.now(), done, host.port(0).counters()));
             }
             run.run(run.now() + trip * 100, trace)?;
         }

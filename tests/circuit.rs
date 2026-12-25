@@ -139,7 +139,7 @@ impl Ran {
     /// packets hosts sent, packets switches sent hosts, and packets dropped or lost
     fn packets(&self) -> (u64, u64, u64) {
         let hosts = self.hosts.iter().map(|host| self.run.node(*host));
-        let sent = hosts.map(|host| host.host().unwrap().port().counters().packets);
+        let sent = hosts.map(|host| host.host().unwrap().port(0).counters().packets);
         let switches = || self.switches.iter().map(|switch| self.run.node(*switch));
         let ports = || switches().flat_map(|switch| switch.switch().unwrap().ports());
         let delivered = switches().map(|switch| switch.switch().unwrap().ports()[0].counters());

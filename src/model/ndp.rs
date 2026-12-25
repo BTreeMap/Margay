@@ -185,7 +185,7 @@ impl Ndp {
     fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut Nic<Ndp>) {
         let packet = Packet {
             dst: to,
-            src: nic.address(),
+            src: nic.address(0),
             bytes: self.config.header,
             entropy,
             class: 0,
@@ -194,7 +194,7 @@ impl Ndp {
             trimmed: false,
             header,
         };
-        nic.send(packet);
+        nic.send(0, packet);
     }
 
     /// sends an ACK, with the PULL if the pacer lets one go now
@@ -268,7 +268,7 @@ impl Sender {
         };
         let packet = Packet {
             dst: self.dst,
-            src: nic.address(),
+            src: nic.address(0),
             bytes: config.mss + config.header,
             entropy: self.paths.next(random),
             class: config.class,
@@ -282,7 +282,7 @@ impl Sender {
                 paths: self.paths.order.len() as u32,
             },
         };
-        nic.send(packet);
+        nic.send(0, packet);
         true
     }
 }
@@ -312,7 +312,7 @@ impl Transport for Ndp {
         self.senders.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<Ndp>) {
+    fn receive(&mut self, _: u32, packet: Packet<Segment>, nic: &mut Nic<Ndp>) {
         match packet.header {
             Segment::Data {
                 flow,

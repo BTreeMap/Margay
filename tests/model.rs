@@ -473,7 +473,7 @@ fn a_line_loses_every_third_frame_one_way() {
     );
     let counters = |host: usize| {
         let node = ran.run.node(ran.built.1[host]);
-        node.host().unwrap().port().counters()
+        node.host().unwrap().port(0).counters()
     };
     assert_eq!((counters(0).packets, counters(0).lost), (10, 3));
     assert_eq!((counters(1).packets, counters(1).lost), (10, 0));
@@ -496,7 +496,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port().counters().lost, ran.checksum())
+        (node.host().unwrap().port(0).counters().lost, ran.checksum())
     };
     let (some, checksum) = lost(1);
     // of 20,000 packets 2,000 on average, with a deviation of 42

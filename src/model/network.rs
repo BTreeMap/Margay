@@ -472,7 +472,8 @@ impl<T: Transport> Network<T> {
         for ((address, transport), mut ports) in self.hosts.into_iter().zip(ports) {
             // a host without a link cannot be made: `host` links it
             let Some(port) = ports.pop() else { continue };
-            hosts.push(inputs.node(Device::Host(Host::new(address, port, transport)))?);
+            let host = Host::new(vec![(address, port)], transport);
+            hosts.push(inputs.node(Device::Host(host))?);
         }
         let mut ocs = Vec::new();
         for (optical, fibers) in self.optical.iter().zip(fibers) {

@@ -47,7 +47,7 @@ pub enum Input<S> {
     Start(S),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
-    /// to a host or a switch: the link at `port` is down until `until`. a host has port 0
+    /// to a host or a switch: the link at `port` is down until `until`
     LinkDown {
         port: u32,
         until: Time,
@@ -128,7 +128,7 @@ impl<T: Transport> Node for Device<T> {
         out: &mut Out<T::Header, T::Timer, T::Record>,
     ) {
         match self {
-            Device::Host(host) => host.receive(now, packet, out),
+            Device::Host(host) => host.receive(now, from.0, packet, out),
             Device::Switch(switch) => switch.forward(now, packet, out),
             Device::Ocs(ocs) => ocs.pass(now, from.0, packet, out),
         }
@@ -155,9 +155,14 @@ impl<T: Transport> Node for Device<T> {
     ) {
         match (self, input) {
             (Device::Host(host), Input::Start(start)) => host.start(now, start, out),
-            (Device::Host(host), Input::LinkDown { until, packets, .. }) => {
-                host.link_down(now, (until, packets), out)
-            }
+            (
+                Device::Host(host),
+                Input::LinkDown {
+                    port,
+                    until,
+                    packets,
+                },
+            ) => host.link_down(now, port, (until, packets), out),
             (
                 Device::Switch(switch),
                 Input::LinkDown {

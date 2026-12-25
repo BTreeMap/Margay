@@ -99,7 +99,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut run = Sequential::new(built.inputs);
     let sent = |run: &Sequential<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
-        Ok::<u64, Box<dyn Error>>(host.port().counters().bytes)
+        Ok::<u64, Box<dyn Error>>(host.port(0).counters().bytes)
     };
     run.run(Time::ZERO + Duration::from_s(4), &mut ())?;
     let mut before = Vec::new();

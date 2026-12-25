@@ -88,7 +88,7 @@ impl OpenLoop {
         flow.size -= u64::from(payload);
         let packet = Packet {
             dst: flow.dst,
-            src: nic.address(),
+            src: nic.address(0),
             bytes: self.header + payload,
             entropy: if self.spray { self.sent } else { flow.id },
             class: self.class,
@@ -106,9 +106,9 @@ impl OpenLoop {
             self.waiting.pop_front();
         }
         self.sent = self.sent.wrapping_add(1);
-        nic.send(packet);
+        nic.send(0, packet);
         if !self.waiting.is_empty() {
-            nic.notify_idle();
+            nic.notify_idle(0);
         }
     }
 }
@@ -121,12 +121,12 @@ impl Transport for OpenLoop {
 
     fn start(&mut self, flow: Flow, nic: &mut Nic<OpenLoop>) {
         self.waiting.push_back((flow, nic.now()));
-        if self.waiting.len() == 1 && nic.queue_length() == 0 {
+        if self.waiting.len() == 1 && nic.queue_length(0) == 0 {
             self.next(nic);
         }
     }
 
-    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<OpenLoop>) {
+    fn receive(&mut self, _: u32, packet: Packet<Segment>, nic: &mut Nic<OpenLoop>) {
         let Segment {
             flow,
             payload,
@@ -154,7 +154,7 @@ impl Transport for OpenLoop {
 
     fn timer(&mut self, _: (), _: &mut Nic<OpenLoop>) {}
 
-    fn port_idle(&mut self, nic: &mut Nic<OpenLoop>) {
+    fn port_idle(&mut self, _: u32, nic: &mut Nic<OpenLoop>) {
         self.next(nic);
     }
 }
