@@ -19,8 +19,13 @@ defaults:
     shell: bash
 
 jobs:
+  # two instruction sets: a run must give one digest on both
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
     timeout-minutes: 15
     env:
       RUSTFLAGS: -D warnings
@@ -30,6 +35,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      # as users build it: no overflow checks, no debug assertions
+      - run: cargo test --locked --release
       - run: cargo doc --locked --no-deps
       # what crates.io gets, built from the packed files alone
       - run: cargo package --locked
