@@ -1,14 +1,16 @@
 //! configurations read from papers, software and standards. each source has a module of
 //! its own under the name its authors gave it with its year or release, in lower case:
-//! `dctcp-2010` is `dctcp_2010`, `linux-6.18` is `linux_6_18`. the file of that name
-//! beside the module is its documentation: every number taken, and where it was read.
-//! a number the source does not give is margay's choice, and the file says so
+//! `dctcp-2010` is `dctcp_2010`, `linux-6.18` is `linux_6_18`. a paper whose subject has
+//! no name goes by its first author: `mathis-1997`. the file of that name beside the
+//! module is its documentation: every number taken, and where it was read. a number the
+//! source does not give is margay's choice, and the file says so
 
 pub mod csg_htsim_841d9e7;
 pub mod dctcp_2010;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod linux_6_18;
+pub mod mathis_1997;
 pub mod ndp_2017;
 pub mod ns_3_49;
 pub mod pfabric_2013;
@@ -19,8 +21,8 @@ pub mod trafficgenerator_8e7c516;
 /// have one too
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Source {
-    /// unique: the name its authors gave it and its year or release, in lower case
-    /// with hyphens
+    /// unique: the name its authors gave it, or the family name of its first author, and
+    /// its year or release, in lower case with hyphens
     pub name: &'static str,
     /// the paper, release or standard
     pub title: &'static str,
@@ -31,12 +33,13 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 10] = [
+pub const ALL: [&Source; 11] = [
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &linux_6_18::SOURCE,
+    &mathis_1997::SOURCE,
     &ndp_2017::SOURCE,
     &ns_3_49::SOURCE,
     &pfabric_2013::SOURCE,
