@@ -164,27 +164,31 @@ ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay run
 
 ### Two bottlenecks
 
-Section 4.1 of the paper measures DCTCP on a testbed where some flows cross two bottlenecks (its Figure 17). margay gives each of the three groups of senders the measured throughput to within 2.4%. ns-3's example for this figure gives the group that crosses both bottlenecks less than half of it.
+Section 4.1 of the paper measures DCTCP on a testbed where some flows cross two bottlenecks (its Figure 17). margay gives each of the three groups of senders the measured throughput to within 2.4%, except when its senders keep only one segment while receivers answer every second packet. ns-3's example for this figure gives the group that crosses both bottlenecks less than half of what was measured.
 
 Two switches are joined by 10 Gb/s and every host has 1 Gb/s. Ten senders at the first switch (S1) and ten at the second (S3) send to one receiver at the second. Twenty more at the first (S2) each send to a receiver of their own at the second. The line between the switches and the line to the one receiver are both asked for more than they carry, and the flows of S1 cross both. Switches mark above 20 packets at 1 Gb/s and above 65 at 10 Gb/s, as the paper sets them. The paper does not give its cables, and margay takes 10 µs a link from ns-3's example. The 40 flows start over the first second.
 
-The table gives megabits a second on the wire from one sender, averaged over its group, in the fifth second. ns-3 reports the bytes its applications receive. Its numbers are scaled by 1502/1448 here, the frame over its payload.
+The table gives megabits a second on the wire from one sender, averaged over its group, in the fifth second. ns-3 reports the bytes its applications receive. Its numbers are scaled by 1502/1448 here, the frame over its payload. The testbed's receivers answered every second packet, and so do ns-3's unless a row says otherwise. In margay's rows that say so, a lone packet is answered after 200 ms and a sender waits 1 s at least, which are ns-3's timers.
 
 | Run | S1, across both | S3, across one | S2 |
 | --- | --- | --- | --- |
 | Paper, testbed | 46 | 54 | about 475 |
-| margay, the paper's sender | 44.9 | 55.1 | 477.6 |
-| margay, as Linux | 45.2 | 54.8 | 477.4 |
+| margay, the paper's sender, every packet answered | 44.9 | 55.1 | 477.6 |
+| margay, as Linux, every packet answered | 45.2 | 54.8 | 477.4 |
+| margay, as Linux, every second packet answered | 45.3 | 54.7 | 477.4 |
+| margay, the paper's sender, every second packet answered | 0.1 | 99.9 | 499.9 |
 | ns-3.49, its example unchanged | 21.7 | 78.3 | 489.0 |
 | ns-3.49, with a device queue of one packet | 7.1 | 92.9 | 496.3 |
 | ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
-| ns-3.49, and every packet acknowledged | 37.8 | 62.2 | 480.9 |
+| ns-3.49, and every packet answered | 37.8 | 62.2 | 480.9 |
 
-ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold, and its receivers acknowledge every second packet.
+A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, and then the result depends on the least window a sender keeps.
 
-The three changed runs take the example toward the paper's setting one step at a time. A network device in ns-3 has a queue of 100 packets of its own below the RED queue, which RED does not count. With that queue at one packet, and then with the paper's thresholds, the senders of S1 get almost nothing. With an acknowledgement for every packet as well, they get 37.8 Mb/s. The round trip of an S3 flow holds 5.4 packets with nothing queued, so 20 flows share about 25 packets at the threshold, and a window is one or two packets. We take it that a sender with one packet out then waits for the receiver's delayed acknowledgement, and did not trace it.
+In margay the paper's sender keeps one segment when marks cut its window, and Linux's keeps two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three. The paper's sender with a least window of two, tried once and not in the code, gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
 
-margay's receivers acknowledge every packet. That it matches a testbed whose receivers acknowledged every second packet may owe something to this, and delayed acknowledgements in margay would tell.
+ns-3's example is `examples/tcp/dctcp-example.cc`. Its header gives 23, 74 and 471 Mb/s as its results before scaling, and says that the paper's could likely be reached by tuning the thresholds of its RED queues. It marks at random between 20 and 60 packets at 1 Gb/s and between 50 and 150 at 10 Gb/s, where the paper has one threshold. A network device in ns-3 also has a queue of 100 packets of its own below the RED queue, which RED does not count, so its queues are longer than its thresholds say.
+
+The three changed rows take the example toward the paper's setting one step at a time. With the device queue at one packet, and then with the paper's thresholds, the senders of S1 get almost nothing, as margay's do when they keep one segment. With an answer for every packet they get 37.8 Mb/s. `TcpDctcp` sets no least window after a cut for marks. A subclass that keeps its threshold at two segments, run with the paper's thresholds and every second packet answered, still gives S1 1.3 Mb/s. We did not trace where ns-3's window falls below two segments.
 
 On the machine of [performance.md](performance.md), ns-3's example takes 177 s for the five simulated seconds and margay's takes 2.0 s. The two are not the same model, as the table shows.
 
@@ -194,7 +198,7 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 
 ### Differences
 
-- The model acknowledges every packet. The paper's receiver acknowledges every second packet and at once when the mark changes. ns-3 was set to acknowledge every packet too.
+- The model acknowledges every packet unless `Config::delayed` is set. Then a receiver answers every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet answered in both simulators.
 - The model has no handshake, no receive window and no selective acknowledgement.
 - `Shrink::Spread` is written from Linux's `tcp_cwnd_reduction` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was compared with ns-3 and not with Linux.
 - The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
@@ -208,9 +212,10 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 $ cargo run --release --example dctcp
 $ cargo run --release --example dctcp -- 40 1
 $ cargo run --release --example dctcp_multihop
+$ cargo run --release --example dctcp_multihop -- 200 1000
 ```
 
-The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and a test checks them in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
+The first prints margay's three rows for each number of flows. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet answered: the wait for a lone packet and the least patience of a sender, in milliseconds. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.
 
 ns-3 needs its libraries built first, and the program is then compiled against them:
 
@@ -226,7 +231,7 @@ $ ./dctcp-ns3 --flows=2 --prr=0
 $ ./dctcp-ns3 --flows=40 --time=1
 ```
 
-The second run cuts at once, and the third times one simulated second. ns-3's example for the two bottlenecks compiles the same way from `ns-3/examples/tcp/dctcp-example.cc` and takes no arguments. The three changed runs edit a copy of it: `ns3::DropTailQueue<Packet>::MaxSize` becomes `1p`, then both thresholds of every RED queue become 19 packets at 1 Gb/s and 64 at 10 Gb/s, then `ns3::TcpSocket::DelAckCount` becomes 1. The thresholds are one below the paper's because the device queue holds a packet that RED does not count, as in `ns-3.cc`.
+The second run cuts at once, and the third times one simulated second. ns-3's example for the two bottlenecks compiles the same way from `ns-3/examples/tcp/dctcp-example.cc` and takes no arguments. The three changed rows edit a copy of it: `ns3::DropTailQueue<Packet>::MaxSize` becomes `1p`, then both thresholds of every RED queue become 19 packets at 1 Gb/s and 64 at 10 Gb/s, then `ns3::TcpSocket::DelAckCount` becomes 1. The thresholds are one below the paper's because the device queue holds a packet that RED does not count, as in `ns-3.cc`.
 
 ## Next
 
