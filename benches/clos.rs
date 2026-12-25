@@ -6,43 +6,13 @@
 // the one place that may read the wall clock
 #![allow(clippy::disallowed_methods)]
 
-use margay::kernel::{Duration, Parallel, Sequential, Time};
-use margay::model::{Burst, Class, Device, Line, Loss, Message, Network};
-use std::time::Instant;
+mod fabric;
 
-const HOST: Line = Line {
-    byte: Duration::from_ps(10),
-    preamble: 8,
-    gap: 12,
-    reach: Duration::from_ns(10),
-    loss: Loss::None,
-};
-const TRUNK: Line = Line {
-    reach: Duration::from_ns(250),
-    ..HOST
-};
-const INSIDE: Duration = Duration::from_ns(250);
-const CLASSES: [Class; 2] = [
-    Class {
-        limit: 1 << 20,
-        mark: None,
-        trim: None,
-    },
-    Class {
-        limit: 1 << 30,
-        mark: None,
-        trim: None,
-    },
-];
-/// 4 KiB of payload and 64 bytes of headers
-const FRAME: u32 = 4_160;
+use fabric::{network, refuse, sizes, timed};
+use margay::kernel::{Parallel, Sequential, Time};
+use margay::model::{Burst, Device};
 
-/// nanoseconds it takes
-fn timed(run: impl FnOnce()) -> f64 {
-    let start = Instant::now();
-    run();
-    start.elapsed().as_nanos() as f64
-}
+const USAGE: &str = "clos: want no numbers, or LEAVES EACH FRAMES [THREADS]";
 
 /// frames each port sent
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<Burst>>) -> u64 {
@@ -66,29 +36,8 @@ struct Ran {
 
 /// `threads` of none: the sequential executor
 fn once(leaves: u32, each: u32, frames: u64, threads: Option<usize>) -> Ran {
-    let mut network = Network::new(1);
-    let spines: Vec<_> = (0..each).map(|_| network.switch(INSIDE)).collect();
-    let mut hosts = Vec::new();
-    for _ in 0..leaves {
-        let leaf = network.switch(INSIDE);
-        for spine in &spines {
-            network.trunk(leaf, *spine, TRUNK, &CLASSES).unwrap();
-        }
-        for _ in 0..each {
-            let burst = Burst::new(FRAME, 64, 1, true);
-            let host = network.host(leaf, HOST, (&CLASSES, &CLASSES), burst);
-            hosts.push(host.unwrap());
-        }
-    }
-    for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
-        let message = Message {
-            to: *to,
-            flow: 0,
-            bytes: frames * 4_096,
-        };
-        network.start(Time::ZERO, *from, message).unwrap();
-    }
-    let inputs = network.build().unwrap().inputs;
+    let hosts = u64::from(leaves) * u64::from(each);
+    let inputs = network(leaves, each, frames).inputs;
     let ran = match threads {
         None => {
             let mut run = Sequential::new(inputs);
@@ -115,11 +64,7 @@ fn once(leaves: u32, each: u32, frames: u64, threads: Option<usize>) -> Ran {
             }
         }
     };
-    assert_eq!(
-        ran.hops,
-        4 * frames * hosts.len() as u64,
-        "every frame over four links"
-    );
+    assert_eq!(ran.hops, 4 * frames * hosts, "every frame over four links");
     ran
 }
 
@@ -144,25 +89,10 @@ fn measure(leaves: u32, each: u32, frames: u64, threads: Option<usize>) {
     );
 }
 
-fn refuse() -> ! {
-    eprintln!("clos: want no numbers, or LEAVES EACH FRAMES [THREADS]");
-    std::process::exit(2)
-}
-
-/// the numbers on the command line. cargo adds `--bench`: such words are passed over
-fn sizes() -> Vec<u64> {
-    let words = std::env::args()
-        .skip(1)
-        .filter(|word| !word.starts_with("--"));
-    words
-        .map(|word| word.parse().unwrap_or_else(|_| refuse()))
-        .collect()
-}
-
 fn main() {
     // one run of one size, on that many threads if a fourth number says so: for a tool that
     // counts instructions, or to time two builds in turn
-    let sizes = sizes();
+    let sizes = sizes(USAGE);
     if let [leaves, each, frames, ref threads @ ..] = sizes[..]
         && threads.len() < 2
     {
@@ -175,7 +105,7 @@ fn main() {
         );
     }
     if !sizes.is_empty() {
-        refuse();
+        refuse(USAGE);
     }
     println!(
         "{:>6} {:>8} {:>6} {:>7} {:>11} {:>10} {:>7} {:>8} {:>12}",

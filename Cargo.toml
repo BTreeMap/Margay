@@ -19,6 +19,10 @@ name = "clos"
 harness = false
 
 [[bench]]
+name = "floor"
+harness = false
+
+[[bench]]
 name = "ndp"
 harness = false
 
