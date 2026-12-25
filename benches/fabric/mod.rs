@@ -17,7 +17,7 @@ pub const TRUNK: Link = Link {
     delay: Duration::from_ns(250),
     ..HOST
 };
-pub const INSIDE: Duration = Duration::from_ns(250);
+pub const LATENCY: Duration = Duration::from_ns(250);
 const QUEUES: [Queue; 2] = [
     Queue {
         size: 1 << 20,
@@ -39,10 +39,10 @@ pub const SEED: u64 = 1;
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
 pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
     let mut network = Network::new(SEED);
-    let spines: Vec<_> = (0..each).map(|_| network.switch(INSIDE)).collect();
+    let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
     for _ in 0..leaves {
-        let leaf = network.switch(INSIDE);
+        let leaf = network.switch(LATENCY);
         for spine in &spines {
             network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
         }

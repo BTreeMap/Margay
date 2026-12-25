@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 const BYTE: Duration = Duration::from_ps(10);
 /// 2 m
 const CABLE: Duration = Duration::from_ns(10);
-const INSIDE: Duration = Duration::from_ns(250);
+const LATENCY: Duration = Duration::from_ns(250);
 const LINK: Link = Link {
     speed: Speed::per_byte(BYTE),
     preamble: 8,
@@ -105,7 +105,7 @@ impl Ran {
 /// hosts on one switch, queues of `queues` everywhere
 fn star(hosts: u32, queues: &[Queue]) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(1);
-    let switch = network.switch(INSIDE);
+    let switch = network.switch(LATENCY);
     let hosts = (0..hosts)
         .map(|_| {
             network
@@ -175,7 +175,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let link = ethernet(800, cable(2));
     let queues = [CONTROL, data(1 << 20)];
     let mut network = Network::new(1);
-    let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
+    let switch = network.switch(tomahawk_ultra_bcm78920::LATENCY);
     network.cut_through(0);
     let host = |network: &mut Network<Udp>| {
         let burst = burst(false);
@@ -380,7 +380,7 @@ fn a_frame_is_marked_by_what_it_finds() {
 fn marks_between_the_thresholds_follow_the_seed() {
     let marked = |seed| {
         let mut network = Network::new(seed);
-        let switch = network.switch(INSIDE);
+        let switch = network.switch(LATENCY);
         let class = Queue {
             marking: Some(Marking {
                 kmin: 0,
@@ -422,7 +422,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
 /// two hosts on a switch. the link from the first host to the switch loses packets
 fn lossy(seed: u64, loss: Loss) -> (Network<Udp>, Vec<Address>) {
     let mut network = Network::new(seed);
-    let switch = network.switch(INSIDE);
+    let switch = network.switch(LATENCY);
     let queues: &[Queue] = &[CONTROL, data(1 << 30)];
     let up = Link { loss, ..LINK };
     let hosts = [[LINK, up], [LINK, LINK]]
@@ -515,8 +515,8 @@ fn clos(
 ) -> (Network<Udp>, Vec<Address>, Vec<SwitchId>) {
     let mut network = Network::new(seed);
     let queues = [CONTROL, data(1 << 30)];
-    let spines: Vec<_> = (0..spines).map(|_| network.switch(INSIDE)).collect();
-    let leaves: Vec<_> = (0..leaves).map(|_| network.switch(INSIDE)).collect();
+    let spines: Vec<_> = (0..spines).map(|_| network.switch(LATENCY)).collect();
+    let leaves: Vec<_> = (0..leaves).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
     for leaf in &leaves {
         for spine in &spines {
@@ -633,7 +633,7 @@ fn a_network_repeats_and_its_seed_counts() {
 #[test]
 fn a_frame_for_nowhere_is_recorded() {
     let (mut network, hosts) = star(1, &[CONTROL, data(1 << 20)]);
-    let island = network.switch(INSIDE);
+    let island = network.switch(LATENCY);
     let far = network
         .host(
             island,
@@ -665,7 +665,7 @@ fn a_frame_for_nowhere_is_recorded() {
 #[test]
 fn a_description_is_checked() {
     let mut network = Network::new(1);
-    let switch = network.switch(INSIDE);
+    let switch = network.switch(LATENCY);
     let nowhere = SwitchId(1);
     let queues = [CONTROL];
     assert_eq!(

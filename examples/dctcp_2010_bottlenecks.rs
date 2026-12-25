@@ -57,7 +57,10 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
         ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
-    let (slow, fast) = (marking(dctcp_2010::MARK_1G), marking(dctcp_2010::MARK_10G));
+    let (slow, fast) = (
+        marking(dctcp_2010::MARKING_1G),
+        marking(dctcp_2010::MARKING_10G),
+    );
     let mut network = Network::new(1);
     let first = network.switch(Duration::ZERO);
     let second = network.switch(Duration::ZERO);
@@ -121,7 +124,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let timers = match &args[1..] {
-        [] => (None, dctcp_2010::PATIENCE),
+        [] => (None, dctcp_2010::MIN_RTO),
         [wait, patience] => (
             Some(Duration::from_ms(wait.parse()?)),
             Duration::from_ms(patience.parse()?),

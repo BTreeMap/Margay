@@ -12,4 +12,4 @@ pub const SOURCE: Source = Source {
 };
 
 /// first bit in to first bit out. for a switch that takes this, see `Network::cut_through`
-pub const INSIDE: Duration = Duration::from_ns(250);
+pub const LATENCY: Duration = Duration::from_ns(250);

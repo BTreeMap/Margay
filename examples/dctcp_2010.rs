@@ -51,7 +51,7 @@ struct Seen {
 /// the sender of a preset in this scenario: its RTO, and every packet acknowledged
 const fn sender(preset: Config) -> Config {
     Config {
-        min_rto: dctcp_2010::PATIENCE,
+        min_rto: dctcp_2010::MIN_RTO,
         delayed_ack: None,
         ..preset
     }
@@ -132,7 +132,7 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let built = network(
         flows,
-        Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP)),
+        Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP)),
     )?;
     let mut run = Sequential::new(built.inputs);
     let start = Instant::now();
@@ -166,7 +166,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         reduction: Reduction::Cwr,
         ..dctcp
     };
-    let paper = Config::new(dctcp_2010::PATIENCE, None);
+    let paper = Config::new(dctcp_2010::MIN_RTO, None);
     let with = |dctcp, tcp| Config {
         dctcp: Some(dctcp),
         ..tcp

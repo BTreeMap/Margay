@@ -25,7 +25,7 @@ const ROOMY: [Queue; 1] = [Queue {
     trim: None,
 }];
 /// RFC 6298's minimum RTO. above every round trip here
-const PATIENCE: Duration = Duration::from_s(1);
+const MIN_RTO: Duration = Duration::from_s(1);
 /// a lone segment is acknowledged after this long
 const WAIT: Duration = Duration::from_ms(40);
 
@@ -70,7 +70,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         header: HEADER,
         delayed_ack: (case.answers == 2).then_some(WAIT),
         abc_limit: case.abc,
-        ..Config::new(PATIENCE, None)
+        ..Config::new(MIN_RTO, None)
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);

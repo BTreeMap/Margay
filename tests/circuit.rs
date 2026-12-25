@@ -12,7 +12,7 @@ use margay::model::{
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
 const CABLE: Duration = Duration::from_ns(10);
-const INSIDE: Duration = Duration::from_ns(250);
+const LATENCY: Duration = Duration::from_ns(250);
 const LINK: Link = Link {
     speed: Speed::per_byte(BYTE),
     preamble: 8,
@@ -57,7 +57,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
     let mut network = Network::new(1);
     let ocs = network.ocs(moves);
     let hosts = (0..switches).map(|_| {
-        let switch = network.switch(INSIDE);
+        let switch = network.switch(LATENCY);
         let transport = Udp::new(1_000, 64, 1, false);
         let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         network.fiber(switch, ocs, LINK, &QUEUES, lock).unwrap();
@@ -303,8 +303,8 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         received.fct
     };
     // on from the relay: the packet on the slow link, its cable, and switch 2
-    let relay = WIRE * 2 + CABLE + INSIDE;
-    let fixed = FIRST + SLOT * 2 * 999 + WIRE + CABLE + INSIDE + relay + WIRE + CABLE;
+    let relay = WIRE * 2 + CABLE + LATENCY;
+    let fixed = FIRST + SLOT * 2 * 999 + WIRE + CABLE + LATENCY + relay + WIRE + CABLE;
     assert_eq!(through(None), fixed);
     let gap = SLOT * 999 + FIRST + relay;
     assert_eq!(through(Some(gap)), fixed);
@@ -337,7 +337,7 @@ fn circuits_that_stay_are_cables() {
 
     let mut cabled = Network::new(1);
     let hosts = [0, 1].map(|_| {
-        let switch = cabled.switch(INSIDE);
+        let switch = cabled.switch(LATENCY);
         let transport = Udp::new(1_000, 64, 1, false);
         let host = cabled.host(switch, LINK, (&QUEUES, &QUEUES), transport);
         host.unwrap()

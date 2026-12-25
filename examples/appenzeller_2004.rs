@@ -9,7 +9,7 @@
 //! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
 
 use margay::kernel::{Duration, Sequential, Time};
-use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE, TABLE};
+use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
 use margay::model::tcp::{Config, Flow, Tcp};
 use margay::model::{Built, Link, Loss, Network, Queue, Random, Speed};
 use std::error::Error;
@@ -48,7 +48,7 @@ fn run(
         marking: None,
         trim: None,
     }];
-    let config = Config::new(PATIENCE, None);
+    let config = Config::new(MIN_RTO, None);
     let mut network = Network::new(seed);
     let (near, far) = (
         network.switch(Duration::ZERO),

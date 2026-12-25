@@ -5,7 +5,7 @@
 
 mod fabric;
 
-use fabric::{HEADER, HOST, INSIDE, PAYLOAD, SEED, TRUNK, network, refuse, sizes, timed};
+use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TRUNK, network, refuse, sizes, timed};
 use margay::kernel::{Sequential, Time};
 use margay::model::{Random, Record};
 use std::collections::VecDeque;
@@ -17,8 +17,8 @@ const SENT: u64 = HOST.speed.byte().as_ps() * (HOST.preamble + PAYLOAD + HEADER)
 const SLOT: u64 = SENT + HOST.speed.byte().as_ps() * HOST.ifg as u64;
 // last bit sent to queued at the far end
 const TO_HOST: u64 = HOST.delay.as_ps();
-const FROM_HOST: u64 = HOST.delay.as_ps() + INSIDE.as_ps();
-const BETWEEN: u64 = TRUNK.delay.as_ps() + INSIDE.as_ps();
+const FROM_HOST: u64 = HOST.delay.as_ps() + LATENCY.as_ps();
+const BETWEEN: u64 = TRUNK.delay.as_ps() + LATENCY.as_ps();
 
 #[derive(Clone, Copy)]
 struct Packet {

@@ -110,7 +110,7 @@ type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
 fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
-    let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp_2010::DCTCP));
+    let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
     let host = |_| Tcp::new(config);

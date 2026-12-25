@@ -77,8 +77,8 @@ mod tests {
     /// the paper's thresholds are in packets of 1,500 bytes, and the kernel's times in ms
     #[test]
     fn presets_say_what_their_notes_say() {
-        assert_eq!(dctcp_2010::MARK_1G.kmin, 30_000);
-        let ten = dctcp_2010::MARK_10G;
+        assert_eq!(dctcp_2010::MARKING_1G.kmin, 30_000);
+        let ten = dctcp_2010::MARKING_10G;
         assert_eq!(
             (ten.kmin, ten.kmax, ten.at),
             (97_500, 97_500, MarkAt::Enqueue)
@@ -105,7 +105,7 @@ mod tests {
         );
         let (leaves, _, hosts) = pfabric_2013::SHAPE;
         assert_eq!(leaves * hosts, 144);
-        let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::INSIDE);
+        let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::LATENCY);
         assert_eq!(
             (link.speed.byte().as_ps(), link.preamble, link.ifg),
             (10, 8, 12)

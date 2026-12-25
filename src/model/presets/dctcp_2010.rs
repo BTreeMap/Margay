@@ -22,13 +22,13 @@ pub const DCTCP: Dctcp = Dctcp {
 };
 
 /// a queue of a port of 1 Gb/s: a packet that finds more than 20 of 1,500 bytes is marked
-pub const MARK_1G: Marking = mark(20);
+pub const MARKING_1G: Marking = mark(20);
 
 /// a queue of a port of 10 Gb/s: more than 65
-pub const MARK_10G: Marking = mark(65);
+pub const MARKING_10G: Marking = mark(65);
 
 /// the least patience of a sender in the paper's experiments
-pub const PATIENCE: Duration = Duration::from_ms(10);
+pub const MIN_RTO: Duration = Duration::from_ms(10);
 
 const fn mark(packets: u64) -> Marking {
     Marking {

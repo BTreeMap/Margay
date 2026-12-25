@@ -21,7 +21,7 @@ pub const PACKET: u64 = 1_500;
 pub const PIPE: u64 = 1_291;
 
 /// the least a sender waits for an acknowledgement: ns-2's default from 2001
-pub const PATIENCE: Duration = Duration::from_s(1);
+pub const MIN_RTO: Duration = Duration::from_s(1);
 
 /// a row of the paper's table for a link card of 155 Mb/s
 #[derive(Clone, Copy, PartialEq, Debug)]
