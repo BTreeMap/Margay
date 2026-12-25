@@ -6,7 +6,7 @@ mod error;
 mod inputs;
 mod node;
 mod parallel;
-mod parts;
+mod partition;
 mod queue;
 mod sequential;
 mod time;

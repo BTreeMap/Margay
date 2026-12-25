@@ -25,7 +25,7 @@ fn poisson_flows_ask_for_their_load() {
     let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
     assert!(flows.len().abs_diff(52_593) < 1_052, "{}", flows.len());
     // 5 Gb/s from each of 144 hosts for a second, in bytes
-    let (asked, bytes) = (90_000_000_000u64, flows.iter().map(|flow| flow.bytes).sum());
+    let (asked, bytes) = (90_000_000_000u64, flows.iter().map(|flow| flow.size).sum());
     assert!(asked.abs_diff(bytes) < asked / 20, "{bytes}");
     // a tenth of the load is a tenth of the flows
     let light = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 50), second());
@@ -46,7 +46,7 @@ fn flows_come_in_order_from_every_host_to_another() {
     assert!(
         flows
             .iter()
-            .all(|flow| (1..30_000_000).contains(&flow.bytes))
+            .all(|flow| (1..30_000_000).contains(&flow.size))
     );
     for host in 0..HOSTS {
         // 365 on average each way. 250 is six deviations below
@@ -59,12 +59,7 @@ fn flows_come_in_order_from_every_host_to_another() {
 /// every number of a flow, folded into one
 fn fold(flows: &[Arrival]) -> u64 {
     flows.iter().fold(0, |sum: u64, flow| {
-        let numbers = [
-            flow.at.as_ps(),
-            flow.src.into(),
-            flow.dst.into(),
-            flow.bytes,
-        ];
+        let numbers = [flow.at.as_ps(), flow.src.into(), flow.dst.into(), flow.size];
         numbers.iter().fold(sum, |sum, number| {
             (sum ^ number).wrapping_mul(0x0000_0100_0000_01b3)
         })
@@ -125,7 +120,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpin
         let flow = Flow {
             dst: fabric.hosts[arrival.dst as usize],
             id,
-            size: arrival.bytes,
+            size: arrival.size,
             entropy: id,
         };
         let from = fabric.hosts[arrival.src as usize];
@@ -157,7 +152,7 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
         at: Time::ZERO,
         src: 0,
         dst: to,
-        bytes: 1_460,
+        size: 1_460,
     };
     let (data, ack) = (1_500, 40);
     let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(1)]);

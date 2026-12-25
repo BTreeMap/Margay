@@ -34,7 +34,7 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
     for seed in 0..40 {
         let groups = [3, 7, 40, 120][seed as usize % 4];
         let mut run = Both::on(grouped(seed, groups, |_| None), &[1, 2, 3, 5]);
-        let (parts, window) = run.parts();
+        let (parts, window) = run.partitions();
         assert!(
             parts.iter().all(|parts| *parts >= groups as usize),
             "{parts:?}"
@@ -136,7 +136,10 @@ fn ring(nodes: u32, panics: Option<u32>) -> Inputs<Ring> {
 #[test]
 fn a_panic_on_any_thread_ends_the_run() {
     let mut whole = Parallel::new(ring(8, None), 2);
-    assert_eq!((whole.parts(), whole.window()), (8, Duration::from_ns(1)));
+    assert_eq!(
+        (whole.partitions(), whole.lookahead()),
+        (8, Duration::from_ns(1))
+    );
     whole.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(whole.delivered(), 101);
     // nodes are dealt in turn: node 0 runs on the calling thread, node 1 on the other
@@ -157,7 +160,10 @@ fn a_panic_on_any_thread_ends_the_run() {
 fn few_nodes_or_none() {
     let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
-    assert_eq!((none.parts(), none.delivered(), none.next()), (0, 0, None));
+    assert_eq!(
+        (none.partitions(), none.delivered(), none.next()),
+        (0, 0, None)
+    );
     assert_eq!(
         none.checksum(),
         Sequential::<Ring>::with_checksum(Inputs::new()).checksum()
@@ -197,7 +203,7 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     // an event at the last time there is
     inputs.event(Time::MAX, NodeId(3), 0).unwrap();
     let mut run = Both::on(inputs, &[1, 2, 3]);
-    assert_eq!(run.parts().0, [5, 5, 5]);
+    assert_eq!(run.partitions().0, [5, 5, 5]);
     let mut trace = Vec::new();
     run.run(Time::from_ps(40), &mut trace).unwrap();
     run.run(Time::MAX, &mut trace).unwrap();
@@ -261,13 +267,16 @@ fn two_tier(
 fn a_host_shares_the_part_of_its_switch() {
     // into a host 10 ns, into a switch 250 ns more, between switches 300 ns
     let mut run = two_tier(4, 6, 8, Duration::from_ns(50));
-    assert_eq!(run.parts(), (vec![10, 10, 10], Duration::from_ns(300)));
+    assert_eq!(run.partitions(), (vec![10, 10, 10], Duration::from_ns(300)));
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     assert!(run.delivered() > 5_000);
 
     // no trunks: every edge is short or leads to the one switch
     let mut star = two_tier(0, 1, 8, Duration::from_ns(50));
-    assert_eq!(star.parts(), (vec![1, 1, 1], Duration::from_ps(u64::MAX)));
+    assert_eq!(
+        star.partitions(),
+        (vec![1, 1, 1], Duration::from_ps(u64::MAX))
+    );
     star.run(Time::MAX, &mut trace).unwrap();
 }

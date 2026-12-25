@@ -54,7 +54,7 @@ where
                 true => other.run(until, &mut same),
                 false => other.run(until, &mut ()),
             };
-            let parts = other.parts();
+            let parts = other.partitions();
             assert_eq!(got, outcome, "outcome in {parts} parts");
             assert!(same == trace, "trace in {parts} parts");
             // a broken run answers for nothing but its violation and its trace
@@ -98,9 +98,9 @@ where
     }
 
     /// parts of each `Parallel`, and the window of the first
-    pub fn parts(&self) -> (Vec<usize>, Duration) {
-        let parts = self.many.iter().map(Parallel::parts).collect();
-        (parts, self.many[0].window())
+    pub fn partitions(&self) -> (Vec<usize>, Duration) {
+        let parts = self.many.iter().map(Parallel::partitions).collect();
+        (parts, self.many[0].lookahead())
     }
 }
 

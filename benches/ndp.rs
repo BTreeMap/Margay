@@ -80,7 +80,7 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
             run.run(Time::MAX, &mut ()).unwrap();
-            (run.parts(), run.delivered(), run.now())
+            (run.partitions(), run.delivered(), run.now())
         }
     };
     (start.elapsed().as_nanos() as f64, parts, events, end)

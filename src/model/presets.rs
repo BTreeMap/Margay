@@ -53,7 +53,7 @@ pub const ALL: [&Source; 12] = [
 mod tests {
     use super::*;
     use crate::model::MarkAt;
-    use crate::model::workload::Sizes;
+    use crate::model::workload::FlowSizeCdf;
 
     /// the published sizes are distributions, and their means by hand: each stretch has
     /// half the sum of its two sizes for its share of flows
@@ -68,9 +68,9 @@ mod tests {
                 1_000_000_000,
             ),
         ] {
-            assert_eq!(Sizes::new(sizes.points()), Ok(sizes));
+            assert_eq!(FlowSizeCdf::new(sizes.points()), Ok(sizes));
             assert_eq!(sizes.mean(), mean);
-            assert_eq!(sizes.at(u64::MAX), largest - 1);
+            assert_eq!(sizes.quantile(u64::MAX), largest - 1);
         }
     }
 

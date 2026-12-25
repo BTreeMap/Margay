@@ -57,7 +57,7 @@ fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
             let (hops, events, end) = (hops(run.nodes()), run.delivered(), run.now());
             Ran {
                 took,
-                parts: run.parts(),
+                parts: run.partitions(),
                 hops,
                 events,
                 end,

@@ -1,7 +1,7 @@
 #![doc = include_str!("trafficgenerator-8e7c516.md")]
 
 use super::Source;
-use crate::model::workload::Sizes;
+use crate::model::workload::FlowSizeCdf;
 
 /// the repository
 pub const SOURCE: Source = Source {
@@ -12,7 +12,7 @@ pub const SOURCE: Source = Source {
 };
 
 /// flow sizes of a data mining cluster, as the VL2 paper measured it
-pub const DATA_MINING: Sizes<'static> = Sizes::read(&[
+pub const DATA_MINING: FlowSizeCdf<'static> = FlowSizeCdf::read(&[
     (0, 0),
     (180, 1_000),
     (216, 2_000),

@@ -26,7 +26,7 @@ pub(super) struct Engine<N: Node> {
 }
 
 struct Wires {
-    part: u32,
+    partition: u32,
     /// edges of node `n`: `edges[first[n]..first[n + 1]]`
     first: Vec<u32>,
     edges: Vec<Edge>,
@@ -36,7 +36,7 @@ struct Wires {
 
 struct Edge {
     /// part of the node at the far end, and its place there
-    part: u32,
+    partition: u32,
     to: u32,
     rank: u32,
     minimum: u64,
@@ -49,16 +49,16 @@ impl<N: Node> Engine<N> {
     /// one engine per part. `part_of[n]`: the part of node `n`
     pub(super) fn split(
         sealed: Sealed<N>,
-        part_of: &[u32],
-        parts: usize,
+        partition_of: &[u32],
+        partitions: usize,
         checksum: bool,
     ) -> Vec<Engine<N>> {
-        let mut engines: Vec<Engine<N>> = (0..parts as u32)
-            .map(|part| Engine {
+        let mut engines: Vec<Engine<N>> = (0..partitions as u32)
+            .map(|partition| Engine {
                 nodes: Vec::new(),
                 ids: Vec::new(),
                 wires: Wires {
-                    part,
+                    partition,
                     first: vec![0],
                     edges: Vec::new(),
                     timers: Vec::new(),
@@ -72,17 +72,17 @@ impl<N: Node> Engine<N> {
                 delivered: 0,
             })
             .collect();
-        let mut counts = vec![0u32; parts];
-        let place: Vec<u32> = (part_of.iter())
-            .map(|part| {
-                let count = &mut counts[*part as usize];
+        let mut counts = vec![0u32; partitions];
+        let place: Vec<u32> = (partition_of.iter())
+            .map(|partition| {
+                let count = &mut counts[*partition as usize];
                 *count += 1;
                 *count - 1
             })
             .collect();
         let mut edges = sealed.edges.into_iter();
         for (id, node) in (0..).zip(sealed.nodes) {
-            let engine = &mut engines[part_of[id as usize] as usize];
+            let engine = &mut engines[partition_of[id as usize] as usize];
             engine.nodes.push(node);
             engine.ids.push(id);
             engine.wires.timers.push(0);
@@ -91,7 +91,7 @@ impl<N: Node> Engine<N> {
                 .wires
                 .edges
                 .extend(edges.by_ref().take(count as usize).map(|edge| Edge {
-                    part: part_of[edge.to as usize],
+                    partition: partition_of[edge.to as usize],
                     to: place[edge.to as usize],
                     rank: edge.rank,
                     minimum: edge.minimum,
@@ -106,7 +106,7 @@ impl<N: Node> Engine<N> {
                 place: spot(place[node as usize], Source::INPUT),
                 seq,
             };
-            engines[part_of[node as usize] as usize]
+            engines[partition_of[node as usize] as usize]
                 .queue
                 .push(key, message);
         }
@@ -140,8 +140,10 @@ impl<N: Node> Engine<N> {
                 self.nodes[node as usize].handle(now, Source::of(rank), message, &mut self.outbox);
                 for (edge, delay, message) in self.outbox.sent.drain(..) {
                     match self.wires.key(node, key.time, edge, delay) {
-                        Ok((part, key)) if part == self.wires.part => self.queue.push(key, message),
-                        Ok((part, key)) => self.away.push((part, key, message)),
+                        Ok((partition, key)) if partition == self.wires.partition => {
+                            self.queue.push(key, message)
+                        }
+                        Ok((partition, key)) => self.away.push((partition, key, message)),
                         Err(rule) => {
                             let node = NodeId(self.ids[node as usize]);
                             return Err(Violation {
@@ -190,7 +192,7 @@ impl Wires {
                 place: spot(node, Source::TIMER),
                 seq: *seq,
             };
-            return Ok((self.part, key));
+            return Ok((self.partition, key));
         };
         let (first, end) = (self.first[node as usize], self.first[node as usize + 1]);
         if number.0 >= end - first {
@@ -216,7 +218,7 @@ impl Wires {
         edge.last = arrival;
         edge.sent += 1;
         Ok((
-            edge.part,
+            edge.partition,
             Key {
                 time: arrival,
                 place: spot(edge.to, edge.rank),
