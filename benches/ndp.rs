@@ -43,7 +43,7 @@ const SWITCH: [Class; 2] = [
 const K: u32 = 12;
 const BYTES: u64 = 10_000_000;
 
-fn inputs() -> Inputs<Device<Ndp>> {
+fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
     network.among(Among::Digit);
     let config = csg_htsim_841d9e7::ndp(LINE.byte);
@@ -56,7 +56,7 @@ fn inputs() -> Inputs<Device<Ndp>> {
         let flow = Flow {
             to: tree.hosts[to as usize],
             id: from,
-            bytes: BYTES,
+            bytes,
             paths: tree.paths(from, to),
         };
         let from = tree.hosts[from as usize];
@@ -66,8 +66,8 @@ fn inputs() -> Inputs<Device<Ndp>> {
 }
 
 /// nanoseconds, parts, events, last time. `threads` of none: the sequential executor
-fn once(threads: Option<usize>) -> (f64, usize, u64, Time) {
-    let inputs = inputs();
+fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
+    let inputs = inputs(bytes);
     let start = Instant::now();
     let (parts, events, end) = match threads {
         None => {
@@ -85,6 +85,17 @@ fn once(threads: Option<usize>) -> (f64, usize, u64, Time) {
 }
 
 fn main() {
+    // one run of that many bytes a host, on that many threads if a second number says so:
+    // for a tool that counts instructions, or to time two builds in turn
+    let sizes: Vec<u64> = std::env::args()
+        .filter_map(|size| size.parse().ok())
+        .collect();
+    if let [bytes, ref threads @ ..] = sizes[..] {
+        let threads = threads.first().map(|threads| *threads as usize);
+        let (took, _, events, _) = once(bytes, threads);
+        let each = took / events as f64;
+        return println!("{events} events, {each:.1} ns per event");
+    }
     println!(
         "{:>6} {:>6} {:>7} {:>10} {:>8} {:>7} {:>12}",
         "hosts", "parts", "threads", "events", "ns/event", "ms", "us simulated"
@@ -92,7 +103,7 @@ fn main() {
     let mut same = None;
     for threads in [None, Some(1), Some(2)] {
         // the fastest of three runs: the machine is shared
-        let runs = [(); 3].map(|()| once(threads));
+        let runs = [(); 3].map(|()| once(BYTES, threads));
         let (took, parts, events, end) = runs
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
