@@ -2,9 +2,9 @@
 //! the leaves. the network of pFabric (SIGCOMM 2013) is 9 leaves, 4 spines and 16
 //! hosts a leaf
 
-use super::frame::Address;
 use super::host::Transport;
 use super::network::{Network, NetworkError};
+use super::packet::Address;
 use super::port::{Class, Line};
 use crate::kernel::Duration;
 

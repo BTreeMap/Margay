@@ -11,7 +11,7 @@ use margay::model::{
 };
 use std::error::Error;
 
-/// 1 us a link, no gap between frames, nothing inside a switch: htsim's defaults
+/// 1 us a link, no gap between packets, nothing inside a switch: htsim's defaults
 fn line(gbps: u64) -> Line {
     Line {
         byte: Duration::from_ps(8_000 / gbps),
@@ -49,7 +49,7 @@ const HOST: [Class; 2] = [Class {
     trim: None,
 }; 2];
 
-/// frames the switches trimmed, and frames they dropped
+/// packets the switches trimmed, and packets they dropped
 fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> (u64, u64) {
     let ports = nodes
         .filter_map(Device::switch)

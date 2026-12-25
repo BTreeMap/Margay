@@ -6,8 +6,8 @@
 //! as there: no retransmission timer, so a packet whose header is lost too is
 //! lost for good
 
-use super::frame::{Address, Ecn, Frame};
 use super::host::{Nic, Transport};
+use super::packet::{Address, Ecn, Packet};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,7 +17,7 @@ use std::ops::Bound;
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// payload of a packet
-    pub packet: u32,
+    pub mss: u32,
     /// headers of a packet, and all of an acknowledgement or a pull
     pub header: u32,
     /// packets sent before the first pull
@@ -37,11 +37,11 @@ pub struct Flow {
     pub id: u32,
     /// payload
     pub bytes: u64,
-    /// paths to the receiver, named 0 to `paths - 1` by the entropy of a frame
+    /// paths to the receiver, named 0 to `paths - 1` by the entropy of a packet
     pub paths: u32,
 }
 
-/// header of an NDP frame. `flow` is the number of the flow at its sender
+/// header of an NDP packet. `flow` is the number of the flow at its sender
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Segment {
     /// a packet of a flow
@@ -121,7 +121,7 @@ struct Sender {
     sent_again: u32,
     /// highest count of pulls heard of, and how many are used
     pulls: u32,
-    pulled: u32,
+    notify: u32,
     walk: Walk,
     began: Time,
 }
@@ -199,7 +199,7 @@ impl Ndp {
     }
 
     fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut Nic<Ndp>) {
-        let frame = Frame {
+        let packet = Packet {
             to,
             from: nic.address(),
             bytes: self.config.header,
@@ -210,7 +210,7 @@ impl Ndp {
             trimmed: false,
             header,
         };
-        nic.send(frame);
+        nic.send(packet);
     }
 
     /// sends an acknowledgement, with the pull if the pacer lets one go now
@@ -232,7 +232,7 @@ impl Ndp {
         } else {
             if idle && !self.pacer.armed {
                 self.pacer.armed = true;
-                nic.wake(self.config.pull_gap - since, ());
+                nic.timer(self.config.pull_gap - since, ());
             }
             self.pacer
                 .waiting
@@ -257,8 +257,8 @@ impl Ndp {
             return;
         };
         sender.pulls = sender.pulls.max(heard);
-        while sender.pulled < sender.pulls && sender.send(flow, config, random, nic) {
-            sender.pulled += 1;
+        while sender.notify < sender.pulls && sender.send(flow, config, random, nic) {
+            sender.notify += 1;
         }
     }
 }
@@ -282,10 +282,10 @@ impl Sender {
             }
             None => return false,
         };
-        let frame = Frame {
+        let packet = Packet {
             to: self.to,
             from: nic.address(),
-            bytes: config.packet + config.header,
+            bytes: config.mss + config.header,
             entropy: self.walk.next(random),
             class: config.class,
             ecn: Ecn::No,
@@ -298,19 +298,19 @@ impl Sender {
                 paths: self.walk.order.len() as u32,
             },
         };
-        nic.send(frame);
+        nic.send(packet);
         true
     }
 }
 
 impl Transport for Ndp {
     type Header = Segment;
-    type Wake = ();
+    type Timer = ();
     type Start = Flow;
     type Record = Done;
 
     fn start(&mut self, flow: Flow, nic: &mut Nic<Ndp>) {
-        let packets = flow.bytes.div_ceil(u64::from(self.config.packet)) as u32;
+        let packets = flow.bytes.div_ceil(u64::from(self.config.mss)) as u32;
         let mut sender = Sender {
             to: flow.to,
             packets,
@@ -318,7 +318,7 @@ impl Transport for Ndp {
             again: BTreeSet::new(),
             sent_again: 0,
             pulls: 0,
-            pulled: 0,
+            notify: 0,
             walk: Walk::new(flow.paths, &mut self.random),
             began: nic.now(),
         };
@@ -328,15 +328,15 @@ impl Transport for Ndp {
         self.sending.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, frame: Frame<Segment>, nic: &mut Nic<Ndp>) {
-        match frame.header {
+    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<Ndp>) {
+        match packet.header {
             Segment::Data {
                 flow,
                 number,
                 last,
                 paths,
             } => {
-                let key = (frame.from, flow);
+                let key = (packet.from, flow);
                 let random = &mut self.random;
                 let receiver = self.receiving.entry(key).or_insert_with(|| Receiver {
                     through: 0,
@@ -347,7 +347,7 @@ impl Transport for Ndp {
                 });
                 receiver.pulls += 1;
                 let (pulls, entropy) = (receiver.pulls, receiver.walk.next(&mut self.random));
-                if frame.trimmed {
+                if packet.trimmed {
                     let nack = Segment::Nack {
                         flow,
                         number,
@@ -420,7 +420,7 @@ impl Transport for Ndp {
                     return;
                 };
                 sender.again.insert(number);
-                if pull || sender.pulled < sender.pulls {
+                if pull || sender.notify < sender.pulls {
                     self.pull(flow, pulls, nic);
                 }
             }
@@ -429,7 +429,7 @@ impl Transport for Ndp {
     }
 
     /// the pacer's timer: the next flow in turn gets its pull
-    fn wake(&mut self, _: (), nic: &mut Nic<Ndp>) {
+    fn timer(&mut self, _: (), nic: &mut Nic<Ndp>) {
         self.pacer.armed = false;
         let after = self.pacer.turn.map_or(Bound::Unbounded, Bound::Excluded);
         let waiting = |range| {
@@ -467,7 +467,7 @@ impl Transport for Ndp {
         );
         if self.pacer.waiting.values().any(|pulls| !pulls.is_empty()) {
             self.pacer.armed = true;
-            nic.wake(self.config.pull_gap, ());
+            nic.timer(self.config.pull_gap, ());
         }
     }
 }

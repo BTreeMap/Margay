@@ -1,7 +1,7 @@
 //! an optical circuit switch: light in at a port leaves at its partner, or is lost.
-//! simplified: a frame is heard at its last bit, so nothing behind the switch cuts through
+//! simplified: a packet is heard at its last bit, so nothing behind the switch cuts through
 
-use super::{Record, Signal};
+use super::{Event, Record};
 use crate::kernel::{Duration, Incoming, Outbox, Outgoing, Source, Time};
 
 /// one port of an optical circuit switch
@@ -9,7 +9,7 @@ use crate::kernel::{Duration, Incoming, Outbox, Outgoing, Source, Time};
 pub struct Fiber {
     /// time of a byte on the line in
     pub byte: Duration,
-    /// bytes before each frame on the line in
+    /// bytes before each packet on the line in
     pub preamble: u32,
     /// from this port to the queue at its far end
     pub reach: Duration,
@@ -21,7 +21,7 @@ pub struct Fiber {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Circuit {
     to: u32,
-    /// frames that begin earlier are lost
+    /// packets that begin earlier are lost
     since: Time,
 }
 
@@ -30,7 +30,7 @@ struct Port {
     fiber: Fiber,
     circuit: Option<Circuit>,
     /// the last circuit that ended after light had returned on it, and when it ended.
-    /// one is enough: a frame passes on an ended circuit only at the moment it ended, and
+    /// one is enough: a packet passes on an ended circuit only at the moment it ended, and
     /// of the circuits that end at one moment only the one made before it was lit
     was: Option<(Circuit, Time)>,
 }
@@ -38,9 +38,9 @@ struct Port {
 /// what an optical circuit switch has done so far
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Passed {
-    /// frames that crossed
-    pub frames: u64,
-    /// frames that met no circuit, or a dark one
+    /// packets that crossed
+    pub packets: u64,
+    /// packets that met no circuit, or a dark one
     pub lost: u64,
 }
 
@@ -116,7 +116,7 @@ impl Ocs {
         }
     }
 
-    /// where a frame of `bytes` goes whose last bit comes in at `port` now
+    /// where a packet of `bytes` goes whose last bit comes in at `port` now
     fn through(&self, now: Time, port: u32, bytes: u32) -> Option<u32> {
         let port = self.ports.get(port as usize)?;
         let took = port.fiber.byte * u64::from(port.fiber.preamble + bytes);
@@ -134,24 +134,24 @@ impl Ocs {
         &mut self,
         now: Time,
         from: Source,
-        signal: Signal<H, W, S>,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        event: Event<H, W, S>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) {
-        match (signal, from) {
-            (Signal::Circuit { port, to }, _) => self.change(now, port, to),
-            (Signal::Frame(frame), Source::Edge(Incoming(port))) => {
-                match self.through(now, port, frame.bytes) {
+        match (event, from) {
+            (Event::Reconfigure { port, peer }, _) => self.change(now, port, peer),
+            (Event::Packet(packet), Source::Edge(Incoming(port))) => {
+                match self.through(now, port, packet.bytes) {
                     Some(to) => {
-                        self.passed.frames += 1;
+                        self.passed.packets += 1;
                         let reach = self.ports[to as usize].fiber.reach;
-                        out.send(Outgoing(to), reach, Signal::Frame(frame));
+                        out.send(Outgoing(to), reach, Event::Packet(packet));
                     }
                     None => {
                         self.passed.lost += 1;
                         out.record(|| Record::Lost {
-                            to: frame.to,
-                            from: frame.from,
-                            bytes: frame.bytes,
+                            to: packet.to,
+                            from: packet.from,
+                            bytes: packet.bytes,
                         });
                     }
                 }
@@ -165,20 +165,20 @@ impl Ocs {
 mod tests {
     use super::*;
 
-    /// 800 Gb/s: a frame of 1,000 bytes after 8 of preamble is 10,080 ps on the line
+    /// 800 Gb/s: a packet of 1,000 bytes after 8 of preamble is 10,080 ps on the line
     const FIBER: Fiber = Fiber {
         byte: Duration::from_ps(10),
         preamble: 8,
         reach: Duration::from_ns(10),
         lock: Duration::ZERO,
     };
-    const FRAME: u64 = 10_080;
+    const PACKET: u64 = 10_080;
 
     fn at(ps: u64) -> Time {
         Time::from_ps(ps)
     }
 
-    /// a circuit made at 1 us with 1 us of dark and 1 us of lock is lit from 3 us. a frame
+    /// a circuit made at 1 us with 1 us of dark and 1 us of lock is lit from 3 us. a packet
     /// passes if its first bit is at the switch from then on
     #[test]
     fn a_frame_passes_if_it_begins_once_the_circuit_is_lit() {
@@ -188,12 +188,12 @@ mod tests {
         };
         let mut ocs = Ocs::new(Duration::from_us(1), vec![locks; 2]);
         ocs.change(at(1_000_000), 0, Some(1));
-        assert_eq!(ocs.through(at(3_000_000 + FRAME - 1), 0, 1_000), None);
-        assert_eq!(ocs.through(at(3_000_000 + FRAME), 0, 1_000), Some(1));
-        assert_eq!(ocs.through(at(3_000_000 + FRAME), 1, 1_000), Some(0));
+        assert_eq!(ocs.through(at(3_000_000 + PACKET - 1), 0, 1_000), None);
+        assert_eq!(ocs.through(at(3_000_000 + PACKET), 0, 1_000), Some(1));
+        assert_eq!(ocs.through(at(3_000_000 + PACKET), 1, 1_000), Some(0));
     }
 
-    /// a circuit ends at 5 us. a frame whose last bit is at the switch by then has crossed
+    /// a circuit ends at 5 us. a packet whose last bit is at the switch by then has crossed
     #[test]
     fn a_frame_passes_if_it_ends_before_its_circuit_does() {
         let mut ocs = Ocs::new(Duration::ZERO, vec![FIBER; 3]).joined(0, 1);
@@ -201,14 +201,14 @@ mod tests {
         assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000), 1, 1_000), Some(0));
         assert_eq!(ocs.through(at(5_000_001), 0, 1_000), None);
-        assert_eq!(ocs.through(at(5_000_000 + FRAME), 0, 1_000), Some(2));
+        assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(2));
         // the port that was left has no circuit, and one that never had one loses all
         assert_eq!(ocs.through(at(6_000_000), 1, 1_000), None);
         assert_eq!((ocs.partner(1), ocs.partner(2)), (None, Some(0)));
     }
 
     /// circuits made and ended in one moment, or ended while still dark, carried nothing:
-    /// a frame that ends as its own circuit does still passes on it
+    /// a packet that ends as its own circuit does still passes on it
     #[test]
     fn a_circuit_that_was_never_lit_hides_none_before_it() {
         let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 4]).joined(0, 1);
@@ -219,7 +219,7 @@ mod tests {
         ocs.change(at(5_000_000), 0, Some(2));
         ocs.change(at(5_500_000), 0, Some(3));
         assert_eq!(ocs.through(at(5_500_000), 0, 1_000), None);
-        assert_eq!(ocs.through(at(6_500_000 + FRAME), 0, 1_000), Some(3));
+        assert_eq!(ocs.through(at(6_500_000 + PACKET), 0, 1_000), Some(3));
     }
 
     /// a circuit told to be what it is stays lit, said from either port
@@ -228,7 +228,7 @@ mod tests {
         let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 2]).joined(0, 1);
         ocs.change(at(5_000_000), 0, Some(1));
         ocs.change(at(5_000_000), 1, Some(0));
-        assert_eq!(ocs.through(at(5_000_000 + FRAME), 0, 1_000), Some(1));
-        assert_eq!(ocs.through(at(5_000_000 + FRAME), 1, 1_000), Some(0));
+        assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(1));
+        assert_eq!(ocs.through(at(5_000_000 + PACKET), 1, 1_000), Some(0));
     }
 }

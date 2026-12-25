@@ -1,5 +1,5 @@
 //! the network `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts per
-//! leaf. every host sends one message to the host half the network away, each frame on
+//! leaf. every host sends one message to the host half the network away, each packet on
 //! its own path
 
 use margay::kernel::{Duration, Time};
@@ -30,14 +30,14 @@ const CLASSES: [Class; 2] = [
         trim: None,
     },
 ];
-/// bytes of a frame
+/// bytes of a packet
 pub const PAYLOAD: u32 = 4_096;
 pub const HEADER: u32 = 64;
 pub const SEED: u64 = 1;
 
 /// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
-pub fn network(leaves: u32, each: u32, frames: u64) -> Built<Burst> {
+pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Burst> {
     let mut network = Network::new(SEED);
     let spines: Vec<_> = (0..each).map(|_| network.switch(INSIDE)).collect();
     let mut hosts = Vec::new();
@@ -56,7 +56,7 @@ pub fn network(leaves: u32, each: u32, frames: u64) -> Built<Burst> {
         let message = Message {
             to: *to,
             flow: 0,
-            bytes: frames * u64::from(PAYLOAD),
+            bytes: packets * u64::from(PAYLOAD),
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }

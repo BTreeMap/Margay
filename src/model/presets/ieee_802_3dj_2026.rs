@@ -15,7 +15,7 @@ pub const SOURCE: Source = Source {
 /// speeds of Ethernet with a standard, in Gb/s
 pub const SPEEDS: [u64; 10] = [1, 10, 25, 40, 50, 100, 200, 400, 800, 1_600];
 
-/// Ethernet at `gbps` over `reach`: 8 bytes before each frame and 12 idle after.
+/// Ethernet at `gbps` over `reach`: 8 bytes before each packet and 12 idle after.
 /// a byte takes a whole number of picoseconds at every speed in `SPEEDS`
 pub const fn ethernet(gbps: u64, reach: Duration) -> Line {
     Line {

@@ -4,8 +4,8 @@
 //! simplified: no handshake, no receive window, no selective acknowledgement, and
 //! every segment but a flow's last is full
 
-use super::frame::{Address, Ecn, Frame};
 use super::host::{Nic, Transport};
+use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use std::collections::BTreeMap;
 
@@ -20,7 +20,7 @@ pub struct Config {
     pub window: u32,
     /// least time a sender waits for an acknowledgement before it sends again, and the first
     pub patience: Duration,
-    /// DCTCP: frames may be marked, and the window shrinks by half the share marked
+    /// DCTCP: packets may be marked, and the window shrinks by half the share marked
     pub dctcp: Option<Dctcp>,
     /// delayed acknowledgements (RFC 1122, RFC 5681): a receiver answers every second
     /// segment, and a lone one after this long. keep it below `patience`. with DCTCP it
@@ -33,7 +33,7 @@ pub struct Config {
     pub abc: u32,
     /// how a window grows above its threshold
     pub growth: Growth,
-    /// class of every frame at ports
+    /// class of every packet at ports
     pub class: u8,
 }
 
@@ -86,11 +86,11 @@ pub struct Flow {
     pub id: u32,
     /// payload
     pub bytes: u64,
-    /// names the path of its frames
+    /// names the path of its packets
     pub entropy: u32,
 }
 
-/// header of a TCP frame. `flow` is the number of the flow at its sender
+/// header of a TCP packet. `flow` is the number of the flow at its sender
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Segment {
     /// payload: `length` bytes from byte `from` of the flow
@@ -136,7 +136,7 @@ pub enum Timer {
 
 /// what a sender writes to the trace
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Event {
+pub enum Record {
     /// the window of a flow shrank
     Cut {
         /// number of the flow at its sender
@@ -277,7 +277,7 @@ const ONE: u64 = 1 << 20;
 const LONGEST: Duration = Duration::from_s(60);
 
 impl Config {
-    /// 1,500 byte frames, an initial window of 2 segments, every segment answered at once,
+    /// 1,500 byte packets, an initial window of 2 segments, every segment answered at once,
     /// growth with every acknowledgement
     pub const fn new(patience: Duration, dctcp: Option<Dctcp>) -> Config {
         Config {
@@ -351,9 +351,9 @@ impl Sender {
         }
     }
 
-    fn frame(&self, config: &Config, from: u64, nic: &Nic<Tcp>) -> Frame<Segment> {
+    fn packet(&self, config: &Config, from: u64, nic: &Nic<Tcp>) -> Packet<Segment> {
         let length = u64::from(config.segment).min(self.flow.bytes - from) as u32;
-        Frame {
+        Packet {
             to: self.flow.to,
             from: nic.address(),
             bytes: length + config.header,
@@ -382,7 +382,7 @@ impl Sender {
                 break;
             }
             self.again += u32::from(self.next < self.top);
-            nic.send(self.frame(config, self.next, nic));
+            nic.send(self.packet(config, self.next, nic));
             if let Phase::Reducing(reducing) = &mut self.phase {
                 reducing.out += end - self.next;
             }
@@ -394,7 +394,7 @@ impl Sender {
     /// sends the first unacknowledged segment again
     fn repeat(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
         self.again += 1;
-        nic.send(self.frame(config, self.base, nic));
+        nic.send(self.packet(config, self.base, nic));
     }
 
     /// keeps a timer pending for the deadline while anything is unacknowledged
@@ -410,7 +410,7 @@ impl Sender {
         if self.timer.is_none_or(|timer| timer > deadline) {
             self.timer = Some(deadline);
             let flow = self.flow.id;
-            nic.wake(deadline - nic.now(), Timer::Patience { flow });
+            nic.timer(deadline - nic.now(), Timer::Patience { flow });
         }
     }
 
@@ -467,7 +467,7 @@ impl Sender {
                 }
             }
             let (flow, cause, window) = (self.flow.id, Cause::Marks, self.threshold);
-            nic.record(|| Event::Cut {
+            nic.record(|| Record::Cut {
                 flow,
                 cause,
                 window,
@@ -603,7 +603,7 @@ impl Sender {
                 self.recount(config.growth);
                 (self.phase, self.after) = (Phase::Repairing(self.top), self.top);
                 let (flow, cause, window) = (self.flow.id, Cause::Repeats, self.threshold);
-                nic.record(|| Event::Cut {
+                nic.record(|| Record::Cut {
                     flow,
                     cause,
                     window,
@@ -632,7 +632,7 @@ impl Sender {
             self.patience = (self.patience * 2).min(LONGEST);
             self.deadline = None;
             let (flow, cause, window) = (self.flow.id, Cause::Silence, self.window);
-            nic.record(|| Event::Cut {
+            nic.record(|| Record::Cut {
                 flow,
                 cause,
                 window,
@@ -644,16 +644,16 @@ impl Sender {
 
 impl Transport for Tcp {
     type Header = Segment;
-    type Wake = Timer;
+    type Timer = Timer;
     type Start = Flow;
-    type Record = Event;
+    type Record = Record;
 
     fn start(&mut self, flow: Flow, nic: &mut Nic<Tcp>) {
         let mut sender = Sender::new(&self.config, flow, nic.now());
         sender.fill(&self.config, nic);
         if flow.bytes == 0 {
             let (to, flow, took) = (flow.to, flow.id, Duration::ZERO);
-            return nic.record(|| Event::Done {
+            return nic.record(|| Record::Done {
                 to,
                 flow,
                 again: 0,
@@ -664,15 +664,15 @@ impl Transport for Tcp {
         self.sending.insert(flow.id, sender);
     }
 
-    fn receive(&mut self, frame: Frame<Segment>, nic: &mut Nic<Tcp>) {
-        match frame.header {
+    fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<Tcp>) {
+        match packet.header {
             Segment::Data {
                 flow,
                 from,
                 length,
                 sent,
             } => {
-                let receiver = self.receiving.entry((frame.from, flow)).or_default();
+                let receiver = self.receiving.entry((packet.from, flow)).or_default();
                 let before = receiver.through;
                 let in_order = from == before && receiver.beyond.is_empty();
                 if from > before {
@@ -687,14 +687,14 @@ impl Transport for Tcp {
                         receiver.through = receiver.through.max(first + u64::from(length));
                     }
                 }
-                let marked = frame.ecn == Ecn::Congested;
+                let marked = packet.ecn == Ecn::Congested;
                 let (through, held) = (receiver.through, receiver.held.take());
                 let answer = |nic: &mut Nic<Tcp>, through, sent, marked| {
-                    nic.send(Frame {
-                        to: frame.from,
+                    nic.send(Packet {
+                        to: packet.from,
                         from: nic.address(),
                         bytes: self.config.header,
-                        entropy: frame.entropy,
+                        entropy: packet.entropy,
                         class: self.config.class,
                         ecn: Ecn::No,
                         trimmable: false,
@@ -719,15 +719,15 @@ impl Transport for Tcp {
                     // the first of a pair waits for the second
                     (Some(wait), true, None) => {
                         let due = nic.now() + wait;
-                        let entropy = frame.entropy;
+                        let entropy = packet.entropy;
                         receiver.held = Some(Held {
                             sent,
                             marked,
                             entropy,
                             due,
                         });
-                        let from = frame.from;
-                        nic.wake(wait, Timer::Answer { from, flow });
+                        let from = packet.from;
+                        nic.timer(wait, Timer::Answer { from, flow });
                     }
                     // the second answers for both. out of order, every segment is answered
                     (_, _, pair) => {
@@ -741,7 +741,7 @@ impl Transport for Tcp {
                     return;
                 };
                 if sender.acknowledged(&self.config, ack, nic) {
-                    let done = Event::Done {
+                    let done = Record::Done {
                         to: sender.flow.to,
                         flow,
                         again: sender.again,
@@ -755,7 +755,7 @@ impl Transport for Tcp {
         }
     }
 
-    fn wake(&mut self, timer: Timer, nic: &mut Nic<Tcp>) {
+    fn timer(&mut self, timer: Timer, nic: &mut Nic<Tcp>) {
         match timer {
             Timer::Patience { flow } => {
                 if let Some(sender) = self.sending.get_mut(&flow) {
@@ -769,7 +769,7 @@ impl Transport for Tcp {
                 // a timer of a segment answered since is left to pass
                 if let Some(held) = receiver.held.filter(|held| held.due <= nic.now()) {
                     receiver.held = None;
-                    nic.send(Frame {
+                    nic.send(Packet {
                         to: from,
                         from: nic.address(),
                         bytes: self.config.header,

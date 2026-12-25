@@ -16,7 +16,7 @@ struct Relay {
     out: Vec<Duration>,
 }
 
-/// the size of a frame's description, not its bytes
+/// the size of a packet's description, not its bytes
 #[derive(Hash)]
 struct Token([u64; 4]);
 

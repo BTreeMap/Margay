@@ -1,6 +1,6 @@
 //! cost per packet-hop: a two-tier network at 800 Gb/s, as many spines as hosts
 //! per leaf. every host sends one message to a host half the network away,
-//! each frame on its own path. a packet-hop is one frame over one link.
+//! each packet on its own path. a packet-hop is one packet over one link.
 //! each size on the sequential executor, then in parts on one thread and on two
 
 // the one place that may read the wall clock
@@ -12,16 +12,16 @@ use fabric::{network, refuse, sizes, timed};
 use margay::kernel::{Parallel, Sequential, Time};
 use margay::model::{Burst, Device};
 
-const USAGE: &str = "clos: want no numbers, or LEAVES EACH FRAMES [THREADS]";
+const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 
-/// frames each port sent
+/// packets each port sent
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<Burst>>) -> u64 {
     let ports = nodes.flat_map(|node| match (node.host(), node.switch()) {
         (Some(host), _) => vec![host.port().counts()],
         (_, Some(switch)) => switch.ports().iter().map(|port| port.counts()).collect(),
         _ => vec![],
     });
-    ports.map(|counts| counts.frames).sum()
+    ports.map(|counts| counts.packets).sum()
 }
 
 /// what one run gave
@@ -35,9 +35,9 @@ struct Ran {
 }
 
 /// `threads` of none: the sequential executor
-fn once(leaves: u32, each: u32, frames: u64, threads: Option<usize>) -> Ran {
+fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
     let hosts = u64::from(leaves) * u64::from(each);
-    let inputs = network(leaves, each, frames).inputs;
+    let inputs = network(leaves, each, packets).inputs;
     let ran = match threads {
         None => {
             let mut run = Sequential::new(inputs);
@@ -64,13 +64,17 @@ fn once(leaves: u32, each: u32, frames: u64, threads: Option<usize>) -> Ran {
             }
         }
     };
-    assert_eq!(ran.hops, 4 * frames * hosts, "every frame over four links");
+    assert_eq!(
+        ran.hops,
+        4 * packets * hosts,
+        "every packet over four links"
+    );
     ran
 }
 
 /// the fastest of three runs: the machine is shared
-fn measure(leaves: u32, each: u32, frames: u64, threads: Option<usize>) {
-    let runs = [(); 3].map(|()| once(leaves, each, frames, threads));
+fn measure(leaves: u32, each: u32, packets: u64, threads: Option<usize>) {
+    let runs = [(); 3].map(|()| once(leaves, each, packets, threads));
     let ran = runs
         .iter()
         .min_by(|a, b| a.took.total_cmp(&b.took))
@@ -93,11 +97,11 @@ fn main() {
     // one run of one size, on that many threads if a fourth number says so: for a tool that
     // counts instructions, or to time two builds in turn
     let sizes = sizes(USAGE);
-    if let [leaves, each, frames, ref threads @ ..] = sizes[..]
+    if let [leaves, each, packets, ref threads @ ..] = sizes[..]
         && threads.len() < 2
     {
         let threads = threads.first().map(|threads| *threads as usize);
-        let ran = once(leaves as u32, each as u32, frames, threads);
+        let ran = once(leaves as u32, each as u32, packets, threads);
         let each = ran.took / ran.hops as f64;
         return println!(
             "{} packet-hops, {} events, {each:.1} ns per packet-hop",
@@ -119,9 +123,9 @@ fn main() {
         "ns/event",
         "us simulated"
     );
-    for (leaves, each, frames) in [(16, 16, 20_000), (64, 32, 2_500), (128, 64, 600)] {
+    for (leaves, each, packets) in [(16, 16, 20_000), (64, 32, 2_500), (128, 64, 600)] {
         for threads in [None, Some(1), Some(2)] {
-            measure(leaves, each, frames, threads);
+            measure(leaves, each, packets, threads);
         }
     }
 }

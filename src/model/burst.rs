@@ -1,25 +1,25 @@
-//! the least a transport can be: each message goes out as full frames, as fast
+//! the least a transport can be: each message goes out as full packets, as fast
 //! as the wire takes them. no acknowledgement and no recovery. for tests of
 //! ports and switches, and as a pattern for a real transport
 
-use super::frame::{Address, Ecn, Frame};
 use super::host::{Nic, Transport};
+use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
 /// sends messages one after another, counts what arrives
 #[derive(Clone)]
 pub struct Burst {
-    /// length of a full frame
-    frame: u32,
+    /// length of a full packet
+    packet: u32,
     /// of which headers
     header: u32,
     class: u8,
-    /// a new path for every frame, or one path per message
+    /// a new path for every packet, or one path per message
     spray: bool,
     waiting: VecDeque<(Message, Time)>,
     sent: u32,
-    /// per sender and message: payload bytes, frames whole, frames trimmed
+    /// per sender and message: payload bytes, packets whole, packets trimmed
     arrived: BTreeMap<(Address, u32), (u64, u64, u64)>,
 }
 
@@ -34,7 +34,7 @@ pub struct Message {
     pub bytes: u64,
 }
 
-/// header of a frame of a message
+/// header of a packet of a message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Part {
     flow: u32,
@@ -44,7 +44,7 @@ pub struct Part {
     began: Time,
 }
 
-/// written when the last frame of a message arrives
+/// written when the last packet of a message arrives
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Received {
     /// sender
@@ -53,20 +53,20 @@ pub struct Received {
     pub flow: u32,
     /// payload that arrived
     pub bytes: u64,
-    /// frames that arrived whole
+    /// packets that arrived whole
     pub whole: u64,
-    /// frames that arrived without payload
+    /// packets that arrived without payload
     pub trimmed: u64,
-    /// from the message's start to its last frame
+    /// from the message's start to its last packet
     pub took: Duration,
 }
 
 impl Burst {
-    /// frames of `frame` bytes with `header` bytes of headers, queued in `class`
-    pub fn new(frame: u32, header: u32, class: u8, spray: bool) -> Burst {
-        assert!(header < frame, "a frame longer than its headers");
+    /// packets of `packet` bytes with `header` bytes of headers, queued in `class`
+    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> Burst {
+        assert!(header < packet, "a packet longer than its headers");
         Burst {
-            frame,
+            packet,
             header,
             class,
             spray,
@@ -76,7 +76,7 @@ impl Burst {
         }
     }
 
-    /// of message `flow` from `from`: payload bytes, frames whole, frames trimmed
+    /// of message `flow` from `from`: payload bytes, packets whole, packets trimmed
     pub fn arrived(&self, from: Address, flow: u32) -> (u64, u64, u64) {
         self.arrived.get(&(from, flow)).copied().unwrap_or_default()
     }
@@ -85,9 +85,9 @@ impl Burst {
         let Some((message, began)) = self.waiting.front_mut() else {
             return;
         };
-        let payload = message.bytes.min(u64::from(self.frame - self.header)) as u32;
+        let payload = message.bytes.min(u64::from(self.packet - self.header)) as u32;
         message.bytes -= u64::from(payload);
-        let frame = Frame {
+        let packet = Packet {
             to: message.to,
             from: nic.address(),
             bytes: self.header + payload,
@@ -107,16 +107,16 @@ impl Burst {
             self.waiting.pop_front();
         }
         self.sent = self.sent.wrapping_add(1);
-        nic.send(frame);
+        nic.send(packet);
         if !self.waiting.is_empty() {
-            nic.pull();
+            nic.notify_idle();
         }
     }
 }
 
 impl Transport for Burst {
     type Header = Part;
-    type Wake = ();
+    type Timer = ();
     type Start = Message;
     type Record = Received;
 
@@ -127,21 +127,21 @@ impl Transport for Burst {
         }
     }
 
-    fn receive(&mut self, frame: Frame<Part>, nic: &mut Nic<Burst>) {
+    fn receive(&mut self, packet: Packet<Part>, nic: &mut Nic<Burst>) {
         let Part {
             flow,
             payload,
             last,
             began,
-        } = frame.header;
-        let (bytes, whole, trimmed) = self.arrived.entry((frame.from, flow)).or_default();
-        match frame.trimmed {
+        } = packet.header;
+        let (bytes, whole, trimmed) = self.arrived.entry((packet.from, flow)).or_default();
+        match packet.trimmed {
             true => *trimmed += 1,
             false => (*bytes, *whole) = (*bytes + u64::from(payload), *whole + 1),
         }
         if last {
             let (bytes, whole, trimmed) = (*bytes, *whole, *trimmed);
-            let (from, took) = (frame.from, nic.now() - began);
+            let (from, took) = (packet.from, nic.now() - began);
             nic.record(|| Received {
                 from,
                 flow,
@@ -153,9 +153,9 @@ impl Transport for Burst {
         }
     }
 
-    fn wake(&mut self, _: (), _: &mut Nic<Burst>) {}
+    fn timer(&mut self, _: (), _: &mut Nic<Burst>) {}
 
-    fn ready(&mut self, nic: &mut Nic<Burst>) {
+    fn port_idle(&mut self, nic: &mut Nic<Burst>) {
         self.next(nic);
     }
 }

@@ -11,7 +11,7 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
-use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
 use margay::model::{Built, Class, Line, Loss, Mark, Network, Record};
 use std::error::Error;
 use std::time::Instant;
@@ -105,7 +105,7 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
     samples.sort_unstable();
     let cut = |(_, _, record): &(Time, _, _)| {
         let cause = Cause::Marks;
-        matches!(record, Record::Transport(Event::Cut { cause: c, .. }) if *c == cause)
+        matches!(record, Record::Transport(tcp::Record::Cut { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
     let counts = run
@@ -148,7 +148,7 @@ fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),
         run.delivered(),
-        counts.frames,
+        counts.packets,
         counts.dropped,
     );
     Ok(())

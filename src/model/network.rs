@@ -1,13 +1,13 @@
 //! puts a network together: switches, hosts, links, and the routes that follow.
 //! simplified: routes are those of the circuits joined before the run, and stay
 
-use super::frame::Address;
 use super::host::{Host, Transport};
 use super::ocs::{Fiber, Ocs};
+use super::packet::Address;
 use super::port::{Class, Line, Port, WhileDown};
 use super::random::Random;
 use super::switch::{Among, Switch};
-use super::{Device, Signal};
+use super::{Device, Event};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -44,7 +44,7 @@ impl From<Address> for PortOf {
 pub struct Network<T: Transport> {
     seed: u64,
     among: Among,
-    /// bytes of a frame a switch waits for, if not all
+    /// bytes of a packet a switch waits for, if not all
     head: Option<u32>,
     /// per switch: time inside it, then the far end of each port
     switches: Vec<(Duration, Vec<End>)>,
@@ -55,7 +55,7 @@ pub struct Network<T: Transport> {
     starts: Vec<(Time, usize, T::Start)>,
     /// when, at which optical circuit switch, which port, joined to what
     changes: Vec<(Time, u32, u32, Option<u32>)>,
-    /// when, at which end, which port, until when, and its frames meanwhile
+    /// when, at which end, which port, until when, and its packets meanwhile
     downs: Vec<(Time, End, u32, Time, WhileDown)>,
 }
 
@@ -178,7 +178,7 @@ impl<T: Transport> Network<T> {
         self.among = among;
     }
 
-    /// switches cut through: each acts on a frame once its first `bytes` have arrived, and
+    /// switches cut through: each acts on a packet once its first `bytes` have arrived, and
     /// its time inside counts from there. with 0 that time is first bit in to first bit out,
     /// as chip makers give it. every line into a switch must be as fast as the lines out
     pub fn cut_through(&mut self, bytes: u32) {
@@ -296,7 +296,7 @@ impl<T: Transport> Network<T> {
         time: Time,
         port: impl Into<PortOf>,
         until: Time,
-        frames: WhileDown,
+        packets: WhileDown,
     ) -> Result<(), NetworkError> {
         let (end, port) = match port.into() {
             PortOf::Switch(switch, port) if port < self.ports(switch)? => {
@@ -305,7 +305,7 @@ impl<T: Transport> Network<T> {
             PortOf::Switch(_, port) => return Err(NetworkError::NoSuchPort(port)),
             PortOf::Host(host) => (End::Host(self.index(host)?), 0),
         };
-        self.downs.push((time, end, port, until, frames));
+        self.downs.push((time, end, port, until, packets));
         Ok(())
     }
 
@@ -360,7 +360,7 @@ impl<T: Transport> Network<T> {
         });
     }
 
-    /// time a frame takes at `end` before it is queued
+    /// time a packet takes at `end` before it is queued
     fn inside(&self, end: End) -> Duration {
         match end {
             End::Switch(switch) => self.switches[switch as usize].0,
@@ -368,7 +368,7 @@ impl<T: Transport> Network<T> {
         }
     }
 
-    /// the switch that queues a frame sent toward `far`, with circuits as before the run
+    /// the switch that queues a packet sent toward `far`, with circuits as before the run
     fn beyond(&self, far: End) -> Option<u32> {
         match far {
             End::Switch(switch) => Some(switch),
@@ -514,19 +514,23 @@ impl<T: Transport> Network<T> {
             }
         }
         for (time, at, port, to) in self.changes {
-            inputs.event(time, ocs[at as usize], Signal::Circuit { port, to })?;
+            inputs.event(
+                time,
+                ocs[at as usize],
+                Event::Reconfigure { port, peer: to },
+            )?;
         }
-        for (time, end, port, until, frames) in self.downs {
-            let down = Signal::Down {
+        for (time, end, port, until, packets) in self.downs {
+            let down = Event::LinkDown {
                 port,
                 until,
-                frames,
+                packets,
             };
             inputs.event(time, node(end), down)?;
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {
-            inputs.event(time, hosts[host], Signal::Start(start))?;
+            inputs.event(time, hosts[host], Event::Start(start))?;
         }
         Ok(Built {
             inputs,

@@ -1,5 +1,5 @@
 //! the network of `clos` by hand, for what it must cost: arrays, no kernel, no timers,
-//! one step for a frame at each node. checked against margay on every run
+//! one step for a packet at each node. checked against margay on every run
 
 #![allow(clippy::disallowed_methods)]
 
@@ -10,9 +10,9 @@ use margay::kernel::{Sequential, Time};
 use margay::model::{Random, Record};
 use std::collections::VecDeque;
 
-const USAGE: &str = "floor: want no numbers, or LEAVES EACH FRAMES";
+const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
 
-// picoseconds. a frame's first bit to its last, then to where the next may start
+// picoseconds. a packet's first bit to its last, then to where the next may start
 const SENT: u64 = HOST.byte.as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
 const SLOT: u64 = SENT + HOST.byte.as_ps() * HOST.gap as u64;
 // last bit sent to queued at the far end
@@ -21,7 +21,7 @@ const FROM_HOST: u64 = HOST.reach.as_ps() + INSIDE.as_ps();
 const BETWEEN: u64 = TRUNK.reach.as_ps() + INSIDE.as_ps();
 
 #[derive(Clone, Copy)]
-struct Frame {
+struct Packet {
     /// hosts by index
     from: u32,
     to: u32,
@@ -34,14 +34,14 @@ struct Frame {
 struct Way {
     free_at: u64,
     /// with the time each is queued at the far end
-    flying: VecDeque<(u64, Frame)>,
+    flying: VecDeque<(u64, Packet)>,
 }
 
 impl Way {
-    fn put(&mut self, now: u64, frame: Frame, reach: u64) {
+    fn put(&mut self, now: u64, packet: Packet, reach: u64) {
         let leaves = now.max(self.free_at);
         self.free_at = leaves + SLOT;
-        self.flying.push_back((leaves + SENT + reach, frame));
+        self.flying.push_back((leaves + SENT + reach, packet));
     }
 
     /// keys sort as margay orders arrivals at a node: by time, then edge
@@ -57,14 +57,14 @@ struct Host {
     next: u64,
     sent: u32,
     arrived: u32,
-    /// arrival of its sender's last frame, and frames arrived by then
+    /// arrival of its sender's last packet, and packets arrived by then
     done: Option<(u64, u32)>,
 }
 
 struct Fabric {
     leaves: usize,
     each: usize,
-    frames: u32,
+    packets: u32,
     hosts: Vec<Host>,
     leaf_next: Vec<u64>,
     spine_next: Vec<u64>,
@@ -108,7 +108,7 @@ fn hash(words: [u64; 3], seed: u64) -> u64 {
 }
 
 impl Fabric {
-    fn new(leaves: usize, each: usize, frames: u32) -> Fabric {
+    fn new(leaves: usize, each: usize, packets: u32) -> Fabric {
         assert!(
             leaves.max(2 * each) <= 1 << 16,
             "a key has 16 bits for the edge"
@@ -117,7 +117,7 @@ impl Fabric {
         Fabric {
             leaves,
             each,
-            frames,
+            packets,
             hosts: vec![Host::default(); leaves * each],
             leaf_next: vec![0; leaves],
             spine_next: vec![0; each],
@@ -135,35 +135,35 @@ impl Fabric {
     }
 
     fn run(&mut self) {
-        let frames = self.hosts.len() as u64 * u64::from(self.frames);
-        while self.delivered < frames {
+        let packets = self.hosts.len() as u64 * u64::from(self.packets);
+        while self.delivered < packets {
             (0..self.hosts.len()).for_each(|host| self.host(host));
             (0..self.leaves).for_each(|leaf| self.leaf(leaf));
             (0..self.each).for_each(|spine| self.spine(spine));
         }
     }
 
-    /// frame `k` leaves at `k` slots: a host's port never waits
+    /// packet `k` leaves at `k` slots: a host's port never waits
     fn host(&mut self, at: usize) {
         let bound = self.leaf_next[at / self.each] + TO_HOST;
         let to = ((at + self.hosts.len() / 2) % self.hosts.len()) as u32;
         let host = &mut self.hosts[at];
-        while host.sent < self.frames && u64::from(host.sent) * SLOT < bound {
-            let frame = Frame {
+        while host.sent < self.packets && u64::from(host.sent) * SLOT < bound {
+            let packet = Packet {
                 from: at as u32,
                 to,
                 number: host.sent,
             };
-            self.up[at].put(u64::from(host.sent) * SLOT, frame, FROM_HOST);
+            self.up[at].put(u64::from(host.sent) * SLOT, packet, FROM_HOST);
             host.sent += 1;
             self.hops += 1;
             self.steps += 1;
         }
         let arrivals = &mut self.down[at].flying;
-        while let Some((now, frame)) = arrivals.front().copied().filter(|(now, _)| *now < bound) {
+        while let Some((now, packet)) = arrivals.front().copied().filter(|(now, _)| *now < bound) {
             arrivals.pop_front();
             host.arrived += 1;
-            if frame.number == self.frames - 1 {
+            if packet.number == self.packets - 1 {
                 host.done = Some((now, host.arrived));
             }
             self.delivered += 1;
@@ -201,13 +201,17 @@ impl Fabric {
                 true => &mut self.fall[edge * leaves + at],
                 false => &mut self.up[at * each + edge - each],
             };
-            let (_, frame) = arrivals.flying.pop_front().expect("counted");
-            if frame.to as usize / each == at {
-                self.down[frame.to as usize].put(now, frame, TO_HOST);
+            let (_, packet) = arrivals.flying.pop_front().expect("counted");
+            if packet.to as usize / each == at {
+                self.down[packet.to as usize].put(now, packet, TO_HOST);
             } else {
-                let flow = [address(frame.from), address(frame.to), frame.number.into()];
+                let flow = [
+                    address(packet.from),
+                    address(packet.to),
+                    packet.number.into(),
+                ];
                 let spine = (u128::from(hash(flow, self.salt[at])) * each as u128) >> 64;
-                self.rise[at * each + spine as usize].put(now, frame, BETWEEN);
+                self.rise[at * each + spine as usize].put(now, packet, BETWEEN);
             }
         }
         self.hops += self.order.len() as u64;
@@ -226,8 +230,8 @@ impl Fabric {
         self.order.sort_unstable();
         for key in &self.order {
             let (now, edge) = (key >> 16, (key & 0xffff) as usize);
-            let (_, frame) = (self.rise[edge * each + at].flying.pop_front()).expect("counted");
-            self.fall[at * leaves + frame.to as usize / each].put(now, frame, BETWEEN);
+            let (_, packet) = (self.rise[edge * each + at].flying.pop_front()).expect("counted");
+            self.fall[at * leaves + packet.to as usize / each].put(now, packet, BETWEEN);
         }
         self.hops += self.order.len() as u64;
         self.steps += self.order.len() as u64;
@@ -246,13 +250,13 @@ struct Ran {
     done: Vec<(u64, u32)>,
 }
 
-fn once(leaves: u32, each: u32, frames: u64) -> Ran {
-    let mut fabric = Fabric::new(leaves as usize, each as usize, frames as u32);
+fn once(leaves: u32, each: u32, packets: u64) -> Ran {
+    let mut fabric = Fabric::new(leaves as usize, each as usize, packets as u32);
     let took = timed(|| fabric.run());
     assert_eq!(
         fabric.hops,
-        4 * frames * u64::from(leaves) * u64::from(each),
-        "every frame over four links"
+        4 * packets * u64::from(leaves) * u64::from(each),
+        "every packet over four links"
     );
     Ran {
         took,
@@ -260,14 +264,14 @@ fn once(leaves: u32, each: u32, frames: u64) -> Ran {
         steps: fabric.steps,
         end: fabric.end,
         done: (fabric.hosts.iter())
-            .map(|host| host.done.expect("its last frame arrived"))
+            .map(|host| host.done.expect("its last packet arrived"))
             .collect(),
     }
 }
 
 /// `Ran::done` and `Ran::end` of the same network on margay
-fn on_margay(leaves: u32, each: u32, frames: u64) -> (Vec<(u64, u32)>, u64) {
-    let built = network(leaves, each, frames);
+fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<(u64, u32)>, u64) {
+    let built = network(leaves, each, packets);
     let first = built.hosts[0].0;
     let mut run = Sequential::new(built.inputs);
     let mut trace = Vec::new();
@@ -275,7 +279,7 @@ fn on_margay(leaves: u32, each: u32, frames: u64) -> (Vec<(u64, u32)>, u64) {
     let mut done = vec![None; built.hosts.len()];
     for (time, node, record) in trace {
         let Record::Transport(received) = record else {
-            panic!("a frame went astray");
+            panic!("a packet went astray");
         };
         done[(node.0 - first) as usize] = Some((time.as_ps(), received.whole as u32));
     }
@@ -286,17 +290,17 @@ fn on_margay(leaves: u32, each: u32, frames: u64) -> (Vec<(u64, u32)>, u64) {
 }
 
 fn main() {
-    for (leaves, each, frames) in [(4, 4, 50), (6, 3, 200), (16, 16, 100)] {
-        let ran = once(leaves, each, frames);
+    for (leaves, each, packets) in [(4, 4, 50), (6, 3, 200), (16, 16, 100)] {
+        let ran = once(leaves, each, packets);
         assert_eq!(
             (ran.done, ran.end),
-            on_margay(leaves, each, frames),
+            on_margay(leaves, each, packets),
             "the floor and margay differ"
         );
     }
     let sizes = sizes(USAGE);
-    if let [leaves, each, frames] = sizes[..] {
-        let ran = once(leaves as u32, each as u32, frames);
+    if let [leaves, each, packets] = sizes[..] {
+        let ran = once(leaves as u32, each as u32, packets);
         let each = ran.took / ran.hops as f64;
         return println!(
             "{} packet-hops, {} events, {each:.1} ns per packet-hop",
@@ -310,9 +314,9 @@ fn main() {
         "{:>6} {:>8} {:>11} {:>10} {:>7} {:>12}",
         "hosts", "switches", "packet-hops", "steps/hop", "ns/hop", "us simulated"
     );
-    for (leaves, each, frames) in [(16, 16, 20_000), (64, 32, 2_500), (128, 64, 600)] {
+    for (leaves, each, packets) in [(16, 16, 20_000), (64, 32, 2_500), (128, 64, 600)] {
         // least of three: the machine is shared
-        let runs = [(); 3].map(|()| once(leaves, each, frames));
+        let runs = [(); 3].map(|()| once(leaves, each, packets));
         let ran = (runs.iter())
             .min_by(|a, b| a.took.total_cmp(&b.took))
             .expect("three runs");

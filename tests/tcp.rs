@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
-use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
 use margay::model::{Address, Class, Device, Line, Loss, Mark, Network, Record};
 use std::num::NonZeroU64;
 
@@ -64,7 +64,7 @@ const ROOMY: [Class; 1] = [Class {
     trim: None,
 }];
 
-type Trace = Vec<(Time, NodeId, Record<Event>)>;
+type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// one switch. senders on lines of `fast`, each with one flow of `bytes` to the one
 /// receiver, whose line is 10 Gb/s behind the queue `bottleneck`
@@ -102,7 +102,7 @@ impl Dumbbell {
         self.network.start(Time::ZERO + at, from, flow).unwrap();
     }
 
-    /// runs to the end. the trace, and the frames the bottleneck dropped
+    /// runs to the end. the trace, and the packets the bottleneck dropped
     fn finish(self) -> (Trace, u64, String) {
         let built = self.network.build().unwrap();
         let mut run = Both::with_checksum(built.inputs);
@@ -119,7 +119,7 @@ impl Dumbbell {
 
 fn done(trace: &Trace) -> Vec<(u32, u32, Duration)> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(Event::Done {
+        Record::Transport(tcp::Record::Done {
             again, waits, took, ..
         }) => Some((*again, *waits, *took)),
         _ => None,
@@ -130,7 +130,7 @@ fn done(trace: &Trace) -> Vec<(u32, u32, Duration)> {
 /// what each cut for marks aimed for
 fn aims(trace: &Trace) -> impl Iterator<Item = u64> + '_ {
     trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(Event::Cut {
+        Record::Transport(tcp::Record::Cut {
             cause: Cause::Marks,
             window,
             ..
@@ -140,7 +140,7 @@ fn aims(trace: &Trace) -> impl Iterator<Item = u64> + '_ {
 }
 
 fn cuts(trace: &Trace, why: Cause) -> usize {
-    let cut = |record: &&(Time, NodeId, Record<Event>)| matches!(record.2, Record::Transport(Event::Cut { cause, .. }) if cause == why);
+    let cut = |record: &&(Time, NodeId, Record<tcp::Record>)| matches!(record.2, Record::Transport(tcp::Record::Cut { cause, .. }) if cause == why);
     trace.iter().filter(cut).count()
 }
 
@@ -160,7 +160,7 @@ fn a_window_doubles_every_round_trip() {
     let (trace, dropped, _) = fourteen.finish();
     assert_eq!(done(&trace), [(0, 0, trip * 3 + DATA * 7)]);
     assert_eq!((dropped, trace.len()), (0, 1));
-    // a last segment of one byte is a frame of 41
+    // a last segment of one byte is a packet of 41
     let mut odd = dumbbell(config, line(BYTE, reach), &ROOMY, reach);
     odd.flow(0, Duration::ZERO, 1_461);
     let short = BYTE * 41;
@@ -323,7 +323,7 @@ fn after_a_cut(shrink: Shrink) -> (u64, u64, u64) {
     let (
         at,
         _,
-        Record::Transport(Event::Cut {
+        Record::Transport(tcp::Record::Cut {
             cause, window: aim, ..
         }),
     ) = trace[1]
@@ -401,7 +401,8 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
             let before = window.map_or(0, |(window, _)| window);
             let mut trace = Trace::new();
             run.run(run.next().unwrap(), &mut trace).unwrap();
-            if let Some((_, _, Record::Transport(Event::Cut { window, .. }))) = trace.first() {
+            if let Some((_, _, Record::Transport(tcp::Record::Cut { window, .. }))) = trace.first()
+            {
                 break (before, *window);
             }
         }
@@ -441,7 +442,7 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
         let (before, mut trace) = (window(&run), Trace::new());
         run.run(run.next().unwrap(), &mut trace).unwrap();
         let cut = trace.iter().find_map(|(_, _, record)| match record {
-            Record::Transport(Event::Cut {
+            Record::Transport(tcp::Record::Cut {
                 flow: 0, window, ..
             }) => Some(*window),
             _ => None,
@@ -520,7 +521,7 @@ fn marks_do_not_cut_a_window_under_repair() {
             let mut trace = Trace::new();
             run.run(next, &mut trace).unwrap();
             for (_, node, record) in trace {
-                let Record::Transport(Event::Cut { flow, cause, .. }) = record else {
+                let Record::Transport(tcp::Record::Cut { flow, cause, .. }) = record else {
                     continue;
                 };
                 let sender: &Device<Tcp> = run.node(node);
@@ -563,7 +564,7 @@ fn a_wait_in_vain_ends_the_hold() {
             run.run(next, &mut trace).unwrap();
             for (_, node, record) in trace {
                 let cause = Cause::Silence;
-                let Record::Transport(Event::Cut { flow, cause: c, .. }) = record else {
+                let Record::Transport(tcp::Record::Cut { flow, cause: c, .. }) = record else {
                     continue;
                 };
                 if c != cause {
@@ -772,8 +773,8 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
 
 /// when each cut of `flow` came, and why
 fn causes(trace: &Trace, flow: u32) -> Vec<(Time, Cause)> {
-    let cut = |(time, _, record): &(Time, NodeId, Record<Event>)| match record {
-        Record::Transport(Event::Cut {
+    let cut = |(time, _, record): &(Time, NodeId, Record<tcp::Record>)| match record {
+        Record::Transport(tcp::Record::Cut {
             flow: of, cause, ..
         }) if *of == flow => Some((*time, *cause)),
         _ => None,
@@ -901,10 +902,10 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
     run.run(Time::ZERO + Duration::from_s(400), &mut trace)
         .unwrap();
     assert_eq!(cuts(&trace, Cause::Silence), 0);
-    let frame = u64::from(config.segment + config.header);
-    let trip = Duration::from_ms(60) + byte * (2 * frame + 2 * u64::from(config.header));
-    let cut = |(time, _, record): &(Time, NodeId, Record<Event>)| match record {
-        Record::Transport(Event::Cut { window, .. }) => {
+    let packet = u64::from(config.segment + config.header);
+    let trip = Duration::from_ms(60) + byte * (2 * packet + 2 * u64::from(config.header));
+    let cut = |(time, _, record): &(Time, NodeId, Record<tcp::Record>)| match record {
+        Record::Transport(tcp::Record::Cut { window, .. }) => {
             Some((time.as_ps() as f64 / trip.as_ps() as f64, *window))
         }
         _ => None,

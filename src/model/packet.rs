@@ -1,4 +1,4 @@
-//! what crosses a link: a frame's description, not its bytes
+//! what crosses a link: a packet's description, not its bytes
 
 /// a host: the switch it hangs off, and the port there
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -9,7 +9,7 @@ pub struct Address {
     pub port: u32,
 }
 
-/// congestion mark of a frame
+/// congestion mark of a packet
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ecn {
     /// switches must not mark
@@ -20,14 +20,14 @@ pub enum Ecn {
     Congested,
 }
 
-/// an Ethernet frame with the header of a transport
+/// an Ethernet packet with the header of a transport
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Frame<H> {
+pub struct Packet<H> {
     /// destination
     pub to: Address,
     /// origin
     pub from: Address,
-    /// length from destination address to frame check sequence
+    /// length from destination address to packet check sequence
     pub bytes: u32,
     /// what switches hash to choose among equal paths
     pub entropy: u32,

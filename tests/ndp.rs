@@ -203,7 +203,7 @@ fn many_senders_to_one_take_turns() {
     let times = ran.done.iter().map(|(time, ..)| time.as_ps());
     let (first, last) = (times.clone().min().unwrap(), times.max().unwrap());
     // htsim's first flow is done at 2,532 us of 4,769. a sender near the receiver
-    // must not finish early by sending faster than it is pulled
+    // must not finish early by sending faster than it is notify
     assert!(first > last / 2, "{first} against {last}");
     // 6,465 packets through one link at 725,120 ps each
     assert!(

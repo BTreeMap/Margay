@@ -11,7 +11,7 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
-use margay::model::tcp::{Config, Flow, Tcp};
+use margay::model::tcp::{self, Config, Flow, Tcp};
 use margay::model::{Built, Class, Line, Loss, Network};
 use std::error::Error;
 use std::num::NonZeroU64;
@@ -87,8 +87,8 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
     let mut run = Sequential::new(inputs);
-    let frame = u64::from(case.segment + HEADER);
-    let trip = case.one_way * 2 + BYTE * (2 * frame + 2 * u64::from(HEADER));
+    let packet = u64::from(case.segment + HEADER);
+    let trip = case.one_way * 2 + BYTE * (2 * packet + 2 * u64::from(HEADER));
     let segment = u64::from(case.segment);
     // the first loss finds a window far above where it settles: let it come down
     let warm = 50 * case.one_in * segment;
@@ -110,13 +110,13 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         .iter()
         .filter(|(.., record)| {
             use margay::model::Record::Transport;
-            use margay::model::tcp::{Cause, Event};
+            use margay::model::tcp::{self, Cause};
             let cause = Cause::Silence;
-            matches!(record, Transport(Event::Cut { cause: c, .. }) if *c == cause)
+            matches!(record, Transport(tcp::Record::Cut { cause: c, .. }) if *c == cause)
         })
         .count() as u32;
     let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;
-    let share = (counted.lost - counts.lost) as f64 / (counted.frames - counts.frames) as f64;
+    let share = (counted.lost - counts.lost) as f64 / (counted.packets - counts.packets) as f64;
     Ok(Seen {
         c: (after - before) as f64 / segment as f64 / trips * share.sqrt(),
         one_in: 1.0 / share,

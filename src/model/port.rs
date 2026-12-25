@@ -1,15 +1,15 @@
-//! the sending end of a link: queues by class, one frame on the wire at a time.
-//! simplified: every frame costs the same preamble and gap, though real ports
-//! align frames to 8 bytes and let the gap vary around 12
+//! the sending end of a link: queues by class, one packet on the wire at a time.
+//! simplified: every packet costs the same preamble and gap, though real ports
+//! align packets to 8 bytes and let the gap vary around 12
 
-use super::frame::{Ecn, Frame};
+use super::packet::{Ecn, Packet};
 use super::random::Random;
-use super::{Record, Signal};
+use super::{Event, Record};
 use crate::kernel::{Duration, Outbox, Outgoing, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 
-/// time a signal takes through `metres` of glass or copper: about 5 ns a metre
+/// time a event takes through `metres` of glass or copper: about 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
     Duration::from_ps(5_000 * metres)
 }
@@ -19,26 +19,26 @@ pub const fn cable(metres: u64) -> Duration {
 pub struct Line {
     /// time of one byte: 10 ps at 800 Gb/s
     pub byte: Duration,
-    /// bytes before each frame. Ethernet: 8
+    /// bytes before each packet. Ethernet: 8
     pub preamble: u32,
-    /// idle bytes after each frame. Ethernet: 12 on average
+    /// idle bytes after each packet. Ethernet: 12 on average
     pub gap: u32,
-    /// cable, plus what the far end takes before the frame can be queued there
+    /// cable, plus what the far end takes before the packet can be queued there
     pub reach: Duration,
-    /// frames that do not reach the far end
+    /// packets that do not reach the far end
     pub loss: Loss,
 }
 
-/// frames a line loses. simplified: by frame, whatever its length, where bit errors
-/// lose long frames more often
+/// packets a line loses. simplified: by packet, whatever its length, where bit errors
+/// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Loss {
     /// none
     #[default]
     None,
-    /// every frame whose count on this line is a multiple of this
+    /// every packet whose count on this line is a multiple of this
     Every(NonZeroU64),
-    /// each frame by itself, with this chance in 2^32
+    /// each packet by itself, with this chance in 2^32
     Chance(u32),
 }
 
@@ -52,39 +52,39 @@ impl From<Line> for [Line; 2] {
 /// one queue of a port
 #[derive(Clone, Copy, Debug)]
 pub struct Class {
-    /// bytes it holds at most, the frame on the wire counted until its last bit has left
+    /// bytes it holds at most, the packet on the wire counted until its last bit has left
     pub limit: u64,
-    /// marks capable frames by the bytes queued
+    /// marks capable packets by the bytes queued
     pub mark: Option<Mark>,
-    /// what happens to a trimmable frame when one does not fit
+    /// what happens to a trimmable packet when one does not fit
     pub trim: Option<Trim>,
 }
 
 /// marking for congestion by the length of a queue
 #[derive(Clone, Copy, Debug)]
 pub struct Mark {
-    /// no frame is marked at this many bytes or fewer
+    /// no packet is marked at this many bytes or fewer
     pub none: u64,
-    /// every frame is marked above this many. in between, in proportion
+    /// every packet is marked above this many. in between, in proportion
     pub all: u64,
-    /// the bytes a frame finds as it arrives, as DCTCP asks. otherwise the bytes
+    /// the bytes a packet finds as it arrives, as DCTCP asks. otherwise the bytes
     /// it leaves behind as it goes on the wire, as Ultra Ethernet asks
     pub on_arrival: bool,
 }
 
-/// cutting a frame to its headers where it would be dropped
+/// cutting a packet to its headers where it would be dropped
 #[derive(Clone, Copy, Debug)]
 pub struct Trim {
     /// length left
     pub bytes: u32,
-    /// class the cut frame is queued in
+    /// class the cut packet is queued in
     pub class: u8,
-    /// half the time, cut the newest frame queued and queue the arrival in its place.
+    /// half the time, cut the newest packet queued and queue the arrival in its place.
     /// without it the first flows to fill a queue keep it
     pub newest: bool,
 }
 
-/// what a port does with the frames it is given while its link is down
+/// what a port does with the packets it is given while its link is down
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum WhileDown {
     /// queues them
@@ -93,7 +93,7 @@ pub enum WhileDown {
     Drop,
 }
 
-/// what a port did with a frame
+/// what a port did with a packet
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Offer {
     /// on the wire or queued
@@ -107,22 +107,22 @@ pub enum Offer {
 /// what a port has done so far
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Counts {
-    /// frames put on the wire
-    pub frames: u64,
+    /// packets put on the wire
+    pub packets: u64,
     /// their bytes
     pub bytes: u64,
-    /// frames marked
+    /// packets marked
     pub marked: u64,
-    /// frames cut to their headers
+    /// packets cut to their headers
     pub trimmed: u64,
-    /// frames dropped
+    /// packets dropped
     pub dropped: u64,
-    /// frames put on the wire that the line lost
+    /// packets put on the wire that the line lost
     pub lost: u64,
 }
 
-/// a class at a port: its rules, the frames that wait, and their bytes
-type Waiting<H> = (Class, VecDeque<Frame<H>>, u64);
+/// a class at a port: its rules, the packets that wait, and their bytes
+type Waiting<H> = (Class, VecDeque<Packet<H>>, u64);
 
 /// sending end of a link
 #[derive(Clone)]
@@ -132,12 +132,12 @@ pub struct Port<H> {
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     classes: Box<[Waiting<H>]>,
-    /// bytes of a frame the far end waits for before it acts on the frame
+    /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
-    /// when it may next send: the frame on the wire has left, gap included, and the
+    /// when it may next send: the packet on the wire has left, gap included, and the
     /// link is up
     free_at: Time,
-    /// the frame on the wire: when its last bit leaves, its class, its bytes.
+    /// the packet on the wire: when its last bit leaves, its class, its bytes.
     /// it holds its place in the class until then
     leaving: (Time, u8, u32),
     /// a `Free` timer is pending
@@ -168,30 +168,30 @@ impl<H> Port<H> {
         }
     }
 
-    /// the same port to an end that acts on a frame once `bytes` of it have arrived, as a
+    /// the same port to an end that acts on a packet once `bytes` of it have arrived, as a
     /// switch that cuts through does. the end must send no faster than it receives
     pub fn heard_after(mut self, bytes: u32) -> Port<H> {
         self.head = bytes;
         self
     }
 
-    /// sends `frame` now if the wire is free, else queues it, trims it or drops it
+    /// sends `packet` now if the wire is free, else queues it, trims it or drops it
     pub fn offer<W, S, R>(
         &mut self,
         now: Time,
-        mut frame: Frame<H>,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        mut packet: Packet<H>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> Offer {
         if now >= self.free_at && !self.armed {
-            self.put(now, frame, out);
+            self.put(now, packet, out);
             return Offer::Taken;
         }
         if now < self.drops {
-            return self.lose(frame, out);
+            return self.lose(packet, out);
         }
         let mut offer = Offer::Taken;
-        if !self.fits(now, &frame) {
-            let class = self.classes.get_mut(usize::from(frame.class));
+        if !self.fits(now, &packet) {
+            let class = self.classes.get_mut(usize::from(packet.class));
             let Some((
                 Class {
                     trim: Some(trim), ..
@@ -200,44 +200,45 @@ impl<H> Port<H> {
                 held,
             )) = class
             else {
-                return self.lose(frame, out);
+                return self.lose(packet, out);
             };
-            if !frame.trimmable || frame.trimmed {
-                return self.lose(frame, out);
+            if !packet.trimmable || packet.trimmed {
+                return self.lose(packet, out);
             }
             let trim = *trim;
             offer = Offer::Trimmed;
-            let fits_in_place = |newest: &Frame<H>| newest.trimmable && newest.bytes >= frame.bytes;
+            let fits_in_place =
+                |newest: &Packet<H>| newest.trimmable && newest.bytes >= packet.bytes;
             if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
                 let newest = queue.back_mut().expect("checked");
-                *held -= u64::from(newest.bytes - frame.bytes);
-                std::mem::swap(&mut frame, newest);
+                *held -= u64::from(newest.bytes - packet.bytes);
+                std::mem::swap(&mut packet, newest);
                 offer = Offer::Taken;
             }
-            frame.bytes = frame.bytes.min(trim.bytes);
-            (frame.class, frame.trimmed) = (trim.class, true);
-            if !self.fits(now, &frame) {
-                return self.lose(frame, out);
+            packet.bytes = packet.bytes.min(trim.bytes);
+            (packet.class, packet.trimmed) = (trim.class, true);
+            if !self.fits(now, &packet) {
+                return self.lose(packet, out);
             }
             self.counts.trimmed += 1;
-            let (to, from) = (frame.to, frame.from);
+            let (to, from) = (packet.to, packet.from);
             out.record(|| Record::Trimmed { to, from });
         }
-        let found = self.found(now, frame.class);
-        self.mark(true, found, &mut frame);
-        let (_, queue, held) = &mut self.classes[usize::from(frame.class)];
-        *held += u64::from(frame.bytes);
-        queue.push_back(frame);
+        let found = self.found(now, packet.class);
+        self.mark(true, found, &mut packet);
+        let (_, queue, held) = &mut self.classes[usize::from(packet.class)];
+        *held += u64::from(packet.bytes);
+        queue.push_back(packet);
         self.arm(now, out);
         offer
     }
 
-    /// on the timer `Free` of this port: the next frame goes on the wire. false if the
+    /// on the timer `Free` of this port: the next packet goes on the wire. false if the
     /// port may not send yet: `down` has moved that time since the timer was set
     pub fn free<W, S, R>(
         &mut self,
         now: Time,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> bool {
         if now < self.free_at {
             return false;
@@ -245,12 +246,12 @@ impl<H> Port<H> {
         self.armed = false;
         let waiting = (self.classes.iter_mut()).find(|(_, queue, _)| !queue.is_empty());
         if let Some((_, queue, held)) = waiting
-            && let Some(mut frame) = queue.pop_front()
+            && let Some(mut packet) = queue.pop_front()
         {
-            *held -= u64::from(frame.bytes);
+            *held -= u64::from(packet.bytes);
             let left = *held;
-            self.mark(false, left, &mut frame);
-            self.put(now, frame, out);
+            self.mark(false, left, &mut packet);
+            self.put(now, packet, out);
             if self.backlog() > 0 {
                 self.arm(now, out);
             }
@@ -259,29 +260,29 @@ impl<H> Port<H> {
     }
 
     /// asks for the timer `Free` when the port may next send
-    pub fn arm<W, S, R>(&mut self, now: Time, out: &mut Outbox<Signal<H, W, S>, Record<R>>) {
+    pub fn arm<W, S, R>(&mut self, now: Time, out: &mut Outbox<Event<H, W, S>, Record<R>>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
-            out.timer(self.free_at - now, Signal::Free(self.number));
+            out.timer(self.free_at - now, Event::TxDone(self.number));
         }
     }
 
-    /// the link is down until `until`, or up if that is not after `now`. the frame on
+    /// the link is down until `until`, or up if that is not after `now`. the packet on
     /// the wire goes on, and what is queued waits. true if the port sends from now, as
     /// on its timer `Free`
     pub fn down<W, S, R>(
         &mut self,
         now: Time,
-        (until, frames): (Time, WhileDown),
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        (until, packets): (Time, WhileDown),
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> bool {
         let Line { byte, gap, .. } = self.line;
-        let wire = match self.counts.frames {
+        let wire = match self.counts.packets {
             0 => Time::ZERO,
             _ => self.leaving.0 + byte * u64::from(gap),
         };
         let was = std::mem::replace(&mut self.free_at, wire.max(until));
-        self.drops = match frames {
+        self.drops = match packets {
             WhileDown::Hold => Time::ZERO,
             WhileDown::Drop => until,
         };
@@ -290,13 +291,13 @@ impl<H> Port<H> {
         }
         if self.free_at > now {
             // the timer set for `was` is still to come. `free` ignores it if it comes first
-            out.timer(self.free_at - now, Signal::Free(self.number));
+            out.timer(self.free_at - now, Event::TxDone(self.number));
             return false;
         }
         self.free(now, out)
     }
 
-    /// bytes queued, the frame on the wire not counted
+    /// bytes queued, the packet on the wire not counted
     pub fn backlog(&self) -> u64 {
         self.classes.iter().map(|(.., held)| held).sum()
     }
@@ -309,8 +310,8 @@ impl<H> Port<H> {
     fn put<W, S, R>(
         &mut self,
         now: Time,
-        frame: Frame<H>,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        packet: Packet<H>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) {
         let Line {
             byte,
@@ -319,32 +320,32 @@ impl<H> Port<H> {
             reach,
             loss,
         } = self.line;
-        let sent = byte * u64::from(preamble + frame.bytes);
+        let sent = byte * u64::from(preamble + packet.bytes);
         self.free_at = now + sent + byte * u64::from(gap);
-        self.leaving = (now + sent, frame.class, frame.bytes);
-        self.counts.frames += 1;
-        self.counts.bytes += u64::from(frame.bytes);
-        // a lost frame takes its time on the wire all the same
+        self.leaving = (now + sent, packet.class, packet.bytes);
+        self.counts.packets += 1;
+        self.counts.bytes += u64::from(packet.bytes);
+        // a lost packet takes its time on the wire all the same
         let lost = match loss {
             Loss::None => false,
-            Loss::Every(nth) => self.counts.frames.is_multiple_of(nth.get()),
+            Loss::Every(nth) => self.counts.packets.is_multiple_of(nth.get()),
             Loss::Chance(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
         if lost {
             self.counts.lost += 1;
             return out.record(|| Record::Lost {
-                to: frame.to,
-                from: frame.from,
-                bytes: frame.bytes,
+                to: packet.to,
+                from: packet.from,
+                bytes: packet.bytes,
             });
         }
-        let heard = byte * u64::from(preamble + frame.bytes.min(self.head));
-        out.send(Outgoing(self.number), heard + reach, Signal::Frame(frame));
+        let heard = byte * u64::from(preamble + packet.bytes.min(self.head));
+        out.send(Outgoing(self.number), heard + reach, Event::Packet(packet));
     }
 
-    fn fits(&self, now: Time, frame: &Frame<H>) -> bool {
-        (self.classes.get(usize::from(frame.class))).is_some_and(|(class, ..)| {
-            self.found(now, frame.class) + u64::from(frame.bytes) <= class.limit
+    fn fits(&self, now: Time, packet: &Packet<H>) -> bool {
+        (self.classes.get(usize::from(packet.class))).is_some_and(|(class, ..)| {
+            self.found(now, packet.class) + u64::from(packet.bytes) <= class.limit
         })
     }
 
@@ -359,31 +360,31 @@ impl<H> Port<H> {
         queued + if on_wire { u64::from(bytes) } else { 0 }
     }
 
-    /// marks `frame` if its class marks at this moment and `bytes` are enough
-    fn mark(&mut self, arriving: bool, bytes: u64, frame: &mut Frame<H>) {
-        let class = self.classes.get(usize::from(frame.class));
+    /// marks `packet` if its class marks at this moment and `bytes` are enough
+    fn mark(&mut self, arriving: bool, bytes: u64, packet: &mut Packet<H>) {
+        let class = self.classes.get(usize::from(packet.class));
         let Some(Mark { none, all, .. }) = class
             .and_then(|(class, ..)| class.mark)
-            .filter(|mark| mark.on_arrival == arriving && frame.ecn == Ecn::Capable)
+            .filter(|mark| mark.on_arrival == arriving && packet.ecn == Ecn::Capable)
         else {
             return;
         };
         if bytes > none && (bytes > all || self.random.below(all - none) < bytes - none) {
-            frame.ecn = Ecn::Congested;
+            packet.ecn = Ecn::Congested;
             self.counts.marked += 1;
         }
     }
 
     fn lose<W, S, R>(
         &mut self,
-        frame: Frame<H>,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        packet: Packet<H>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> Offer {
         self.counts.dropped += 1;
         out.record(|| Record::Dropped {
-            to: frame.to,
-            from: frame.from,
-            bytes: frame.bytes,
+            to: packet.to,
+            from: packet.from,
+            bytes: packet.bytes,
         });
         Offer::Dropped
     }

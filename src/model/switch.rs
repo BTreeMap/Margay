@@ -1,10 +1,10 @@
-//! forwards a frame toward the switch its destination hangs off.
+//! forwards a packet toward the switch its destination hangs off.
 //! simplified: the time a real switch takes inside is part of the links into
-//! it, so a frame is queued the instant it arrives here
+//! it, so a packet is queued the instant it arrives here
 
-use super::frame::{Address, Frame};
+use super::packet::{Address, Packet};
 use super::port::Port;
-use super::{Record, Signal};
+use super::{Event, Record};
 use crate::kernel::{Outbox, Time};
 use crate::rapid;
 
@@ -13,7 +13,7 @@ use crate::rapid;
 pub struct Switch<H> {
     number: u32,
     ports: Vec<Port<H>>,
-    /// per switch a frame may be for: which of `paths` leads there
+    /// per switch a packet may be for: which of `paths` leads there
     route: Vec<u32>,
     /// sets of ports, each the first hops of the shortest paths to some switch
     paths: Vec<Vec<u32>>,
@@ -58,56 +58,60 @@ impl<H> Switch<H> {
     pub(super) fn handle<W, S, R>(
         &mut self,
         now: Time,
-        signal: Signal<H, W, S>,
-        out: &mut Outbox<Signal<H, W, S>, Record<R>>,
+        event: Event<H, W, S>,
+        out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) {
-        let mut frame = match signal {
-            Signal::Frame(frame) => frame,
-            Signal::Free(port) => {
+        let mut packet = match event {
+            Event::Packet(packet) => packet,
+            Event::TxDone(port) => {
                 self.ports[port as usize].free(now, out);
                 return;
             }
-            Signal::Down {
+            Event::LinkDown {
                 port,
                 until,
-                frames,
+                packets,
             } => {
                 if let Some(port) = self.ports.get_mut(port as usize) {
-                    port.down(now, (until, frames), out);
+                    port.down(now, (until, packets), out);
                 }
                 return;
             }
-            Signal::Wake(_) | Signal::Start(_) | Signal::Circuit { .. } => return,
+            Event::Timer(_) | Event::Start(_) | Event::Reconfigure { .. } => return,
         };
         match self
-            .toward(&mut frame)
+            .toward(&mut packet)
             .and_then(|port| self.ports.get_mut(port as usize))
         {
             Some(port) => {
-                port.offer(now, frame, out);
+                port.offer(now, packet, out);
             }
-            None => out.record(|| Record::Unroutable { to: frame.to }),
+            None => out.record(|| Record::Unroutable { to: packet.to }),
         }
     }
 
-    fn toward(&self, frame: &mut Frame<H>) -> Option<u32> {
-        if frame.to.switch == self.number {
-            return Some(frame.to.port);
+    fn toward(&self, packet: &mut Packet<H>) -> Option<u32> {
+        if packet.to.switch == self.number {
+            return Some(packet.to.port);
         }
         let ports = self
             .paths
-            .get(*self.route.get(frame.to.switch as usize)? as usize)?;
+            .get(*self.route.get(packet.to.switch as usize)? as usize)?;
         let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
         let pick = match self.among {
             Among::Hash => {
                 let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
-                let flow = [address(frame.from), address(frame.to), frame.entropy.into()];
+                let flow = [
+                    address(packet.from),
+                    address(packet.to),
+                    packet.entropy.into(),
+                ];
                 let hash = rapid::hash(&flow, self.salt);
                 ((u128::from(hash) * u128::from(count)) >> 64) as u32
             }
             Among::Digit => {
-                let digit = frame.entropy % count;
-                frame.entropy /= count;
+                let digit = packet.entropy % count;
+                packet.entropy /= count;
                 digit
             }
         };

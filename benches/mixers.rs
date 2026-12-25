@@ -1,5 +1,5 @@
 //! which mixer for which use, by speed and by quality: the evidence for what `src` has.
-//! three uses: a path among equals from 16 bytes of a frame and a switch's salt, a word
+//! three uses: a path among equals from 16 bytes of a packet and a switch's salt, a word
 //! added to the checksum of a node, and the next number of a random stream.
 //!
 //! `rapid` is RapidhashNano by Nicolas De Carli, after github.com/Nicoshev/rapidhash at
@@ -195,8 +195,8 @@ fn speed(mix: Mixer) -> (f64, f64) {
 }
 
 /// keys as a switch sees them: the sender's switch and port, the receiver's port, and the
-/// entropy of the frame, each from a small range
-fn frames(seed: u64) -> impl Iterator<Item = (u64, u64)> {
+/// entropy of the packet, each from a small range
+fn packets(seed: u64) -> impl Iterator<Item = (u64, u64)> {
     let entropies = [1u64, 16, 256][(seed % 3) as usize];
     (0..1u64 << 16).map(move |index| {
         let (switch, port) = (index % 64, (index / 64) % 32);
@@ -225,13 +225,13 @@ fn quality(mix: Mixer) -> (f64, f64) {
         let salts = [splitmix(seed + 1), splitmix(seed + 101)];
         for count in [2, 3, 5, 8, 12, 16, 32, 64, 96, 128] {
             let mut counts = vec![0; count as usize];
-            for (a, b) in frames(seed) {
+            for (a, b) in packets(seed) {
                 counts[below(mix(a, b, salts[0]), count) as usize] += 1;
             }
             alone = alone.max(spread(&counts));
         }
         let mut pairs = vec![0; 64];
-        for (a, b) in frames(seed) {
+        for (a, b) in packets(seed) {
             let (first, second) = (mix(a, b, salts[0]), mix(a, b, salts[1]));
             pairs[(below(first, 8) * 8 + below(second, 8)) as usize] += 1;
         }

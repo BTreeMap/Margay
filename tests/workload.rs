@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{Config, Event, Flow, Tcp};
+use margay::model::tcp::{self, Config, Flow, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{Class, LeafSpine, Line, Loss, Mark, Network, Record};
 
@@ -111,7 +111,7 @@ const TRUNK: Line = Line {
     loss: Loss::None,
 };
 
-type Trace = Vec<(Time, NodeId, Record<Event>)>;
+type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
 fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
@@ -139,7 +139,7 @@ fn leaves_and_spines(switch: &[Class], arrivals: &[Arrival]) -> (Trace, LeafSpin
 
 fn took(trace: &Trace) -> Vec<Duration> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(Event::Done { took, waits: 0, .. }) => Some(*took),
+        Record::Transport(tcp::Record::Done { took, waits: 0, .. }) => Some(*took),
         _ => None,
     });
     done.collect()

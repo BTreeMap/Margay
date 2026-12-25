@@ -20,7 +20,7 @@ pub const QUEUE: u64 = 15;
 pub const fn ndp(byte: Duration) -> Config {
     let pull_gap = Duration::from_ps(byte.as_ps() * (9_000 + 64) * 100 / 99);
     Config {
-        packet: 9_000,
+        mss: 9_000,
         header: 64,
         window: 15,
         pull_gap,

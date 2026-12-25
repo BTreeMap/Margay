@@ -1,9 +1,9 @@
 //! the fat tree of Al-Fares, Loukissas and Vahdat (SIGCOMM 2008): switches of
 //! `k` ports in three tiers, `k^3 / 4` hosts, every link alike
 
-use super::frame::Address;
 use super::host::Transport;
 use super::network::{Network, NetworkError};
+use super::packet::Address;
 use super::port::{Class, Line};
 use crate::kernel::Duration;
 
