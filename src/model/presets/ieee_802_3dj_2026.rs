@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::Line;
+use crate::model::port::{Line, Loss};
 
 /// the standard, as reported
 pub const SOURCE: Source = Source {
@@ -23,5 +23,6 @@ pub const fn ethernet(gbps: u64, reach: Duration) -> Line {
         preamble: 8,
         gap: 12,
         reach,
+        loss: Loss::None,
     }
 }

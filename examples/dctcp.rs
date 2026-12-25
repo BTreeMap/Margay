@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
-use margay::model::{Built, Class, Line, Mark, Network, Record};
+use margay::model::{Built, Class, Line, Loss, Mark, Network, Record};
 use std::error::Error;
 use std::time::Instant;
 
@@ -28,6 +28,7 @@ const LINE: Line = Line {
     preamble: 0,
     gap: 0,
     reach: CABLE,
+    loss: Loss::None,
 };
 const ROOMY: [Class; 1] = [Class {
     limit: u64::MAX,

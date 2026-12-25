@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
 use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
-use margay::model::{Address, Class, Device, Line, Mark, Network, Record};
+use margay::model::{Address, Class, Device, Line, Loss, Mark, Network, Record};
 
 /// a packet: 1,460 bytes of payload and 40 of headers
 const PACKET: u64 = 1_500;
@@ -40,6 +40,7 @@ fn line(byte: Duration, reach: Duration) -> Line {
         preamble: 0,
         gap: 0,
         reach,
+        loss: Loss::None,
     }
 }
 

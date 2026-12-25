@@ -7,7 +7,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use margay::kernel::{Duration, Parallel, Sequential, Time};
-use margay::model::{Burst, Class, Device, Line, Message, Network};
+use margay::model::{Burst, Class, Device, Line, Loss, Message, Network};
 use std::time::Instant;
 
 const HOST: Line = Line {
@@ -15,6 +15,7 @@ const HOST: Line = Line {
     preamble: 8,
     gap: 12,
     reach: Duration::from_ns(10),
+    loss: Loss::None,
 };
 const TRUNK: Line = Line {
     reach: Duration::from_ns(250),

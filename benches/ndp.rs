@@ -8,7 +8,7 @@
 
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
-use margay::model::{Among, Class, Device, FatTree, Flow, Line, Ndp, Network, Random, Trim};
+use margay::model::{Among, Class, Device, FatTree, Flow, Line, Loss, Ndp, Network, Random, Trim};
 use std::time::Instant;
 
 const LINE: Line = Line {
@@ -16,6 +16,7 @@ const LINE: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(1),
+    loss: Loss::None,
 };
 const HOST: [Class; 2] = [Class {
     limit: u64::MAX,

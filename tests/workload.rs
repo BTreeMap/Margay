@@ -8,7 +8,7 @@ use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{Config, Event, Flow, Tcp};
 use margay::model::workload::{self, Arrival};
-use margay::model::{Class, LeafSpine, Line, Mark, Network, Record};
+use margay::model::{Class, LeafSpine, Line, Loss, Mark, Network, Record};
 
 /// the network of pFabric: 144 hosts on lines of 10 Gb/s
 const HOSTS: u32 = 144;
@@ -100,6 +100,7 @@ const ACCESS: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(1),
+    loss: Loss::None,
 };
 /// 40 Gb/s
 const TRUNK: Line = Line {
@@ -107,6 +108,7 @@ const TRUNK: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(2),
+    loss: Loss::None,
 };
 
 type Trace = Vec<(Time, NodeId, Record<Event>)>;

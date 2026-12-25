@@ -6,7 +6,7 @@ use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
     Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
 };
-use margay::model::{Burst, Class, Line, Message, Network};
+use margay::model::{Burst, Class, Line, Loss, Message, Network};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -210,6 +210,7 @@ const HOST: Line = Line {
     preamble: 8,
     gap: 12,
     reach: Duration::from_ns(10),
+    loss: Loss::None,
 };
 const CLASSES: [Class; 1] = [Class {
     limit: 1 << 20,

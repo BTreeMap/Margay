@@ -6,7 +6,8 @@
 use margay::kernel::{Duration, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
+    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, NdpConfig, Network, Random, Record,
+    Trim,
 };
 use std::error::Error;
 
@@ -17,6 +18,7 @@ fn line(gbps: u64) -> Line {
         preamble: 0,
         gap: 0,
         reach: Duration::from_us(1),
+        loss: Loss::None,
     }
 }
 

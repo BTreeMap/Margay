@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Among, Class, Device, Done, FatTree, Flow, Line, Ndp, Network, Random, Record, Trim,
+    Among, Class, Device, Done, FatTree, Flow, Line, Loss, Ndp, Network, Random, Record, Trim,
 };
 
 /// htsim's network: 100 Gb/s, 1 us a link, no gap, nothing inside a switch
@@ -15,6 +15,7 @@ const LINE: Line = Line {
     preamble: 0,
     gap: 0,
     reach: Duration::from_us(1),
+    loss: Loss::None,
 };
 const HOST: [Class; 2] = [Class {
     limit: u64::MAX,

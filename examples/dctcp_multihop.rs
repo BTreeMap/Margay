@@ -13,7 +13,7 @@
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
-use margay::model::{Address, Class, Device, Line, Mark, Network};
+use margay::model::{Address, Class, Device, Line, Loss, Mark, Network};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
@@ -25,6 +25,7 @@ const HOST: Line = Line {
     preamble: 0,
     gap: 0,
     reach: CABLE,
+    loss: Loss::None,
 };
 const TRUNK: Line = Line {
     byte: Duration::from_ps(800),

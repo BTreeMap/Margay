@@ -7,9 +7,10 @@ use margay::kernel::{Digest, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Built, Burst, Class, Counts, Device, Line, Mark, Message, Network, NetworkError,
+    Address, Built, Burst, Class, Counts, Device, Line, Loss, Mark, Message, Network, NetworkError,
     Received, Record, SwitchId, Trim, cable,
 };
+use std::num::NonZeroU64;
 
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
@@ -21,6 +22,7 @@ const LINE: Line = Line {
     preamble: 8,
     gap: 12,
     reach: CABLE,
+    loss: Loss::None,
 };
 /// a full frame: 64 bytes of headers, 936 of payload
 const FRAME: u32 = 1_000;
@@ -403,6 +405,94 @@ fn marks_between_the_thresholds_follow_the_seed() {
     assert!((100..400).contains(&some), "{some} marked");
     assert_eq!(marked(1), (some, digest));
     assert_ne!(marked(2).1, digest);
+}
+
+/// two hosts on a switch. the line from the first host to the switch loses frames
+fn lossy(seed: u64, loss: Loss) -> (Network<Burst>, Vec<Address>) {
+    let mut network = Network::new(seed);
+    let switch = network.switch(INSIDE);
+    let classes: &[Class] = &[CONTROL, data(1 << 30)];
+    let up = Line { loss, ..LINE };
+    let hosts = [[LINE, up], [LINE, LINE]]
+        .map(|lines| {
+            network
+                .host(switch, lines, (classes, classes), burst(false))
+                .unwrap()
+        })
+        .to_vec();
+    (network, hosts)
+}
+
+#[test]
+fn a_line_loses_every_third_frame_one_way() {
+    let third = Loss::Every(NonZeroU64::new(3).unwrap());
+    let (mut network, hosts) = lossy(1, third);
+    for (from, to) in [(0, 1), (1, 0)] {
+        let message = Message {
+            to: hosts[to],
+            flow: 0,
+            bytes: 10 * PAYLOAD,
+        };
+        network.start(Time::ZERO, hosts[from], message).unwrap();
+    }
+    let ran = run(network);
+    // frames 3, 6 and 9 are gone. the tenth comes when it would have: a lost frame takes
+    // its time on the wire
+    let took = SLOT * 9 + ACROSS;
+    let received = |from: usize, whole: u64| Received {
+        from: hosts[from],
+        flow: 0,
+        bytes: whole * PAYLOAD,
+        whole,
+        trimmed: 0,
+        took,
+    };
+    let at = Time::ZERO + took;
+    assert_eq!(
+        ran.received(),
+        [(at, received(1, 10)), (at, received(0, 7))]
+    );
+    let lost: Vec<_> = (ran.trace.iter())
+        .filter(|(.., record)| matches!(record, Record::Lost { .. }))
+        .map(|(time, node, _)| (*time, *node))
+        .collect();
+    let first = ran.built.1[0];
+    assert_eq!(
+        lost,
+        [2, 5, 8].map(|slot| (Time::ZERO + SLOT * slot, first))
+    );
+    let counts = |host: usize| {
+        let node = ran.run.node(ran.built.1[host]);
+        node.host().unwrap().port().counts()
+    };
+    assert_eq!((counts(0).frames, counts(0).lost), (10, 3));
+    assert_eq!((counts(1).frames, counts(1).lost), (10, 0));
+    assert_eq!(
+        ran.port(SwitchId(0), 0).lost + ran.port(SwitchId(0), 1).lost,
+        0
+    );
+}
+
+#[test]
+fn a_line_loses_frames_by_chance_as_the_seed_says() {
+    let lost = |seed| {
+        // one frame in ten
+        let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
+        let message = Message {
+            to: hosts[1],
+            flow: 0,
+            bytes: 20_000 * PAYLOAD,
+        };
+        network.start(Time::ZERO, hosts[0], message).unwrap();
+        let ran = run(network);
+        let node = ran.run.node(ran.built.1[0]);
+        (node.host().unwrap().port().counts().lost, ran.digest())
+    };
+    let (some, digest) = lost(1);
+    // of 20,000 frames 2,000 on average, with a deviation of 42
+    assert!((1_800..2_200).contains(&some), "{some} lost");
+    assert_eq!(lost(1), (some, digest));
+    assert_ne!(lost(2).1, digest);
 }
 
 /// `leaves` switches with `each` hosts, every leaf linked to every one of `spines`
