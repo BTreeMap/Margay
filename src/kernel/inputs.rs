@@ -4,7 +4,7 @@ use super::error::InputError;
 use super::node::{Incoming, Node, NodeId, Outgoing, Source};
 use super::time::{Duration, Time};
 
-/// nodes, edges and input events of one run. a copy runs the same
+/// a copy runs the same
 pub struct Inputs<N: Node> {
     nodes: Vec<N>,
     edges: Vec<(u32, Edge)>,
@@ -57,12 +57,10 @@ impl<N: Node> Default for Inputs<N> {
 }
 
 impl<N: Node> Inputs<N> {
-    /// no nodes yet
     pub fn new() -> Inputs<N> {
         Inputs::default()
     }
 
-    /// adds a node
     pub fn node(&mut self, node: N) -> Result<NodeId, InputError> {
         let id = u32::try_from(self.nodes.len()).map_err(|_| InputError::TooLarge)?;
         self.nodes.push(node);
@@ -71,7 +69,7 @@ impl<N: Node> Inputs<N> {
         Ok(NodeId(id))
     }
 
-    /// adds an edge. returns its number at each end
+    /// returns the edge's number at each end
     pub fn edge(
         &mut self,
         from: NodeId,
@@ -101,7 +99,7 @@ impl<N: Node> Inputs<N> {
         Ok((Outgoing(out), Incoming(into)))
     }
 
-    /// adds an input event. same-time events of a node keep the order given
+    /// same-time events of a node keep the order given
     pub fn event(
         &mut self,
         time: Time,

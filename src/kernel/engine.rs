@@ -164,7 +164,6 @@ impl<N: Node> Engine<N> {
         self.queue.push(key, message);
     }
 
-    /// time of its next event
     pub(super) fn next(&self) -> Option<u64> {
         self.queue.least()
     }

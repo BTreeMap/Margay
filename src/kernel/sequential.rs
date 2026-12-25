@@ -16,12 +16,10 @@ pub struct Sequential<N: Node> {
 }
 
 impl<N: Node> Sequential<N> {
-    /// a run at time zero
     pub fn new(inputs: Inputs<N>) -> Sequential<N> {
         Sequential::start(inputs, false)
     }
 
-    /// the same run, hashing every event it delivers
     pub fn with_checksum(inputs: Inputs<N>) -> Sequential<N> {
         Sequential::start(inputs, true)
     }
@@ -53,27 +51,25 @@ impl<N: Node> Sequential<N> {
         Time::from_ps(self.engine.now)
     }
 
-    /// time of the next event, if one is pending
+    /// time of the next event
     pub fn next(&self) -> Option<Time> {
         self.engine.next().map(Time::from_ps)
     }
 
-    /// events delivered so far
     pub fn delivered(&self) -> u64 {
         self.engine.delivered
     }
 
-    /// a node
     pub fn node(&self, id: NodeId) -> &N {
         &self.engine.nodes[id.0 as usize]
     }
 
-    /// nodes, in the order they were added
+    /// in the order added
     pub fn nodes(&self) -> impl Iterator<Item = &N> {
         self.engine.nodes.iter()
     }
 
-    /// checksum of the events delivered so far, if the run hashes them
+    /// `None` unless made by `with_checksum`
     pub fn checksum(&self) -> Option<Checksum> {
         let checksums = self.engine.checksums.as_ref()?;
         Some(Checksums::total(checksums.chains().iter().copied()))

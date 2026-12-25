@@ -10,7 +10,6 @@ pub trait Sink<R> {
         true
     }
 
-    /// one record, from the handler of `node` at `time`
     fn record(&mut self, time: Time, node: NodeId, record: R);
 }
 

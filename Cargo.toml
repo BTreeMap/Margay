@@ -32,7 +32,6 @@ harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
-missing_docs = "warn"
 
 [profile.release]
 lto = "fat"
