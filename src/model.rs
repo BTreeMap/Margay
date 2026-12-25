@@ -9,6 +9,7 @@ mod network;
 mod port;
 mod random;
 mod switch;
+pub mod tcp;
 
 pub use burst::{Burst, Message, Part, Received};
 pub use fat_tree::FatTree;
@@ -19,6 +20,7 @@ pub use network::{Built, Network, NetworkError, SwitchId};
 pub use port::{Class, Counts, Line, Mark, Offer, Port, Trim};
 pub use random::Random;
 pub use switch::{Among, Switch};
+pub use tcp::Tcp;
 
 use crate::kernel::{Node, Outbox, Source, Time};
 
