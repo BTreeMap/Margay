@@ -3,7 +3,7 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking};
-use crate::model::tcp::{Dctcp, Shrink};
+use crate::model::tcp::{Dctcp, Reduction};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -15,10 +15,10 @@ pub const SOURCE: Source = Source {
 
 /// the sender
 pub const DCTCP: Dctcp = Dctcp {
-    gain: 4,
-    start: 0,
-    shrink: Shrink::AtOnce,
-    least: 1,
+    shift_g: 4,
+    initial_alpha: 0,
+    reduction: Reduction::Immediate,
+    min_cwnd: 1,
 };
 
 /// a queue of a port of 1 Gb/s: a packet that finds more than 20 of 1,500 bytes is marked

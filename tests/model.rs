@@ -125,8 +125,8 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
             hosts[0],
             udp::Flow {
                 dst: hosts[1],
-                flow: 7,
-                bytes: PAYLOAD,
+                id: 7,
+                size: PAYLOAD,
             },
         )
         .unwrap();
@@ -134,10 +134,8 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
     let want = udp::Done {
         src: hosts[0],
         flow: 7,
-        bytes: PAYLOAD,
-        whole: 1,
-        trimmed: 0,
-        took: ACROSS,
+        arrived: arrived(PAYLOAD, 1, 0),
+        fct: ACROSS,
     };
     assert_eq!(ran.received(), [(Time::ZERO + ACROSS, want)]);
 }
@@ -148,8 +146,8 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     network.cut_through(0);
     let message = udp::Flow {
         dst: hosts[1],
-        flow: 7,
-        bytes: PAYLOAD,
+        id: 7,
+        size: PAYLOAD,
     };
     network.start(Time::ZERO, hosts[0], message).unwrap();
     // the packet's own bytes count once, on the way out of the switch
@@ -188,8 +186,8 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let (from, to) = (host(&mut network), host(&mut network));
     let message = udp::Flow {
         dst: to,
-        flow: 0,
-        bytes: PAYLOAD,
+        id: 0,
+        size: PAYLOAD,
     };
     network.start(Time::ZERO, from, message).unwrap();
     // preamble, cable, switch, then the whole packet and the second cable
@@ -223,8 +221,8 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
             hosts[0],
             udp::Flow {
                 dst: hosts[1],
-                flow: 0,
-                bytes: 10 * PAYLOAD,
+                id: 0,
+                size: 10 * PAYLOAD,
             },
         )
         .unwrap();
@@ -233,10 +231,8 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
     let want = udp::Done {
         src: hosts[0],
         flow: 0,
-        bytes: 10 * PAYLOAD,
-        whole: 10,
-        trimmed: 0,
-        took,
+        arrived: arrived(10 * PAYLOAD, 10, 0),
+        fct: took,
     };
     assert_eq!(ran.received(), [(begin + took, want)]);
     assert_eq!(ran.port(SwitchId(0), 1).packets, 10);
@@ -254,8 +250,8 @@ fn a_short_frame_waits_behind_a_long_one() {
             hosts[0],
             udp::Flow {
                 dst: hosts[1],
-                flow: 0,
-                bytes: PAYLOAD + 1,
+                id: 0,
+                size: PAYLOAD + 1,
             },
         )
         .unwrap();
@@ -264,7 +260,7 @@ fn a_short_frame_waits_behind_a_long_one() {
     // has left there with its ifg: one slot after that packet was queued
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
-    assert_eq!(ran.received()[0].1.took, took);
+    assert_eq!(ran.received()[0].1.fct, took);
     assert_eq!(ran.run.delivered(), 1 + 1 + 2 * 2 + 1);
 }
 
@@ -274,12 +270,20 @@ fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
     for sender in [0, 1] {
         let message = udp::Flow {
             dst: hosts[2],
-            flow: 0,
-            bytes: packets * PAYLOAD,
+            id: 0,
+            size: packets * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[sender], message).unwrap();
     }
     (run(network), hosts)
+}
+
+fn arrived(bytes: u64, packets: u64, trimmed: u64) -> udp::Arrived {
+    udp::Arrived {
+        bytes,
+        packets,
+        trimmed,
+    }
 }
 
 #[test]
@@ -290,8 +294,11 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     let (ran, hosts) = incast(20, data(5_000));
     let port = ran.port(SwitchId(0), 2);
     assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
-    assert_eq!(ran.host(2).arrived(hosts[0], 0), (20 * PAYLOAD, 20, 0));
-    assert_eq!(ran.host(2).arrived(hosts[1], 0), (4 * PAYLOAD, 4, 0));
+    assert_eq!(
+        ran.host(2).arrived(hosts[0], 0),
+        arrived(20 * PAYLOAD, 20, 0)
+    );
+    assert_eq!(ran.host(2).arrived(hosts[1], 0), arrived(4 * PAYLOAD, 4, 0));
     let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { src: from, bytes: 1_000, .. } if *from == hosts[1]));
     assert_eq!(dropped.count(), 16);
 }
@@ -314,14 +321,18 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     );
     // nothing is lost: every packet arrives, whole or as its headers
     assert_eq!((port.packets, port.dropped), (40, 0));
-    assert_eq!((first.1 + first.2, second.1 + second.2), (20, 20));
-    assert_eq!(port.trimmed, first.2 + second.2);
-    assert_eq!(port.bytes, (first.1 + second.1) * 1_000 + port.trimmed * 64);
+    let all = |arrived: udp::Arrived| arrived.packets + arrived.trimmed;
+    assert_eq!((all(first), all(second)), (20, 20));
+    assert_eq!(port.trimmed, first.trimmed + second.trimmed);
+    assert_eq!(
+        port.bytes,
+        (first.packets + second.packets) * 1_000 + port.trimmed * 64
+    );
     // the 16 packets the test above drops are trimmed. two more of the first sender
     // are: the headers leave first, 840 ps each, and data falls behind by as much
     assert_eq!(
         (first, second),
-        ((18 * PAYLOAD, 18, 2), (4 * PAYLOAD, 4, 16))
+        (arrived(18 * PAYLOAD, 18, 2), arrived(4 * PAYLOAD, 4, 16))
     );
     // the last packet of the second sender is trimmed, and passes the queue it did not fit in
     let [(early, trimmed), (late, whole)] = ran.received()[..] else {
@@ -393,8 +404,8 @@ fn marks_between_the_thresholds_follow_the_seed() {
         for sender in [0, 1] {
             let message = udp::Flow {
                 dst: hosts[2],
-                flow: 0,
-                bytes: 500 * PAYLOAD,
+                id: 0,
+                size: 500 * PAYLOAD,
             };
             network.start(Time::ZERO, hosts[sender], message).unwrap();
         }
@@ -431,8 +442,8 @@ fn a_line_loses_every_third_frame_one_way() {
     for (from, to) in [(0, 1), (1, 0)] {
         let message = udp::Flow {
             dst: hosts[to],
-            flow: 0,
-            bytes: 10 * PAYLOAD,
+            id: 0,
+            size: 10 * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[from], message).unwrap();
     }
@@ -443,10 +454,8 @@ fn a_line_loses_every_third_frame_one_way() {
     let received = |from: usize, whole: u64| udp::Done {
         src: hosts[from],
         flow: 0,
-        bytes: whole * PAYLOAD,
-        whole,
-        trimmed: 0,
-        took,
+        arrived: arrived(whole * PAYLOAD, whole, 0),
+        fct: took,
     };
     let at = Time::ZERO + took;
     assert_eq!(
@@ -481,8 +490,8 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
         let message = udp::Flow {
             dst: hosts[1],
-            flow: 0,
-            bytes: 20_000 * PAYLOAD,
+            id: 0,
+            size: 20_000 * PAYLOAD,
         };
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
@@ -545,8 +554,8 @@ fn every_host_reaches_every_other() {
                     *from,
                     udp::Flow {
                         dst: *to,
-                        flow,
-                        bytes: 3 * PAYLOAD,
+                        id: flow,
+                        size: 3 * PAYLOAD,
                     },
                 )
                 .unwrap();
@@ -558,7 +567,7 @@ fn every_host_reaches_every_other() {
     assert!(
         received
             .iter()
-            .all(|(_, received)| (received.bytes, received.whole) == (3 * PAYLOAD, 3))
+            .all(|(_, received)| received.arrived == arrived(3 * PAYLOAD, 3, 0))
     );
     assert!(
         !ran.trace.iter().any(|(.., record)| matches!(
@@ -578,13 +587,13 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
                 hosts[0],
                 udp::Flow {
                     dst: hosts[1],
-                    flow: 3,
-                    bytes: 4_000 * PAYLOAD,
+                    id: 3,
+                    size: 4_000 * PAYLOAD,
                 },
             )
             .unwrap();
         let ran = run(network);
-        assert_eq!(ran.host(1).arrived(hosts[0], 3).1, 4_000);
+        assert_eq!(ran.host(1).arrived(hosts[0], 3).packets, 4_000);
         [0, 1, 2, 3].map(|port| ran.port(leaves[0], port).packets)
     };
     let sprayed = uplinks(true);
@@ -608,8 +617,8 @@ fn a_network_repeats_and_its_seed_counts() {
                     *from,
                     udp::Flow {
                         dst: *to,
-                        flow: 0,
-                        bytes: 200 * PAYLOAD,
+                        id: 0,
+                        size: 200 * PAYLOAD,
                     },
                 )
                 .unwrap();
@@ -639,8 +648,8 @@ fn a_frame_for_nowhere_is_recorded() {
             hosts[0],
             udp::Flow {
                 dst: far,
-                flow: 0,
-                bytes: 1,
+                id: 0,
+                size: 1,
             },
         )
         .unwrap();
@@ -672,8 +681,8 @@ fn a_description_is_checked() {
     let nobody = Address { switch: 0, port: 0 };
     let message = udp::Flow {
         dst: nobody,
-        flow: 0,
-        bytes: 1,
+        id: 0,
+        size: 1,
     };
     assert_eq!(
         network.start(Time::ZERO, nobody, message).unwrap_err(),

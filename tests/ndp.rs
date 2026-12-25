@@ -71,7 +71,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
         let flow = ndp::Flow {
             dst: tree.hosts[*to as usize],
             id,
-            bytes: *bytes,
+            size: *bytes,
             paths: tree.paths(*from, *to),
         };
         network
@@ -109,8 +109,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
 fn alone(packets: u64) -> Duration {
     let ran = run(1, 4, 15, &[(0, 1, packets * 9_000)]);
     assert_eq!((ran.done.len(), ran.trimmed, ran.dropped), (1, 0, 0));
-    assert_eq!(ran.done[0].2.again, 0);
-    ran.done[0].2.took
+    assert_eq!(ran.done[0].2.retransmits, 0);
+    ran.done[0].2.fct
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_long_flow_alone_goes_at_the_pace_of_its_pulls() {
     // arrives. the acknowledgement of packet 0 carries pull 1, pull p follows p - 1
     // gaps later and frees packet p + 14, which is acknowledged a round trip on
     let (forward, back) = ((DATA + LINK.delay) * 2, (ANSWER + LINK.delay) * 2);
-    let gap = csg_htsim_841d9e7::ndp(LINK.speed).pull_gap;
+    let gap = csg_htsim_841d9e7::ndp(LINK.speed).pull_interval;
     assert_eq!(gap, Duration::from_ps(732_444));
     assert_eq!(
         alone(2_000),
@@ -146,7 +146,7 @@ fn an_incast_ends_when_the_last_link_has_carried_it() {
     let again: u64 = ran
         .done
         .iter()
-        .map(|(.., done)| u64::from(done.again))
+        .map(|(.., done)| u64::from(done.retransmits))
         .sum();
     assert_eq!(again, ran.trimmed);
     assert!(again > 100, "{again} sent again");
@@ -178,9 +178,9 @@ fn a_permutation_uses_the_network() {
     let link = DATA * 223;
     for (_, _, done) in &ran.done {
         assert!(
-            done.took > link && done.took.as_ps() < link.as_ps() * 2,
+            done.fct > link && done.fct.as_ps() < link.as_ps() * 2,
             "{}",
-            done.took
+            done.fct
         );
     }
 }
@@ -203,7 +203,7 @@ fn many_senders_to_one_take_turns() {
     let times = ran.done.iter().map(|(time, ..)| time.as_ps());
     let (first, last) = (times.clone().min().unwrap(), times.max().unwrap());
     // htsim's first flow is done at 2,532 us of 4,769. a sender near the receiver
-    // must not finish early by sending faster than it is notify
+    // must not finish early by sending faster than it is pulled
     assert!(first > last / 2, "{first} against {last}");
     // 6,465 packets through one link at 725,120 ps each
     assert!(

@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
     let config = ndp::Config {
-        window: option("window", 15)? as u32,
+        initial_window: option("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)
     };
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let flow = ndp::Flow {
             dst: tree.hosts[to as usize],
             id: flows.len() as u32,
-            bytes: after("size").ok_or("no size")?.parse()?,
+            size: after("size").ok_or("no size")?.parse()?,
             paths: tree.paths(from, to),
         };
         let start = Time::ZERO + Duration::from_ps((start * 1e6) as u64);
@@ -133,7 +133,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     for (time, _, record) in &trace {
-        if let Record::Transport(ndp::Done { flow, again, .. }) = record {
+        if let Record::Transport(ndp::Done {
+            flow,
+            retransmits: again,
+            ..
+        }) = record
+        {
             let (from, to) = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
             println!("ndp::Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");

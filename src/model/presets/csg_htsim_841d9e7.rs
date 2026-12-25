@@ -19,12 +19,12 @@ pub const QUEUE: u64 = 15;
 /// NDP on links of `speed`: packets of 9,000 bytes, headers of 64, a first
 /// window of 15 packets, and pulls at 99% of the link
 pub const fn ndp(speed: Speed) -> Config {
-    let pull_gap = Duration::from_ps(speed.time(9_000 + 64).as_ps() * 100 / 99);
+    let pull_interval = Duration::from_ps(speed.time(9_000 + 64).as_ps() * 100 / 99);
     Config {
         mss: 9_000,
         header: 64,
-        window: 15,
-        pull_gap,
+        initial_window: 15,
+        pull_interval,
         class: 1,
     }
 }

@@ -75,8 +75,8 @@ impl Fabric {
     fn send(&mut self, from: usize, to: usize, packets: u64) {
         let message = udp::Flow {
             dst: self.hosts[to],
-            flow: 0,
-            bytes: packets * PAYLOAD,
+            id: 0,
+            size: packets * PAYLOAD,
         };
         self.network
             .start(Time::ZERO, self.hosts[from], message)
@@ -163,10 +163,12 @@ fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
     let received = udp::Done {
         src: Address { switch: 0, port: 0 },
         flow: 0,
-        bytes: packets * PAYLOAD,
-        whole: packets,
-        trimmed: 0,
-        took,
+        arrived: udp::Arrived {
+            bytes: packets * PAYLOAD,
+            packets,
+            trimmed: 0,
+        },
+        fct: took,
     };
     vec![(Time::ZERO + took, received)]
 }
@@ -294,8 +296,8 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         let [(_, received)] = ran.received()[..] else {
             panic!("one message, arrived once");
         };
-        assert_eq!((received.whole, ran.passed().lost), (1_000, 0));
-        received.took
+        assert_eq!((received.arrived.packets, ran.passed().lost), (1_000, 0));
+        received.fct
     };
     // on from the relay: the packet on the slow link, its cable, and switch 2
     let relay = WIRE * 2 + CABLE + INSIDE;
@@ -314,8 +316,8 @@ fn circuits_that_stay_are_cables() {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
             let message = udp::Flow {
                 dst: hosts[to],
-                flow: 7,
-                bytes: bytes * PAYLOAD,
+                id: 7,
+                size: bytes * PAYLOAD,
             };
             let at = Time::from_ps(at);
             network.start(at, hosts[from], message).unwrap();

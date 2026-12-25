@@ -1,70 +1,70 @@
-//! the least a transport can be: each message goes out as full packets, as fast
-//! as the wire takes them. no acknowledgement and no recovery. for tests of
-//! ports and switches, and as a pattern for a real transport
+//! a sender without feedback: each flow goes out as full packets at link speed, one flow
+//! after another. no ACK, no retransmission, no congestion control. for tests of ports and
+//! switches, and as the least example of a `Transport`
 
 use super::host::{Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
-/// sends messages one after another, counts what arrives
 #[derive(Clone)]
 pub struct Udp {
-    /// length of a full packet
+    /// bytes of a full packet, of which `header` are not payload
     packet: u32,
-    /// of which headers
     header: u32,
     class: u8,
-    /// a new path for every packet, or one path per message
+    /// a new entropy value for every packet, else the flow's id for all of them
     spray: bool,
     waiting: VecDeque<(Flow, Time)>,
     sent: u32,
-    /// per sender and message: payload bytes, packets whole, packets trimmed
-    arrived: BTreeMap<(Address, u32), (u64, u64, u64)>,
+    /// by sender and `Flow::id`
+    arrived: BTreeMap<(Address, u32), Arrived>,
 }
 
-/// a message to send
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
-    /// receiver
     pub dst: Address,
-    /// number of the message at its sender
-    pub flow: u32,
-    /// payload
-    pub bytes: u64,
+    /// unique at its sender
+    pub id: u32,
+    /// payload bytes
+    pub size: u64,
 }
 
-/// header of a packet of a message
+/// header of a packet. `flow` is `Flow::id`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Datagram {
     flow: u32,
     payload: u32,
     last: bool,
-    /// when the message was given to its sender
+    /// `Transport::start` of its flow
     began: Time,
 }
 
-/// written when the last packet of a message arrives
+/// what has arrived of one flow
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Arrived {
+    /// payload bytes
+    pub bytes: u64,
+    /// packets that came whole, and trimmed
+    pub packets: u64,
+    pub trimmed: u64,
+}
+
+/// written by a receiver when the last packet its sender made arrives, whatever arrived
+/// before it
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
-    /// sender
     pub src: Address,
-    /// number of the message at its sender
     pub flow: u32,
-    /// payload that arrived
-    pub bytes: u64,
-    /// packets that arrived whole
-    pub whole: u64,
-    /// packets that arrived without payload
-    pub trimmed: u64,
-    /// from the message's start to its last packet
-    pub took: Duration,
+    pub arrived: Arrived,
+    /// flow completion time: from `Transport::start` at the sender to this packet
+    pub fct: Duration,
 }
 
 impl Udp {
-    /// packets of `packet` bytes with `header` bytes of headers, queued in `class`
+    /// `packet` bytes to a full packet, `header` of them not payload
     pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> Udp {
-        assert!(header < packet, "a packet longer than its headers");
+        assert!(header < packet, "a packet longer than its header");
         Udp {
             packet,
             header,
@@ -76,34 +76,33 @@ impl Udp {
         }
     }
 
-    /// of message `flow` from `from`: payload bytes, packets whole, packets trimmed
-    pub fn arrived(&self, from: Address, flow: u32) -> (u64, u64, u64) {
-        self.arrived.get(&(from, flow)).copied().unwrap_or_default()
+    pub fn arrived(&self, src: Address, flow: u32) -> Arrived {
+        self.arrived.get(&(src, flow)).copied().unwrap_or_default()
     }
 
     fn next(&mut self, nic: &mut Nic<Udp>) {
-        let Some((message, began)) = self.waiting.front_mut() else {
+        let Some((flow, began)) = self.waiting.front_mut() else {
             return;
         };
-        let payload = message.bytes.min(u64::from(self.packet - self.header)) as u32;
-        message.bytes -= u64::from(payload);
+        let payload = flow.size.min(u64::from(self.packet - self.header)) as u32;
+        flow.size -= u64::from(payload);
         let packet = Packet {
-            dst: message.dst,
+            dst: flow.dst,
             src: nic.address(),
             bytes: self.header + payload,
-            entropy: if self.spray { self.sent } else { message.flow },
+            entropy: if self.spray { self.sent } else { flow.id },
             class: self.class,
             ecn: Ecn::Ect,
             trimmable: true,
             trimmed: false,
             header: Datagram {
-                flow: message.flow,
+                flow: flow.id,
                 payload,
-                last: message.bytes == 0,
+                last: flow.size == 0,
                 began: *began,
             },
         };
-        if message.bytes == 0 {
+        if flow.size == 0 {
             self.waiting.pop_front();
         }
         self.sent = self.sent.wrapping_add(1);
@@ -120,8 +119,8 @@ impl Transport for Udp {
     type Start = Flow;
     type Record = Done;
 
-    fn start(&mut self, message: Flow, nic: &mut Nic<Udp>) {
-        self.waiting.push_back((message, nic.now()));
+    fn start(&mut self, flow: Flow, nic: &mut Nic<Udp>) {
+        self.waiting.push_back((flow, nic.now()));
         if self.waiting.len() == 1 && nic.queue_length() == 0 {
             self.next(nic);
         }
@@ -134,21 +133,21 @@ impl Transport for Udp {
             last,
             began,
         } = packet.header;
-        let (bytes, whole, trimmed) = self.arrived.entry((packet.src, flow)).or_default();
+        let arrived = self.arrived.entry((packet.src, flow)).or_default();
         match packet.trimmed {
-            true => *trimmed += 1,
-            false => (*bytes, *whole) = (*bytes + u64::from(payload), *whole + 1),
+            true => arrived.trimmed += 1,
+            false => {
+                arrived.bytes += u64::from(payload);
+                arrived.packets += 1;
+            }
         }
         if last {
-            let (bytes, whole, trimmed) = (*bytes, *whole, *trimmed);
-            let (from, took) = (packet.src, nic.now() - began);
+            let (src, arrived, fct) = (packet.src, *arrived, nic.now() - began);
             nic.record(|| Done {
-                src: from,
+                src,
                 flow,
-                bytes,
-                whole,
-                trimmed,
-                took,
+                arrived,
+                fct,
             });
         }
     }

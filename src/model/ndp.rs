@@ -13,101 +13,86 @@ use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
-/// the numbers of one NDP network. `presets` has htsim's and the paper's
+/// `presets` has htsim's and the paper's
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// payload of a packet
+    /// payload bytes of a full packet
     pub mss: u32,
-    /// headers of a packet, and all of an acknowledgement or a pull
+    /// header bytes of a packet, and all of an ACK, a NACK or a PULL
     pub header: u32,
-    /// packets sent before the first pull
-    pub window: u32,
-    /// time between two pulls of a receiver
-    pub pull_gap: Duration,
-    /// class of data at ports. control goes in class 0
+    /// in packets
+    pub initial_window: u32,
+    /// time between two PULLs of a receiver
+    pub pull_interval: Duration,
+    /// traffic class of data. control goes in class 0
     pub class: u8,
 }
 
-/// a message to send
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
-    /// receiver
     pub dst: Address,
-    /// number of the flow at its sender
+    /// unique at its sender
     pub id: u32,
-    /// payload
-    pub bytes: u64,
-    /// paths to the receiver, named 0 to `paths - 1` by the entropy of a packet
+    /// payload bytes
+    pub size: u64,
+    /// paths to the receiver, named 0 to `paths - 1` by the entropy value of a packet
     pub paths: u32,
 }
 
-/// header of an NDP packet. `flow` is the number of the flow at its sender
+/// header of an NDP packet. `flow` is `Flow::id`, `seq` counts packets from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Segment {
-    /// a packet of a flow
     Data {
-        /// its flow
         flow: u32,
-        /// its place in the flow, from 0
-        number: u32,
+        seq: u32,
         /// no packet follows it
         last: bool,
-        /// paths back to the sender, for the answers
+        /// paths back to the sender, for ACK, NACK and PULL
         paths: u32,
     },
-    /// a packet arrived whole
     Ack {
-        /// its flow
         flow: u32,
-        /// the packet
-        number: u32,
+        seq: u32,
         /// every packet before this one has arrived
-        through: u32,
-        /// packets the receiver has asked for beyond the first window
-        pulls: u32,
-        /// the sender may act on `pulls` now
+        cum_ack: u32,
+        /// pull counter: packets the receiver has asked for beyond the initial window
+        pullno: u32,
+        /// the sender may act on `pullno` now
         pull: bool,
     },
-    /// a packet arrived without its payload
+    /// the packet arrived trimmed
     Nack {
-        /// its flow
         flow: u32,
-        /// the packet
-        number: u32,
-        /// as in an acknowledgement
-        pulls: u32,
-        /// as in an acknowledgement
+        seq: u32,
+        pullno: u32,
         pull: bool,
     },
-    /// the sender may act on `pulls`
     Pull {
-        /// its flow
         flow: u32,
-        /// as in an acknowledgement
-        pulls: u32,
+        pullno: u32,
     },
 }
 
-/// written by a sender when its flow is acknowledged in full
+/// written by a sender when the last packet of its flow is acknowledged
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
-    /// receiver
     pub dst: Address,
-    /// number of the flow at its sender
     pub flow: u32,
-    /// packets sent a second time or more
-    pub again: u32,
-    /// from the start of the flow to its last acknowledgement
-    pub took: Duration,
+    /// packets sent again
+    pub retransmits: u32,
+    /// flow completion time: from `Transport::start` to the last ACK at the sender
+    pub fct: Duration,
 }
 
-/// NDP at one host: its flows out, its flows in, and the pacer of its pulls
+/// NDP at one host
 #[derive(Clone)]
 pub struct Ndp {
     config: Config,
     random: Random,
-    sending: BTreeMap<u32, Sender>,
-    receiving: BTreeMap<(Address, u32), Receiver>,
+    /// by `Flow::id`
+    senders: BTreeMap<u32, Sender>,
+    /// by sender and `Flow::id`
+    receivers: BTreeMap<(Address, u32), Receiver>,
     pacer: Pacer,
 }
 
@@ -116,51 +101,52 @@ struct Sender {
     dst: Address,
     packets: u32,
     sent: u32,
-    /// asked for again, not yet sent again
-    again: BTreeSet<u32>,
-    sent_again: u32,
-    /// highest count of pulls heard of, and how many are used
-    pulls: u32,
-    notify: u32,
-    walk: Walk,
+    /// NACKed, not yet sent again
+    rtx: BTreeSet<u32>,
+    retransmits: u32,
+    /// highest pull counter heard, and how many of its pulls are used
+    pullno: u32,
+    pulled: u32,
+    paths: Permutation,
     began: Time,
 }
 
 #[derive(Clone)]
 struct Receiver {
-    /// all packets before this one have arrived
-    through: u32,
-    beyond: BTreeSet<u32>,
-    pulls: u32,
+    cum_ack: u32,
+    /// out-of-order packets
+    ooo: BTreeSet<u32>,
+    pullno: u32,
     last: Option<u32>,
-    walk: Walk,
+    paths: Permutation,
 }
 
 /// the paths to one host, each used once before any is used again
 #[derive(Clone)]
-struct Walk {
+struct Permutation {
     order: Vec<u32>,
     at: usize,
 }
 
+/// spaces the PULLs of all flows in, one flow at a time in turn
 #[derive(Clone)]
 struct Pacer {
     last: Time,
     armed: bool,
-    /// per flow in: the pulls not yet sent
+    /// per flow in: pull counters not yet sent
     waiting: BTreeMap<(Address, u32), VecDeque<u32>>,
-    /// flow whose pull went last
+    /// flow whose PULL went last
     turn: Option<(Address, u32)>,
 }
 
-impl Walk {
-    fn new(paths: u32, random: &mut Random) -> Walk {
-        let mut walk = Walk {
+impl Permutation {
+    fn new(paths: u32, random: &mut Random) -> Permutation {
+        let mut paths = Permutation {
             order: (0..paths.max(1)).collect(),
             at: 0,
         };
-        walk.shuffle(random);
-        walk
+        paths.shuffle(random);
+        paths
     }
 
     fn shuffle(&mut self, random: &mut Random) {
@@ -192,8 +178,8 @@ impl Ndp {
         Ndp {
             config,
             random,
-            sending: BTreeMap::new(),
-            receiving: BTreeMap::new(),
+            senders: BTreeMap::new(),
+            receivers: BTreeMap::new(),
             pacer,
         }
     }
@@ -221,26 +207,26 @@ impl Ndp {
         mut header: Segment,
         nic: &mut Nic<Ndp>,
     ) {
-        let (Segment::Ack { pulls, pull, .. } | Segment::Nack { pulls, pull, .. }) = &mut header
+        let (Segment::Ack { pullno, pull, .. } | Segment::Nack { pullno, pull, .. }) = &mut header
         else {
             return;
         };
         let since = nic.now() - self.pacer.last;
         let idle = self.pacer.waiting.values().all(VecDeque::is_empty);
-        if idle && since >= self.config.pull_gap {
+        if idle && since >= self.config.pull_interval {
             self.pacer.last = nic.now();
         } else {
             if idle && !self.pacer.armed {
                 self.pacer.armed = true;
-                nic.timer(self.config.pull_gap - since, ());
+                nic.timer(self.config.pull_interval - since, ());
             }
             self.pacer
                 .waiting
                 .entry(flow)
                 .or_default()
-                .push_back(*pulls);
+                .push_back(*pullno);
             // the pull carries the count. this answer must not: its sender would run ahead
-            (*pulls, *pull) = (0, false);
+            (*pullno, *pull) = (0, false);
         }
         self.control(flow.0, entropy, header, nic);
     }
@@ -250,15 +236,15 @@ impl Ndp {
         let Ndp {
             config,
             random,
-            sending,
+            senders,
             ..
         } = self;
-        let Some(sender) = sending.get_mut(&flow) else {
+        let Some(sender) = senders.get_mut(&flow) else {
             return;
         };
-        sender.pulls = sender.pulls.max(heard);
-        while sender.notify < sender.pulls && sender.send(flow, config, random, nic) {
-            sender.notify += 1;
+        sender.pullno = sender.pullno.max(heard);
+        while sender.pulled < sender.pullno && sender.send(flow, config, random, nic) {
+            sender.pulled += 1;
         }
     }
 }
@@ -271,10 +257,10 @@ impl Sender {
         random: &mut Random,
         nic: &mut Nic<Ndp>,
     ) -> bool {
-        let number = match self.again.pop_first() {
-            Some(number) => {
-                self.sent_again += 1;
-                number
+        let seq = match self.rtx.pop_first() {
+            Some(seq) => {
+                self.retransmits += 1;
+                seq
             }
             None if self.sent < self.packets => {
                 self.sent += 1;
@@ -286,16 +272,16 @@ impl Sender {
             dst: self.dst,
             src: nic.address(),
             bytes: config.mss + config.header,
-            entropy: self.walk.next(random),
+            entropy: self.paths.next(random),
             class: config.class,
             ecn: Ecn::NotEct,
             trimmable: true,
             trimmed: false,
             header: Segment::Data {
                 flow,
-                number,
-                last: number + 1 == self.packets,
-                paths: self.walk.order.len() as u32,
+                seq,
+                last: seq + 1 == self.packets,
+                paths: self.paths.order.len() as u32,
             },
         };
         nic.send(packet);
@@ -310,75 +296,75 @@ impl Transport for Ndp {
     type Record = Done;
 
     fn start(&mut self, flow: Flow, nic: &mut Nic<Ndp>) {
-        let packets = flow.bytes.div_ceil(u64::from(self.config.mss)) as u32;
+        let packets = flow.size.div_ceil(u64::from(self.config.mss)) as u32;
         let mut sender = Sender {
             dst: flow.dst,
             packets,
             sent: 0,
-            again: BTreeSet::new(),
-            sent_again: 0,
-            pulls: 0,
-            notify: 0,
-            walk: Walk::new(flow.paths, &mut self.random),
+            rtx: BTreeSet::new(),
+            retransmits: 0,
+            pullno: 0,
+            pulled: 0,
+            paths: Permutation::new(flow.paths, &mut self.random),
             began: nic.now(),
         };
-        for _ in 0..self.config.window.min(packets) {
+        for _ in 0..self.config.initial_window.min(packets) {
             sender.send(flow.id, &self.config, &mut self.random, nic);
         }
-        self.sending.insert(flow.id, sender);
+        self.senders.insert(flow.id, sender);
     }
 
     fn receive(&mut self, packet: Packet<Segment>, nic: &mut Nic<Ndp>) {
         match packet.header {
             Segment::Data {
                 flow,
-                number,
+                seq,
                 last,
                 paths,
             } => {
                 let key = (packet.src, flow);
                 let random = &mut self.random;
-                let receiver = self.receiving.entry(key).or_insert_with(|| Receiver {
-                    through: 0,
-                    beyond: BTreeSet::new(),
-                    pulls: 0,
+                let receiver = self.receivers.entry(key).or_insert_with(|| Receiver {
+                    cum_ack: 0,
+                    ooo: BTreeSet::new(),
+                    pullno: 0,
                     last: None,
-                    walk: Walk::new(paths, random),
+                    paths: Permutation::new(paths, random),
                 });
-                receiver.pulls += 1;
-                let (pulls, entropy) = (receiver.pulls, receiver.walk.next(&mut self.random));
+                receiver.pullno += 1;
+                let (pullno, entropy) = (receiver.pullno, receiver.paths.next(&mut self.random));
                 if packet.trimmed {
                     let nack = Segment::Nack {
                         flow,
-                        number,
-                        pulls,
+                        seq,
+                        pullno,
                         pull: true,
                     };
                     return self.answer(key, entropy, nack, nic);
                 }
                 if last {
-                    receiver.last = Some(number);
+                    receiver.last = Some(seq);
                 }
-                if number > receiver.through {
-                    receiver.beyond.insert(number);
-                } else if number == receiver.through {
-                    receiver.through += 1;
-                    while receiver.beyond.remove(&receiver.through) {
-                        receiver.through += 1;
+                if seq > receiver.cum_ack {
+                    receiver.ooo.insert(seq);
+                } else if seq == receiver.cum_ack {
+                    receiver.cum_ack += 1;
+                    while receiver.ooo.remove(&receiver.cum_ack) {
+                        receiver.cum_ack += 1;
                     }
                 }
-                let (through, complete) = (
-                    receiver.through,
-                    receiver.last.is_some_and(|last| receiver.through > last),
+                let (cum_ack, complete) = (
+                    receiver.cum_ack,
+                    receiver.last.is_some_and(|last| receiver.cum_ack > last),
                 );
                 self.answer(
                     key,
                     entropy,
                     Segment::Ack {
                         flow,
-                        number,
-                        through,
-                        pulls,
+                        seq,
+                        cum_ack,
+                        pullno,
                         pull: true,
                     },
                     nic,
@@ -389,42 +375,42 @@ impl Transport for Ndp {
             }
             Segment::Ack {
                 flow,
-                through,
-                pulls,
+                cum_ack,
+                pullno,
                 pull,
                 ..
             } => {
-                let Some(sender) = self.sending.get(&flow) else {
+                let Some(sender) = self.senders.get(&flow) else {
                     return;
                 };
-                if through >= sender.packets {
+                if cum_ack >= sender.packets {
                     let done = Done {
                         dst: sender.dst,
                         flow,
-                        again: sender.sent_again,
-                        took: nic.now() - sender.began,
+                        retransmits: sender.retransmits,
+                        fct: nic.now() - sender.began,
                     };
                     nic.record(|| done);
-                    self.sending.remove(&flow);
+                    self.senders.remove(&flow);
                 } else if pull {
-                    self.pull(flow, pulls, nic);
+                    self.pull(flow, pullno, nic);
                 }
             }
             Segment::Nack {
                 flow,
-                number,
-                pulls,
+                seq,
+                pullno,
                 pull,
             } => {
-                let Some(sender) = self.sending.get_mut(&flow) else {
+                let Some(sender) = self.senders.get_mut(&flow) else {
                     return;
                 };
-                sender.again.insert(number);
-                if pull || sender.notify < sender.pulls {
-                    self.pull(flow, pulls, nic);
+                sender.rtx.insert(seq);
+                if pull || sender.pulled < sender.pullno {
+                    self.pull(flow, pullno, nic);
                 }
             }
-            Segment::Pull { flow, pulls } => self.pull(flow, pulls, nic),
+            Segment::Pull { flow, pullno } => self.pull(flow, pullno, nic),
         }
     }
 
@@ -436,7 +422,7 @@ impl Transport for Ndp {
             self.pacer
                 .waiting
                 .range(range)
-                .find(|(_, pulls)| !pulls.is_empty())
+                .find(|(_, pullno)| !pullno.is_empty())
                 .map(|(flow, _)| *flow)
         };
         let Some(flow) = waiting((after, Bound::Unbounded))
@@ -444,30 +430,30 @@ impl Transport for Ndp {
         else {
             return;
         };
-        let (Some(pulls), Some(receiver)) = (
+        let (Some(pullno), Some(receiver)) = (
             self.pacer
                 .waiting
                 .get_mut(&flow)
                 .and_then(VecDeque::pop_front),
-            self.receiving.get_mut(&flow),
+            self.receivers.get_mut(&flow),
         ) else {
             return;
         };
         self.pacer.turn = Some(flow);
         self.pacer.last = nic.now();
-        let entropy = receiver.walk.next(&mut self.random);
+        let entropy = receiver.paths.next(&mut self.random);
         self.control(
             flow.0,
             entropy,
             Segment::Pull {
                 flow: flow.1,
-                pulls,
+                pullno,
             },
             nic,
         );
-        if self.pacer.waiting.values().any(|pulls| !pulls.is_empty()) {
+        if self.pacer.waiting.values().any(|pullno| !pullno.is_empty()) {
             self.pacer.armed = true;
-            nic.timer(self.config.pull_gap, ());
+            nic.timer(self.config.pull_interval, ());
         }
     }
 }

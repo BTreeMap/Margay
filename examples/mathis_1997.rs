@@ -66,10 +66,10 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         loss: Loss::None,
     };
     let config = Config {
-        segment: case.segment,
+        mss: case.segment,
         header: HEADER,
-        delayed: (case.answers == 2).then_some(WAIT),
-        abc: case.abc,
+        delayed_ack: (case.answers == 2).then_some(WAIT),
+        abc_limit: case.abc,
         ..Config::new(PATIENCE, None)
     };
     let mut network = Network::new(1);
@@ -81,7 +81,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let flow = Flow {
         dst: receiver,
         id: 0,
-        bytes: 1 << 50,
+        size: 1 << 50,
         entropy: 0,
     };
     network.start(Time::ZERO, sender, flow)?;
@@ -96,7 +96,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let mut step = |until: u64, trace: &mut Vec<_>| -> Result<_, Box<dyn Error>> {
         loop {
             let host = run.node(hosts[1]).host().ok_or("a host")?;
-            let done = host.transport().acknowledged(0).unwrap_or(0);
+            let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
                 return Ok((run.now(), done, host.port().counters()));
             }
@@ -111,8 +111,8 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         .filter(|(.., record)| {
             use margay::model::Record::Transport;
             use margay::model::tcp::{self, Cause};
-            let cause = Cause::Silence;
-            matches!(record, Transport(tcp::Record::Cut { cause: c, .. }) if *c == cause)
+            let cause = Cause::Timeout;
+            matches!(record, Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
         })
         .count() as u32;
     let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;

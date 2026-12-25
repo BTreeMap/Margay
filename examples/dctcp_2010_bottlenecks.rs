@@ -52,8 +52,8 @@ type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
     // the timers are the scenario's
     let config = Config {
-        delayed,
-        patience,
+        delayed_ack: delayed,
+        min_rto: patience,
         ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
@@ -74,7 +74,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
         let flow = Flow {
             dst: *to,
             id: 0,
-            bytes: 1 << 50,
+            size: 1 << 50,
             entropy: 0,
         };
         network.start(starts.next().unwrap_or(Time::ZERO), *from, flow)
@@ -130,11 +130,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
     let paper = |least| Config {
-        abc: 2,
+        abc_limit: 2,
         ..Config::new(
             timers.1,
             Some(Dctcp {
-                least,
+                min_cwnd: least,
                 ..dctcp_2010::DCTCP
             }),
         )

@@ -11,7 +11,7 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
-use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Shrink, Tcp};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Reduction, Tcp};
 use margay::model::{Built, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
@@ -51,8 +51,8 @@ struct Seen {
 /// the sender of a preset in this scenario: its patience, and every packet answered
 const fn sender(preset: Config) -> Config {
     Config {
-        patience: dctcp_2010::PATIENCE,
-        delayed: None,
+        min_rto: dctcp_2010::PATIENCE,
+        delayed_ack: None,
         ..preset
     }
 }
@@ -75,7 +75,7 @@ fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
         let flow = Flow {
             dst: receiver,
             id,
-            bytes: 1 << 50,
+            size: 1 << 50,
             entropy: id,
         };
         // not all in the same picosecond
@@ -104,8 +104,8 @@ fn run(flows: u32, config: Config, from: Duration, to: Duration) -> Result<Seen,
     }
     samples.sort_unstable();
     let cut = |(_, _, record): &(Time, _, _)| {
-        let cause = Cause::Marks;
-        matches!(record, Record::Transport(tcp::Record::Cut { cause: c, .. }) if *c == cause)
+        let cause = Cause::Ecn;
+        matches!(record, Record::Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
     let counters = run
@@ -163,7 +163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
     let held = |dctcp| Dctcp {
-        shrink: Shrink::Held,
+        reduction: Reduction::Cwr,
         ..dctcp
     };
     let paper = Config::new(dctcp_2010::PATIENCE, None);

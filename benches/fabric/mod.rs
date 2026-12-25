@@ -55,8 +55,8 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
         let message = udp::Flow {
             dst: *to,
-            flow: 0,
-            bytes: packets * u64::from(PAYLOAD),
+            id: 0,
+            size: packets * u64::from(PAYLOAD),
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }

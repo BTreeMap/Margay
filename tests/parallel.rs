@@ -249,8 +249,8 @@ fn two_tier(
     {
         let message = udp::Flow {
             dst: *to,
-            flow: 0,
-            bytes: 20_000,
+            id: 0,
+            size: 20_000,
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }

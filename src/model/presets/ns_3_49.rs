@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Growth, Shrink};
+use crate::model::tcp::{Config, Dctcp, Increase, Reduction};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -14,18 +14,18 @@ pub const SOURCE: Source = Source {
 
 /// DCTCP as `TcpDctcp` has it by default, as far as margay can say it
 pub const DCTCP: Dctcp = Dctcp {
-    gain: 4,
-    start: 1_024,
-    shrink: Shrink::Spread,
-    least: 1,
+    shift_g: 4,
+    initial_alpha: 1_024,
+    reduction: Reduction::Prr,
+    min_cwnd: 1,
 };
 
 /// the timers and the first window of a TCP socket
 pub const TCP: Config = Config {
-    window: 10,
-    delayed: Some(Duration::from_ms(200)),
-    abc: u32::MAX,
-    growth: Growth::Stepped { restart: false },
+    initial_window: 10,
+    delayed_ack: Some(Duration::from_ms(200)),
+    abc_limit: u32::MAX,
+    increase: Increase::PerWindow { restart: false },
     ..Config::new(Duration::from_s(1), None)
 };
 

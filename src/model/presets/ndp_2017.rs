@@ -18,7 +18,7 @@ pub const QUEUE: u64 = 8;
 /// NDP as the paper simulates it: a first window of 30 packets. the rest as htsim has it
 pub const fn ndp(speed: Speed) -> Config {
     Config {
-        window: 30,
+        initial_window: 30,
         ..csg_htsim_841d9e7::ndp(speed)
     }
 }

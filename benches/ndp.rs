@@ -58,7 +58,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
         let flow = ndp::Flow {
             dst: tree.hosts[to as usize],
             id: from,
-            bytes,
+            size: bytes,
             paths: tree.paths(from, to),
         };
         let from = tree.hosts[from as usize];

@@ -66,7 +66,7 @@ fn run(
         let flow = Flow {
             dst: receiver,
             id,
-            bytes: 1 << 50,
+            size: 1 << 50,
             entropy: id,
         };
         let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));

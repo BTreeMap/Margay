@@ -125,7 +125,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpin
         let flow = Flow {
             dst: fabric.hosts[arrival.dst as usize],
             id,
-            bytes: arrival.bytes,
+            size: arrival.bytes,
             entropy: id,
         };
         let from = fabric.hosts[arrival.src as usize];
@@ -139,7 +139,11 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpin
 
 fn took(trace: &Trace) -> Vec<Duration> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(tcp::Record::Done { took, waits: 0, .. }) => Some(*took),
+        Record::Transport(tcp::Record::Done {
+            fct: took,
+            timeouts: 0,
+            ..
+        }) => Some(*took),
         _ => None,
     });
     done.collect()

@@ -281,7 +281,7 @@ fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<(u64, u32)>, u64) {
         let Record::Transport(received) = record else {
             panic!("a packet went astray");
         };
-        done[(node.0 - first) as usize] = Some((time.as_ps(), received.whole as u32));
+        done[(node.0 - first) as usize] = Some((time.as_ps(), received.arrived.packets as u32));
     }
     let done = done
         .into_iter()
