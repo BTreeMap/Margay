@@ -29,8 +29,20 @@ pub struct Class {
     /// marks a capable frame that leaves more than the second behind,
     /// none that leaves the first or less, in between in proportion
     pub mark: Option<(u64, u64)>,
-    /// a trimmable frame that does not fit is cut to this length and queued in that class
-    pub trim: Option<(u32, u8)>,
+    /// what happens to a trimmable frame when one does not fit
+    pub trim: Option<Trim>,
+}
+
+/// cutting a frame to its headers where it would be dropped
+#[derive(Clone, Copy, Debug)]
+pub struct Trim {
+    /// length left
+    pub bytes: u32,
+    /// class the cut frame is queued in
+    pub class: u8,
+    /// half the time, cut the newest frame queued and queue the arrival in its place.
+    /// without it the first flows to fill a queue keep it
+    pub newest: bool,
 }
 
 /// what a port did with a frame
@@ -102,20 +114,37 @@ impl<H> Port<H> {
         }
         let mut offer = Offer::Taken;
         if !self.fits(&frame) {
-            let trim =
-                (self.classes.get(usize::from(frame.class))).and_then(|(class, ..)| class.trim);
-            let (Some((bytes, class)), true) = (trim, frame.trimmable && !frame.trimmed) else {
+            let class = self.classes.get_mut(usize::from(frame.class));
+            let Some((
+                Class {
+                    trim: Some(trim), ..
+                },
+                queue,
+                held,
+            )) = class
+            else {
                 return self.lose(frame, out);
             };
-            frame.bytes = frame.bytes.min(bytes);
-            (frame.class, frame.trimmed) = (class, true);
+            if !frame.trimmable || frame.trimmed {
+                return self.lose(frame, out);
+            }
+            let trim = *trim;
+            offer = Offer::Trimmed;
+            let fits_in_place = |newest: &Frame<H>| newest.trimmable && newest.bytes >= frame.bytes;
+            if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
+                let newest = queue.back_mut().expect("checked");
+                *held -= u64::from(newest.bytes - frame.bytes);
+                std::mem::swap(&mut frame, newest);
+                offer = Offer::Taken;
+            }
+            frame.bytes = frame.bytes.min(trim.bytes);
+            (frame.class, frame.trimmed) = (trim.class, true);
             if !self.fits(&frame) {
                 return self.lose(frame, out);
             }
             self.counts.trimmed += 1;
             let (to, from) = (frame.to, frame.from);
             out.record(|| Record::Trimmed { to, from });
-            offer = Offer::Trimmed;
         }
         let (_, queue, held) = &mut self.classes[usize::from(frame.class)];
         *held += u64::from(frame.bytes);
