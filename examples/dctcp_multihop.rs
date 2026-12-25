@@ -11,11 +11,11 @@
 //! is a wait of 1 ms for a lone segment, and a patience of 10 ms at least
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::tcp::{Config, Flow, Shrink, Tcp};
+use margay::model::presets::{dctcp_2010, linux_6_18};
+use margay::model::tcp::{Config, Dctcp, Flow, Tcp};
 use margay::model::{Address, Class, Device, Line, Mark, Network};
 use std::error::Error;
 
-const PACKET: u64 = 1_500;
 /// the paper's switches have 4 MB
 const BUFFER: u64 = 4_000_000;
 /// 10 us, as in the example of ns-3 for this figure. the paper does not give its cables
@@ -36,15 +36,11 @@ const ROOMY: [Class; 1] = [Class {
     trim: None,
 }];
 
-/// a queue that marks a packet that finds more than `packets` queued
-fn marking(packets: u64) -> [Class; 1] {
+/// a queue that marks as `mark` says
+fn marking(mark: Mark) -> [Class; 1] {
     [Class {
         limit: BUFFER,
-        mark: Some(Mark {
-            none: packets * PACKET,
-            all: packets * PACKET,
-            on_arrival: true,
-        }),
+        mark: Some(mark),
         trim: None,
     }]
 }
@@ -52,15 +48,13 @@ fn marking(packets: u64) -> [Class; 1] {
 type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
-fn run((shrink, least): (Shrink, u32), (delayed, patience): (Option<Duration>, Duration)) -> Rates {
+fn run(dctcp: Dctcp, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
     let config = Config {
-        shrink,
-        least,
         delayed,
-        ..Config::new(patience, Some(4))
+        ..Config::new(patience, Some(dctcp))
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
-    let (slow, fast) = (marking(20), marking(65));
+    let (slow, fast) = (marking(dctcp_2010::MARK_1G), marking(dctcp_2010::MARK_10G));
     let mut network = Network::new(1);
     let first = network.switch(Duration::ZERO);
     let second = network.switch(Duration::ZERO);
@@ -124,17 +118,21 @@ fn run((shrink, least): (Shrink, u32), (delayed, patience): (Option<Duration>, D
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let timers = match &args[1..] {
-        [] => (None, Duration::from_ms(10)),
+        [] => (None, dctcp_2010::PATIENCE),
         [wait, patience] => (
             Some(Duration::from_ms(wait.parse()?)),
             Duration::from_ms(patience.parse()?),
         ),
         _ => return Err("usage: dctcp_multihop [wait_ms patience_ms]".into()),
     };
+    let two = Dctcp {
+        least: 2,
+        ..dctcp_2010::DCTCP
+    };
     let senders = [
-        ((Shrink::AtOnce, 1), "the paper's sender"),
-        ((Shrink::AtOnce, 2), "the paper's sender, two segments kept"),
-        ((Shrink::Spread, 2), "Linux's sender"),
+        (dctcp_2010::DCTCP, "dctcp-2010"),
+        (two, "dctcp-2010, two segments kept"),
+        (linux_6_18::DCTCP, "linux-6.18"),
     ];
     println!(
         "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"

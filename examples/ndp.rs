@@ -4,6 +4,7 @@
 //! `threads=0` is the sequential executor; any other number gives the same lines
 
 use margay::kernel::{Duration, Parallel, Sequential, Time};
+use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
     Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
 };
@@ -77,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     network.among(Among::Digit);
     let config = NdpConfig {
         window: option("window", 15)? as u32,
-        ..NdpConfig::htsim(line.byte)
+        ..csg_htsim_841d9e7::ndp(line.byte)
     };
     let host = |number| Ndp::new(config, Random::new(seed, number, 0));
     let queues = switch(option("queue", 15)?);

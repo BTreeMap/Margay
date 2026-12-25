@@ -4,9 +4,11 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Digest, Duration, InputError, NodeId, Time};
+use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
+use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
     Address, Built, Burst, Class, Counts, Device, Line, Mark, Message, Network, NetworkError,
-    Received, Record, SwitchId, Trim, hardware,
+    Received, Record, SwitchId, Trim, cable,
 };
 
 /// 800 Gb/s
@@ -169,10 +171,10 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
 #[test]
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out
-    let line = hardware::ethernet(800, hardware::cable(2));
+    let line = ethernet(800, cable(2));
     let classes = [CONTROL, data(1 << 20)];
     let mut network = Network::new(1);
-    let switch = network.switch(hardware::TOMAHAWK_ULTRA);
+    let switch = network.switch(tomahawk_ultra_bcm78920::INSIDE);
     network.cut_through(0);
     let host = |network: &mut Network<Burst>| {
         let burst = burst(false);
@@ -198,8 +200,8 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
 
 #[test]
 fn a_byte_takes_whole_picoseconds_at_every_standard_speed() {
-    for gbps in hardware::SPEEDS {
-        let line = hardware::ethernet(gbps, hardware::cable(1));
+    for gbps in SPEEDS {
+        let line = ethernet(gbps, cable(1));
         assert_eq!(line.byte.as_ps() * gbps, 8_000, "{gbps} Gb/s");
         assert_eq!(
             (line.preamble, line.gap, line.reach),

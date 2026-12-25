@@ -1,0 +1,116 @@
+//! configurations read from papers, software and standards. each source has a module of
+//! its own under the name its authors gave it with its year or release, in lower case:
+//! `dctcp-2010` is `dctcp_2010`, `linux-6.18` is `linux_6_18`. the file of that name
+//! beside the module is its documentation: every number taken, and where it was read.
+//! a number the source does not give is margay's choice, and the file says so
+
+pub mod csg_htsim_841d9e7;
+pub mod dctcp_2010;
+pub mod hpcc_2019;
+pub mod ieee_802_3dj_2026;
+pub mod linux_6_18;
+pub mod ndp_2017;
+pub mod ns_3_49;
+pub mod pfabric_2013;
+pub mod tomahawk_ultra_bcm78920;
+pub mod trafficgenerator_8e7c516;
+
+/// where the numbers of a module of presets were read. a configuration of your own can
+/// have one too
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Source {
+    /// unique: the name its authors gave it and its year or release, in lower case
+    /// with hyphens
+    pub name: &'static str,
+    /// the paper, release or standard
+    pub title: &'static str,
+    /// where to read it
+    pub link: &'static str,
+    /// every number taken from it and where in it it stands: the file beside the module
+    pub notes: &'static str,
+}
+
+/// every source in this crate, by name
+pub const ALL: [&Source; 10] = [
+    &csg_htsim_841d9e7::SOURCE,
+    &dctcp_2010::SOURCE,
+    &hpcc_2019::SOURCE,
+    &ieee_802_3dj_2026::SOURCE,
+    &linux_6_18::SOURCE,
+    &ndp_2017::SOURCE,
+    &ns_3_49::SOURCE,
+    &pfabric_2013::SOURCE,
+    &tomahawk_ultra_bcm78920::SOURCE,
+    &trafficgenerator_8e7c516::SOURCE,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::workload::Sizes;
+
+    /// the published sizes are distributions, and their means by hand: each stretch has
+    /// half the sum of its two sizes for its share of flows
+    #[test]
+    fn published_sizes_are_well_formed() {
+        for (sizes, mean, largest) in [
+            (hpcc_2019::WEB_SEARCH, 1_711_250, 30_000_000),
+            (hpcc_2019::HADOOP, 120_420, 10_000_000),
+            (
+                trafficgenerator_8e7c516::DATA_MINING,
+                12_658_198,
+                1_000_000_000,
+            ),
+        ] {
+            assert_eq!(Sizes::new(sizes.points()), Ok(sizes));
+            assert_eq!(sizes.mean(), mean);
+            assert_eq!(sizes.at(u64::MAX), largest - 1);
+        }
+    }
+
+    /// the paper's thresholds are in packets of 1,500 bytes, and the kernel's times in ms
+    #[test]
+    fn presets_say_what_their_notes_say() {
+        assert_eq!(dctcp_2010::MARK_1G.none, 30_000);
+        let ten = dctcp_2010::MARK_10G;
+        assert_eq!((ten.none, ten.all, ten.on_arrival), (97_500, 97_500, true));
+        let linux = linux_6_18::TCP_DCTCP;
+        assert_eq!(linux.window, 10);
+        assert_eq!(linux.patience.as_ps(), 200_000_000_000);
+        assert_eq!(linux.delayed.map(|wait| wait.as_ps()), Some(40_000_000_000));
+        assert_eq!(linux.dctcp, Some(linux_6_18::DCTCP));
+        assert_eq!(linux_6_18::TCP.dctcp, None);
+        assert_eq!(ns_3_49::TCP_DCTCP.patience.as_ps(), 1_000_000_000_000);
+        assert_eq!(
+            ndp_2017::ndp(crate::kernel::Duration::from_ps(800)).window,
+            30
+        );
+        let htsim = csg_htsim_841d9e7::ndp(crate::kernel::Duration::from_ps(80));
+        // 9,064 bytes at 80 ps each, over 0.99
+        assert_eq!((htsim.window, htsim.pull_gap.as_ps()), (15, 732_444));
+        let (leaves, _, hosts) = pfabric_2013::SHAPE;
+        assert_eq!(leaves * hosts, 144);
+        let line = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::INSIDE);
+        assert_eq!((line.byte.as_ps(), line.preamble, line.gap), (10, 8, 12));
+    }
+
+    /// a name is the same everywhere: lower case letters, digits and dots in words joined
+    /// by hyphens. the notes of a source start with its name and link back to it
+    #[test]
+    fn every_source_has_one_name_and_notes_that_link_back() {
+        let word = |word: &str| {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.';
+            !word.is_empty() && word.chars().all(plain)
+        };
+        for (at, source) in ALL.iter().enumerate() {
+            let name = source.name;
+            assert!(name.contains('-') && name.split('-').all(word), "{name}");
+            assert!(source.notes.starts_with(&format!("# {name}\n")), "{name}");
+            assert!(source.notes.contains(source.link), "{name}");
+            assert!(source.link.starts_with("https://"), "{name}");
+            assert!(!source.title.is_empty(), "{name}");
+            // in order of name, so that none comes twice
+            assert!(at == 0 || ALL[at - 1].name < name, "{name}");
+        }
+    }
+}

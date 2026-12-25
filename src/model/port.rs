@@ -8,6 +8,11 @@ use super::{Record, Signal};
 use crate::kernel::{Duration, Outbox, Outgoing, Time};
 use std::collections::VecDeque;
 
+/// time a signal takes through `metres` of glass or copper: about 5 ns a metre
+pub const fn cable(metres: u64) -> Duration {
+    Duration::from_ps(5_000 * metres)
+}
+
 /// speed and framing of a link
 #[derive(Clone, Copy, Debug)]
 pub struct Line {

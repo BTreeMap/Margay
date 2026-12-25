@@ -3,14 +3,15 @@
 //! `flows` long flows share one link of 10 Gb/s with a round trip of 100 us. the
 //! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
 //! the table is printed three times: for the paper's sender, for one that holds its
-//! window for a round trip after a cut, and for one that also brings it down over that
-//! round trip, as Linux does. with two arguments it times a run instead, for the
+//! window for a round trip after a cut, and for Linux's, which also brings it down over
+//! that round trip. senders and their numbers are presets. with two arguments it times a run instead, for the
 //! comparison with ns-3:
 //!   cargo run --release --example dctcp -- 40 1
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Sequential, Time};
-use margay::model::tcp::{Cause, Config, Event, Flow, Shrink, Tcp};
+use margay::model::presets::{dctcp_2010, linux_6_18};
+use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
 use margay::model::{Built, Class, Line, Mark, Network, Record};
 use std::error::Error;
 use std::time::Instant;
@@ -46,7 +47,7 @@ struct Seen {
     dropped: u64,
 }
 
-fn network(flows: u32, shrink: Shrink) -> Result<Built<Tcp>, Box<dyn Error>> {
+fn network(flows: u32, dctcp: Dctcp) -> Result<Built<Tcp>, Box<dyn Error>> {
     let marking = [Class {
         limit: 1_000 * PACKET,
         mark: Some(Mark {
@@ -56,10 +57,7 @@ fn network(flows: u32, shrink: Shrink) -> Result<Built<Tcp>, Box<dyn Error>> {
         }),
         trim: None,
     }];
-    let config = Config {
-        shrink,
-        ..Config::new(Duration::from_ms(10), Some(4))
-    };
+    let config = Config::new(dctcp_2010::PATIENCE, Some(dctcp));
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let receiver = network.host(switch, LINE, (&marking, &ROOMY), Tcp::new(config))?;
@@ -78,8 +76,8 @@ fn network(flows: u32, shrink: Shrink) -> Result<Built<Tcp>, Box<dyn Error>> {
     Ok(network.build()?)
 }
 
-fn run(flows: u32, shrink: Shrink, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
-    let built = network(flows, shrink)?;
+fn run(flows: u32, dctcp: Dctcp, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
+    let built = network(flows, dctcp)?;
     let mut run = Sequential::new(built.inputs);
     let mut trace = Vec::new();
     run.run(Time::ZERO + from, &mut ())?;
@@ -123,7 +121,7 @@ fn run(flows: u32, shrink: Shrink, from: Duration, to: Duration) -> Result<Seen,
     reason = "the clock is read outside the run"
 )]
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
-    let built = network(flows, Shrink::AtOnce)?;
+    let built = network(flows, dctcp_2010::DCTCP)?;
     let mut run = Sequential::new(built.inputs);
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
@@ -152,21 +150,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("usage: dctcp [flows seconds]".into()),
     }
     println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
+    let held = Dctcp {
+        shrink: Shrink::Held,
+        ..dctcp_2010::DCTCP
+    };
     let senders = [
-        (Shrink::AtOnce, "the paper's sender:"),
+        (dctcp_2010::DCTCP, "dctcp-2010:"),
         (
-            Shrink::Held,
-            "the window held for a round trip after a cut:",
+            held,
+            "dctcp-2010, the window held for a round trip after a cut:",
         ),
-        (
-            Shrink::Spread,
-            "and brought down over that round trip, as in Linux:",
-        ),
+        (linux_6_18::DCTCP, "linux-6.18:"),
     ];
-    for (shrink, name) in senders {
+    for (dctcp, name) in senders {
         println!("{name}");
         for flows in [2u32, 10, 40] {
-            let seen = run(flows, shrink, Duration::from_ms(50), Duration::from_ms(150))?;
+            let seen = run(flows, dctcp, Duration::from_ms(50), Duration::from_ms(150))?;
             assert_eq!(seen.dropped, 0, "marks keep the queue far below its limit");
             // packets a round trip of 100 us carries, plus the threshold
             let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;

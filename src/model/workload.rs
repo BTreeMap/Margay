@@ -1,6 +1,6 @@
-//! flows as measured networks carry them: sizes from a published distribution, starts
-//! as a Poisson process at every host. integers only, so that a workload is the same
-//! on every machine. sources of the distributions: docs/workloads.md
+//! flows as measured networks carry them: sizes from a distribution, starts as a
+//! Poisson process at every host. integers only, so that a workload is the same on every
+//! machine. `presets` has published distributions
 
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -26,64 +26,19 @@ pub enum SizesError {
     Large,
 }
 
-/// web search, as the DCTCP paper measured it and pFabric, HPCC and others simulate it
-pub const WEB_SEARCH: Sizes<'static> = Sizes(&[
-    (0, 0),
-    (10_000, 1_500),
-    (20_000, 2_000),
-    (30_000, 3_000),
-    (50_000, 4_000),
-    (80_000, 5_300),
-    (200_000, 6_000),
-    (1_000_000, 7_000),
-    (2_000_000, 8_000),
-    (5_000_000, 9_000),
-    (10_000_000, 9_700),
-    (30_000_000, 10_000),
-]);
-
-/// data mining, as the VL2 paper measured it and pFabric simulates it
-pub const DATA_MINING: Sizes<'static> = Sizes(&[
-    (0, 0),
-    (180, 1_000),
-    (216, 2_000),
-    (560, 3_000),
-    (900, 4_000),
-    (1_100, 5_000),
-    (1_870, 6_000),
-    (3_160, 7_000),
-    (10_000, 8_000),
-    (400_000, 9_000),
-    (3_160_000, 9_500),
-    (100_000_000, 9_800),
-    (1_000_000_000, 10_000),
-]);
-
-/// a Hadoop cluster at Facebook, as HPCC simulates it
-pub const HADOOP: Sizes<'static> = Sizes(&[
-    (0, 0),
-    (100, 100),
-    (200, 200),
-    (300, 500),
-    (350, 1_500),
-    (400, 2_000),
-    (500, 3_000),
-    (600, 4_000),
-    (700, 5_000),
-    (1_000, 6_000),
-    (2_000, 6_700),
-    (7_000, 7_000),
-    (30_000, 7_200),
-    (50_000, 8_200),
-    (80_000, 8_700),
-    (120_000, 9_000),
-    (300_000, 9_500),
-    (1_000_000, 9_750),
-    (2_000_000, 9_900),
-    (10_000_000, 10_000),
-]);
+impl Sizes<'static> {
+    /// points read from a published file. a test checks each preset with `new`
+    pub(crate) const fn read(points: &'static [(u64, u32)]) -> Sizes<'static> {
+        Sizes(points)
+    }
+}
 
 impl<'a> Sizes<'a> {
+    /// its points
+    pub fn points(&self) -> &'a [(u64, u32)] {
+        self.0
+    }
+
     /// the distribution through `points`: bytes, and flows of 10,000 that are no larger
     pub fn new(points: &'a [(u64, u32)]) -> Result<Sizes<'a>, SizesError> {
         let ends = (points.first(), points.last());
@@ -220,20 +175,6 @@ pub fn poisson(
 mod tests {
     use super::*;
 
-    /// the three published distributions are distributions, and their means by hand:
-    /// each stretch has half the sum of its two sizes for its share of flows
-    #[test]
-    fn published_sizes_are_well_formed() {
-        for (sizes, mean) in [
-            (WEB_SEARCH, 1_711_250),
-            (DATA_MINING, 12_658_198),
-            (HADOOP, 120_420),
-        ] {
-            assert_eq!(Sizes::new(sizes.0), Ok(sizes));
-            assert_eq!(sizes.mean(), mean);
-        }
-    }
-
     #[test]
     fn points_are_checked() {
         assert_eq!(Sizes::new(&[]), Err(SizesError::Ends));
@@ -258,7 +199,7 @@ mod tests {
         assert_eq!(sizes.at(1 << 63), 1_000);
         assert_eq!(sizes.at(3 << 62), 2_000);
         assert_eq!(sizes.at(u64::MAX), 2_999);
-        assert_eq!(WEB_SEARCH.at(u64::MAX), 29_999_999);
+        assert_eq!(sizes.mean(), 1_250);
     }
 
     /// 100,000 times from a mean of 1 us: the mean, and the mean square, which is twice

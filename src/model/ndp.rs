@@ -13,7 +13,7 @@ use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
-/// the numbers of one NDP network
+/// the numbers of one NDP network. `presets` has htsim's and the paper's
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// payload of a packet
@@ -26,20 +26,6 @@ pub struct Config {
     pub pull_gap: Duration,
     /// class of data at ports. control goes in class 0
     pub class: u8,
-}
-
-impl Config {
-    /// htsim's: 9,000 byte packets, 64 byte headers, a window of 15, pulls at 99% of the line
-    pub fn htsim(byte: Duration) -> Config {
-        let pull_gap = Duration::from_ps(byte.as_ps() * (9_000 + 64) * 100 / 99);
-        Config {
-            packet: 9_000,
-            header: 64,
-            window: 15,
-            pull_gap,
-            class: 1,
-        }
-    }
 }
 
 /// a message to send
