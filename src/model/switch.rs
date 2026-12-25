@@ -64,7 +64,7 @@ impl<H> Switch<H> {
         let mut packet = match event {
             Event::Packet(packet) => packet,
             Event::TxDone(port) => {
-                self.ports[port as usize].free(now, out);
+                self.ports[port as usize].tx_done(now, out);
                 return;
             }
             Event::LinkDown {
@@ -73,7 +73,7 @@ impl<H> Switch<H> {
                 packets,
             } => {
                 if let Some(port) = self.ports.get_mut(port as usize) {
-                    port.down(now, (until, packets), out);
+                    port.link_down(now, (until, packets), out);
                 }
                 return;
             }
@@ -84,7 +84,7 @@ impl<H> Switch<H> {
             .and_then(|port| self.ports.get_mut(port as usize))
         {
             Some(port) => {
-                port.offer(now, packet, out);
+                port.enqueue(now, packet, out);
             }
             None => out.record(|| Record::Unroutable { dst: packet.dst }),
         }

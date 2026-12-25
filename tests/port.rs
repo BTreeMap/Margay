@@ -44,13 +44,13 @@ impl Node for End {
     ) {
         match (self, event) {
             (End::Near(port), Event::Packet(packet)) => {
-                port.offer(now, packet, out);
+                port.enqueue(now, packet, out);
             }
             (End::Near(port), Event::TxDone(_)) => {
-                port.free(now, out);
+                port.tx_done(now, out);
             }
             (End::Near(port), Event::LinkDown { until, packets, .. }) => {
-                port.down(now, (until, packets), out);
+                port.link_down(now, (until, packets), out);
             }
             (End::Far, Event::Packet(packet)) => out.record(|| Record::Transport(packet.src.port)),
             _ => {}

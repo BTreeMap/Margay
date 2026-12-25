@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Address, Device, Link, Loss, Network, OcsId, Passed, Queue, Record, Speed, SwitchId, Udp,
+    Address, Device, Link, Loss, Network, OcsCounters, OcsId, Queue, Record, Speed, SwitchId, Udp,
     WhileDown, udp,
 };
 
@@ -85,8 +85,8 @@ impl Fabric {
 
     /// the circuit between ports 0 and 1 ends at `at` and is made again at once
     fn remake(&mut self, at: Time) {
-        self.network.change(at, self.ocs, 0, None).unwrap();
-        self.network.change(at, self.ocs, 0, Some(1)).unwrap();
+        self.network.reconfigure(at, self.ocs, 0, None).unwrap();
+        self.network.reconfigure(at, self.ocs, 0, Some(1)).unwrap();
     }
 
     fn run(self) -> Ran {
@@ -132,8 +132,8 @@ impl Ran {
         self.trace.iter().filter_map(received).collect()
     }
 
-    fn passed(&self) -> Passed {
-        self.run.node(self.ocs[0]).ocs().unwrap().passed()
+    fn counters(&self) -> OcsCounters {
+        self.run.node(self.ocs[0]).ocs().unwrap().counters()
     }
 
     /// packets hosts sent, packets switches sent hosts, and packets dropped or lost
@@ -147,7 +147,7 @@ impl Ran {
         (
             sent.sum(),
             delivered.map(|counters| counters.packets).sum(),
-            gone.sum::<u64>() + self.passed().lost,
+            gone.sum::<u64>() + self.counters().lost,
         )
     }
 
@@ -177,7 +177,7 @@ fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
 /// moment the first packet is at the circuit switch, ten times
 fn alternating(period: u64, dark: Duration) -> Fabric {
     let mut fabric = fabric(2, dark, Duration::ZERO);
-    fabric.network.join(fabric.ocs, 0, 1).unwrap();
+    fabric.network.connect(fabric.ocs, 0, 1).unwrap();
     for change in 0..10 {
         fabric.remake(Time::ZERO + FIRST + SLOT * (change * period));
     }
@@ -197,7 +197,7 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
         arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
     );
     let (packets, lost) = (9_000, 1_000);
-    assert_eq!(ran.passed(), Passed { packets, lost });
+    assert_eq!(ran.counters(), OcsCounters { packets, lost });
     let lost = |(.., record): &&(Time, NodeId, Record<udp::Done>)| {
         matches!(record, Record::Lost { bytes: 1_000, .. })
     };
@@ -213,7 +213,7 @@ fn a_lit_time_passes_whole_frames_only() {
     fabric.send(0, 1, 20);
     let ran = fabric.run();
     let (packets, lost) = (10, 10);
-    assert_eq!(ran.passed(), Passed { packets, lost });
+    assert_eq!(ran.counters(), OcsCounters { packets, lost });
     ran.conserves();
 }
 
@@ -226,7 +226,7 @@ fn told(packets: WhileDown) -> Fabric {
         let last = Time::ZERO + (made - CABLE - WIRE);
         let lit = Time::ZERO + (made + SLOT * 100 - CABLE);
         let port = (SwitchId(0), 1);
-        fabric.network.down(last, port, lit, packets).unwrap();
+        fabric.network.link_down(last, port, lit, packets).unwrap();
     }
     fabric
 }
@@ -242,7 +242,7 @@ fn a_port_that_holds_while_dark_loses_nothing() {
         ran.received(),
         arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
     );
-    assert_eq!(ran.passed().lost, 0);
+    assert_eq!(ran.counters().lost, 0);
     ran.conserves();
 }
 
@@ -258,7 +258,7 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
         arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
     );
     let (packets, lost) = (9_000, 0);
-    assert_eq!(ran.passed(), Passed { packets, lost });
+    assert_eq!(ran.counters(), OcsCounters { packets, lost });
     let dropped = ran.run.node(ran.switches[0]).switch().unwrap().ports()[1].counters();
     assert_eq!(dropped.dropped, 1_000);
     ran.conserves();
@@ -278,16 +278,19 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         };
         let (relay, far) = (SwitchId(1), SwitchId(2));
         fabric.network.link(relay, far, slow, &QUEUES).unwrap();
-        fabric.network.join(fabric.ocs, 0, 1).unwrap();
+        fabric.network.connect(fabric.ocs, 0, 1).unwrap();
         if let Some(gap) = gap {
             let ocs = fabric.ocs;
-            fabric.network.change(Time::ZERO, ocs, 0, Some(2)).unwrap();
+            fabric
+                .network
+                .reconfigure(Time::ZERO, ocs, 0, Some(2))
+                .unwrap();
             // a packet sent then begins to cross as light returns
             let lit = Time::ZERO + (gap - CABLE);
             let port = (SwitchId(0), 1);
             fabric
                 .network
-                .down(Time::ZERO, port, lit, WhileDown::Hold)
+                .link_down(Time::ZERO, port, lit, WhileDown::Hold)
                 .unwrap();
         }
         fabric.send(0, 2, 1_000);
@@ -296,7 +299,7 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         let [(_, received)] = ran.received()[..] else {
             panic!("one message, arrived once");
         };
-        assert_eq!((received.arrived.packets, ran.passed().lost), (1_000, 0));
+        assert_eq!((received.arrived.packets, ran.counters().lost), (1_000, 0));
         received.fct
     };
     // on from the relay: the packet on the slow link, its cable, and switch 2
@@ -328,7 +331,7 @@ fn circuits_that_stay_are_cables() {
         trace
     };
     let mut circuits = fabric(2, Duration::from_s(1), Duration::from_s(1));
-    circuits.network.join(circuits.ocs, 0, 1).unwrap();
+    circuits.network.connect(circuits.ocs, 0, 1).unwrap();
     let hosts = [circuits.hosts[0], circuits.hosts[1]];
     let through_circuits = traffic(circuits.network, hosts);
 
@@ -357,13 +360,13 @@ fn circuits_that_stay_are_cables() {
 #[test]
 fn nothing_crosses_a_circuit_that_stays_dark() {
     let mut fabric = fabric(2, Duration::from_s(10), Duration::ZERO);
-    fabric.network.join(fabric.ocs, 0, 1).unwrap();
+    fabric.network.connect(fabric.ocs, 0, 1).unwrap();
     let change = Time::ZERO + FIRST + SLOT * 500;
     fabric.remake(change);
     fabric.send(0, 1, 1_000);
     let (by_then, ran) = fabric.run_until(change);
     let (packets, lost) = (500, 500);
-    assert_eq!(ran.passed(), Passed { packets, lost });
+    assert_eq!(ran.counters(), OcsCounters { packets, lost });
     assert_eq!(ran.received(), []);
     let (_, delivered, _) = ran.packets();
     assert!(by_then < 500 && delivered == 500, "{by_then} {delivered}");
@@ -375,12 +378,15 @@ fn nothing_crosses_a_circuit_that_stays_dark() {
 #[test]
 fn a_link_that_comes_up_early_sends_at_once() {
     let mut fabric = fabric(2, Duration::ZERO, Duration::ZERO);
-    fabric.network.join(fabric.ocs, 0, 1).unwrap();
+    fabric.network.connect(fabric.ocs, 0, 1).unwrap();
     let (port, up) = ((SwitchId(0), 1), Time::ZERO + Duration::from_ms(1));
     let late = Time::ZERO + Duration::from_s(1);
     let hold = WhileDown::Hold;
-    fabric.network.down(Time::ZERO, port, late, hold).unwrap();
-    fabric.network.down(up, port, up, hold).unwrap();
+    fabric
+        .network
+        .link_down(Time::ZERO, port, late, hold)
+        .unwrap();
+    fabric.network.link_down(up, port, up, hold).unwrap();
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     // the first packet is on the fiber at 1 ms, and nine follow it
@@ -394,12 +400,15 @@ fn a_link_that_comes_up_early_sends_at_once() {
 #[test]
 fn a_host_whose_link_comes_up_early_sends_from_then() {
     let mut fabric = fabric(2, Duration::ZERO, Duration::ZERO);
-    fabric.network.join(fabric.ocs, 0, 1).unwrap();
+    fabric.network.connect(fabric.ocs, 0, 1).unwrap();
     let (host, up) = (fabric.hosts[0], Time::ZERO + Duration::from_ms(1));
     let late = Time::ZERO + Duration::from_s(1);
     let hold = WhileDown::Hold;
-    fabric.network.down(Time::ZERO, host, late, hold).unwrap();
-    fabric.network.down(up, host, up, hold).unwrap();
+    fabric
+        .network
+        .link_down(Time::ZERO, host, late, hold)
+        .unwrap();
+    fabric.network.link_down(up, host, up, hold).unwrap();
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;
@@ -414,17 +423,21 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
 fn a_change_said_from_both_ports_is_one_change() {
     for both in [false, true] {
         let mut fabric = fabric(3, Duration::ZERO, Duration::ZERO);
-        fabric.network.join(fabric.ocs, 0, 1).unwrap();
+        fabric.network.connect(fabric.ocs, 0, 1).unwrap();
         let (ocs, at) = (fabric.ocs, Time::ZERO + FIRST + WIRE);
-        fabric.network.change(at, ocs, 0, Some(2)).unwrap();
+        fabric.network.reconfigure(at, ocs, 0, Some(2)).unwrap();
         if both {
-            fabric.network.change(at, ocs, 2, Some(0)).unwrap();
+            fabric.network.reconfigure(at, ocs, 2, Some(0)).unwrap();
         }
         fabric.send(0, 1, 1);
         let ran = fabric.run();
         assert_eq!(ran.received(), arrived(1, FIRST + ONWARD), "both: {both}");
         let (packets, lost) = (1, 0);
-        assert_eq!(ran.passed(), Passed { packets, lost }, "both: {both}");
+        assert_eq!(
+            ran.counters(),
+            OcsCounters { packets, lost },
+            "both: {both}"
+        );
         ran.conserves();
     }
 }

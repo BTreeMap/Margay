@@ -94,11 +94,11 @@ impl<T: Transport> Host<T> {
             Event::Timer(timer) => transport.timer(timer, &mut nic),
             Event::Start(start) => transport.start(start, &mut nic),
             Event::TxDone(_) => {
-                let freed = nic.port.free(now, nic.out);
+                let freed = nic.port.tx_done(now, nic.out);
                 nic.freed(freed, transport);
             }
             Event::LinkDown { until, packets, .. } => {
-                let freed = nic.port.down(now, (until, packets), nic.out);
+                let freed = nic.port.link_down(now, (until, packets), nic.out);
                 nic.freed(freed, transport);
             }
             Event::Reconfigure { .. } => {}
@@ -126,7 +126,7 @@ impl<T: Transport> Nic<'_, T> {
 
     /// hands a packet to the port
     pub fn send(&mut self, packet: Packet<T::Header>) -> Admission {
-        self.port.offer(self.now, packet, self.out)
+        self.port.enqueue(self.now, packet, self.out)
     }
 
     /// bytes queued at the port

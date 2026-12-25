@@ -217,14 +217,14 @@ impl<H> Port<H> {
     }
 
     /// sends `packet` now if the wire is free, else queues it, trims it or drops it
-    pub fn offer<W, S, R>(
+    pub fn enqueue<W, S, R>(
         &mut self,
         now: Time,
         mut packet: Packet<H>,
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
     ) -> Admission {
         if now >= self.free_at && !self.armed {
-            self.put(now, packet, out);
+            self.transmit(now, packet, out);
             return Admission::Accepted;
         }
         if now < self.drops {
@@ -276,7 +276,7 @@ impl<H> Port<H> {
 
     /// on the timer `Free` of this port: the next packet goes on the wire. false if the
     /// port may not send yet: `down` has moved that time since the timer was set
-    pub fn free<W, S, R>(
+    pub fn tx_done<W, S, R>(
         &mut self,
         now: Time,
         out: &mut Outbox<Event<H, W, S>, Record<R>>,
@@ -292,7 +292,7 @@ impl<H> Port<H> {
             *held -= u64::from(packet.bytes);
             let left = *held;
             self.mark(MarkAt::Dequeue, left, &mut packet);
-            self.put(now, packet, out);
+            self.transmit(now, packet, out);
             if self.queue_length() > 0 {
                 self.arm(now, out);
             }
@@ -311,7 +311,7 @@ impl<H> Port<H> {
     /// the link is down until `until`, or up if that is not after `now`. the packet on
     /// the wire goes on, and what is queued waits. true if the port sends from now, as
     /// on its timer `Free`
-    pub fn down<W, S, R>(
+    pub fn link_down<W, S, R>(
         &mut self,
         now: Time,
         (until, packets): (Time, WhileDown),
@@ -335,7 +335,7 @@ impl<H> Port<H> {
             out.timer(self.free_at - now, Event::TxDone(self.number));
             return false;
         }
-        self.free(now, out)
+        self.tx_done(now, out)
     }
 
     /// bytes queued, the packet on the wire not counted
@@ -348,7 +348,7 @@ impl<H> Port<H> {
         self.counters
     }
 
-    fn put<W, S, R>(
+    fn transmit<W, S, R>(
         &mut self,
         now: Time,
         packet: Packet<H>,

@@ -79,7 +79,7 @@ struct Lightpath {
     switch: u32,
     lock: Duration,
     /// joined to before the run
-    partner: Option<u32>,
+    peer: Option<u32>,
 }
 
 /// two ends, and the link and the queues of each way: from the first end, then from the
@@ -250,48 +250,48 @@ impl<T: Transport> Network<T> {
         ports.push(Lightpath {
             switch: switch.0,
             lock,
-            partner: None,
+            peer: None,
         });
         let ends = (End::Switch(switch.0), End::Ocs(ocs.0, port));
         self.cable(ends.0, ends.1, [link; 2], [queues.to_vec(), Vec::new()]);
         Ok(port)
     }
 
-    /// joins two ports of `ocs` before the run. each leaves the partner it had
-    pub fn join(&mut self, ocs: OcsId, a: u32, b: u32) -> Result<(), NetworkError> {
+    /// joins two ports of `ocs` before the run. each leaves the peer it had
+    pub fn connect(&mut self, ocs: OcsId, a: u32, b: u32) -> Result<(), NetworkError> {
         let ports = &mut self.optical(ocs)?.ports;
         if a == b || a.max(b) as usize >= ports.len() {
             return Err(NetworkError::NoSuchPort(a.max(b)));
         }
         for port in [a, b] {
-            if let Some(left) = ports[port as usize].partner.take() {
-                ports[left as usize].partner = None;
+            if let Some(left) = ports[port as usize].peer.take() {
+                ports[left as usize].peer = None;
             }
         }
-        (ports[a as usize].partner, ports[b as usize].partner) = (Some(b), Some(a));
+        (ports[a as usize].peer, ports[b as usize].peer) = (Some(b), Some(a));
         Ok(())
     }
 
-    /// at `time`, `ocs` joins `port` to `to`, or to nothing. joined to `to` already, it
-    /// stays lit
-    pub fn change(
+    /// at `time`, `ocs` connects `port` to `peer`, or to nothing. connected to `peer`
+    /// already, the circuit stays lit
+    pub fn reconfigure(
         &mut self,
         time: Time,
         ocs: OcsId,
         port: u32,
-        dst: Option<u32>,
+        peer: Option<u32>,
     ) -> Result<(), NetworkError> {
         let ports = self.optical(ocs)?.ports.len();
-        let most = port.max(dst.unwrap_or(port));
-        if dst == Some(port) || most as usize >= ports {
+        let most = port.max(peer.unwrap_or(port));
+        if peer == Some(port) || most as usize >= ports {
             return Err(NetworkError::NoSuchPort(most));
         }
-        self.changes.push((time, ocs.0, port, dst));
+        self.changes.push((time, ocs.0, port, peer));
         Ok(())
     }
 
     /// at `time` the link goes down for what `port` sends, until `until`
-    pub fn down(
+    pub fn link_down(
         &mut self,
         time: Time,
         port: impl Into<PortOf>,
@@ -375,8 +375,8 @@ impl<T: Transport> Network<T> {
             End::Host(_) => None,
             End::Ocs(ocs, port) => {
                 let ports = &self.optical[ocs as usize].ports;
-                let partner = ports[port as usize].partner?;
-                Some(ports[partner as usize].switch)
+                let peer = ports[port as usize].peer?;
+                Some(ports[peer as usize].switch)
             }
         }
     }
@@ -489,11 +489,11 @@ impl<T: Transport> Network<T> {
         for (optical, fibers) in self.optical.iter().zip(fibers) {
             let joined = (0..)
                 .zip(&optical.ports)
-                .filter_map(|(a, port)| Some((a, port.partner?)));
+                .filter_map(|(a, port)| Some((a, port.peer?)));
             let made = joined
                 .filter(|(a, b)| a < b)
                 .fold(Ocs::new(optical.moves, fibers), |ocs, (a, b)| {
-                    ocs.joined(a, b)
+                    ocs.connected(a, b)
                 });
             ocs.push(inputs.node(Device::Ocs(made))?);
         }
