@@ -5,6 +5,7 @@
 //! module is its documentation: every number taken, and where it was read. a number the
 //! source does not give is margay's choice, and the file says so
 
+pub mod appenzeller_2004;
 pub mod csg_htsim_841d9e7;
 pub mod dctcp_2010;
 pub mod hpcc_2019;
@@ -33,7 +34,8 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 11] = [
+pub const ALL: [&Source; 12] = [
+    &appenzeller_2004::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,
     &hpcc_2019::SOURCE,

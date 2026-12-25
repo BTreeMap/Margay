@@ -960,3 +960,64 @@ fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
     let (_, _, c) = sawtooth(counted, 1_000);
     assert!((0.98..1.0).contains(&(c / every)), "{c}");
 }
+
+/// percent used, from 100 s to 400 s, of a line of 155 Mb/s that `flows` long flows share
+/// behind a buffer of `buffer` packets. round trips are uniform from 80 ms to 120 ms and
+/// flows start over the first 20 s: `examples/appenzeller_2004.rs`
+#[cfg(not(debug_assertions))]
+fn used(flows: u32, buffer: u64) -> f64 {
+    use margay::model::Random;
+    use margay::model::presets::appenzeller_2004::{BYTE, PACKET, PATIENCE};
+    let short = Duration::from_ms(1);
+    let fast = Duration::from_ps(8_000);
+    let queue = [Class {
+        limit: (buffer + 1) * PACKET,
+        mark: None,
+        trim: None,
+    }];
+    let config = Config::new(PATIENCE, None);
+    let mut network = Network::new(1);
+    let (near, far) = (
+        network.switch(Duration::ZERO),
+        network.switch(Duration::ZERO),
+    );
+    network.trunk(near, far, line(BYTE, short), &queue).unwrap();
+    let receiver = network.host(far, line(fast, short), (&ROOMY, &ROOMY), Tcp::new(config));
+    let mut random = Random::new(1, u32::MAX, 0);
+    for id in 0..flows {
+        let trip = Duration::from_ms(80) + Duration::from_us(random.below(40_001));
+        let cable = Duration::from_ps(trip.as_ps() / 2) - short - short;
+        let sender = network.host(near, line(fast, cable), (&ROOMY, &ROOMY), Tcp::new(config));
+        let flow = Flow {
+            to: receiver.unwrap(),
+            id,
+            bytes: 1 << 50,
+            entropy: id,
+        };
+        let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
+        network.start(start, sender.unwrap(), flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Sequential::new(built.inputs);
+    let mut bytes = |until: u64| {
+        run.run(Time::ZERO + Duration::from_s(until), &mut ())
+            .unwrap();
+        let switch: &Device<Tcp> = run.node(built.switches[0]);
+        switch.switch().unwrap().ports()[0].counts().bytes
+    };
+    let (before, after) = (bytes(100), bytes(400));
+    (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
+}
+
+/// Appenzeller, Keslassy and McKeown, SIGCOMM 2004: n long flows keep a line busy behind a
+/// buffer of RTT x C / sqrt(n) packets, which is 129 for 100 flows and 64 for 400. half of
+/// it is not enough. the numbers beside margay's are those of ns-2.35 on this scenario
+/// with the same rules (`reproductions/appenzeller-2004/ns-2.tcl`)
+#[cfg(not(debug_assertions))]
+#[test]
+fn many_flows_fill_a_line_behind_a_small_buffer_as_in_ns_2() {
+    for (flows, buffer, ns_2) in [(100, 64, 90.56), (100, 129, 98.12), (400, 64, 99.50)] {
+        let used = used(flows, buffer);
+        assert!((used - ns_2).abs() < 1.0, "{flows} {buffer}: {used}");
+    }
+}
