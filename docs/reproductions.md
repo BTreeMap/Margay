@@ -203,6 +203,7 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 - The model has no handshake, no receive window and no selective acknowledgement.
 - `Shrink::Spread` is written from Linux's `tcp_cwnd_reduction` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was compared with ns-3 and not with Linux.
 - The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
+- A sender in margay starts with a share of nothing, so its first cut for marks changes nothing. Linux and ns-3 start at a share of one, which halves the window (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start. For short flows it will matter.
 - A frame in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
 - Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.
 - ns-2, which the paper used, was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
