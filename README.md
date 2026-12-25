@@ -2,7 +2,7 @@
 
 A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
 
-The kernel is written: it orders events and delivers them to nodes. The network models (ports, switches, transports) are not, so margay cannot simulate a network yet. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
+The kernel is written: it orders events and delivers them to nodes. So are the first models: Ethernet ports with queues, switches, hosts, and a transport for tests that sends without acknowledgement. The Ultra Ethernet transport is not, so margay cannot yet answer a question about a real protocol. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
 
 ## Example
 
@@ -60,16 +60,17 @@ $ cargo run --example ball
 digest 4d0056e7f55d3846
 ```
 
-## What the kernel does
+## What works
 
-- It delivers each node's events in order of time, then of source: input events, the node's own timers, then its incoming edges by number. No tie is left to the order of scheduling.
+- The kernel delivers each node's events in order of time, then of source: input events, the node's own timers, then its incoming edges by number. No tie is left to the order of scheduling.
 - It checks every send: the edge exists, the delay is at least the edge's minimum, and no message overtakes another on its edge. A broken rule stops the run and names the node and the time.
 - It hashes the events each node receives into a digest. CI gets one digest on x86-64 and on ARM64, in debug and in release builds.
-- It costs 41 to 74 ns per event with 1,000 nodes and 183 to 193 ns with 100,000, at up to a million pending events, on two shared cores of a cloud machine. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method.
+- A port queues frames by class, marks them for congestion as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash. Tests check these against arithmetic done by hand, to the picosecond.
+- A frame costs 123 ns per link in a network of 256 hosts and 472 ns in one of 8,192, on one shared core of a cloud machine. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method.
 
 ## Not there yet
 
-- Network models. The first are an Ethernet port, a switch, and the Ultra Ethernet transport.
+- The Ultra Ethernet transport, and any other real one.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 - More than one thread.
 

@@ -2,7 +2,7 @@
 
 margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
 
-The kernel and the sequential executor are implemented, and the models and the interfaces are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
+The kernel, the sequential executor and the first models are implemented: port, switch, host, and a transport for tests. The UET transport, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
 
 ## Scope
 
@@ -64,6 +64,8 @@ How much there is to gain depends on delay. A signal takes about 5 ns per metre 
 Everything a network engineer would name is a model: a port, a queue, a switch, a NIC, a transport, a workload. A node holds the state that has to change together with no delay. At first that makes a host one node and a switch one node.
 
 A link is two edges. It has no node and no events of its own, and the port model at the receiving end applies its loss and its failures.
+
+The time a switch takes inside, from the last bit of a frame to its place in a queue, is added to the delay of every edge into the switch. It then costs no event. It also lengthens the minimum delay of those edges, from the 10 ns of a rack cable to 260 ns for a switch that takes 250 ns ([Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), by Broadcom's figure), and that delay is what lets a parallel executor run a switch ahead of its neighbours. What this simplifies: a switch's queues see a frame only at the end of that time.
 
 The table lists mechanisms from the two documents and the model each belongs to. None needs anything from the kernel beyond messages and timers.
 
@@ -171,11 +173,11 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. The kernel alone costs 41 to 193 ns per event on a small cloud machine ([performance.md](performance.md)). No model exists, so no cost per packet-hop is measured. That measurement will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
+Each factor of ten moves a study between minutes, hours and days, which is why cost per packet-hop is the number margay reports. On a small cloud machine the kernel alone costs 41 to 193 ns per event, and a frame through the first models costs 123 to 472 ns per packet-hop, more as the network grows ([performance.md](performance.md)). The comparison is not made yet: it will run one scenario on margay, htsim and ns-3 on the same machine and publish the scenario with the result. htsim is a baseline because the Ultra Ethernet Consortium develops its congestion control on it.
 
 ## Not decided
 
-- Whether a switch is one node. Broadcom gives 250 ns of latency for its [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series) switch, against 10 ns for a rack cable. Dividing a switch at that delay would let a parallel executor cut there. The buffer that a switch's ports share would then be state on both sides of a cut. Measuring the sequential executor on a Clos topology decides whether this is worth solving.
-- Whether a parallel executor advances all partitions in windows or each at its own pace. The same measurement decides.
+- How a buffer shared between the ports of a switch is modelled. Each queue has its own limit today.
+- Whether a parallel executor advances all partitions in windows or each at its own pace.
 - The formats of the input files and the trace.
 - Whether margay reads Chakra traces itself. That would remove the costs of the binding and repeat work ASTRA-sim has done. It waits until a run through the binding is too slow to be useful.
