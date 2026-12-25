@@ -17,6 +17,17 @@ pub struct Switch<H> {
     /// sets of ports, each the first hops of the shortest paths to some switch
     paths: Vec<Vec<u32>>,
     salt: u64,
+    among: Among,
+}
+
+/// how a switch chooses among the first hops of equal paths
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Among {
+    /// by a salted hash of addresses and entropy: the sender does not know the path
+    Hash,
+    /// by the entropy as a number: with `n` to choose from, hop `entropy % n`, and
+    /// `entropy / n` goes on. the sender names the path
+    Digit,
 }
 
 impl<H> Switch<H> {
@@ -24,9 +35,8 @@ impl<H> Switch<H> {
     pub fn new(
         number: u32,
         ports: Vec<Port<H>>,
-        route: Vec<u32>,
-        paths: Vec<Vec<u32>>,
-        salt: u64,
+        (route, paths): (Vec<u32>, Vec<Vec<u32>>),
+        (among, salt): (Among, u64),
     ) -> Switch<H> {
         Switch {
             number,
@@ -34,6 +44,7 @@ impl<H> Switch<H> {
             route,
             paths,
             salt,
+            among,
         }
     }
 
@@ -48,13 +59,13 @@ impl<H> Switch<H> {
         signal: Signal<H, W, S>,
         out: &mut Outbox<Signal<H, W, S>, Record<R>>,
     ) {
-        let frame = match signal {
+        let mut frame = match signal {
             Signal::Frame(frame) => frame,
             Signal::Free(port) => return self.ports[port as usize].free(now, out),
             Signal::Wake(_) | Signal::Start(_) => return,
         };
         match self
-            .toward(&frame)
+            .toward(&mut frame)
             .and_then(|port| self.ports.get_mut(port as usize))
         {
             Some(port) => {
@@ -64,19 +75,26 @@ impl<H> Switch<H> {
         }
     }
 
-    /// equal paths: one by a hash of what stays the same along the path
-    fn toward(&self, frame: &Frame<H>) -> Option<u32> {
+    fn toward(&self, frame: &mut Frame<H>) -> Option<u32> {
         if frame.to.switch == self.number {
             return Some(frame.to.port);
         }
         let ports = self
             .paths
             .get(*self.route.get(frame.to.switch as usize)? as usize)?;
-        let flow = u64::from(frame.from.switch) << 32 | u64::from(frame.from.port);
-        let hash =
-            mix(mix(flow ^ self.salt) ^ u64::from(frame.to.port) << 32 ^ u64::from(frame.entropy));
-        ports
-            .get(((u128::from(hash) * ports.len() as u128) >> 64) as usize)
-            .copied()
+        let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
+        let pick = match self.among {
+            Among::Hash => {
+                let flow = u64::from(frame.from.switch) << 32 | u64::from(frame.from.port);
+                let to = u64::from(frame.to.port) << 32 ^ u64::from(frame.entropy);
+                ((u128::from(mix(mix(flow ^ self.salt) ^ to)) * u128::from(count)) >> 64) as u32
+            }
+            Among::Digit => {
+                let digit = frame.entropy % count;
+                frame.entropy /= count;
+                digit
+            }
+        };
+        ports.get(pick as usize).copied()
     }
 }
