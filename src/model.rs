@@ -3,6 +3,7 @@
 mod burst;
 mod fat_tree;
 mod frame;
+pub mod hardware;
 mod host;
 mod ndp;
 mod network;
