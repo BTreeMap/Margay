@@ -8,7 +8,7 @@ A simulator can be relied on when it gives the results that are already known. T
 
 A reproduction takes a claim that a paper's authors tested on ns-2, ns-3, htsim or OMNeT++. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
-Parameters that describe hardware come from sources of 2026 where such sources exist: link rates, cable lengths, the time a switch takes inside, buffer sizes. Each set is a named value in the code with its source beside it, and a user can replace every one.
+Parameters that describe hardware come from sources of 2026 where such sources exist: link rates, cable lengths, the time a switch takes inside, buffer sizes. [hardware.md](hardware.md) has the sources and what the models leave out, the code has the values by name, and a user can replace every one.
 
 ## Order of work
 
@@ -18,4 +18,4 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 4. A comparison with ns-3 on one scenario and one machine, as htsim has now: the results each gives, the cost per packet-hop, and what each guarantees about repeating a run.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
 6. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the steps above have stopped changing the kernel's interface.
-7. More models: a buffer shared between ports, MRC, link layer retry and credit-based flow control, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
+7. More models, the first three in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a buffer shared between ports, link layer retry and credit-based flow control, the time a host takes. Then MRC, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
