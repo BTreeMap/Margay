@@ -1,8 +1,11 @@
 //! the kernel through its public interface
 
+mod common;
+
+use common::{Both, chatter};
 use margay::kernel::{
-    Digest, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule,
-    Sequential, Sink, Source, Time, Violation,
+    Digest, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule, Sink,
+    Source, Time, Violation,
 };
 
 const NS: Duration = Duration::from_ns(1);
@@ -12,7 +15,7 @@ fn at(ns: u64) -> Time {
 }
 
 /// on `Do`, sends and sets timers as told. records every tag it receives
-#[derive(Default)]
+#[derive(Clone)]
 struct Scripted;
 
 #[derive(Hash, Clone)]
@@ -56,7 +59,7 @@ fn scripted(nodes: u32) -> (Inputs<Scripted>, Vec<NodeId>) {
 
 fn finish(inputs: Inputs<Scripted>) -> Result<Trace, Violation> {
     let mut trace = Trace::new();
-    Sequential::new(inputs).run(Time::MAX, &mut trace)?;
+    Both::new(inputs).run(Time::MAX, &mut trace)?;
     Ok(trace)
 }
 
@@ -164,7 +167,7 @@ fn a_run_stops_at_its_limit_and_goes_on() {
     for ns in [1, 2, 2, 3] {
         inputs.event(at(ns), n[0], Told::Tag(0)).unwrap();
     }
-    let mut run = Sequential::new(inputs);
+    let mut run = Both::new(inputs);
     let mut trace = Trace::new();
     run.run(at(2), &mut trace).unwrap();
     assert_eq!(
@@ -177,6 +180,7 @@ fn a_run_stops_at_its_limit_and_goes_on() {
 
 #[test]
 fn no_trace_no_records() {
+    #[derive(Clone)]
     struct Loud;
     impl Node for Loud {
         type Message = ();
@@ -188,7 +192,7 @@ fn no_trace_no_records() {
     let mut inputs = Inputs::new();
     let node = inputs.node(Loud).unwrap();
     inputs.event(at(0), node, ()).unwrap();
-    Sequential::new(inputs).run(Time::MAX, &mut ()).unwrap();
+    Both::new(inputs).run(Time::MAX, &mut ()).unwrap();
 }
 
 #[test]
@@ -293,7 +297,7 @@ fn a_send_cannot_overtake() {
         node: n[0],
         rule,
     };
-    let mut run = Sequential::new(inputs);
+    let mut run = Both::new(inputs);
     assert_eq!(run.run(Time::MAX, &mut ()), Err(violation));
     assert_eq!(run.run(Time::MAX, &mut ()), Err(violation));
 }
@@ -316,141 +320,6 @@ fn time_ends() {
     );
 }
 
-/// sends at random and checks what it receives
-struct Chatty {
-    random: u64,
-    /// per outgoing edge: minimum delay, last arrival, sends so far
-    out: Vec<(Duration, Time, u64)>,
-    /// per incoming edge: sends seen so far
-    seen: Vec<u64>,
-    sent: u64,
-}
-
-#[derive(Hash)]
-struct Word {
-    sent: Time,
-    delay: Duration,
-    /// place among the sends of its edge, or zero for a timer
-    count: u64,
-    hops_left: u32,
-}
-
-impl Chatty {
-    fn random(&mut self, below: u64) -> u64 {
-        self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut x = self.random;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (x ^ (x >> 31)) % below
-    }
-}
-
-impl Node for Chatty {
-    type Message = Word;
-    type Record = Source;
-
-    fn handle(&mut self, now: Time, from: Source, word: Word, out: &mut Outbox<Word, Source>) {
-        assert_eq!(now, word.sent + word.delay, "arrived when promised");
-        if let Source::Edge(edge) = from {
-            let seen = &mut self.seen[edge.0 as usize];
-            *seen += 1;
-            assert_eq!(word.count, *seen, "once each, in the order sent");
-        }
-        out.record(|| from);
-        if word.hops_left == 0 {
-            return;
-        }
-        for _ in 0..self.random(3) {
-            let hops_left = word.hops_left - 1;
-            self.sent += 1;
-            let choice = self.random(self.out.len() as u64 + 1) as usize;
-            // a third of the sends tie with the one before
-            let jitter = Duration::from_ps(self.random(3) / 2 * 700);
-            let Some((minimum, last, count)) = self.out.get_mut(choice) else {
-                let delay = Duration::from_ps(1 + self.random(50_000));
-                out.timer(
-                    delay,
-                    Word {
-                        sent: now,
-                        delay,
-                        count: 0,
-                        hops_left,
-                    },
-                );
-                continue;
-            };
-            let arrival = (now + *minimum + jitter).max(*last);
-            (*last, *count) = (arrival, *count + 1);
-            let (delay, count) = (arrival - now, *count);
-            out.send(
-                Outgoing(choice as u32),
-                delay,
-                Word {
-                    sent: now,
-                    delay,
-                    count,
-                    hops_left,
-                },
-            );
-        }
-    }
-}
-
-/// a random graph of `nodes` nodes, each with `degree` outgoing edges and one input event
-fn chatter(seed: u64, nodes: u32, degree: u32) -> Inputs<Chatty> {
-    let mut dice = Chatty {
-        random: seed,
-        out: vec![],
-        seen: vec![],
-        sent: 0,
-    };
-    let mut inputs = Inputs::new();
-    let edges: Vec<Vec<(u32, Duration)>> = (0..nodes)
-        .map(|_| {
-            (0..degree)
-                .map(|_| {
-                    (
-                        dice.random(nodes.into()) as u32,
-                        Duration::from_ps(1 + dice.random(2_000)),
-                    )
-                })
-                .collect()
-        })
-        .collect();
-    let mut fan_in = vec![0; nodes as usize];
-    edges
-        .iter()
-        .flatten()
-        .for_each(|(to, _)| fan_in[*to as usize] += 1);
-    for (node, edges) in edges.iter().enumerate() {
-        let chatty = Chatty {
-            random: dice.random(u64::MAX),
-            out: edges
-                .iter()
-                .map(|(_, minimum)| (*minimum, Time::ZERO, 0))
-                .collect(),
-            seen: vec![0; fan_in[node]],
-            sent: 0,
-        };
-        inputs.node(chatty).unwrap();
-    }
-    for (from, edges) in (0..).zip(&edges) {
-        for (to, minimum) in edges {
-            inputs.edge(NodeId(from), NodeId(*to), *minimum).unwrap();
-        }
-        // many nodes start in the same picosecond
-        let sent = Time::from_ps(dice.random(4) * 1_000);
-        let word = Word {
-            sent,
-            delay: Duration::ZERO,
-            count: 0,
-            hops_left: 40,
-        };
-        inputs.event(sent, NodeId(from), word).unwrap();
-    }
-    inputs
-}
-
 struct Ordered {
     last: (Time, NodeId, Source),
     records: u64,
@@ -469,7 +338,7 @@ impl Sink<Source> for Ordered {
 
 fn chattered(seed: u64) -> (Digest, u64) {
     let nodes = 200;
-    let mut run = Sequential::with_digest(chatter(seed, nodes, 4));
+    let mut run = Both::with_digest(chatter(seed, nodes, 4));
     let mut sink = Ordered {
         last: (Time::ZERO, NodeId(0), Source::Input),
         records: 0,

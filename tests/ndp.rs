@@ -1,6 +1,9 @@
 //! NDP against arithmetic done by hand, and against itself
 
-use margay::kernel::{Duration, NodeId, Sequential, Time};
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
     Among, Class, Device, Done, FatTree, Flow, Line, Ndp, NdpConfig, Network, Random, Record, Trim,
 };
@@ -73,7 +76,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
             .start(Time::ZERO, tree.hosts[*from as usize], flow)
             .unwrap();
     }
-    let mut run = Sequential::with_digest(network.build().unwrap().inputs);
+    let mut run = Both::with_digest(network.build().unwrap().inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run

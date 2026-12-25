@@ -1,6 +1,9 @@
 //! ports, switches and hosts against arithmetic done by hand
 
-use margay::kernel::{Digest, Duration, InputError, NodeId, Sequential, Time};
+mod common;
+
+use common::Both;
+use margay::kernel::{Digest, Duration, InputError, NodeId, Time};
 use margay::model::{
     Address, Built, Burst, Class, Counts, Device, Line, Message, Network, NetworkError, Received,
     Record, SwitchId, Trim,
@@ -46,7 +49,7 @@ fn burst(spray: bool) -> Burst {
 type Trace = Vec<(Time, NodeId, Record<Received>)>;
 
 struct Ran {
-    run: Sequential<Device<Burst>>,
+    run: Both<Device<Burst>>,
     built: (Vec<NodeId>, Vec<NodeId>),
     trace: Trace,
 }
@@ -57,7 +60,7 @@ fn run(network: Network<Burst>) -> Ran {
         switches,
         hosts,
     } = network.build().unwrap();
-    let mut run = Sequential::with_digest(inputs);
+    let mut run = Both::with_digest(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
     Ran {
