@@ -68,6 +68,7 @@ digest 4d0056e7f55d3846
 - `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
 - A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash, and waits for a whole frame or cuts through. Tests check these against arithmetic done by hand, to the picosecond.
 - Defaults for links and switches are those of hardware in production at the end of 2026, each with its source ([hardware](https://github.com/BTreeMap/Margay/blob/main/docs/hardware.md)).
+- Flows come from three published size distributions as a Poisson process, the same on every machine, onto a fat tree or a network of leaves and spines ([workloads](https://github.com/BTreeMap/Margay/blob/main/docs/workloads.md)).
 - TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top, with the sender of the DCTCP paper or the one of Linux. Tests check its window growth and its recovery from loss against arithmetic done by hand.
 - In a network of 8,192 hosts a frame costs 372 ns per link on `Sequential` and 107 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.2 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
 
