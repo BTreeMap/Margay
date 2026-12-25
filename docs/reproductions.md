@@ -183,7 +183,7 @@ The table gives megabits a second on the wire from one sender, averaged over its
 | ns-3.49, and the paper's thresholds | 0.5 | 99.5 | 499.6 |
 | ns-3.49, and every packet answered | 37.8 | 62.2 | 480.9 |
 
-A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, and then the result depends on the least window a sender keeps.
+A window is one or two packets here. The round trip of an S3 flow holds 5.4 packets with nothing queued, so the 20 flows to the one receiver share about 25 packets at the threshold. A sender with one packet out gets no answer until the receiver's timer ends, so the result depends on the least window a sender keeps.
 
 `Config::least` is the number of segments a sender keeps when marks cut its window. margay's default is one, and Linux keeps two (`dctcp_ssthresh`). With every second packet answered, the paper's sender leaves S1 with 0.1 Mb/s at ns-3's timers, 1.4 with a wait of 40 ms and a patience of 200 ms, and 11.5 with 1 ms and 10 ms. Linux's gives 45.3 at all three, and the paper's sender keeping two segments gives 44.9. So the least window alone decides it in margay, and the testbed's numbers are those of a sender that keeps two.
 
