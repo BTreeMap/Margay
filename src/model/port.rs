@@ -26,11 +26,22 @@ pub struct Line {
 pub struct Class {
     /// bytes it holds at most, the frame on the wire counted until its last bit has left
     pub limit: u64,
-    /// marks a capable frame that leaves more than the second behind,
-    /// none that leaves the first or less, in between in proportion
-    pub mark: Option<(u64, u64)>,
+    /// marks capable frames by the bytes queued
+    pub mark: Option<Mark>,
     /// what happens to a trimmable frame when one does not fit
     pub trim: Option<Trim>,
+}
+
+/// marking for congestion by the length of a queue
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    /// no frame is marked at this many bytes or fewer
+    pub none: u64,
+    /// every frame is marked above this many. in between, in proportion
+    pub all: u64,
+    /// the bytes a frame finds as it arrives, as DCTCP asks. otherwise the bytes
+    /// it leaves behind as it goes on the wire, as Ultra Ethernet asks
+    pub on_arrival: bool,
 }
 
 /// cutting a frame to its headers where it would be dropped
@@ -151,6 +162,8 @@ impl<H> Port<H> {
             let (to, from) = (frame.to, frame.from);
             out.record(|| Record::Trimmed { to, from });
         }
+        let found = self.found(now, frame.class);
+        self.mark(true, found, &mut frame);
         let (_, queue, held) = &mut self.classes[usize::from(frame.class)];
         *held += u64::from(frame.bytes);
         queue.push_back(frame);
@@ -161,7 +174,7 @@ impl<H> Port<H> {
     /// on the timer `Free` of this port: the next frame goes on the wire
     pub fn free<W, S, R>(&mut self, now: Time, out: &mut Outbox<Signal<H, W, S>, Record<R>>) {
         self.armed = false;
-        let Some((class, queue, held)) =
+        let Some((_, queue, held)) =
             (self.classes.iter_mut()).find(|(_, queue, _)| !queue.is_empty())
         else {
             return;
@@ -170,17 +183,8 @@ impl<H> Port<H> {
             return;
         };
         *held -= u64::from(frame.bytes);
-        let marked = match class.mark {
-            _ if frame.ecn != Ecn::Capable => false,
-            Some((none, all)) if *held > none => {
-                *held > all || self.random.below(all - none) < *held - none
-            }
-            _ => false,
-        };
-        if marked {
-            frame.ecn = Ecn::Congested;
-            self.counts.marked += 1;
-        }
+        let left = *held;
+        self.mark(false, left, &mut frame);
         self.put(now, frame, out);
         if self.backlog() > 0 {
             self.arm(now, out);
@@ -226,14 +230,35 @@ impl<H> Port<H> {
     }
 
     fn fits(&self, now: Time, frame: &Frame<H>) -> bool {
-        let (until, class, bytes) = self.leaving;
-        let leaving = if now < until && class == frame.class {
-            u64::from(bytes)
-        } else {
-            0
+        (self.classes.get(usize::from(frame.class))).is_some_and(|(class, ..)| {
+            self.found(now, frame.class) + u64::from(frame.bytes) <= class.limit
+        })
+    }
+
+    /// bytes of `class` here now: queued, and on the wire until the last bit has left
+    fn found(&self, now: Time, class: u8) -> u64 {
+        let (until, leaving, bytes) = self.leaving;
+        let on_wire = now < until && leaving == class;
+        let queued = self
+            .classes
+            .get(usize::from(class))
+            .map_or(0, |class| class.2);
+        queued + if on_wire { u64::from(bytes) } else { 0 }
+    }
+
+    /// marks `frame` if its class marks at this moment and `bytes` are enough
+    fn mark(&mut self, arriving: bool, bytes: u64, frame: &mut Frame<H>) {
+        let class = self.classes.get(usize::from(frame.class));
+        let Some(Mark { none, all, .. }) = class
+            .and_then(|(class, ..)| class.mark)
+            .filter(|mark| mark.on_arrival == arriving && frame.ecn == Ecn::Capable)
+        else {
+            return;
         };
-        (self.classes.get(usize::from(frame.class)))
-            .is_some_and(|(class, _, held)| held + leaving + u64::from(frame.bytes) <= class.limit)
+        if bytes > none && (bytes > all || self.random.below(all - none) < bytes - none) {
+            frame.ecn = Ecn::Congested;
+            self.counts.marked += 1;
+        }
     }
 
     fn lose<W, S, R>(

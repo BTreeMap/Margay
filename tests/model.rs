@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Digest, Duration, InputError, NodeId, Time};
 use margay::model::{
-    Address, Built, Burst, Class, Counts, Device, Line, Message, Network, NetworkError, Received,
-    Record, SwitchId, Trim,
+    Address, Built, Burst, Class, Counts, Device, Line, Mark, Message, Network, NetworkError,
+    Received, Record, SwitchId, Trim,
 };
 
 /// 800 Gb/s
@@ -260,7 +260,11 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
     // marked when more than two frames stay. ten slots fill: the frame leaving in
     // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark
     let class = Class {
-        mark: Some((2_000, 2_000)),
+        mark: Some(Mark {
+            none: 2_000,
+            all: 2_000,
+            on_arrival: false,
+        }),
         ..data(1 << 20)
     };
     let (ran, _) = incast(10, class);
@@ -269,12 +273,33 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
 }
 
 #[test]
+fn a_frame_is_marked_by_what_it_finds() {
+    // marked when it finds more than two frames, the one on the wire counted. in slot j the
+    // first of the two arrivals finds j - 1 and the second j: marks from slot 4 and from slot 3
+    let class = Class {
+        mark: Some(Mark {
+            none: 2_000,
+            all: 2_000,
+            on_arrival: true,
+        }),
+        ..data(1 << 20)
+    };
+    let (ran, _) = incast(10, class);
+    let port = ran.port(SwitchId(0), 2);
+    assert_eq!((port.frames, port.marked, port.dropped), (20, 7 + 8, 0));
+}
+
+#[test]
 fn marks_between_the_thresholds_follow_the_seed() {
     let marked = |seed| {
         let mut network = Network::new(seed);
         let switch = network.switch(INSIDE);
         let class = Class {
-            mark: Some((0, 1 << 20)),
+            mark: Some(Mark {
+                none: 0,
+                all: 1 << 20,
+                on_arrival: false,
+            }),
             ..data(1 << 20)
         };
         let hosts: Vec<_> = (0..3)

@@ -16,7 +16,7 @@ pub use frame::{Address, Ecn, Frame};
 pub use host::{Host, Nic, Transport};
 pub use ndp::{Config as NdpConfig, Done, Flow, Ndp, Segment};
 pub use network::{Built, Network, NetworkError, SwitchId};
-pub use port::{Class, Counts, Line, Offer, Port, Trim};
+pub use port::{Class, Counts, Line, Mark, Offer, Port, Trim};
 pub use random::Random;
 pub use switch::{Among, Switch};
 
