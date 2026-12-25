@@ -10,6 +10,10 @@ keywords = ["network", "simulator", "discrete-event", "verification"]
 categories = ["simulation"]
 include = ["/src", "/README.md", "/LICENSE"]
 
+[[bench]]
+name = "relay"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
