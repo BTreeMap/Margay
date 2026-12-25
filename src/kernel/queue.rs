@@ -5,8 +5,9 @@
 //! same at a thousand pending events and at ten million.
 //!
 //! events of one time leave in order of place, then seq. few are sorted. many
-//! are put in order by counting, a byte of place at a time, which costs the
-//! same per event however many there are
+//! are put in order of place by counting, a byte at a time, which costs the
+//! same per event however many there are. those of one place are then sorted
+//! by seq
 
 use std::mem;
 
