@@ -2,16 +2,18 @@
 
 margay is a packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, switches, hosts and transports are models written on top of it. This document gives the principles, the kernel, what a model is, how each guarantee is established, and the interfaces to other programs.
 
-The kernel, the sequential executor and the first models are implemented: port, switch, host, fat tree, and NDP, which is compared with htsim in [reproductions.md](reproductions.md). The UET transport, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
+The kernel, the sequential executor and the first models are implemented: port, switch, host, fat tree, and NDP, which is compared with htsim in [reproductions.md](reproductions.md). The UET transport, optical circuit switches, the C binding and the proofs are not. Every number below is arithmetic or comes from the source named beside it. Measurements are in [performance.md](performance.md).
 
 ## Scope
 
 margay is designed first for the networks that connect accelerators in AI training clusters. Two public documents describe how those networks work in late 2026: the [Ultra Ethernet](https://ultraethernet.org/) Specification v1.1 of October 2026 (UE 1.1 below), and the paper [Resilient AI Supercomputer Networking using MRC and SRv6](https://arxiv.org/abs/2605.04333) (the MRC paper below). Both send the packets of one flow over many paths and recover from loss at the endpoints. The MRC paper describes a training job on 75,000 GPUs.
 
+A third document describes a datacenter network in production whose blocks are joined by optical circuit switches. In [Jupiter Evolving](https://storage.googleapis.com/gweb-research2023-media/pubtools/6752.pdf) (SIGCOMM 2022) Google's datacenter network has no spine of packet switches: optical circuit switches of 136 ports join its blocks directly, and software changes which block is joined to which. margay gives such switches the same priority as the Ultra Ethernet transport. [Optical circuit switches](#optical-circuit-switches) says how they will be modelled.
+
 The design assumes the following.
 
 - The unit is a packet on a link. Bits and symbols are not simulated, and the physical layer appears as a frame loss ratio.
-- Links are wired. Each has fixed ends and a delay above zero, and delivers frames in the order they were sent.
+- Links are wired. Each has fixed ends and a delay above zero, and delivers frames in the order they were sent. An optical circuit switch is an end like any other: what it joins changes, and its fibers do not.
 - Hosts are models. No operating system, driver or application binary runs inside a simulation.
 - The size to plan for is 100,000 endpoints at 800 Gb/s.
 
@@ -110,6 +112,50 @@ A model may approximate: a fluid queue, a host that works in flows, a region who
 ### Faults
 
 A fault schedule is a list of input events: which node, at what time, what happens. The faults reported in the MRC paper are of this kind: 20% loss on one path, 0.1% and 1% random loss at every NIC, a switch that stops forwarding during a job. Random loss draws from the seed, so a run with faults repeats like any other.
+
+### Optical circuit switches
+
+An optical circuit switch steers light and does nothing else. It reads no header and stores nothing, and it joins each of its ports to at most one other at a time. None of this section is written. It is here so that what is written before it fits.
+
+The model rests on three statements that follow from what the device is.
+
+- The state of the switch is a matching of its ports. A frame that comes in on a port goes out on that port's partner at once, and the far end hears it after both fibers. The switch has no queue, so every queue is at an end.
+- A circuit that changes is dark for a time. A frame is lost if any part of it crosses the switch while its circuit is dark, and the time that counts is the frame's time at the switch, which is not its time at the sender.
+- Nothing knows the demand elsewhere without a message, and a message takes the time of its cable. A controller is a node with cables of its own.
+
+In the kernel such a switch is a node and its fibers are edges. The matching is state of the node, and a change of circuits is an event the node handles. Nothing in the kernel changes. Edges stay as they were made, so the parts and the windows of the parallel executor stay too, and a run in which circuits change has one digest on every executor.
+
+What a change costs is not one number. Three intervals go by the name of reconfiguration time: the gap at one endpoint between the last valid payload on the old circuit and the first on the new, the time from the decision to that first payload, and the time until an operator has full capacity back. Published values differ by many orders of magnitude, because they measure different intervals on different hardware: about 10 µs for the switches [Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette) assumes, and on the order of an hour for a change of Jupiter's topology, which is made in stages with links drained and tested. In the model each step is a parameter of the thing that spends the time, steps may overlap, and the three intervals are outputs of a run.
+
+| Step | What spends the time | In the model |
+| --- | --- | --- |
+| Deciding | a controller | a node, and the time its policy takes |
+| The command | the cable from the controller | the delay of an edge |
+| Moving the light | the switch | the time a circuit is dark |
+| Locking | the receiver at each end | a time at a port after light returns, in which what arrives is lost |
+| Bringing the link up | the interface at each end | a time at a port before it sends again, and whether it holds or drops what it is given meanwhile |
+| Draining, and putting routes back | switches and the controller | messages that change routes during a run |
+
+Most of these values are what today's products do and not what physics requires, so each is a preset named for its source, as every such number is.
+
+The models lack three things for this, and each is needed for more than circuits:
+
+1. A port has no state of its link. It will have one: up, or down until a time, holding its queue or dropping. Link layer retry and failed links need the same.
+2. Routes are fixed when a network is built. Switches will take routes by message during a run. Failures and the paths of MRC need the same.
+3. No node is a controller. A controller is the part of a network a study of circuits changes, as a transport is the part a study of congestion changes, and it gets a trait of its own.
+
+Two simplifications are made at first. A frame through such a switch is heard at its last bit, so a switch behind it that cuts through hears the frame one frame time late. And a circuit switch is one node, which adds an event to every frame through it and cannot be divided between threads. If measurement shows that to matter, each port of the switch becomes a node on its own fiber.
+
+The model is done when six tests hold, each against arithmetic:
+
+- A circuit that is asked for more than it carries, lit for T and dark for d in turn, carries T/(T + d) of its line.
+- A transfer of S bytes at rate R is k times as slow on the fixed network. With one change whose gap is (k - 1)S/R it ends when the transfer without the change ends.
+- With changes off, a run gives the trace of the same network with fixed cables.
+- A circuit whose gap outlasts the run delivers nothing after its change begins.
+- With no gap and no control delay, a run gives what a switch with queues at its inputs gives under the same matchings.
+- At every instant the frames sent are those delivered, lost, queued and in flight.
+
+A study of circuits reports its result over the gap, from nanoseconds to seconds, at two line rates or more, because a design that is worth having at one gap is often worth nothing a hundred times away.
 
 ### Presets
 
