@@ -86,24 +86,24 @@ impl<H> Switch<H> {
             Some(port) => {
                 port.offer(now, packet, out);
             }
-            None => out.record(|| Record::Unroutable { to: packet.to }),
+            None => out.record(|| Record::Unroutable { dst: packet.dst }),
         }
     }
 
     fn toward(&self, packet: &mut Packet<H>) -> Option<u32> {
-        if packet.to.switch == self.number {
-            return Some(packet.to.port);
+        if packet.dst.switch == self.number {
+            return Some(packet.dst.port);
         }
         let ports = self
             .paths
-            .get(*self.route.get(packet.to.switch as usize)? as usize)?;
+            .get(*self.route.get(packet.dst.switch as usize)? as usize)?;
         let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
         let pick = match self.multipath {
             Multipath::Ecmp => {
                 let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
                 let flow = [
-                    address(packet.from),
-                    address(packet.to),
+                    address(packet.src),
+                    address(packet.dst),
                     packet.entropy.into(),
                 ];
                 let hash = rapid::hash(&flow, self.salt);

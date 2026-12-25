@@ -32,7 +32,7 @@ pub struct Config {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
     /// receiver
-    pub to: Address,
+    pub dst: Address,
     /// number of the flow at its sender
     pub id: u32,
     /// payload
@@ -92,7 +92,7 @@ pub enum Segment {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
     /// receiver
-    pub to: Address,
+    pub dst: Address,
     /// number of the flow at its sender
     pub flow: u32,
     /// packets sent a second time or more
@@ -113,7 +113,7 @@ pub struct Ndp {
 
 #[derive(Clone)]
 struct Sender {
-    to: Address,
+    dst: Address,
     packets: u32,
     sent: u32,
     /// asked for again, not yet sent again
@@ -200,8 +200,8 @@ impl Ndp {
 
     fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut Nic<Ndp>) {
         let packet = Packet {
-            to,
-            from: nic.address(),
+            dst: to,
+            src: nic.address(),
             bytes: self.config.header,
             entropy,
             class: 0,
@@ -283,8 +283,8 @@ impl Sender {
             None => return false,
         };
         let packet = Packet {
-            to: self.to,
-            from: nic.address(),
+            dst: self.dst,
+            src: nic.address(),
             bytes: config.mss + config.header,
             entropy: self.walk.next(random),
             class: config.class,
@@ -312,7 +312,7 @@ impl Transport for Ndp {
     fn start(&mut self, flow: Flow, nic: &mut Nic<Ndp>) {
         let packets = flow.bytes.div_ceil(u64::from(self.config.mss)) as u32;
         let mut sender = Sender {
-            to: flow.to,
+            dst: flow.dst,
             packets,
             sent: 0,
             again: BTreeSet::new(),
@@ -336,7 +336,7 @@ impl Transport for Ndp {
                 last,
                 paths,
             } => {
-                let key = (packet.from, flow);
+                let key = (packet.src, flow);
                 let random = &mut self.random;
                 let receiver = self.receiving.entry(key).or_insert_with(|| Receiver {
                     through: 0,
@@ -399,7 +399,7 @@ impl Transport for Ndp {
                 };
                 if through >= sender.packets {
                     let done = Done {
-                        to: sender.to,
+                        dst: sender.dst,
                         flow,
                         again: sender.sent_again,
                         took: nic.now() - sender.began,

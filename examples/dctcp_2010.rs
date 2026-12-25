@@ -73,7 +73,7 @@ fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
     for id in 0..flows {
         let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config))?;
         let flow = Flow {
-            to: receiver,
+            dst: receiver,
             id,
             bytes: 1 << 50,
             entropy: id,

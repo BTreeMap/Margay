@@ -27,7 +27,7 @@ pub struct Burst {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Message {
     /// receiver
-    pub to: Address,
+    pub dst: Address,
     /// number of the message at its sender
     pub flow: u32,
     /// payload
@@ -48,7 +48,7 @@ pub struct Part {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Received {
     /// sender
-    pub from: Address,
+    pub src: Address,
     /// number of the message at its sender
     pub flow: u32,
     /// payload that arrived
@@ -88,8 +88,8 @@ impl Burst {
         let payload = message.bytes.min(u64::from(self.packet - self.header)) as u32;
         message.bytes -= u64::from(payload);
         let packet = Packet {
-            to: message.to,
-            from: nic.address(),
+            dst: message.dst,
+            src: nic.address(),
             bytes: self.header + payload,
             entropy: if self.spray { self.sent } else { message.flow },
             class: self.class,
@@ -134,16 +134,16 @@ impl Transport for Burst {
             last,
             began,
         } = packet.header;
-        let (bytes, whole, trimmed) = self.arrived.entry((packet.from, flow)).or_default();
+        let (bytes, whole, trimmed) = self.arrived.entry((packet.src, flow)).or_default();
         match packet.trimmed {
             true => *trimmed += 1,
             false => (*bytes, *whole) = (*bytes + u64::from(payload), *whole + 1),
         }
         if last {
             let (bytes, whole, trimmed) = (*bytes, *whole, *trimmed);
-            let (from, took) = (packet.from, nic.now() - began);
+            let (from, took) = (packet.src, nic.now() - began);
             nic.record(|| Received {
-                from,
+                src: from,
                 flow,
                 bytes,
                 whole,

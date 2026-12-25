@@ -262,8 +262,8 @@ impl<H> Port<H> {
                 return self.lose(packet, out);
             }
             self.counters.trimmed += 1;
-            let (to, from) = (packet.to, packet.from);
-            out.record(|| Record::Trimmed { to, from });
+            let (to, from) = (packet.dst, packet.src);
+            out.record(|| Record::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
         self.mark(MarkAt::Enqueue, found, &mut packet);
@@ -375,8 +375,8 @@ impl<H> Port<H> {
         if lost {
             self.counters.lost += 1;
             return out.record(|| Record::Lost {
-                to: packet.to,
-                from: packet.from,
+                dst: packet.dst,
+                src: packet.src,
                 bytes: packet.bytes,
             });
         }
@@ -423,8 +423,8 @@ impl<H> Port<H> {
     ) -> Admission {
         self.counters.dropped += 1;
         out.record(|| Record::Dropped {
-            to: packet.to,
-            from: packet.from,
+            dst: packet.dst,
+            src: packet.src,
             bytes: packet.bytes,
         });
         Admission::Dropped

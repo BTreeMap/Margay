@@ -52,7 +52,7 @@ impl Node for End {
             (End::Near(port), Event::LinkDown { until, packets, .. }) => {
                 port.down(now, (until, packets), out);
             }
-            (End::Far, Event::Packet(packet)) => out.record(|| Record::Transport(packet.from.port)),
+            (End::Far, Event::Packet(packet)) => out.record(|| Record::Transport(packet.src.port)),
             _ => {}
         }
     }
@@ -154,8 +154,8 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             },
         );
         let packet = Packet {
-            to,
-            from,
+            dst: to,
+            src: from,
             bytes: packet.bytes,
             entropy: 0,
             class: 0,
@@ -183,7 +183,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     for (time, _, record) in trace {
         match record {
             Record::Transport(number) => arrived.push((time.as_ps(), number)),
-            Record::Dropped { from, .. } => dropped.push((time.as_ps(), from.port)),
+            Record::Dropped { src: from, .. } => dropped.push((time.as_ps(), from.port)),
             other => panic!("{other:?}"),
         }
     }

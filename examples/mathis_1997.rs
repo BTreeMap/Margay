@@ -79,7 +79,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let links = [link, Link { loss: lost, ..link }];
     let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config))?;
     let flow = Flow {
-        to: receiver,
+        dst: receiver,
         id: 0,
         bytes: 1 << 50,
         entropy: 0,

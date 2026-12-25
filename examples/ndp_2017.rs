@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (from, to): (u32, u32) = (from.parse()?, to.parse()?);
         let start: f64 = after("start").ok_or("no start")?.parse()?;
         let flow = Flow {
-            to: tree.hosts[to as usize],
+            dst: tree.hosts[to as usize],
             id: flows.len() as u32,
             bytes: after("size").ok_or("no size")?.parse()?,
             paths: tree.paths(from, to),

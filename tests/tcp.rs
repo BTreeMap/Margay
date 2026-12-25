@@ -93,7 +93,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
 impl Dumbbell {
     fn flow(&mut self, sender: u32, at: Duration, bytes: u64) {
         let flow = Flow {
-            to: self.receiver,
+            dst: self.receiver,
             id: sender,
             bytes,
             entropy: sender,
@@ -839,7 +839,7 @@ fn patience_doubles_while_nothing_answers() {
         port: 99,
     };
     let flow = Flow {
-        to: nowhere,
+        dst: nowhere,
         id: 0,
         bytes: 1_460,
         entropy: 0,
@@ -891,7 +891,7 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
     let links = [way, Link { loss, ..way }];
     let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config));
     let flow = Flow {
-        to: receiver.unwrap(),
+        dst: receiver.unwrap(),
         id: 0,
         bytes: 1 << 50,
         entropy: 0,

@@ -23,8 +23,8 @@ const BETWEEN: u64 = TRUNK.delay.as_ps() + INSIDE.as_ps();
 #[derive(Clone, Copy)]
 struct Packet {
     /// hosts by index
-    from: u32,
-    to: u32,
+    src: u32,
+    dst: u32,
     /// at its sender
     number: u32,
 }
@@ -146,12 +146,12 @@ impl Fabric {
     /// packet `k` leaves at `k` slots: a host's port never waits
     fn host(&mut self, at: usize) {
         let bound = self.leaf_next[at / self.each] + TO_HOST;
-        let to = ((at + self.hosts.len() / 2) % self.hosts.len()) as u32;
+        let dst = ((at + self.hosts.len() / 2) % self.hosts.len()) as u32;
         let host = &mut self.hosts[at];
         while host.sent < self.packets && u64::from(host.sent) * SLOT < bound {
             let packet = Packet {
-                from: at as u32,
-                to,
+                src: at as u32,
+                dst,
                 number: host.sent,
             };
             self.up[at].put(u64::from(host.sent) * SLOT, packet, FROM_HOST);
@@ -202,12 +202,12 @@ impl Fabric {
                 false => &mut self.up[at * each + edge - each],
             };
             let (_, packet) = arrivals.flying.pop_front().expect("counted");
-            if packet.to as usize / each == at {
-                self.down[packet.to as usize].put(now, packet, TO_HOST);
+            if packet.dst as usize / each == at {
+                self.down[packet.dst as usize].put(now, packet, TO_HOST);
             } else {
                 let flow = [
-                    address(packet.from),
-                    address(packet.to),
+                    address(packet.src),
+                    address(packet.dst),
                     packet.number.into(),
                 ];
                 let spine = (u128::from(hash(flow, self.salt[at])) * each as u128) >> 64;
@@ -231,7 +231,7 @@ impl Fabric {
         for key in &self.order {
             let (now, edge) = (key >> 16, (key & 0xffff) as usize);
             let (_, packet) = (self.rise[edge * each + at].flying.pop_front()).expect("counted");
-            self.fall[at * leaves + packet.to as usize / each].put(now, packet, BETWEEN);
+            self.fall[at * leaves + packet.dst as usize / each].put(now, packet, BETWEEN);
         }
         self.hops += self.order.len() as u64;
         self.steps += self.order.len() as u64;

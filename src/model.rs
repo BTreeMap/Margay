@@ -59,32 +59,32 @@ pub enum Record<R> {
     /// a port had no room: the packet is gone
     Dropped {
         /// where it was going
-        to: Address,
+        dst: Address,
         /// where it came from
-        from: Address,
+        src: Address,
         /// its length
         bytes: u32,
     },
     /// the packet was lost on the way: by a line, or at a circuit switch with no lit circuit
     Lost {
         /// where it was going
-        to: Address,
+        dst: Address,
         /// where it came from
-        from: Address,
+        src: Address,
         /// its length
         bytes: u32,
     },
     /// a port had no room: the packet goes on without its payload
     Trimmed {
         /// where it is going
-        to: Address,
+        dst: Address,
         /// where it came from
-        from: Address,
+        src: Address,
     },
     /// a switch had no route: the packet is gone
     Unroutable {
         /// where it was going
-        to: Address,
+        dst: Address,
     },
     /// from a transport
     Transport(R),

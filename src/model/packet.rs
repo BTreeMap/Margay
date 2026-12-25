@@ -21,9 +21,9 @@ pub enum Ecn {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Packet<H> {
     /// destination
-    pub to: Address,
+    pub dst: Address,
     /// origin
-    pub from: Address,
+    pub src: Address,
     /// length from destination address to packet check sequence
     pub bytes: u32,
     /// what switches hash to choose among equal paths

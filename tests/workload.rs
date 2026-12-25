@@ -37,11 +37,11 @@ fn flows_come_in_order_from_every_host_to_another() {
     let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
     assert!(flows.windows(2).all(|pair| pair[0].at <= pair[1].at));
     assert!(flows.iter().all(|flow| flow.at < second()));
-    assert!(flows.iter().all(|flow| flow.from != flow.to));
+    assert!(flows.iter().all(|flow| flow.src != flow.dst));
     assert!(
         flows
             .iter()
-            .all(|flow| flow.from < HOSTS && flow.to < HOSTS)
+            .all(|flow| flow.src < HOSTS && flow.dst < HOSTS)
     );
     assert!(
         flows
@@ -50,8 +50,8 @@ fn flows_come_in_order_from_every_host_to_another() {
     );
     for host in 0..HOSTS {
         // 365 on average each way. 250 is six deviations below
-        let sent = flows.iter().filter(|flow| flow.from == host).count();
-        let received = flows.iter().filter(|flow| flow.to == host).count();
+        let sent = flows.iter().filter(|flow| flow.src == host).count();
+        let received = flows.iter().filter(|flow| flow.dst == host).count();
         assert!(sent > 250 && received > 250, "{host} {sent} {received}");
     }
 }
@@ -61,8 +61,8 @@ fn fold(flows: &[Arrival]) -> u64 {
     flows.iter().fold(0, |sum: u64, flow| {
         let numbers = [
             flow.at.as_ps(),
-            flow.from.into(),
-            flow.to.into(),
+            flow.src.into(),
+            flow.dst.into(),
             flow.bytes,
         ];
         numbers.iter().fold(sum, |sum, number| {
@@ -87,7 +87,7 @@ fn nothing_arrives_without_load_or_a_second_host() {
     assert_eq!(flows(HOSTS, (TEN_GIGABITS, 0)), []);
     assert_eq!(flows(HOSTS, (0, 500)), []);
     let two = flows(2, (TEN_GIGABITS, 500));
-    assert!(two.len() > 600 && two.iter().all(|flow| flow.to == 1 - flow.from));
+    assert!(two.len() > 600 && two.iter().all(|flow| flow.dst == 1 - flow.src));
 }
 
 const ROOMY: [Queue; 1] = [Queue {
@@ -123,12 +123,12 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpin
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow {
-            to: fabric.hosts[arrival.to as usize],
+            dst: fabric.hosts[arrival.dst as usize],
             id,
             bytes: arrival.bytes,
             entropy: id,
         };
-        let from = fabric.hosts[arrival.from as usize];
+        let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }
     let mut run = Both::new(network.build().unwrap().inputs);
@@ -151,8 +151,8 @@ fn took(trace: &Trace) -> Vec<Duration> {
 fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     let one = |to| Arrival {
         at: Time::ZERO,
-        from: 0,
-        to,
+        src: 0,
+        dst: to,
         bytes: 1_460,
     };
     let (data, ack) = (1_500, 40);

@@ -56,7 +56,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;
         let flow = Flow {
-            to: tree.hosts[to as usize],
+            dst: tree.hosts[to as usize],
             id: from,
             bytes,
             paths: tree.paths(from, to),

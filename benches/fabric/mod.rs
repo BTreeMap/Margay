@@ -54,7 +54,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Burst> {
     }
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
         let message = Message {
-            to: *to,
+            dst: *to,
             flow: 0,
             bytes: packets * u64::from(PAYLOAD),
         };

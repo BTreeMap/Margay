@@ -124,7 +124,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
             Time::ZERO,
             hosts[0],
             Message {
-                to: hosts[1],
+                dst: hosts[1],
                 flow: 7,
                 bytes: PAYLOAD,
             },
@@ -132,7 +132,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         .unwrap();
     let ran = run(network);
     let want = Received {
-        from: hosts[0],
+        src: hosts[0],
         flow: 7,
         bytes: PAYLOAD,
         whole: 1,
@@ -147,7 +147,7 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network.cut_through(0);
     let message = Message {
-        to: hosts[1],
+        dst: hosts[1],
         flow: 7,
         bytes: PAYLOAD,
     };
@@ -163,7 +163,7 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
             Time::ZERO,
             hosts[0],
             Message {
-                to: hosts[1],
+                dst: hosts[1],
                 ..message
             },
         )
@@ -187,7 +187,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     };
     let (from, to) = (host(&mut network), host(&mut network));
     let message = Message {
-        to,
+        dst: to,
         flow: 0,
         bytes: PAYLOAD,
     };
@@ -222,7 +222,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
             begin,
             hosts[0],
             Message {
-                to: hosts[1],
+                dst: hosts[1],
                 flow: 0,
                 bytes: 10 * PAYLOAD,
             },
@@ -231,7 +231,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
     let ran = run(network);
     let took = SLOT * 9 + ACROSS;
     let want = Received {
-        from: hosts[0],
+        src: hosts[0],
         flow: 0,
         bytes: 10 * PAYLOAD,
         whole: 10,
@@ -253,7 +253,7 @@ fn a_short_frame_waits_behind_a_long_one() {
             Time::ZERO,
             hosts[0],
             Message {
-                to: hosts[1],
+                dst: hosts[1],
                 flow: 0,
                 bytes: PAYLOAD + 1,
             },
@@ -273,7 +273,7 @@ fn incast(packets: u64, class: Queue) -> (Ran, Vec<Address>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
         let message = Message {
-            to: hosts[2],
+            dst: hosts[2],
             flow: 0,
             bytes: packets * PAYLOAD,
         };
@@ -292,7 +292,7 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
     assert_eq!(ran.host(2).arrived(hosts[0], 0), (20 * PAYLOAD, 20, 0));
     assert_eq!(ran.host(2).arrived(hosts[1], 0), (4 * PAYLOAD, 4, 0));
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { from, bytes: 1_000, .. } if *from == hosts[1]));
+    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Dropped { src: from, bytes: 1_000, .. } if *from == hosts[1]));
     assert_eq!(dropped.count(), 16);
 }
 
@@ -327,7 +327,7 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     let [(early, trimmed), (late, whole)] = ran.received()[..] else {
         panic!("two messages")
     };
-    assert_eq!((trimmed.from, whole.from), (hosts[1], hosts[0]));
+    assert_eq!((trimmed.src, whole.src), (hosts[1], hosts[0]));
     assert!(early < late);
 }
 
@@ -392,7 +392,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
             .collect();
         for sender in [0, 1] {
             let message = Message {
-                to: hosts[2],
+                dst: hosts[2],
                 flow: 0,
                 bytes: 500 * PAYLOAD,
             };
@@ -430,7 +430,7 @@ fn a_line_loses_every_third_frame_one_way() {
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
         let message = Message {
-            to: hosts[to],
+            dst: hosts[to],
             flow: 0,
             bytes: 10 * PAYLOAD,
         };
@@ -441,7 +441,7 @@ fn a_line_loses_every_third_frame_one_way() {
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
     let received = |from: usize, whole: u64| Received {
-        from: hosts[from],
+        src: hosts[from],
         flow: 0,
         bytes: whole * PAYLOAD,
         whole,
@@ -480,7 +480,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         // one packet in ten
         let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
         let message = Message {
-            to: hosts[1],
+            dst: hosts[1],
             flow: 0,
             bytes: 20_000 * PAYLOAD,
         };
@@ -544,7 +544,7 @@ fn every_host_reaches_every_other() {
                     Time::ZERO,
                     *from,
                     Message {
-                        to: *to,
+                        dst: *to,
                         flow,
                         bytes: 3 * PAYLOAD,
                     },
@@ -577,7 +577,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
                 Time::ZERO,
                 hosts[0],
                 Message {
-                    to: hosts[1],
+                    dst: hosts[1],
                     flow: 3,
                     bytes: 4_000 * PAYLOAD,
                 },
@@ -607,7 +607,7 @@ fn a_network_repeats_and_its_seed_counts() {
                     Time::ZERO,
                     *from,
                     Message {
-                        to: *to,
+                        dst: *to,
                         flow: 0,
                         bytes: 200 * PAYLOAD,
                     },
@@ -638,7 +638,7 @@ fn a_frame_for_nowhere_is_recorded() {
             Time::ZERO,
             hosts[0],
             Message {
-                to: far,
+                dst: far,
                 flow: 0,
                 bytes: 1,
             },
@@ -650,7 +650,7 @@ fn a_frame_for_nowhere_is_recorded() {
         .iter()
         .map(|(_, node, record)| (*node, record.clone()))
         .collect();
-    assert_eq!(lost, [(ran.built.0[0], Record::Unroutable { to: far })]);
+    assert_eq!(lost, [(ran.built.0[0], Record::Unroutable { dst: far })]);
 }
 
 #[test]
@@ -671,7 +671,7 @@ fn a_description_is_checked() {
     );
     let nobody = Address { switch: 0, port: 0 };
     let message = Message {
-        to: nobody,
+        dst: nobody,
         flow: 0,
         bytes: 1,
     };

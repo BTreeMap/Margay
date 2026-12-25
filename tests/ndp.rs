@@ -70,7 +70,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     .unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
         let flow = Flow {
-            to: tree.hosts[*to as usize],
+            dst: tree.hosts[*to as usize],
             id,
             bytes: *bytes,
             paths: tree.paths(*from, *to),

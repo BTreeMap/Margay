@@ -64,7 +64,7 @@ fn run(
         let cable = Duration::from_ps(trip.as_ps() / 2) - SHORT - SHORT;
         let sender = network.host(near, link(FAST, cable), (&ROOMY, &ROOMY), Tcp::new(config))?;
         let flow = Flow {
-            to: receiver,
+            dst: receiver,
             id,
             bytes: 1 << 50,
             entropy: id,

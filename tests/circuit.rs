@@ -74,7 +74,7 @@ impl Fabric {
     /// `packets` full packets from host `from` to host `to`, from time zero
     fn send(&mut self, from: usize, to: usize, packets: u64) {
         let message = Message {
-            to: self.hosts[to],
+            dst: self.hosts[to],
             flow: 0,
             bytes: packets * PAYLOAD,
         };
@@ -161,7 +161,7 @@ impl Ran {
 /// one message from host 0 to host 1 as it arrives whole or in part
 fn arrived(packets: u64, took: Duration) -> Vec<(Time, Received)> {
     let received = Received {
-        from: Address { switch: 0, port: 0 },
+        src: Address { switch: 0, port: 0 },
         flow: 0,
         bytes: packets * PAYLOAD,
         whole: packets,
@@ -313,7 +313,7 @@ fn circuits_that_stay_are_cables() {
     let traffic = |mut network: Network<Burst>, hosts: [Address; 2]| {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
             let message = Message {
-                to: hosts[to],
+                dst: hosts[to],
                 flow: 7,
                 bytes: bytes * PAYLOAD,
             };

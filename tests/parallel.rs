@@ -248,7 +248,7 @@ fn two_tier(
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
         let message = Message {
-            to: *to,
+            dst: *to,
             flow: 0,
             bytes: 20_000,
         };

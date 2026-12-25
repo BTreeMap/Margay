@@ -81,7 +81,7 @@ pub enum Shrink {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
     /// receiver
-    pub to: Address,
+    pub dst: Address,
     /// number of the flow at its sender
     pub id: u32,
     /// payload
@@ -128,7 +128,7 @@ pub enum Timer {
     /// a receiver: the acknowledgement it holds back for flow `flow` of `from` may be due
     Answer {
         /// sender of the flow
-        from: Address,
+        src: Address,
         /// number of the flow at its sender
         flow: u32,
     },
@@ -149,7 +149,7 @@ pub enum Record {
     /// a flow is acknowledged in full
     Done {
         /// receiver
-        to: Address,
+        dst: Address,
         /// number of the flow at its sender
         flow: u32,
         /// segments sent a second time or more
@@ -354,8 +354,8 @@ impl Sender {
     fn packet(&self, config: &Config, from: u64, nic: &Nic<Tcp>) -> Packet<Segment> {
         let length = u64::from(config.segment).min(self.flow.bytes - from) as u32;
         Packet {
-            to: self.flow.to,
-            from: nic.address(),
+            dst: self.flow.dst,
+            src: nic.address(),
             bytes: length + config.header,
             entropy: self.flow.entropy,
             class: config.class,
@@ -652,9 +652,9 @@ impl Transport for Tcp {
         let mut sender = Sender::new(&self.config, flow, nic.now());
         sender.fill(&self.config, nic);
         if flow.bytes == 0 {
-            let (to, flow, took) = (flow.to, flow.id, Duration::ZERO);
+            let (to, flow, took) = (flow.dst, flow.id, Duration::ZERO);
             return nic.record(|| Record::Done {
-                to,
+                dst: to,
                 flow,
                 again: 0,
                 waits: 0,
@@ -672,7 +672,7 @@ impl Transport for Tcp {
                 length,
                 sent,
             } => {
-                let receiver = self.receiving.entry((packet.from, flow)).or_default();
+                let receiver = self.receiving.entry((packet.src, flow)).or_default();
                 let before = receiver.through;
                 let in_order = from == before && receiver.beyond.is_empty();
                 if from > before {
@@ -691,8 +691,8 @@ impl Transport for Tcp {
                 let (through, held) = (receiver.through, receiver.held.take());
                 let answer = |nic: &mut Nic<Tcp>, through, sent, marked| {
                     nic.send(Packet {
-                        to: packet.from,
-                        from: nic.address(),
+                        dst: packet.src,
+                        src: nic.address(),
                         bytes: self.config.header,
                         entropy: packet.entropy,
                         class: self.config.class,
@@ -726,8 +726,8 @@ impl Transport for Tcp {
                             entropy,
                             due,
                         });
-                        let from = packet.from;
-                        nic.timer(wait, Timer::Answer { from, flow });
+                        let from = packet.src;
+                        nic.timer(wait, Timer::Answer { src: from, flow });
                     }
                     // the second answers for both. out of order, every segment is answered
                     (_, _, pair) => {
@@ -742,7 +742,7 @@ impl Transport for Tcp {
                 };
                 if sender.acknowledged(&self.config, ack, nic) {
                     let done = Record::Done {
-                        to: sender.flow.to,
+                        dst: sender.flow.dst,
                         flow,
                         again: sender.again,
                         waits: sender.waits,
@@ -762,7 +762,7 @@ impl Transport for Tcp {
                     sender.waited(&self.config, nic);
                 }
             }
-            Timer::Answer { from, flow } => {
+            Timer::Answer { src: from, flow } => {
                 let Some(receiver) = self.receiving.get_mut(&(from, flow)) else {
                     return;
                 };
@@ -770,8 +770,8 @@ impl Transport for Tcp {
                 if let Some(held) = receiver.held.filter(|held| held.due <= nic.now()) {
                     receiver.held = None;
                     nic.send(Packet {
-                        to: from,
-                        from: nic.address(),
+                        dst: from,
+                        src: nic.address(),
                         bytes: self.config.header,
                         entropy: held.entropy,
                         class: self.config.class,
@@ -801,7 +801,7 @@ mod tests {
     fn nine_to_seven() -> Sender {
         let config = Config::new(Duration::from_ms(10), None);
         let flow = Flow {
-            to: Address { switch: 0, port: 0 },
+            dst: Address { switch: 0, port: 0 },
             id: 0,
             bytes: u64::MAX,
             entropy: 0,

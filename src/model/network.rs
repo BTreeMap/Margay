@@ -279,14 +279,14 @@ impl<T: Transport> Network<T> {
         time: Time,
         ocs: OcsId,
         port: u32,
-        to: Option<u32>,
+        dst: Option<u32>,
     ) -> Result<(), NetworkError> {
         let ports = self.optical(ocs)?.ports.len();
-        let most = port.max(to.unwrap_or(port));
-        if to == Some(port) || most as usize >= ports {
+        let most = port.max(dst.unwrap_or(port));
+        if dst == Some(port) || most as usize >= ports {
             return Err(NetworkError::NoSuchPort(most));
         }
-        self.changes.push((time, ocs.0, port, to));
+        self.changes.push((time, ocs.0, port, dst));
         Ok(())
     }
 

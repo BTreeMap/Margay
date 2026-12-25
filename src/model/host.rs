@@ -87,10 +87,10 @@ impl<T: Transport> Host<T> {
             out,
         };
         match event {
-            Event::Packet(packet) if packet.to == nic.address => {
+            Event::Packet(packet) if packet.dst == nic.address => {
                 transport.receive(packet, &mut nic)
             }
-            Event::Packet(packet) => nic.out.record(|| Record::Unroutable { to: packet.to }),
+            Event::Packet(packet) => nic.out.record(|| Record::Unroutable { dst: packet.dst }),
             Event::Timer(timer) => transport.timer(timer, &mut nic),
             Event::Start(start) => transport.start(start, &mut nic),
             Event::TxDone(_) => {

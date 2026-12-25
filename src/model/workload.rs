@@ -117,9 +117,9 @@ pub struct Arrival {
     /// when
     pub at: Time,
     /// number of the sending host
-    pub from: u32,
+    pub src: u32,
     /// number of the receiving host
-    pub to: u32,
+    pub dst: u32,
     /// payload
     pub bytes: u64,
 }
@@ -161,13 +161,13 @@ pub fn poisson(
             let bytes = sizes.draw(&mut random);
             arrivals.push(Arrival {
                 at,
-                from,
-                to,
+                src: from,
+                dst: to,
                 bytes,
             });
         }
     }
-    arrivals.sort_by_key(|arrival| (arrival.at, arrival.from));
+    arrivals.sort_by_key(|arrival| (arrival.at, arrival.src));
     arrivals
 }
 

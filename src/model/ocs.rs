@@ -20,7 +20,7 @@ pub struct Fiber {
 /// a circuit, seen from one of its two ports
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Circuit {
-    to: u32,
+    dst: u32,
     /// packets that begin earlier are lost
     since: Time,
 }
@@ -70,7 +70,7 @@ impl Ocs {
 
     /// the port `port` is joined to
     pub fn partner(&self, port: u32) -> Option<u32> {
-        Some(self.ports.get(port as usize)?.circuit?.to)
+        Some(self.ports.get(port as usize)?.circuit?.dst)
     }
 
     /// what it has done so far
@@ -101,7 +101,7 @@ impl Ocs {
             self.part(now, port);
             let lock = self.ports[to as usize].fiber.lock;
             let since = lit.map_or(Time::ZERO, |lit| lit + lock);
-            self.ports[port as usize].circuit = Some(Circuit { to, since });
+            self.ports[port as usize].circuit = Some(Circuit { dst: to, since });
         }
     }
 
@@ -122,9 +122,9 @@ impl Ocs {
         let took = (port.fiber.speed).time((port.fiber.preamble + bytes).into());
         let began = Time::from_ps(now.as_ps().checked_sub(took.as_ps())?);
         match (port.circuit, port.was) {
-            (Some(circuit), _) if began >= circuit.since => Some(circuit.to),
+            (Some(circuit), _) if began >= circuit.since => Some(circuit.dst),
             (_, Some((circuit, until))) if began >= circuit.since && now <= until => {
-                Some(circuit.to)
+                Some(circuit.dst)
             }
             _ => None,
         }
@@ -149,8 +149,8 @@ impl Ocs {
                     None => {
                         self.passed.lost += 1;
                         out.record(|| Record::Lost {
-                            to: packet.to,
-                            from: packet.from,
+                            dst: packet.dst,
+                            src: packet.src,
                             bytes: packet.bytes,
                         });
                     }

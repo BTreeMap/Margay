@@ -72,7 +72,7 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let mut starts = (0..).map(|flow| Time::ZERO + Duration::from_ms(25 * flow));
     let mut start = |from: &Address, to: &Address| {
         let flow = Flow {
-            to: *to,
+            dst: *to,
             id: 0,
             bytes: 1 << 50,
             entropy: 0,
