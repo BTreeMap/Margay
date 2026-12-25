@@ -38,8 +38,11 @@ The second table defines the network terms.
 | ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, in proportion between. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |
 | Packet trimming | A packet that does not fit in its queue is cut to its header and queued in another traffic class, as in NDP and Ultra Ethernet. |
 | Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value names the path instead. |
-| Flow | Payload bytes that one host sends to another under one id. Its size is that payload. |
-| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the sender without feedback, to the arrival of its last packet. |
+| Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
+| Plane | One of several fabrics side by side that meet at hosts alone. A host has one port on each, as in the multi-plane networks of the MRC paper. |
+| Flow | Payload bytes that the application at one host sends to another host under one id. Its size is that payload. |
+| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the open-loop sender, to the arrival of its last packet. |
+| Application | What runs above the transport at a host. It starts flows, and the transport tells it when a flow it started is done with and when a flow for it has arrived in full. Open-loop: flows start at given times. Closed-loop: a flow starts when another has ended. |
 | Load | Offered traffic of a host as a fraction of its link speed. |
 | Circuit, matching | An optical circuit switch connects each port to at most one peer: a circuit. The set of its circuits is its matching. |
 | Reconfiguration delay, lock time | A new circuit carries nothing while the switch reconfigures and then while the receiver at its far end locks. |
@@ -127,26 +130,38 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Static source routes, one segment per switch (SRv6 uSID) | MRC | switch | written, as digits of the entropy value |
 | Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | not written |
 | Routes that change: failures, circuits | Opera, Jupiter | routes by message | not written |
-| A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | not written |
+| A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | written. The open-loop sender uses every plane, and none reacts to a port that fails |
 | Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | not written |
 | Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | one event type holds timers and packets |
 | Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | not written |
 | Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | NDP written |
-| Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | not written |
+| Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce. The ASTRA-sim binding is not |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
 | Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
 | Partitions and threads chosen by a policy, heuristic or learned | Unison | a result that does not depend on the choice, and event counts per partition | the first holds |
 
 Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames, credits and the ordered sets of link layer retry are messages on the reverse edge, and they wait for the packet on the wire as they do in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
 
-The model interfaces do not hold. Six change before 0.1.0, the one that touches most code first.
+The model interfaces did not hold. Six change before 0.1.0, the ones that touch most code first. The first two are written, and [Hosts](#hosts) describes them.
 
-1. Host and address. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
-2. Application. A host is a transport and an application above it. The transport tells the application what arrived and what completed, and the application starts flows and sets timers. Input events go to the application. The ASTRA-sim binding is one application, and a collective is another.
+1. Host and address: written. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
+2. Application: written. A host is a transport and an application above it. The transport tells the application what arrived and what it is done with, and the application starts flows and sets timers. Input events go to the application. A collective is one application, and the ASTRA-sim binding will be another.
 3. Queue and buffer. A port is a transmitter and a queue discipline, and a switch has a buffer policy across its ports and the state of flow control per link. The trait is settled once PFC with a shared buffer, pFabric's queue and weighted round robin are written against it, because they are unlike each other.
 4. Header. A transport's header takes part in what switches do: it is offered each hop's signals at dequeue, gives a rank to a queue that asks, and makes a reply for a switch that sends one back. Each has a default that does nothing, so a transport that uses none pays nothing.
 5. Forwarding. The choice among next hops is a policy with state, where it is an enum of two today.
 6. Scenario. Topology, workload and faults are data that the packet-level build reads, so that a model at another fidelity reads the same.
+
+### Hosts
+
+A host is one node with three layers, each behind an interface: an application, a transport, and one port per plane. The application sees a `Socket`: it starts a flow of some bytes to another host, sets timers, and is told when the transport is done with a flow it started and when a flow for it has arrived in full. The transport sees a `Nic`: it sends a packet on a port, sets timers, and reads the directory. Neither knows the type of the other, so every application runs over every transport.
+
+The directory is what every host knows of the network and is made once, when the network is built: the address of each port of each host, the host at each address, and the number of shortest paths from one switch with hosts to another. NDP takes the number of paths to a receiver from it, where a test had to work it out before. The count is kept for every pair of such switches, 16 MiB at 2,048 of them.
+
+Two applications are written. `Arrivals` is open-loop: it starts each flow at the time its input event says. `Ring` is closed-loop, one member of a ring all-reduce: in each step it sends a chunk to the next member, and it begins the next step, after a compute time, once its chunk is sent and the chunk for it has arrived. With three members on one switch and the open-loop transport, four steps take four crossings of the switch and three compute times to the picosecond, and with two members over TCP a step is one segment and its ACK.
+
+A host with one port on each of two planes sends a flow of eight sprayed packets in three slots where one port takes seven: each port sends four. The entropy value of a packet picks the plane, and what is left of it picks the path within the plane.
+
+What this simplifies. A transport reports a flow as done with once, and the application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back. No transport written so far reacts to a port that fails, as MRC does with a bitmap of port states.
 
 ### Events per packet-hop
 

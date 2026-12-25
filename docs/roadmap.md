@@ -32,8 +32,8 @@ The cost:
 
 The models. [design.md](design.md#what-the-models-must-carry) lists the mechanisms a study of 2026 expects and the six interfaces that change for them. Each interface carries two unlike things before it is frozen:
 
-11. Host and address: a host with an id and one port per plane. It carries a single-plane fabric and the multi-plane fabric of the MRC paper.
-12. Application above the transport. It carries open-loop flow arrivals and a collective whose steps wait for each other.
+11. Host and address: done. A host has an id and one port per plane, and a directory gives every host the addresses and the path counts. It carries a single-plane fabric and a fabric of several planes, where the open-loop sender uses all of them. A transport that drops a plane when its port fails, as MRC does, is not written.
+12. Application above the transport: done. It carries open-loop flow arrivals and a ring all-reduce whose steps wait for each other, over the open-loop sender, TCP and NDP alike. The ASTRA-sim binding is not written.
 13. Queue, buffer and link-level flow control. It carries strict priority with packet trimming, PFC with a shared buffer, pFabric's queue, and credit-based flow control as UE 1.1 has it.
 14. Header: per-hop signals, rank and replies. It carries HPCC's telemetry and NDP's return-to-sender.
 15. Forwarding policy, and routes that change during a run. It carries ECMP, source routing and flowlets, and with a controller trait the sixth test of the optical circuit switch.
