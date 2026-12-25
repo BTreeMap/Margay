@@ -9,3 +9,11 @@ readme = "README.md"
 keywords = ["network", "simulator", "discrete-event", "verification"]
 categories = ["simulation"]
 include = ["/src", "/README.md", "/LICENSE"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
