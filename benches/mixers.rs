@@ -1,6 +1,6 @@
 //! which mixer for which use, by speed and by quality: the evidence for what `src` has.
 //! three uses: a path among equals from 16 bytes of a frame and a switch's salt, a word
-//! added to the digest of a node, and the next number of a random stream.
+//! added to the checksum of a node, and the next number of a random stream.
 //!
 //! `rapid` is RapidhashNano by Nicolas De Carli, after github.com/Nicoshev/rapidhash at
 //! 1ae7842, and `xxh3` is XXH3-64 by Yann Collet, after github.com/Cyan4973/xxHash at
@@ -291,7 +291,7 @@ fn main() {
     }
 
     const EVENTS: u64 = 1 << 23;
-    println!("\nan event of ten words added to a digest, ns");
+    println!("\nan event of ten words added to a checksum, ns");
     let event = |event: u64| -> [u64; 10] { std::array::from_fn(|word| event ^ word as u64) };
     let steps = timed(EVENTS, || {
         (0..EVENTS).fold(0, |chain: u64, at| {

@@ -39,7 +39,7 @@ The models, so that each interface has carried two unlike things before it is fr
 The results:
 
 14. Ten reproductions, four of them done. Among the six to come: HPCC on a network of many switches against the ns-3 code of its authors, UET against uet-htsim, and Opera against the htsim code of its authors.
-15. Every test runs on every executor and compares events, trace and digest, as today.
+15. Every test runs on every executor and compares events, trace and checksum, as today.
 
 The proofs:
 

@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Digest, Duration, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Sink, Source,
+    Checksum, Duration, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Sink, Source,
     Time, Violation,
 };
 use std::fmt::Debug;
@@ -23,21 +23,21 @@ where
         Both::on(inputs, &[1, 2, 3])
     }
 
-    pub fn with_digest(inputs: Inputs<N>) -> Both<N> {
+    pub fn with_checksum(inputs: Inputs<N>) -> Both<N> {
         Both {
             many: [1, 2, 3]
-                .map(|threads| Parallel::with_digest(inputs.clone(), threads))
+                .map(|threads| Parallel::with_checksum(inputs.clone(), threads))
                 .into(),
-            one: Sequential::with_digest(inputs),
+            one: Sequential::with_checksum(inputs),
         }
     }
 
     /// `Parallel` on each of these numbers of threads
     pub fn on(inputs: Inputs<N>, threads: &[usize]) -> Both<N> {
-        let parallel = |threads: &usize| Parallel::with_digest(inputs.clone(), *threads);
+        let parallel = |threads: &usize| Parallel::with_checksum(inputs.clone(), *threads);
         Both {
             many: threads.iter().map(parallel).collect(),
-            one: Sequential::with_digest(inputs),
+            one: Sequential::with_checksum(inputs),
         }
     }
 
@@ -64,7 +64,7 @@ where
                     (self.one.now(), self.one.next(), self.one.delivered()),
                     "in {parts} parts"
                 );
-                assert_eq!(other.digest(), self.one.digest(), "in {parts} parts");
+                assert_eq!(other.checksum(), self.one.checksum(), "in {parts} parts");
             }
         }
         for (time, node, record) in trace {
@@ -85,8 +85,8 @@ where
         self.one.delivered()
     }
 
-    pub fn digest(&self) -> Option<Digest> {
-        self.one.digest()
+    pub fn checksum(&self) -> Option<Checksum> {
+        self.one.checksum()
     }
 
     pub fn node(&self, id: NodeId) -> &N {

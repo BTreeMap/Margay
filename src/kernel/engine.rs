@@ -1,7 +1,7 @@
 //! delivers the events of a set of nodes in order. alone it is the whole of a
 //! sequential run; several, each on a thread, are a parallel one
 
-use super::digest::Digests;
+use super::checksum::Checksums;
 use super::error::{Rule, Violation};
 use super::inputs::Sealed;
 use super::node::{Node, NodeId, Outbox, Outgoing, Source};
@@ -18,7 +18,7 @@ pub(super) struct Engine<N: Node> {
     /// events of the time being delivered
     batch: Vec<(Key, N::Message)>,
     outbox: Outbox<N::Message, N::Record>,
-    pub(super) digests: Option<Digests>,
+    pub(super) checksums: Option<Checksums>,
     /// sent to nodes of other parts and not yet handed over: part, key, message
     pub(super) away: Vec<(u32, Key, N::Message)>,
     pub(super) now: u64,
@@ -51,7 +51,7 @@ impl<N: Node> Engine<N> {
         sealed: Sealed<N>,
         part_of: &[u32],
         parts: usize,
-        digest: bool,
+        checksum: bool,
     ) -> Vec<Engine<N>> {
         let mut engines: Vec<Engine<N>> = (0..parts as u32)
             .map(|part| Engine {
@@ -66,7 +66,7 @@ impl<N: Node> Engine<N> {
                 queue: Queue::new(),
                 batch: Vec::new(),
                 outbox: Outbox::new(),
-                digests: None,
+                checksums: None,
                 away: Vec::new(),
                 now: 0,
                 delivered: 0,
@@ -111,7 +111,7 @@ impl<N: Node> Engine<N> {
                 .push(key, message);
         }
         for engine in &mut engines {
-            engine.digests = digest.then(|| Digests::new(engine.nodes.len()));
+            engine.checksums = checksum.then(|| Checksums::new(engine.nodes.len()));
         }
         engines
     }
@@ -133,8 +133,8 @@ impl<N: Node> Engine<N> {
                 let (node, rank) = ((key.place >> 32) as u32, key.place as u32);
                 self.now = key.time;
                 self.delivered += 1;
-                if let Some(digests) = &mut self.digests {
-                    digests.event(node as usize, key.time, rank, &message);
+                if let Some(checksums) = &mut self.checksums {
+                    checksums.event(node as usize, key.time, rank, &message);
                 }
                 let now = Time::from_ps(key.time);
                 self.nodes[node as usize].handle(now, Source::of(rank), message, &mut self.outbox);

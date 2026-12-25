@@ -19,7 +19,7 @@ defaults:
     shell: bash
 
 jobs:
-  # two instruction sets: a run must give one digest on both
+  # two instruction sets: a run must give one checksum on both
   check:
     runs-on: ${{ matrix.machine }}
     strategy:

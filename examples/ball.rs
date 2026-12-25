@@ -31,12 +31,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     inputs.edge(b, a, CABLE)?;
     inputs.event(Time::ZERO, a, ())?;
 
-    let mut run = Sequential::with_digest(inputs);
+    let mut run = Sequential::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (time, node, left) in trace {
         println!("{time}: node {} has the ball, {left} passes left", node.0);
     }
-    println!("digest {}", run.digest().expect("the run hashes"));
+    println!("checksum {}", run.checksum().expect("the run hashes"));
     Ok(())
 }

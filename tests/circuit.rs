@@ -96,7 +96,7 @@ impl Fabric {
     /// the frames switch 1 had sent its host by `pause`, and the run to its end
     fn run_until(self, pause: Time) -> (u64, Ran) {
         let built = self.network.build().unwrap();
-        let mut run = Both::with_digest(built.inputs);
+        let mut run = Both::with_checksum(built.inputs);
         let mut trace = Trace::new();
         run.run(pause, &mut trace).unwrap();
         let by_then = run.node(built.switches[1]).switch().unwrap().ports()[0]
@@ -320,7 +320,7 @@ fn circuits_that_stay_are_cables() {
             let at = Time::from_ps(at);
             network.start(at, hosts[from], message).unwrap();
         }
-        let mut run = Both::with_digest(network.build().unwrap().inputs);
+        let mut run = Both::with_checksum(network.build().unwrap().inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
         trace

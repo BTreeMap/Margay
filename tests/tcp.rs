@@ -105,14 +105,14 @@ impl Dumbbell {
     /// runs to the end. the trace, and the frames the bottleneck dropped
     fn finish(self) -> (Trace, u64, String) {
         let built = self.network.build().unwrap();
-        let mut run = Both::with_digest(built.inputs);
+        let mut run = Both::with_checksum(built.inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
         let port = &run.node(built.switches[0]).switch().unwrap().ports()[0];
         (
             trace,
             port.counts().dropped,
-            run.digest().unwrap().to_string(),
+            run.checksum().unwrap().to_string(),
         )
     }
 }
@@ -485,15 +485,15 @@ fn a_run_repeats_on_every_executor() {
         for flow in 0..3 {
             network.flow(flow, Duration::from_us(u64::from(flow)), 400 * 1_460);
         }
-        let (trace, dropped, digest) = network.finish();
+        let (trace, dropped, checksum) = network.finish();
         assert_eq!(done(&trace).len(), 3);
-        (dropped, cuts(&trace, Cause::Marks), digest)
+        (dropped, cuts(&trace, Cause::Marks), checksum)
     };
-    let (dropped, marks, digest) = run(PATIENCE, Shrink::AtOnce);
+    let (dropped, marks, checksum) = run(PATIENCE, Shrink::AtOnce);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
-    assert_eq!(run(PATIENCE, Shrink::AtOnce).2, digest);
-    assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, digest);
-    assert_eq!(digest, "d526c4fe63d77ee6");
+    assert_eq!(run(PATIENCE, Shrink::AtOnce).2, checksum);
+    assert_ne!(run(PATIENCE * 2, Shrink::AtOnce).2, checksum);
+    assert_eq!(checksum, "d526c4fe63d77ee6");
     assert_eq!(run(PATIENCE, Shrink::Held).2, "e0cca51923b70cfd");
     assert_eq!(run(PATIENCE, Shrink::Spread).2, "058324cf71c163c4");
 }

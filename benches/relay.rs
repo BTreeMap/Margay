@@ -79,7 +79,7 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<Relay> {
 const PASSES_PER_US: u64 = 4;
 
 /// parts, events and nanoseconds of one run. `threads` of none: the sequential executor
-fn once(nodes: u32, tokens_each: u64, digest: bool, threads: Option<usize>) -> (usize, u64, f64) {
+fn once(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) -> (usize, u64, f64) {
     let inputs = relays(nodes, tokens_each);
     let pending = u64::from(nodes) * tokens_each;
     // about twenty million events, or twenty for each pending one
@@ -88,8 +88,8 @@ fn once(nodes: u32, tokens_each: u64, digest: bool, threads: Option<usize>) -> (
     let end = warm + Duration::from_us(events / (PASSES_PER_US * pending));
     match threads {
         None => {
-            let mut run = match digest {
-                true => Sequential::with_digest(inputs),
+            let mut run = match checksum {
+                true => Sequential::with_checksum(inputs),
                 false => Sequential::new(inputs),
             };
             run.run(warm, &mut ()).unwrap();
@@ -99,8 +99,8 @@ fn once(nodes: u32, tokens_each: u64, digest: bool, threads: Option<usize>) -> (
             (1, run.delivered() - before, took)
         }
         Some(threads) => {
-            let mut run = match digest {
-                true => Parallel::with_digest(inputs, threads),
+            let mut run = match checksum {
+                true => Parallel::with_checksum(inputs, threads),
                 false => Parallel::new(inputs, threads),
             };
             run.run(warm, &mut ()).unwrap();
@@ -113,22 +113,24 @@ fn once(nodes: u32, tokens_each: u64, digest: bool, threads: Option<usize>) -> (
 }
 
 /// the fastest of three runs: the machine is shared
-fn measure(nodes: u32, tokens_each: u64, digest: bool, threads: Option<usize>) {
-    let runs = [(); 3].map(|()| once(nodes, tokens_each, digest, threads));
+fn measure(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) {
+    let runs = [(); 3].map(|()| once(nodes, tokens_each, checksum, threads));
     let (parts, events, took) = runs
         .into_iter()
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .expect("three runs");
     let (pending, ns) = (u64::from(nodes) * tokens_each, took / events as f64);
-    let digest = if digest { "yes" } else { "no" };
+    let checksum = if checksum { "yes" } else { "no" };
     let threads = threads.map_or("-".to_string(), |threads| threads.to_string());
-    println!("{nodes:>9} {pending:>10} {digest:>7} {parts:>7} {threads:>7} {events:>11} {ns:>9.1}");
+    println!(
+        "{nodes:>9} {pending:>10} {checksum:>8} {parts:>7} {threads:>7} {events:>11} {ns:>9.1}"
+    );
 }
 
 fn main() {
     println!(
-        "{:>9} {:>10} {:>7} {:>7} {:>7} {:>11} {:>9}",
-        "nodes", "pending", "digest", "parts", "threads", "events", "ns/event"
+        "{:>9} {:>10} {:>8} {:>7} {:>7} {:>11} {:>9}",
+        "nodes", "pending", "checksum", "parts", "threads", "events", "ns/event"
     );
     for (nodes, tokens_each) in [
         (1_000, 1),

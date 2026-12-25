@@ -1,6 +1,6 @@
 //! the definition of a run: one queue of pending events, least first
 
-use super::digest::{Digest, Digests};
+use super::checksum::{Checksum, Checksums};
 use super::engine::Engine;
 use super::error::Violation;
 use super::inputs::Inputs;
@@ -22,14 +22,14 @@ impl<N: Node> Sequential<N> {
     }
 
     /// the same run, hashing every event it delivers
-    pub fn with_digest(inputs: Inputs<N>) -> Sequential<N> {
+    pub fn with_checksum(inputs: Inputs<N>) -> Sequential<N> {
         Sequential::start(inputs, true)
     }
 
-    fn start(inputs: Inputs<N>, digest: bool) -> Sequential<N> {
+    fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
         let one_part = vec![0; sealed.nodes.len()];
-        let mut engines = Engine::split(sealed, &one_part, 1, digest);
+        let mut engines = Engine::split(sealed, &one_part, 1, checksum);
         Sequential {
             engine: engines.remove(0),
             stopped: None,
@@ -73,9 +73,9 @@ impl<N: Node> Sequential<N> {
         self.engine.nodes.iter()
     }
 
-    /// digest of the events delivered so far, if the run hashes them
-    pub fn digest(&self) -> Option<Digest> {
-        let digests = self.engine.digests.as_ref()?;
-        Some(Digests::total(digests.chains().iter().copied()))
+    /// checksum of the events delivered so far, if the run hashes them
+    pub fn checksum(&self) -> Option<Checksum> {
+        let checksums = self.engine.checksums.as_ref()?;
+        Some(Checksums::total(checksums.chains().iter().copied()))
     }
 }

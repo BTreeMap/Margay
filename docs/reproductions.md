@@ -201,14 +201,14 @@ On the machine of [performance.md](performance.md), ns-3's example takes 177 s f
 
 ### Repeating a run
 
-ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same line here. margay states more and tests it: a run gives the same digest on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
+ns-3's manual says that with its fixed default seed "each run of the program will yield identical results", and that events scheduled for the same time run in the order they were scheduled. Two runs of the program printed the same line here. margay states more and tests it: a run gives the same checksum on the sequential executor and on the parallel one with any number of threads, on x86-64 and on ARM64. ns-3.49 has no executor on several threads in its tree. Its distributed executor runs over MPI, and we did not find in its documentation whether a distributed run gives the result of a sequential one.
 
 ### Differences
 
 - The model acknowledges every packet unless `delayed` is set. Then a receiver answers every second packet, and the one it holds when the mark of the next differs, as the paper's does. The analysis and the comparison with ns-3 on one link were run with every packet answered in both simulators.
 - The model has no handshake, no receive window and no selective acknowledgement.
 - `linux-6.18` is written from Linux's `tcp_cwnd_reduction`, `tcp_cong_avoid_ai` and `dctcp_ssthresh`, in bytes where Linux counts packets. It was not compared with Linux. `ns-3.49` is written from ns-3's code and compared with ns-3 above.
-- The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
+- The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same checksum on every machine.
 - The paper gives the share of marks no first value. `dctcp-2010` starts from none, so its first cut changes nothing, and `linux-6.18` and ns-3 start from all (`dctcp_alpha_on_init`, `DctcpAlphaOnInit`). Every number here is taken long after the start, and the start still moves the period of `dctcp-2010`, by 0.4% with 2 flows and by 3% with 40. For short flows the start will matter more.
 - A frame in ns-3 has 2 bytes of PPP header more. Its links are set 1502/1500 faster, so that a packet takes 1.2 µs in both.
 - Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.

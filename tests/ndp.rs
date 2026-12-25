@@ -50,7 +50,7 @@ struct Ran {
     done: Vec<(Time, NodeId, Done)>,
     trimmed: u64,
     dropped: u64,
-    digest: String,
+    checksum: String,
 }
 
 /// a fat tree of `k`, flows as (from, to, bytes) between hosts by number, all at time zero
@@ -78,7 +78,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
             .start(Time::ZERO, tree.hosts[*from as usize], flow)
             .unwrap();
     }
-    let mut run = Both::with_digest(network.build().unwrap().inputs);
+    let mut run = Both::with_checksum(network.build().unwrap().inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run
@@ -101,7 +101,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
         done: done.collect(),
         trimmed,
         dropped,
-        digest: run.digest().unwrap().to_string(),
+        checksum: run.checksum().unwrap().to_string(),
     }
 }
 
@@ -188,10 +188,10 @@ fn a_permutation_uses_the_network() {
 #[test]
 fn a_run_repeats_and_its_seed_counts() {
     let flows: Vec<_> = (1..16).map(|from| (from, 0, 135_000)).collect();
-    let digest = |seed| run(seed, 4, 8, &flows).digest;
-    assert_eq!(digest(1), digest(1));
-    assert_ne!(digest(1), digest(2));
-    assert_eq!(digest(1), "89750e9842a04cf5");
+    let checksum = |seed| run(seed, 4, 8, &flows).checksum;
+    assert_eq!(checksum(1), checksum(1));
+    assert_ne!(checksum(1), checksum(2));
+    assert_eq!(checksum(1), "89750e9842a04cf5");
 }
 
 /// the size of the comparison with htsim in docs/reproductions.md: 432 hosts
