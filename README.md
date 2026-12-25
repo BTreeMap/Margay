@@ -2,7 +2,7 @@
 
 A packet-level network simulator in Rust. A run is a function of its inputs: the same inputs give the same events in the same order.
 
-The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and NDP as the first real transport. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
+The kernel is written: it orders events and delivers them to nodes, on one thread or on several with the same result. So are the first models: Ethernet ports with queues, switches, hosts, a fat tree, and two transports, NDP and TCP with DCTCP. On the same flows margay's NDP and htsim's agree to 0.5% on completion times, and margay takes a seventh to a quarter of the time. The queue of margay's DCTCP peaks within one packet of the analysis in the DCTCP paper ([reproductions](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md)). The Ultra Ethernet transport is not written. The [design](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) says what is being built and why, and the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) gives the order.
 
 ## Example
 
@@ -66,13 +66,14 @@ digest 4d0056e7f55d3846
 - It checks every send: the edge exists, the delay is at least the edge's minimum, and no message overtakes another on its edge. A broken rule stops the run and names the node and the time.
 - It hashes the events each node receives into a digest. CI gets one digest on x86-64 and on ARM64, in debug and in release builds.
 - `Parallel` divides the nodes into parts by the delays between them and runs the parts on several threads. Every test compares its events and its trace with those of `Sequential`.
-- A port queues frames by class, marks them for congestion as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash. Tests check these against arithmetic done by hand, to the picosecond.
+- A port queues frames by class, marks them for congestion as they arrive or as they leave, and cuts a frame that does not fit to its headers if the frame allows it. A switch spreads frames over the shortest paths by a hash. Tests check these against arithmetic done by hand, to the picosecond.
+- TCP is NewReno with the retransmission timer of RFC 6298, and DCTCP on top. Tests check its window growth and its recovery from loss against arithmetic done by hand.
 - In a network of 8,192 hosts a frame costs 372 ns per link on `Sequential` and 107 ns on `Parallel` with two threads, on a cloud machine with two cores. On a fat tree of 432 hosts the gain is 1.2 times. [Performance](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and both cases.
 
 ## Not there yet
 
 - The Ultra Ethernet transport, and the other transports people compare against.
-- Enough reproduced results to rely on it: the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) asks for 30 to 50 papers, and one is done.
+- Enough reproduced results to rely on it: the [roadmap](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) asks for 30 to 50 papers, and two are done.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 
 ## License

@@ -1,6 +1,6 @@
 # Reproductions
 
-Each section takes results that were obtained on another simulator and gives margay's beside them. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. One is here.
+Each section takes results that were obtained on another simulator and gives margay's beside them. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Two are here, and the last section lists the next.
 
 ## NDP
 
@@ -88,3 +88,58 @@ $ cargo run --release --example ndp -- 12 perm.cm seed=1 gbps=10 queue=8 window=
 ```
 
 Both print one line per flow with the time its last acknowledgement arrived, in microseconds. With `threads=2` margay runs in parts on two threads and prints the same lines.
+
+## DCTCP
+
+[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 3 packets and its period within 4%.
+
+### What was run
+
+margay is `examples/dctcp.rs`. The model is `src/model/tcp.rs`: NewReno with DCTCP's use of marks, written from RFC 5681, RFC 6582, RFC 6298 and the paper.
+
+The scenario is the paper's. N senders and one receiver hang off one switch on links of 10 Gb/s. The cables are cut so that a packet and its acknowledgement take 100 µs with nothing queued. Packets are 1,500 bytes. The switch marks a packet that finds more than K = 40 packets in the queue toward the receiver, and the gain is 1/16. Flows start 7 µs apart and never end. The queue is read once for every packet the link can carry, from 50 ms to 150 ms.
+
+The analysis gives three numbers, with C × RTT the 83.3 packets a round trip carries: the queue peaks at K + N packets, it swings by ½√(2N(C × RTT + K)) packets, and it repeats every ½√(2(C × RTT + K)/N) round trips.
+
+### Results
+
+The table gives each number from the analysis and from margay. The swing in margay is from the 1st to the 99th percentile of the queue. The period is the time between two cuts of one flow, in round trips of 100 µs plus the mean time a packet spends in the queue.
+
+| Flows | Most queued: analysis | margay | Swing: analysis | margay | Period: analysis | margay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 42 | 43 | 11.1 | 9 | 5.55 | 5.38 |
+| 10 | 50 | 51 | 24.8 | 24 | 2.48 | 2.48 |
+| 40 | 80 | 81 | 49.7 | 53 | 1.24 | 1.43 |
+
+No packet is dropped in any of the three, and the queue never empties, so the link stays full.
+
+The paper says of its ns-2 runs that the analysis predicts them well, best below 10 flows, and that at 40 flows the queue varies less than predicted because the flows fall out of step. In margay the queue at 40 flows varies 7% more than predicted and repeats 15% more slowly. A window is three packets there. We have not run ns-2, so we cannot say how far margay is from it at 40 flows.
+
+### Differences
+
+- The model acknowledges every packet. The paper's receiver acknowledges every second packet and at once when the mark changes.
+- The model has no handshake, no receive window and no selective acknowledgement.
+- The share of marked packets is kept as an integer in parts of 2²⁰, so that a run gives the same digest on every machine.
+- Section 4 of the paper is measured on a testbed of 45 servers with traffic from a production cluster. It is not reproduced: margay has no generator for that traffic yet.
+- No second simulator was run. ns-2 was not built here. htsim has a DCTCP sender, but its queue marks a packet as it leaves, where the paper marks it as it arrives, and none of its built programs use it.
+
+### To run it again
+
+```console
+$ cargo run --release --example dctcp
+```
+
+The tests in `tests/tcp.rs` check the first two rows on every run of CI, and check the loss recovery of the model against arithmetic done by hand.
+
+## Next
+
+The table lists results chosen for reproduction, with what each paper says about its own simulations. Each row was read from the paper or the page named.
+
+| Paper | Simulator of its authors | Simulated network | Claim to reproduce |
+| --- | --- | --- | --- |
+| [pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf), SIGCOMM 2013 | ns-2 | 144 hosts, 9 leaf and 4 spine switches, 10 Gb/s to hosts and 40 Gb/s between switches; flows from the web search and data mining size distributions, arriving as a Poisson process | Average completion time within 0.7% to 17.8% of an ideal scheduler for web search and 1.7% to 10.6% for data mining, at loads from 10% to 80% |
+| [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of messages is at most 2.2 |
+| [HPCC](https://liyuliang001.github.io/projects/hpcc/index.html), SIGCOMM 2019 | ns-3, [published](https://github.com/alibaba-edu/High-Precision-Congestion-Control) | Web search and Hadoop flows at 30%, 50% and 70% load, against DCQCN and TIMELY | Completion times up to 95% shorter than with DCQCN, as its project page sums up |
+| [PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki), NSDI 2022 | ns-3, [published](https://github.com/inet-tub/ns3-datacenter) | Against DCQCN, TIMELY and HPCC at 60% load | Tail completion times of short flows 80% lower than DCQCN and TIMELY and 33% lower than HPCC |
+
+pFabric comes first: Homa uses its network, compares against it, and shares its web search workload. It needs a queue that serves and drops by a priority carried in the packet, the two size distributions, Poisson arrivals, completion times by flow size, and the ideal scheduler its results are measured against.

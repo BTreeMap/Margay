@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has them: one so far, NDP against htsim.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has them: two so far, NDP against htsim and DCTCP against the analysis in its paper.
 
 A reproduction takes a claim that a paper's authors tested on ns-2, ns-3, htsim or OMNeT++. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -12,7 +12,7 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 
 ## Order of work
 
-1. The classic results, chosen by a literature search for papers whose simulator code is public: the transports and queues they need, each with its reproduction. With them come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again.
+1. The classic results, in the order [reproductions.md](reproductions.md#next) gives: pFabric first, then Homa, HPCC and PowerTCP. With pFabric come flow arrivals drawn from published size distributions and completion times by flow size. For NDP: return to sender, and the cause of the 3% difference in packets sent again. For DCTCP: delayed acknowledgements, and a run of ns-2 or ns-3 beside margay's.
 2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
 3. The parallel executor where [performance.md](performance.md) shows it weak: a queue that keeps the few pending events of a part together, parts dealt to threads by which exchange the most events, and threads that stay between calls of `run`. On a fat tree of 432 hosts one thread in parts is slower than the sequential executor today.
 4. A comparison with ns-3 on one scenario and one machine, as htsim has now: the results each gives, the cost per packet-hop, and what each guarantees about repeating a run.
