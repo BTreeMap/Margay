@@ -4,7 +4,8 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::tcp::{Cause, Config, Event, Flow, Shrink, Tcp};
+use margay::model::presets::dctcp_2010;
+use margay::model::tcp::{Cause, Config, Dctcp, Event, Flow, Shrink, Tcp};
 use margay::model::{Address, Class, Device, Line, Mark, Network, Record};
 
 /// a packet: 1,460 bytes of payload and 40 of headers
@@ -14,6 +15,24 @@ const BYTE: Duration = Duration::from_ps(800);
 const DATA: Duration = Duration::from_ps(800 * 1_500);
 const ACK: Duration = Duration::from_ps(800 * 40);
 const PATIENCE: Duration = Duration::from_ms(10);
+
+/// the paper's DCTCP, with a window that shrinks as `shrink` says and keeps `least` segments
+fn sender(shrink: Shrink, least: u32) -> Option<Dctcp> {
+    Some(Dctcp {
+        shrink,
+        least,
+        ..dctcp_2010::DCTCP
+    })
+}
+
+/// segments a sender keeps in the tests of each way to shrink: two where it spreads the
+/// cut, as Linux's does
+fn kept(shrink: Shrink) -> u32 {
+    match shrink {
+        Shrink::Spread => 2,
+        _ => 1,
+    }
+}
 
 fn line(byte: Duration, reach: Duration) -> Line {
     Line {
@@ -214,11 +233,7 @@ fn a_tenth_of_a_millisecond() -> Duration {
 
 fn dctcp(flows: u32, shrink: Shrink, least: u32) -> Seen {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink,
-        least,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(shrink, least));
     let mut network = dumbbell(config, line(BYTE, reach), &queue(1_000, Some(40)), reach);
     for flow in 0..flows {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
@@ -285,10 +300,7 @@ fn the_queue_of_dctcp_follows_its_analysis() {
 /// less than the round trip, so no third cut comes between
 fn after_a_cut(shrink: Shrink) -> (u64, u64, u64) {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(shrink, kept(shrink)));
     // a sender ten times as fast as the link behind the switch, or nothing would queue there
     let fast = line(Duration::from_ps(80), reach);
     let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), reach);
@@ -350,7 +362,7 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     let (aim, as_cut, later) = after_a_cut(Shrink::Spread);
     assert!(as_cut > aim + 1_460, "{aim} {as_cut}");
     assert!(later >= aim && later < as_cut, "{aim} {as_cut} {later}");
-    let (spread, held) = (dctcp(2, Shrink::Spread, 1), dctcp(2, Shrink::Held, 1));
+    let (spread, held) = (dctcp(2, Shrink::Spread, 2), dctcp(2, Shrink::Held, 1));
     assert_eq!((spread.most, spread.dropped), (held.most, 0));
     assert!(
         spread.swing >= held.swing + 3,
@@ -363,15 +375,53 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     assert!(sooner > 0.7 && sooner < 0.9, "{sooner}");
 }
 
+/// the share of marks a sender starts from decides its first cut. from none, the first
+/// cut changes nothing. from all, as Linux, the share has shrunk by 1/16 with every window
+/// before the first mark, and the cut takes between a fifth and two fifths of the window
+#[test]
+fn the_first_cut_takes_the_share_a_sender_starts_from() {
+    let first = |start: u32| {
+        let reach = a_tenth_of_a_millisecond();
+        let dctcp = Dctcp {
+            start,
+            ..dctcp_2010::DCTCP
+        };
+        // a sender ten times as fast as the link behind the switch
+        let fast = line(Duration::from_ps(80), reach);
+        let config = Config::new(PATIENCE, Some(dctcp));
+        let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), reach);
+        network.flow(0, Duration::ZERO, 1 << 50);
+        let built = network.network.build().unwrap();
+        let mut run = Sequential::new(built.inputs);
+        loop {
+            let sender: &Device<Tcp> = run.node(built.hosts[1]);
+            let window = sender.host().unwrap().transport().window(0);
+            let before = window.map_or(0, |(window, _)| window);
+            let mut trace = Trace::new();
+            run.run(run.next().unwrap(), &mut trace).unwrap();
+            if let Some((_, _, Record::Transport(Event::Cut { window, .. }))) = trace.first() {
+                break (before, *window);
+            }
+        }
+    };
+    // the acknowledgement that brings the cut first opens the window by a segment
+    let (before, after) = first(0);
+    assert_eq!(after, before + 1_460);
+    let (before, after) = first(1_024);
+    assert!(
+        after * 5 > before * 3 && after * 5 < before * 4,
+        "{before} {after}"
+    );
+    // more than all is all
+    assert_eq!(first(5_000), (before, after));
+}
+
 /// the acknowledgement that starts a spread cut lets one segment out for the one it
 /// acknowledges, so the window is whole segments then, whatever fraction it had grown to
 #[test]
 fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     let reach = a_tenth_of_a_millisecond();
-    let config = Config {
-        shrink: Shrink::Spread,
-        ..Config::new(PATIENCE, Some(4))
-    };
+    let config = Config::new(PATIENCE, sender(Shrink::Spread, 2));
     let mut network = dumbbell(config, line(BYTE, reach), &queue(1_000, Some(40)), reach);
     for flow in 0..2 {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
@@ -403,13 +453,16 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     assert!(as_cut > aim && as_cut <= before, "{before} {aim} {as_cut}");
 }
 
-/// Linux keeps a window at two segments or more when marks cut it, and a sender may be
-/// set to keep one. 40 flows share 123 packets here, so every sender gets to its least
+/// a sender keeps the segments it is set to keep when marks cut its window: Linux's two,
+/// or one. 40 flows share 123 packets here, so every sender gets to its least
 #[test]
 fn a_cut_leaves_the_least_window() {
-    assert_eq!(dctcp(40, Shrink::Spread, 1).least, 2 * 1_460);
-    assert_eq!(dctcp(40, Shrink::Spread, 3).least, 3 * 1_460);
-    assert_eq!(dctcp(40, Shrink::AtOnce, 2).least, 2 * 1_460);
+    for shrink in [Shrink::AtOnce, Shrink::Held, Shrink::Spread] {
+        assert_eq!(dctcp(40, shrink, 2).least, 2 * 1_460);
+        assert_eq!(dctcp(40, shrink, 3).least, 3 * 1_460);
+    }
+    let least = dctcp(40, Shrink::Spread, 1).least;
+    assert!((1_460..2 * 1_460).contains(&least), "{least}");
     let least = dctcp(40, Shrink::AtOnce, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
     // none is one
@@ -424,8 +477,7 @@ fn a_run_repeats_on_every_executor() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 12,
-            shrink,
-            ..Config::new(patience, Some(4))
+            ..Config::new(patience, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), reach);
         for flow in 0..3 {
@@ -453,8 +505,7 @@ fn marks_do_not_cut_a_window_under_repair() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 40,
-            shrink,
-            ..Config::new(PATIENCE, Some(4))
+            ..Config::new(PATIENCE, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), reach);
         for flow in 0..3 {
@@ -496,8 +547,7 @@ fn a_wait_in_vain_ends_the_hold() {
         let fast = line(Duration::from_ps(80), reach);
         let config = Config {
             window: 12,
-            shrink,
-            ..Config::new(PATIENCE, Some(4))
+            ..Config::new(PATIENCE, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(12, Some(3)), reach);
         for flow in 0..2 {
@@ -538,10 +588,8 @@ fn two_bottlenecks(shrink: Shrink, least: u32, delayed: Option<Duration>) -> [f6
     let reach = Duration::from_us(10);
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
-        shrink,
-        least,
         delayed,
-        ..Config::new(PATIENCE, Some(4))
+        ..Config::new(PATIENCE, sender(shrink, least))
     };
     let mut network = Network::new(1);
     let (first, second) = (
@@ -600,10 +648,10 @@ fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
         assert!((s2 / 475.0 - 1.0).abs() < 0.02, "{shrink:?} {s2}");
     };
     near(Shrink::AtOnce, 1, None);
-    near(Shrink::Spread, 1, None);
+    near(Shrink::Spread, 2, None);
     // the testbed's receivers answered every second segment: a sender must keep two
     let wait = Some(Duration::from_ms(1));
-    near(Shrink::Spread, 1, wait);
+    near(Shrink::Spread, 2, wait);
     near(Shrink::AtOnce, 2, wait);
 }
 
@@ -689,7 +737,7 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     let config = Config {
         window: 4,
         delayed: Some(wait),
-        ..Config::new(PATIENCE, Some(4))
+        ..Config::new(PATIENCE, Some(dctcp_2010::DCTCP))
     };
     let four = || {
         let mut network = dumbbell(config, line(fast, reach), &queue(1_000, Some(0)), reach);

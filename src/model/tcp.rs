@@ -20,14 +20,8 @@ pub struct Config {
     pub window: u32,
     /// least time a sender waits for an acknowledgement before it sends again, and the first
     pub patience: Duration,
-    /// DCTCP: frames may be marked, and the window shrinks by half the share marked.
-    /// the gain is 1 in 2 to this power: 4 in the paper
-    pub dctcp: Option<u32>,
-    /// how a window shrinks for marks
-    pub shrink: Shrink,
-    /// segments a window keeps when marks cut it: one at least. Linux keeps two, and so
-    /// does `Shrink::Spread` whatever this says
-    pub least: u32,
+    /// DCTCP: frames may be marked, and the window shrinks by half the share marked
+    pub dctcp: Option<Dctcp>,
     /// delayed acknowledgements (RFC 1122, RFC 5681): a receiver answers every second
     /// segment, and a lone one after this long. keep it below `patience`. with DCTCP it
     /// also answers the segment it holds when the next is marked otherwise (the paper's
@@ -37,16 +31,29 @@ pub struct Config {
     pub class: u8,
 }
 
+/// the numbers of DCTCP. `presets` has those of its paper, of Linux and of ns-3
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Dctcp {
+    /// the gain of the estimate of the share marked: 1 in 2 to this power
+    pub gain: u32,
+    /// the share a sender starts from, in parts of 1,024. from all of them, the first cut
+    /// halves the window. from none, it changes nothing
+    pub start: u32,
+    /// how a window shrinks
+    pub shrink: Shrink,
+    /// segments a window keeps when marks cut it: one at least
+    pub least: u32,
+}
+
 /// what a DCTCP sender does once marks tell it to shrink its window
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shrink {
-    /// at once, and the window grows again with the next acknowledgement: the paper's sender
+    /// at once, and the window grows again with the next acknowledgement
     AtOnce,
-    /// at once, and the window does not grow until everything sent before is
-    /// acknowledged: ns-3 with its classic recovery
+    /// at once, and the window does not grow until everything sent before is acknowledged
     Held,
-    /// over the round trip that follows, in step with what is acknowledged (RFC 6937), to
-    /// no less than two segments, and no growth meanwhile: Linux, and ns-3 as it ships
+    /// over the round trip that follows, in step with what is acknowledged (RFC 6937),
+    /// and no growth meanwhile
     Spread,
 }
 
@@ -247,16 +254,14 @@ const ONE: u64 = 1 << 20;
 const LONGEST: Duration = Duration::from_s(60);
 
 impl Config {
-    /// 1,500 byte frames, an initial window of 2 segments
-    pub fn new(patience: Duration, dctcp: Option<u32>) -> Config {
+    /// 1,500 byte frames, an initial window of 2 segments, every segment answered at once
+    pub const fn new(patience: Duration, dctcp: Option<Dctcp>) -> Config {
         Config {
             segment: 1_460,
             header: 40,
             window: 2,
             patience,
             dctcp,
-            shrink: Shrink::AtOnce,
-            least: 1,
             delayed: None,
             class: 0,
         }
@@ -303,7 +308,12 @@ impl Sender {
             patience: config.patience,
             deadline: None,
             timer: None,
-            marks: Marks::default(),
+            marks: Marks {
+                share: config
+                    .dctcp
+                    .map_or(0, |dctcp| u64::from(dctcp.start.min(1_024)) * ONE / 1_024),
+                ..Marks::default()
+            },
             again: 0,
             waits: 0,
         }
@@ -386,8 +396,15 @@ impl Sender {
     }
 
     /// DCTCP: counts what an acknowledgement covers, and shrinks the window once a window
-    fn marked(&mut self, config: &Config, bytes: u64, marked: bool, gain: u32, nic: &mut Nic<Tcp>) {
-        let marks = &mut self.marks;
+    fn marked(
+        &mut self,
+        config: &Config,
+        dctcp: Dctcp,
+        bytes: u64,
+        marked: bool,
+        nic: &mut Nic<Tcp>,
+    ) {
+        let (marks, gain) = (&mut self.marks, dctcp.gain);
         marks.seen.0 += bytes;
         marks.seen.1 += if marked { bytes } else { 0 };
         if self.base > marks.until {
@@ -399,9 +416,9 @@ impl Sender {
             marks.cut_until = self.top;
             let less = self.window - (self.window * marks.share / ONE) / 2;
             let segment = u64::from(config.segment);
-            let least = u64::from(config.least.max(1)) * segment;
-            if config.shrink == Shrink::Spread {
-                self.threshold = less.max(least).max(2 * segment);
+            let least = u64::from(dctcp.least.max(1)) * segment;
+            if dctcp.shrink == Shrink::Spread {
+                self.threshold = less.max(least);
                 self.phase = Phase::Reducing(Reducing {
                     target: self.threshold,
                     prior: self.window,
@@ -412,7 +429,7 @@ impl Sender {
             } else {
                 self.window = less.max(least);
                 self.threshold = self.window;
-                if config.shrink == Shrink::Held {
+                if dctcp.shrink == Shrink::Held {
                     self.phase = Phase::Held;
                 }
             }
@@ -489,7 +506,8 @@ impl Sender {
                     }
                     self.reduce(bytes, segment);
                     // Linux starts the next reduction before it would grow the window
-                    let again = marked && passed && config.shrink == Shrink::Spread;
+                    let spread = |dctcp: Dctcp| dctcp.shrink == Shrink::Spread;
+                    let again = marked && passed && config.dctcp.is_some_and(spread);
                     let held = !matches!(self.phase, Phase::Open) || again;
                     // an acknowledgement counts for the segments it may stand for
                     let stands_for = segment * if config.delayed.is_some() { 2 } else { 1 };
@@ -501,8 +519,8 @@ impl Sender {
                     };
                 }
             }
-            if let Some(gain) = config.dctcp {
-                self.marked(config, bytes, marked, gain, nic);
+            if let Some(dctcp) = config.dctcp {
+                self.marked(config, dctcp, bytes, marked, nic);
             }
         } else if through == self.base && self.base < self.top {
             self.repeats += 1;
@@ -709,7 +727,7 @@ mod tests {
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
     fn nine_to_seven() -> Sender {
-        let config = Config::new(Duration::from_ms(10), Some(4));
+        let config = Config::new(Duration::from_ms(10), None);
         let flow = Flow {
             to: Address { switch: 0, port: 0 },
             id: 0,
