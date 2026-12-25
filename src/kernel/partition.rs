@@ -125,14 +125,18 @@ fn find(head: &mut [u32], mut node: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::{Duration, Inputs, NodeId, Outbox, Source, Time};
+    use crate::kernel::{Duration, Incoming, Inputs, NodeId, Outbox, Time};
 
     struct Still;
 
     impl Node for Still {
         type Message = ();
+        type Timer = ();
+        type Input = ();
         type Record = ();
-        fn handle(&mut self, _: Time, _: Source, _: (), _: &mut Outbox<(), ()>) {}
+        fn message(&mut self, _: Time, _: Incoming, _: (), _: &mut Outbox<(), (), ()>) {}
+        fn timer(&mut self, _: Time, _: (), _: &mut Outbox<(), (), ()>) {}
+        fn input(&mut self, _: Time, _: (), _: &mut Outbox<(), (), ()>) {}
     }
 
     /// edges as (from, to, delay in ps)

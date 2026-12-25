@@ -7,7 +7,7 @@ use super::packet::Address;
 use super::port::{Link, Port, Queue, WhileDown};
 use super::random::Random;
 use super::switch::{Multipath, Switch};
-use super::{Device, Event};
+use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -501,11 +501,11 @@ impl<T: Transport> Network<T> {
             inputs.event(
                 time,
                 ocs[at as usize],
-                Event::Reconfigure { port, peer: to },
+                Input::Reconfigure { port, peer: to },
             )?;
         }
         for (time, end, port, until, packets) in self.downs {
-            let down = Event::LinkDown {
+            let down = Input::LinkDown {
                 port,
                 until,
                 packets,
@@ -514,7 +514,7 @@ impl<T: Transport> Network<T> {
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {
-            inputs.event(time, hosts[host], Event::Start(start))?;
+            inputs.event(time, hosts[host], Input::Start(start))?;
         }
         Ok(Built {
             inputs,

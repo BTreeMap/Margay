@@ -498,9 +498,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "d526c4fe63d77ee6");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "e0cca51923b70cfd");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "058324cf71c163c4");
+    assert_eq!(checksum, "3ca3215a3c00479f");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "958b36915b126e9c");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "a44c4362691a2db9");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of

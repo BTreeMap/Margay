@@ -13,9 +13,9 @@ The first table defines the simulation terms.
 | Term | Meaning |
 | --- | --- |
 | Simulated time | Unsigned 64-bit picoseconds since the start of a run: 213 days. Wall-clock time is what the simulator itself takes. |
-| Node | A unit of state with a handler: a host, a switch, an optical circuit switch. Each node is a logical process: it handles its events in timestamp order. |
+| Node | A unit of state with a handler for each source of events: a host, a switch, an optical circuit switch. Each node is a logical process: it handles its events in timestamp order. |
 | Edge | One direction of a link between two nodes, with a minimum delay of at least 1 ps. Messages on an edge arrive in the order sent. |
-| Event | One call of a node's handler at one timestamp. Its source is an input given before the run, a timer the node set, or a message on an incoming edge. |
+| Event | One call of a handler of a node at one timestamp. Its source is an input given before the run, a timer the node set, or a message on an incoming edge. Each source has a type of its own. |
 | Simultaneous events | Events with one timestamp at one node. The tie-breaking rule orders them by source: inputs, then timers, then edges by number, then by the order sent. |
 | Lookahead | Of an edge, its minimum delay. Of a partitioning, the least lookahead of an edge between two partitions. |
 | Partition | A set of nodes that one thread advances together from one event queue. |
@@ -73,7 +73,7 @@ A new feature is a model or a program that reads the trace. A feature that needs
 
 ## The kernel
 
-A handler receives one event at a time. It may change the node's state, send messages on the node's outgoing edges with a delay no shorter than the edge's minimum, set timers at least 1 ps ahead, and emit trace records. It can do nothing else, and the kernel does not read what a message contains.
+A node has three handlers, for messages, timers and input events, and a type for each, so a timer that arrives on an edge cannot be written. A handler receives one event at a time. It may change the node's state, send messages on the node's outgoing edges with a delay no shorter than the edge's minimum, set timers at least 1 ps ahead, and emit trace records. It can do nothing else, and the kernel does not read what a message contains.
 
 A node receives its events in timestamp order, and simultaneous events in the order of the tie-breaking rule. That order is fixed by what was sent, whichever thread ran first. Principle 1 follows by induction on time: every delay is at least 1 ps, so the events a node receives at time t were all sent before t, and two runs that agree before t agree on the events at t and on their order.
 

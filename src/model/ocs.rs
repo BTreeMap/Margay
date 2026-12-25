@@ -1,9 +1,10 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
+use super::packet::Packet;
 use super::port::Speed;
-use super::{Event, Record};
-use crate::kernel::{Duration, Incoming, Outbox, Outgoing, Source, Time};
+use super::{Out, Record};
+use crate::kernel::{Duration, Outgoing, Time};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fiber {
@@ -75,7 +76,7 @@ impl Ocs {
         self
     }
 
-    fn reconfigure(&mut self, now: Time, port: u32, peer: Option<u32>) {
+    pub(super) fn reconfigure(&mut self, now: Time, port: u32, peer: Option<u32>) {
         match peer {
             Some(peer) => self.connect(now, (port, peer), Some(now + self.reconfiguration)),
             None => self.disconnect(now, port),
@@ -121,33 +122,28 @@ impl Ocs {
         }
     }
 
-    pub(super) fn handle<H, W, S, R>(
+    /// a packet whose last bit comes in at `port` now
+    pub(super) fn pass<H, W, R>(
         &mut self,
         now: Time,
-        from: Source,
-        event: Event<H, W, S>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
+        port: u32,
+        packet: Packet<H>,
+        out: &mut Out<H, W, R>,
     ) {
-        match (event, from) {
-            (Event::Reconfigure { port, peer }, _) => self.reconfigure(now, port, peer),
-            (Event::Packet(packet), Source::Edge(Incoming(port))) => {
-                match self.through(now, port, packet.bytes) {
-                    Some(to) => {
-                        self.counters.packets += 1;
-                        let delay = self.ports[to as usize].fiber.delay;
-                        out.send(Outgoing(to), delay, Event::Packet(packet));
-                    }
-                    None => {
-                        self.counters.lost += 1;
-                        out.record(|| Record::Lost {
-                            dst: packet.dst,
-                            src: packet.src,
-                            bytes: packet.bytes,
-                        });
-                    }
-                }
+        match self.through(now, port, packet.bytes) {
+            Some(to) => {
+                self.counters.packets += 1;
+                let delay = self.ports[to as usize].fiber.delay;
+                out.send(Outgoing(to), delay, packet);
             }
-            _ => {}
+            None => {
+                self.counters.lost += 1;
+                out.record(|| Record::Lost {
+                    dst: packet.dst,
+                    src: packet.src,
+                    bytes: packet.bytes,
+                });
+            }
         }
     }
 }

@@ -30,23 +30,24 @@ pub use random::Random;
 pub use switch::{Multipath, Switch};
 pub use tcp::Tcp;
 
-use crate::kernel::{Node, Outbox, Source, Time};
+use crate::kernel::{Incoming, Node, Outbox, Time};
 
 #[derive(Clone, Hash)]
-pub enum Event<H, T, S> {
-    /// off an edge, when the node may act on it
-    Packet(Packet<H>),
-    /// timer: the port of this number may transmit its next packet
+pub enum Timer<T> {
+    /// the port of this number may transmit its next packet
     TxDone(u32),
-    Timer(T),
+    /// of the transport at a host
+    Transport(T),
+}
+
+/// input event
+#[derive(Clone, Hash)]
+pub enum Input<S> {
+    /// to a host: for its transport
     Start(S),
-    /// input to an optical circuit switch: connect `port` to `peer`, or to nothing
-    Reconfigure {
-        port: u32,
-        peer: Option<u32>,
-    },
-    /// input to a host or a switch: the link at `port` is down until `until`. a host has
-    /// port 0
+    /// to an optical circuit switch: connect `port` to `peer`, or to nothing
+    Reconfigure { port: u32, peer: Option<u32> },
+    /// to a host or a switch: the link at `port` is down until `until`. a host has port 0
     LinkDown {
         port: u32,
         until: Time,
@@ -80,10 +81,8 @@ pub enum Record<R> {
     Transport(R),
 }
 
-pub type EventOf<T> =
-    Event<<T as Transport>::Header, <T as Transport>::Timer, <T as Transport>::Start>;
-
-pub type OutboxOf<T> = Outbox<EventOf<T>, Record<<T as Transport>::Record>>;
+/// outbox of a node of a network whose transport has header `H`, timer `T` and record `R`
+pub type Out<H, T, R> = Outbox<Packet<H>, Timer<T>, Record<R>>;
 
 #[derive(Clone)]
 pub enum Device<T: Transport> {
@@ -116,14 +115,61 @@ impl<T: Transport> Device<T> {
 }
 
 impl<T: Transport> Node for Device<T> {
-    type Message = EventOf<T>;
+    type Message = Packet<T::Header>;
+    type Timer = Timer<T::Timer>;
+    type Input = Input<T::Start>;
     type Record = Record<T::Record>;
 
-    fn handle(&mut self, now: Time, from: Source, event: EventOf<T>, out: &mut OutboxOf<T>) {
+    fn message(
+        &mut self,
+        now: Time,
+        from: Incoming,
+        packet: Packet<T::Header>,
+        out: &mut Out<T::Header, T::Timer, T::Record>,
+    ) {
         match self {
-            Device::Host(host) => host.handle(now, from, event, out),
-            Device::Switch(switch) => switch.handle(now, event, out),
-            Device::Ocs(ocs) => ocs.handle(now, from, event, out),
+            Device::Host(host) => host.receive(now, packet, out),
+            Device::Switch(switch) => switch.forward(now, packet, out),
+            Device::Ocs(ocs) => ocs.pass(now, from.0, packet, out),
+        }
+    }
+
+    fn timer(
+        &mut self,
+        now: Time,
+        timer: Timer<T::Timer>,
+        out: &mut Out<T::Header, T::Timer, T::Record>,
+    ) {
+        match (self, timer) {
+            (Device::Host(host), timer) => host.timer(now, timer, out),
+            (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
+            _ => {}
+        }
+    }
+
+    fn input(
+        &mut self,
+        now: Time,
+        input: Input<T::Start>,
+        out: &mut Out<T::Header, T::Timer, T::Record>,
+    ) {
+        match (self, input) {
+            (Device::Host(host), Input::Start(start)) => host.start(now, start, out),
+            (Device::Host(host), Input::LinkDown { until, packets, .. }) => {
+                host.link_down(now, (until, packets), out)
+            }
+            (
+                Device::Switch(switch),
+                Input::LinkDown {
+                    port,
+                    until,
+                    packets,
+                },
+            ) => switch.link_down(now, port, (until, packets), out),
+            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
+                ocs.reconfigure(now, port, peer)
+            }
+            _ => {}
         }
     }
 }

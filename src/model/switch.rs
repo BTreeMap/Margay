@@ -3,9 +3,9 @@
 //! is enqueued the instant it arrives here
 
 use super::packet::{Address, Packet};
-use super::port::Port;
-use super::{Event, Record};
-use crate::kernel::{Outbox, Time};
+use super::port::{Port, WhileDown};
+use super::{Out, Record};
+use crate::kernel::Time;
 use crate::rapid;
 
 #[derive(Clone)]
@@ -53,30 +53,12 @@ impl<H> Switch<H> {
         &self.ports
     }
 
-    pub(super) fn handle<W, S, R>(
+    pub(super) fn forward<W, R>(
         &mut self,
         now: Time,
-        event: Event<H, W, S>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
+        mut packet: Packet<H>,
+        out: &mut Out<H, W, R>,
     ) {
-        let mut packet = match event {
-            Event::Packet(packet) => packet,
-            Event::TxDone(port) => {
-                self.ports[port as usize].tx_done(now, out);
-                return;
-            }
-            Event::LinkDown {
-                port,
-                until,
-                packets,
-            } => {
-                if let Some(port) = self.ports.get_mut(port as usize) {
-                    port.link_down(now, (until, packets), out);
-                }
-                return;
-            }
-            Event::Timer(_) | Event::Start(_) | Event::Reconfigure { .. } => return,
-        };
         match self
             .toward(&mut packet)
             .and_then(|port| self.ports.get_mut(port as usize))
@@ -85,6 +67,22 @@ impl<H> Switch<H> {
                 port.enqueue(now, packet, out);
             }
             None => out.record(|| Record::Unroutable { dst: packet.dst }),
+        }
+    }
+
+    pub(super) fn tx_done<W, R>(&mut self, now: Time, port: u32, out: &mut Out<H, W, R>) {
+        self.ports[port as usize].tx_done(now, out);
+    }
+
+    pub(super) fn link_down<W, R>(
+        &mut self,
+        now: Time,
+        port: u32,
+        down: (Time, WhileDown),
+        out: &mut Out<H, W, R>,
+    ) {
+        if let Some(port) = self.ports.get_mut(port as usize) {
+            port.link_down(now, down, out);
         }
     }
 

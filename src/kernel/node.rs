@@ -15,56 +15,55 @@ pub struct Incoming(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Outgoing(pub u32);
 
-/// same-time events at a node arrive in this order
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Source {
-    Input,
-    Timer,
-    Edge(Incoming),
+/// rank of a source among a node's simultaneous events
+pub(super) mod rank {
+    pub const INPUT: u32 = 0;
+    pub const TIMER: u32 = 1;
+    /// incoming edge `e` has rank `EDGES + e`
+    pub const EDGES: u32 = 2;
 }
 
-impl Source {
-    pub(super) const INPUT: u32 = 0;
-    pub(super) const TIMER: u32 = 1;
-    pub(super) const EDGES: u32 = 2;
-
-    pub(super) fn of(rank: u32) -> Source {
-        match rank {
-            Source::INPUT => Source::Input,
-            Source::TIMER => Source::Timer,
-            edge => Source::Edge(Incoming(edge - Source::EDGES)),
-        }
-    }
-}
-
-/// unit of state. a run gives it one event at a time
+/// unit of state. a run gives it one event at a time. simultaneous events come in the
+/// order: input events, timers, then messages by incoming edge. each handler must depend
+/// on `self` and its arguments alone
 pub trait Node {
-    /// payload of every event. the kernel never reads it, the checksum hashes it
+    /// what crosses an edge. the kernel never reads it, the checksum hashes it
     type Message: Hash;
+    /// what the node sets for itself
+    type Timer: Hash;
+    /// what a run is given before it starts
+    type Input: Hash;
     /// entry of the trace
     type Record;
 
-    /// must depend on `self` and the arguments alone
-    fn handle(
+    fn message(
         &mut self,
         now: Time,
-        from: Source,
+        from: Incoming,
         message: Self::Message,
-        out: &mut Outbox<Self::Message, Self::Record>,
+        out: &mut OutboxOf<Self>,
     );
+
+    fn timer(&mut self, now: Time, timer: Self::Timer, out: &mut OutboxOf<Self>);
+
+    fn input(&mut self, now: Time, input: Self::Input, out: &mut OutboxOf<Self>);
 }
 
+pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Timer, <N as Node>::Record>;
+
 /// effects of one handler call, applied when it returns
-pub struct Outbox<M, R> {
-    pub(super) sent: Vec<(Option<Outgoing>, Duration, M)>,
+pub struct Outbox<M, T, R> {
+    pub(super) sent: Vec<(Outgoing, Duration, M)>,
+    pub(super) timers: Vec<(Duration, T)>,
     pub(super) records: Vec<R>,
     pub(super) recording: bool,
 }
 
-impl<M, R> Outbox<M, R> {
-    pub(super) fn new() -> Outbox<M, R> {
+impl<M, T, R> Outbox<M, T, R> {
+    pub(super) fn new() -> Outbox<M, T, R> {
         Outbox {
             sent: Vec::new(),
+            timers: Vec::new(),
             records: Vec::new(),
             recording: false,
         }
@@ -72,12 +71,12 @@ impl<M, R> Outbox<M, R> {
 
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     pub fn send(&mut self, edge: Outgoing, delay: Duration, message: M) {
-        self.sent.push((Some(edge), delay, message));
+        self.sent.push((edge, delay, message));
     }
 
-    /// event for this node, `delay` at least 1 ps. cannot be cancelled
-    pub fn timer(&mut self, delay: Duration, message: M) {
-        self.sent.push((None, delay, message));
+    /// `delay` at least 1 ps. cannot be cancelled
+    pub fn timer(&mut self, delay: Duration, timer: T) {
+        self.timers.push((delay, timer));
     }
 
     /// `record` runs only if the run keeps a trace

@@ -1,9 +1,9 @@
 //! a host: one port and one transport
 
 use super::packet::{Address, Packet};
-use super::port::{Admission, Port};
-use super::{Event, EventOf, OutboxOf, Record};
-use crate::kernel::{Duration, Source, Time};
+use super::port::{Admission, Port, WhileDown};
+use super::{Out, Record, Timer};
+use crate::kernel::{Duration, Time};
 use std::hash::Hash;
 
 /// the protocol at a host
@@ -35,8 +35,10 @@ pub struct Nic<'a, T: Transport> {
     address: Address,
     port: &'a mut Port<T::Header>,
     notify: &'a mut bool,
-    out: &'a mut OutboxOf<T>,
+    out: &'a mut OutOf<T>,
 }
+
+type OutOf<T> = Out<<T as Transport>::Header, <T as Transport>::Timer, <T as Transport>::Record>;
 
 impl<T: Transport> Host<T> {
     pub fn new(address: Address, port: Port<T::Header>, transport: T) -> Host<T> {
@@ -56,43 +58,45 @@ impl<T: Transport> Host<T> {
         &self.port
     }
 
-    pub(super) fn handle(
-        &mut self,
-        now: Time,
-        _: Source,
-        event: EventOf<T>,
-        out: &mut OutboxOf<T>,
-    ) {
-        let Host {
-            address,
-            port,
-            transport,
-            notify,
-        } = self;
-        let mut nic = Nic {
+    fn nic<'a>(&'a mut self, now: Time, out: &'a mut OutOf<T>) -> (&'a mut T, Nic<'a, T>) {
+        let nic = Nic {
             now,
-            address: *address,
-            port,
-            notify,
+            address: self.address,
+            port: &mut self.port,
+            notify: &mut self.notify,
             out,
         };
-        match event {
-            Event::Packet(packet) if packet.dst == nic.address => {
-                transport.receive(packet, &mut nic)
-            }
-            Event::Packet(packet) => nic.out.record(|| Record::Unroutable { dst: packet.dst }),
-            Event::Timer(timer) => transport.timer(timer, &mut nic),
-            Event::Start(start) => transport.start(start, &mut nic),
-            Event::TxDone(_) => {
+        (&mut self.transport, nic)
+    }
+
+    pub(super) fn receive(&mut self, now: Time, packet: Packet<T::Header>, out: &mut OutOf<T>) {
+        if packet.dst != self.address {
+            return out.record(|| Record::Unroutable { dst: packet.dst });
+        }
+        let (transport, mut nic) = self.nic(now, out);
+        transport.receive(packet, &mut nic);
+    }
+
+    pub(super) fn timer(&mut self, now: Time, timer: Timer<T::Timer>, out: &mut OutOf<T>) {
+        let (transport, mut nic) = self.nic(now, out);
+        match timer {
+            Timer::Transport(timer) => transport.timer(timer, &mut nic),
+            Timer::TxDone(_) => {
                 let freed = nic.port.tx_done(now, nic.out);
                 nic.freed(freed, transport);
             }
-            Event::LinkDown { until, packets, .. } => {
-                let freed = nic.port.link_down(now, (until, packets), nic.out);
-                nic.freed(freed, transport);
-            }
-            Event::Reconfigure { .. } => {}
         }
+    }
+
+    pub(super) fn start(&mut self, now: Time, start: T::Start, out: &mut OutOf<T>) {
+        let (transport, mut nic) = self.nic(now, out);
+        transport.start(start, &mut nic);
+    }
+
+    pub(super) fn link_down(&mut self, now: Time, down: (Time, WhileDown), out: &mut OutOf<T>) {
+        let (transport, mut nic) = self.nic(now, out);
+        let freed = nic.port.link_down(now, down, nic.out);
+        nic.freed(freed, transport);
     }
 }
 
@@ -128,7 +132,7 @@ impl<T: Transport> Nic<'_, T> {
     }
 
     pub fn timer(&mut self, delay: Duration, timer: T::Timer) {
-        self.out.timer(delay, Event::Timer(timer));
+        self.out.timer(delay, Timer::Transport(timer));
     }
 
     pub fn record(&mut self, record: impl Fn() -> T::Record) {
