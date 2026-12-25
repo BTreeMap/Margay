@@ -2,9 +2,9 @@
 //! three uses: a path among equals from 16 bytes of a frame and a switch's salt, a word
 //! added to the digest of a node, and the next number of a random stream.
 //!
-//! `rapid` is RapidhashNano of github.com/Nicoshev/rapidhash at 1ae7842 and `xxh3` is
-//! XXH3-64 of github.com/Cyan4973/xxHash at 2ec67ca, each for a key of 16 bytes and
-//! checked here against outputs of that C code
+//! `rapid` is RapidhashNano by Nicolas De Carli, after github.com/Nicoshev/rapidhash at
+//! 1ae7842, and `xxh3` is XXH3-64 by Yann Collet, after github.com/Cyan4973/xxHash at
+//! 2ec67ca, each for a key of 16 bytes and checked here against outputs of that C code
 
 // the one place that may read the wall clock
 #![allow(clippy::disallowed_methods)]
@@ -56,7 +56,7 @@ fn splitmix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// what `Switch` does today
+/// two rounds of the splitmix64 mixer
 fn nested(a: u64, b: u64, salt: u64) -> u64 {
     splitmix(splitmix(a ^ salt) ^ b)
 }
