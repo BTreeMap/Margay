@@ -346,7 +346,7 @@ impl Sender {
         }
     }
 
-    /// sends the segments the window has room for
+    /// sends what cwnd allows
     fn fill(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
         while self.snd_nxt < self.flow.size {
             let end = (self.snd_nxt + u64::from(config.mss)).min(self.flow.size);
@@ -363,13 +363,12 @@ impl Sender {
         self.arm_rto(nic);
     }
 
-    /// sends the first unacknowledged segment again
     fn retransmit(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
         self.retransmits += 1;
         nic.send(self.packet(config, self.snd_una, nic));
     }
 
-    /// keeps a timer pending for the deadline while anything is unacknowledged
+    /// keeps a timer pending for `rto_at` while anything is unacknowledged
     fn arm_rto(&mut self, nic: &mut Nic<Tcp>) {
         if self.snd_una == self.snd_max {
             self.rto_at = None;
@@ -396,7 +395,8 @@ impl Sender {
         self.rto = Duration::from_ps(srtt + rttvar * 4).max(min_rto);
     }
 
-    /// DCTCP: counts what an acknowledgement covers, and shrinks the window once a window
+    /// DCTCP: counts ECE over a window of data, then updates alpha. reduces cwnd on ECE,
+    /// once per window
     fn ecn_echo(
         &mut self,
         config: &Config,
@@ -405,22 +405,22 @@ impl Sender {
         ece: bool,
         nic: &mut Nic<Tcp>,
     ) {
-        let (alpha, gain) = (&mut self.dctcp, dctcp.shift_g);
+        let (alpha, shift_g) = (&mut self.dctcp, dctcp.shift_g);
         alpha.seen.0 += acked;
         alpha.seen.1 += if ece { acked } else { 0 };
         if self.snd_una > alpha.window_end {
-            let share = alpha.seen.1 * ONE / alpha.seen.0;
-            alpha.value = alpha.value - (alpha.value >> gain) + (share >> gain);
+            let fraction = alpha.seen.1 * ONE / alpha.seen.0;
+            alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
             (alpha.seen, alpha.window_end) = ((0, 0), self.snd_max);
         }
         if ece && self.snd_una > alpha.cwr_end && !matches!(self.state, State::Recovery(_)) {
             alpha.cwr_end = self.snd_max;
-            let less = self.cwnd - (self.cwnd * alpha.value / ONE) / 2;
+            let reduced = self.cwnd - (self.cwnd * alpha.value / ONE) / 2;
             self.restart_count(config.increase);
             let mss = u64::from(config.mss);
-            let least = u64::from(dctcp.min_cwnd.max(1)) * mss;
+            let min_cwnd = u64::from(dctcp.min_cwnd.max(1)) * mss;
             if dctcp.reduction == Reduction::Prr {
-                self.ssthresh = less.max(least);
+                self.ssthresh = reduced.max(min_cwnd);
                 self.state = State::Prr(Prr {
                     ssthresh: self.ssthresh,
                     prior_cwnd: self.cwnd,
@@ -429,7 +429,7 @@ impl Sender {
                 });
                 self.prr(acked, mss);
             } else {
-                self.cwnd = less.max(least);
+                self.cwnd = reduced.max(min_cwnd);
                 self.ssthresh = self.cwnd;
                 if dctcp.reduction == Reduction::Cwr {
                     self.state = State::Cwr;
@@ -440,9 +440,8 @@ impl Sender {
         }
     }
 
-    /// RFC 6937 on an acknowledgement of `bytes` while the window is on its way down: as
-    /// much may leave as keeps what is unacknowledged falling in step toward the target.
-    /// Linux's tcp_cwnd_reduction, in bytes
+    /// RFC 6937 on an ACK of `acked` bytes during a reduction. Linux's
+    /// tcp_cwnd_reduction, in bytes
     fn prr(&mut self, acked: u64, mss: u64) {
         let State::Prr(prr) = &mut self.state else {
             return;
@@ -456,15 +455,14 @@ impl Sender {
             let behind = prr.prr_delivered.saturating_sub(prr.prr_out).max(acked) + mss;
             behind.min(prr.ssthresh - flight)
         };
-        // the first acknowledgement always lets a segment out
+        // the first ACK always lets a segment out
         let may = if prr.prr_out == 0 { may.max(mss) } else { may };
         self.cwnd = flight + may;
     }
 
-    /// an acknowledgement counts for `bytes`. below the threshold the window grows by them
-    /// (RFC 5681, slow start). `Smooth` is that RFC to the letter. `Stepped` is Linux's
-    /// tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start ends at the threshold, and
-    /// what is left of the bytes counts above it
+    /// slow start below ssthresh (RFC 5681). `PerAck` is that RFC to the letter.
+    /// `PerWindow` is Linux's tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start
+    /// ends at ssthresh, and the rest of `acked` counts toward congestion avoidance
     fn grow(&mut self, increase: Increase, acked: u64, mss: u64) {
         let (above, per) = match increase {
             Increase::PerAck if self.cwnd < self.ssthresh => {
@@ -478,7 +476,7 @@ impl Sender {
                 if acked == below {
                     return;
                 }
-                // counted at a larger window: no more than a segment for it
+                // counted at a larger cwnd: no more than a segment for it
                 if self.cwnd_cnt >= self.cwnd {
                     self.cwnd_cnt = 0;
                     self.cwnd += mss;
@@ -492,7 +490,7 @@ impl Sender {
         self.cwnd += windows * per;
     }
 
-    /// the window was cut
+    /// cwnd was reduced
     fn restart_count(&mut self, increase: Increase) {
         if increase == (Increase::PerWindow { restart: true }) {
             self.cwnd_cnt = 0;
@@ -513,19 +511,19 @@ impl Sender {
             self.rto_at = None;
             self.rtt_sample((nic.now() - ts_echo).as_ps(), config.min_rto);
             match self.state {
-                // the loss is repaired
+                // full ACK: recovery ends
                 State::Recovery(found) if ack >= found => {
                     self.cwnd = self.ssthresh.min(self.snd_max - self.snd_una + mss);
                     (self.state, self.dupacks) = (State::Open, 0);
                 }
-                // one more segment was lost
+                // partial ACK: one more segment was lost
                 State::Recovery(_) => {
                     self.cwnd = self.cwnd.saturating_sub(acked) + mss;
                     self.retransmit(config, nic);
                 }
                 _ => {
                     self.dupacks = 0;
-                    // what was sent before the cut is acknowledged
+                    // everything sent before the reduction is acknowledged
                     let cwr_done = ack > self.dctcp.cwr_end;
                     if let (State::Prr(prr), true) = (&self.state, cwr_done) {
                         self.cwnd = prr.ssthresh;
@@ -534,7 +532,7 @@ impl Sender {
                         self.state = State::Open;
                     }
                     self.prr(acked, mss);
-                    // Linux starts the next reduction before it would grow the window
+                    // Linux starts the next reduction before it would grow cwnd
                     let uses_prr = |dctcp: Dctcp| dctcp.reduction == Reduction::Prr;
                     let reduce_again = ece && cwr_done && config.dctcp.is_some_and(uses_prr);
                     let frozen = !matches!(self.state, State::Open) || reduce_again;
@@ -565,8 +563,8 @@ impl Sender {
         self.snd_una == self.flow.size
     }
 
-    /// a timer came. if the deadline has passed it waited in vain: back to the first
-    /// unacknowledged byte with a window of one segment, and twice the patience
+    /// a timer fired. if the RTO has expired: back to `snd_una` with a cwnd of one
+    /// segment, and twice the RTO
     fn on_timer(&mut self, config: &Config, nic: &mut Nic<Tcp>) {
         if self.timer.is_some_and(|timer| timer <= nic.now()) {
             self.timer = None;
@@ -648,7 +646,7 @@ impl Transport for Tcp {
                         },
                     });
                 };
-                // the one held is answered with its own mark if this one's differs
+                // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
                 let first = match delayed {
                     Some(delayed) if delayed.ce != ce => {
                         send_ack(nic, before, delayed.ts, delayed.ce);
@@ -675,7 +673,7 @@ impl Transport for Tcp {
                             },
                         );
                     }
-                    // the second answers for both. out of order, every segment is answered
+                    // the second acknowledges both. out of order, every segment is acknowledged at once
                     (_, _, first) => {
                         let ts = first.map_or(ts, |first| first.ts);
                         send_ack(nic, rcv_nxt, ts, ce);
@@ -712,7 +710,7 @@ impl Transport for Tcp {
                 let Some(receiver) = self.receivers.get_mut(&(src, flow)) else {
                     return;
                 };
-                // a timer of a segment answered since is left to pass
+                // a timer for a segment acknowledged since is left to fire
                 if let Some(delayed) = receiver.delayed.filter(|delayed| delayed.due <= nic.now()) {
                     receiver.delayed = None;
                     nic.send(Packet {

@@ -27,7 +27,7 @@ fn sender(shrink: Reduction, least: u32) -> Option<Dctcp> {
 }
 
 /// segments a sender keeps in the tests of each way to shrink: two where it spreads the
-/// cut, as Linux's does
+/// reduction, as Linux's does
 fn kept(shrink: Reduction) -> u32 {
     match shrink {
         Reduction::Prr => 2,
@@ -130,7 +130,7 @@ fn done(trace: &Trace) -> Vec<(u32, u32, Duration)> {
     done.collect()
 }
 
-/// what each cut for marks aimed for
+/// what each reduction for marks aimed for
 fn aims(trace: &Trace) -> impl Iterator<Item = u64> + '_ {
     trace.iter().filter_map(|(_, _, record)| match record {
         Record::Transport(tcp::Record::CwndReduced {
@@ -224,9 +224,9 @@ struct Seen {
     most: u64,
     /// the 1st and the 99th percentile
     swing: u64,
-    /// time between two cuts of a flow, in round trips with the queue's own time
+    /// time between two reductions of a flow, in round trips with the queue's own time
     period: f64,
-    /// the smallest window a cut for marks aimed for
+    /// the smallest window a reduction for marks aimed for
     least: u64,
     dropped: u64,
 }
@@ -300,9 +300,9 @@ fn the_queue_of_dctcp_follows_its_analysis() {
     }
 }
 
-/// one flow at its second cut for marks, the first with a share marked to cut by: what
-/// the cut aims for, the window as the cut is made, and the window 90 us later. that is
-/// less than the round trip, so no third cut comes between
+/// one flow at its second reduction for marks, the first with a fraction marked to reduce by: what
+/// the reduction aims for, the window as the reduction is made, and the window 90 us later. that is
+/// less than the round trip, so no third reduction comes between
 fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     let delay = a_tenth_of_a_millisecond();
     let config = Config::new(PATIENCE, sender(shrink, kept(shrink)));
@@ -340,7 +340,7 @@ fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     (aim, as_cut, window(&run))
 }
 
-/// the paper's sender cuts at once and grows its window with every acknowledgement after
+/// the paper's sender reductions at once and grows its window with every acknowledgement after
 #[test]
 fn a_window_cut_at_once_grows_on() {
     let (aim, as_cut, later) = after_a_cut(Reduction::Immediate);
@@ -348,12 +348,12 @@ fn a_window_cut_at_once_grows_on() {
     assert!(later > aim && later < aim + 1_460, "{aim} {later}");
 }
 
-/// Linux does not grow a window while what was sent before a cut is unacknowledged
+/// Linux does not grow a window while what was sent before a reduction is unacknowledged
 #[test]
 fn a_held_window_waits_out_the_round_trip_after_a_cut() {
     let (aim, as_cut, later) = after_a_cut(Reduction::Cwr);
     assert_eq!((as_cut, later), (aim, aim));
-    // over many cuts: the same peak, and more time between two cuts
+    // over many reductions: the same peak, and more time between two reductions
     let (held, free) = (
         dctcp(2, Reduction::Cwr, 1),
         dctcp(2, Reduction::Immediate, 1),
@@ -364,7 +364,7 @@ fn a_held_window_waits_out_the_round_trip_after_a_cut() {
 }
 
 /// Linux also brings the window down over the round trip (RFC 6937). the queue stays
-/// above the threshold for longer, so the marks that keep coming cut the window again
+/// above the threshold for longer, so the marks that keep coming reduce the window again
 #[test]
 fn a_spread_cut_comes_down_over_the_round_trip() {
     let (aim, as_cut, later) = after_a_cut(Reduction::Prr);
@@ -378,14 +378,14 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
         spread.swing,
         held.swing
     );
-    // two cuts where the held window has one
+    // two reductions where the held window has one
     let sooner = spread.period / held.period;
     assert!(sooner > 0.7 && sooner < 0.9, "{sooner}");
 }
 
-/// the share of marks a sender starts from decides its first cut. from none, the first
-/// cut changes nothing. from all, as Linux, the share has shrunk by 1/16 with every window
-/// before the first mark, and the cut takes between a fifth and two fifths of the window
+/// the alpha a sender starts from decides its first reduction. from none, the first
+/// reduction changes nothing. from all, as Linux, the share has shrunk by 1/16 with every window
+/// before the first mark, and the reduction takes between a fifth and two fifths of the window
 #[test]
 fn the_first_cut_takes_the_share_a_sender_starts_from() {
     let first = |start: u32| {
@@ -413,7 +413,7 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
             }
         }
     };
-    // the acknowledgement that brings the cut first opens the window by a segment
+    // the acknowledgement that brings the reduction first opens the window by a segment
     let (before, after) = first(0);
     assert_eq!(after, before + 1_460);
     let (before, after) = first(1_024);
@@ -425,7 +425,7 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
     assert_eq!(first(5_000), (before, after));
 }
 
-/// the acknowledgement that starts a spread cut lets one segment out for the one it
+/// the acknowledgement that starts a spread reduction lets one segment out for the one it
 /// acknowledges, so the window is whole segments then, whatever fraction it had grown to
 #[test]
 fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
@@ -443,7 +443,7 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
         let host = run.node(built.hosts[1]).host().unwrap();
         host.transport().cwnd(0).unwrap()
     };
-    // the first cut of flow 0 that finds its window between two whole segments
+    // the first reduction of flow 0 that finds its window between two whole segments
     let (before, aim, as_cut) = loop {
         let (before, mut trace) = (window(&run), Trace::new());
         run.run(run.next().unwrap(), &mut trace).unwrap();
@@ -460,7 +460,7 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     assert!(as_cut > aim && as_cut <= before, "{before} {aim} {as_cut}");
 }
 
-/// a sender keeps the segments it is set to keep when marks cut its window: Linux's two,
+/// a sender keeps the segments it is set to keep when marks reduce its window: Linux's two,
 /// or one. 40 flows share 123 packets here, so every sender gets to its least
 #[test]
 fn a_cut_leaves_the_least_window() {
@@ -503,7 +503,7 @@ fn a_run_repeats_on_every_executor() {
     assert_eq!(run(PATIENCE, Reduction::Prr).2, "058324cf71c163c4");
 }
 
-/// RFC 3168 has one cut a window, for a loss or for marks. three flows through a queue of
+/// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
 /// 30 that marks above 10 lose segments and see marks in the same windows
 #[test]
 fn marks_do_not_cut_a_window_under_repair() {
@@ -544,9 +544,9 @@ fn marks_do_not_cut_a_window_under_repair() {
     }
 }
 
-/// after a wait in vain a window starts again from one segment and doubles, whatever cut
+/// after an RTO a window starts again from one segment and doubles, whatever reduction
 /// came before: the first acknowledgement, a round trip later, makes it two. two flows
-/// through a queue of 12 that marks above 3 lose a tail right after marks cut the window
+/// through a queue of 12 that marks above 3 lose a tail right after marks reduce the window
 #[test]
 fn a_wait_in_vain_ends_the_hold() {
     for shrink in [Reduction::Cwr, Reduction::Prr] {
@@ -588,7 +588,7 @@ fn a_wait_in_vain_ends_the_hold() {
 }
 
 /// megabits a second on the wire from a sender of each of three groups, over the last half
-/// second of 1.5 s. two switches joined by 10 Gb/s and every host on 1 Gb/s: S1 (10 at the
+/// second of 1.5 s. two switches with a 10 Gb/s link between them and every host on 1 Gb/s: S1 (10 at the
 /// first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20
 /// at the first) each to a receiver of their own at the second
 #[cfg(not(debug_assertions))]
@@ -658,16 +658,16 @@ fn two_bottlenecks_share_as_the_dctcp_paper_measured() {
     };
     near(Reduction::Immediate, 1, None);
     near(Reduction::Prr, 2, None);
-    // the testbed's receivers answered every second segment: a sender must keep two
+    // the testbed's receivers acknowledged every second segment: a sender must keep two
     let wait = Some(Duration::from_ms(1));
     near(Reduction::Prr, 2, wait);
     near(Reduction::Immediate, 2, wait);
 }
 
-/// a window here is one or two segments. a sender that marks have cut to one segment has
-/// one out, and its answer waits for the receiver's timer: the flows across both
+/// a window here is one or two segments. a sender that marks have reduction to one segment has
+/// one out, and its ACK waits for the receiver's timer: the flows across both
 /// bottlenecks, which see the most marks, get less than half of what the testbed measured.
-/// with two segments kept, the second brings the answer
+/// with two segments kept, the second brings the ACK
 #[cfg(not(debug_assertions))]
 #[test]
 fn a_window_of_one_segment_waits_for_delayed_answers() {
@@ -675,8 +675,8 @@ fn a_window_of_one_segment_waits_for_delayed_answers() {
     assert!(s1 < 23.0 && s3 > 70.0, "{s1} {s3}");
 }
 
-/// RFC 1122: a receiver may answer every second segment, and must not hold an answer long.
-/// one answer for two segments opens the window by both
+/// RFC 1122: a receiver may acknowledge every second segment, and must not hold an ACK long.
+/// one ACK for two segments opens the window by both
 #[test]
 fn a_receiver_answers_every_second_segment() {
     let (delay, wait) = (Duration::from_us(5), Duration::from_ms(1));
@@ -691,18 +691,18 @@ fn a_receiver_answers_every_second_segment() {
         network.flow(0, Duration::ZERO, segments * 1_460);
         done(&network.finish().0)
     };
-    // one segment is answered when the wait is over
+    // one segment is acknowledged when the wait is over
     assert_eq!(took(1), [(0, 0, trip + wait)]);
-    // the second of two follows the first, and its answer is for both
+    // the second of two follows the first, and its ACK is for both
     assert_eq!(took(2), [(0, 0, trip + DATA)]);
-    // that answer lets the third out, which waits alone
+    // that ACK lets the third out, which waits alone
     assert_eq!(took(3), [(0, 0, trip * 2 + DATA + wait)]);
-    // and the fourth with it: the two are answered as the fourth arrives
+    // and the fourth with it: the two are acknowledged as the fourth arrives
     assert_eq!(took(4), [(0, 0, trip * 2 + DATA * 2)]);
-    // seven: an answer for two opens the window by two. 3 to 6 follow the first answer and
-    // the seventh follows the answer for 3 and 4, alone
+    // seven: an ACK for two opens the window by two. 3 to 6 follow the first ACK and
+    // the seventh follows the ACK for 3 and 4, alone
     assert_eq!(took(7), [(0, 0, trip * 3 + DATA * 2 + wait)]);
-    // a first window of one: the first waits alone, and its answer lets out a pair
+    // a first window of one: the first waits alone, and its ACK lets out a pair
     let one = Config {
         initial_window: 1,
         ..config
@@ -712,8 +712,8 @@ fn a_receiver_answers_every_second_segment() {
     assert_eq!(done(&network.finish().0), [(0, 0, trip * 2 + DATA + wait)]);
 }
 
-/// RFC 5681: a segment out of order is answered at once, so that three repeats still
-/// find a loss while receivers answer every second segment in order
+/// RFC 5681: a segment out of order is acknowledged at once, so that three duplicate ACKs still
+/// find a loss while receivers acknowledge every second segment in order
 #[test]
 fn delayed_answers_do_not_delay_repeats() {
     let delay = Duration::from_us(5);
@@ -732,14 +732,14 @@ fn delayed_answers_do_not_delay_repeats() {
     assert!(dropped > 0, "the queue overflowed");
     assert_eq!((u64::from(again), waits), (dropped, 0));
     assert!(cuts(&trace, Cause::DupAcks) >= 1 && cuts(&trace, Cause::Timeout) == 0);
-    // a repair that waited for a receiver's timer would add its millisecond each time
+    // a recovery that waited for a receiver's timer would add its millisecond each time
     assert!(took > DATA * 3_000 && took < DATA * 6_000, "{took}");
 }
 
 /// DCTCP's receiver (the paper's Figure 10): when a segment is marked and the one held is
-/// not, the one held is answered at once and unmarked, so that the sender counts each.
+/// not, the one held is acknowledged at once and unmarked, so that the sender counts each.
 /// four segments leave a fast sender together. the first finds the queue empty and the
-/// other three find it in use: marked. the first is answered as the second arrives, the
+/// other three find it in use: marked. the first is acknowledged as the second arrives, the
 /// second and third together as the third arrives, and the fourth after the wait
 #[test]
 fn an_answer_does_not_wait_when_the_mark_changes() {
@@ -758,12 +758,12 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     };
     let (trace, ..) = four().finish();
     // to the switch behind the sender's link, then one after another to the receiver,
-    // and an answer back over both links
+    // and an ACK back over both links
     let third = fast * 1_500 + DATA * 3 + delay * 2;
     let back = ACK + fast * 40 + delay * 2;
     assert_eq!(causes(&trace, 0), [(Time::ZERO + third + back, Cause::Ecn)]);
     assert_eq!(done(&trace), [(0, 0, third + DATA + wait + back)]);
-    // the answer for the first is for the first alone: it opens the window from 4 to 5
+    // the ACK for the first is for the first alone: it opens the window from 4 to 5
     let built = four().network.build().unwrap();
     let mut run = Sequential::new(built.inputs);
     run.run(Time::ZERO + (third - DATA + back), &mut ())
@@ -773,7 +773,7 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     assert_eq!(window, 5 * 1_460);
 }
 
-/// when each cut of `flow` came, and why
+/// when each reduction of `flow` came, and why
 fn causes(trace: &Trace, flow: u32) -> Vec<(Time, Cause)> {
     let cut = |(time, _, record): &(Time, NodeId, Record<tcp::Record>)| match record {
         Record::Transport(tcp::Record::CwndReduced {
@@ -796,8 +796,8 @@ fn a_second_wait_counts_from_the_last_answer() {
     let (trace, dropped, _) = network.finish();
     // a packet out and its acknowledgement back: fast link, slow link, and back
     let trip = Duration::from_ps(80 * 1_500) + DATA + ACK + Duration::from_ps(80 * 40) + delay * 4;
-    // the first wait starts at the answer to segment 0. the second starts at the answer to
-    // segment 3, two trips after the first ended, and is as long: an answer undoes the doubling
+    // the first wait starts at the ACK to segment 0. the second starts at the ACK to
+    // segment 3, two trips after the first ended, and is as long: an ACK undoes the doubling
     let first = Time::ZERO + trip + PATIENCE;
     let second = first + trip * 2 + PATIENCE;
     assert_eq!(
@@ -811,7 +811,7 @@ fn a_second_wait_counts_from_the_last_answer() {
 #[test]
 fn a_wait_sends_again_only_what_is_missing() {
     // ten segments at twice the speed of the link into a queue of four: 7 and 9 are lost,
-    // and 8 arrives. after the wait 7 goes again, its answer covers 8, and 9 follows
+    // and 8 arrives. after the wait 7 goes again, its ACK covers 8, and 9 follows
     let delay = Duration::from_us(5);
     let fast = link(Duration::from_ps(400), delay);
     let config = Config {
@@ -860,9 +860,9 @@ fn patience_doubles_while_nothing_answers() {
 
 #[test]
 fn repeats_after_a_wait_do_not_cut() {
-    // RFC 6582: after a wait in vain, three repeats start no repair until all that was sent
+    // RFC 6582: after an RTO, three duplicate ACKs start no recovery until all that was sent
     // before the wait is acknowledged. two flows of 20 segments into a queue of two: flow 1
-    // waits, gets its three repeats 88 us later, and has to wait again
+    // waits, gets its three duplicate ACKs 88 us later, and has to wait again
     let delay = Duration::from_us(5);
     let fast = link(Duration::from_ps(80), delay);
     let config = Config {
@@ -880,9 +880,9 @@ fn repeats_after_a_wait_do_not_cut() {
 
 /// one long flow, 30 ms each way at 100 Gb/s: a round trip of 60 ms with nothing queued.
 /// the link from the sender loses every packet whose count is a multiple of `one_in`.
-/// from the 10th cut to the last before 400 s: the round trips between two cuts, least
-/// and most, the window a cut leaves, and the segments that arrive in a round trip times
-/// the root of the share lost, which is the C of Mathis et al.
+/// from the 10th reduction to the last before 400 s: the round trips between two reductions, least
+/// and most, the window a reduction leaves, and the segments that arrive in a round trip times
+/// the root of the loss rate, which is the C of Mathis et al.
 fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
     let byte = Duration::from_ps(80);
     let way = link(byte, Duration::from_ms(15));
@@ -928,8 +928,8 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
 /// Mathis, Semke, Mahdavi and Ott, CCR 1997: with one packet in 1/p lost, a flow sends
 /// C / sqrt(p) segments a round trip, and C is sqrt(3/2) when every packet is acknowledged
 /// and sqrt(3/4) when every second is (their Table 1). that is a sawtooth without rounds.
-/// with rounds, and a loss every 1,000 packets: a cut finds 50 segments unacknowledged and
-/// leaves 25. the round of repair sends 25, the next 25 rounds send 25 to 49, and the round
+/// with rounds, and a loss every 1,000 packets: a reduction finds 50 segments unacknowledged and
+/// leaves 25. the round of recovery sends 25, the next 25 rounds send 25 to 49, and the round
 /// the next loss is in sends 50: 1,000 packets in 27 round trips, and C is 999 / 27 /
 /// sqrt(1,000), or 1.170 against 1.225
 #[test]

@@ -7,7 +7,6 @@ use super::packet::Address;
 use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
-/// a fat tree in a network
 pub struct FatTree {
     half: u32,
     /// edge switch by edge switch, pod by pod
@@ -15,8 +14,8 @@ pub struct FatTree {
 }
 
 impl FatTree {
-    /// adds the tree to `network`. `transport` makes the transport of each host from its number.
-    /// queues: of every switch port, of every host port
+    /// `transport` makes the transport of each host from its number. queues: of every
+    /// switch port, then of every host port
     pub fn new<T: Transport>(
         network: &mut Network<T>,
         k: u32,
@@ -48,7 +47,7 @@ impl FatTree {
         Ok(FatTree { half, hosts })
     }
 
-    /// shortest paths between two hosts, by their numbers
+    /// number of shortest paths between two hosts, by host number
     pub fn paths(&self, from: u32, to: u32) -> u32 {
         let (edge, pod) = (self.half, self.half * self.half);
         match (from / edge == to / edge, from / pod == to / pod) {

@@ -8,7 +8,7 @@ use super::node::{Node, NodeId, Outbox, Outgoing, Source};
 use super::queue::{Key, Queue};
 use super::time::{Duration, Time};
 
-/// the nodes of one part of a run. places in its keys are places in `nodes`
+/// the nodes of one partition of a run. places in its keys are places in `nodes`
 pub(super) struct Engine<N: Node> {
     /// in order of their ids, so the order of places is the order of ids
     pub(super) nodes: Vec<N>,
@@ -19,7 +19,7 @@ pub(super) struct Engine<N: Node> {
     batch: Vec<(Key, N::Message)>,
     outbox: Outbox<N::Message, N::Record>,
     pub(super) checksums: Option<Checksums>,
-    /// sent to nodes of other parts and not yet handed over: part, key, message
+    /// sent to nodes of other partitions and not yet handed over: partition, key, message
     pub(super) away: Vec<(u32, Key, N::Message)>,
     pub(super) now: u64,
     pub(super) delivered: u64,
@@ -35,7 +35,7 @@ struct Wires {
 }
 
 struct Edge {
-    /// part of the node at the far end, and its place there
+    /// partition of the node at the far end, and its place there
     partition: u32,
     to: u32,
     rank: u32,
@@ -46,7 +46,7 @@ struct Edge {
 }
 
 impl<N: Node> Engine<N> {
-    /// one engine per part. `part_of[n]`: the part of node `n`
+    /// one engine per partition. `partition_of[n]`: the partition of node `n`
     pub(super) fn split(
         sealed: Sealed<N>,
         partition_of: &[u32],
@@ -161,7 +161,7 @@ impl<N: Node> Engine<N> {
         }
     }
 
-    /// takes an event sent from another part
+    /// takes an event sent from another partition
     pub(super) fn accept(&mut self, key: Key, message: N::Message) {
         self.queue.push(key, message);
     }
@@ -172,7 +172,7 @@ impl<N: Node> Engine<N> {
 }
 
 impl Wires {
-    /// checks one send or timer of `node`, and gives its place in the order and the part it goes to
+    /// checks one send or timer of `node`, and gives its place in the order and the partition it goes to
     fn key(
         &mut self,
         node: u32,

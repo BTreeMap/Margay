@@ -1,8 +1,8 @@
-//! which nodes advance together. each part runs a window on its own: the least
-//! delay of an edge between parts. two rules say which edges never lie between parts:
+//! which nodes advance together. each partition runs one lookahead on its own: the
+//! least delay of an edge between partitions. two rules say which edges never lie between partitions:
 //! the one edge pair of a node with a single neighbour, since every event of that
 //! node comes from or goes to the neighbour; and an edge shorter than half the
-//! median, since it would shorten the window of every part
+//! median, since it would shorten the lookahead of every partition
 
 use super::inputs::Sealed;
 use super::node::Node;
@@ -11,13 +11,13 @@ use std::cmp::Reverse;
 pub(super) struct Partitions {
     /// per node
     pub(super) partition_of: Vec<u32>,
-    /// parts of thread `t`: `first[t]..first[t + 1]`
+    /// partitions of thread `t`: `first[t]..first[t + 1]`
     pub(super) first: Vec<usize>,
-    /// least delay of an edge between parts
+    /// least delay of an edge between partitions
     pub(super) lookahead: u64,
 }
 
-/// groups the nodes into parts, then deals the parts to `threads`
+/// groups the nodes into partitions, then deals the partitions to `threads`
 pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Partitions {
     let nodes = sealed.nodes.len();
     let edges = || {
@@ -32,7 +32,7 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Partitions {
     delays.sort_unstable();
     let median = delays.get(delays.len() / 2).copied().unwrap_or(0);
 
-    // the least node of a part stands for it
+    // the least node of a partition stands for it
     let mut head: Vec<u32> = (0..nodes as u32).collect();
     let mut join = |a: u32, b: u32| {
         let (a, b) = (find(&mut head, a), find(&mut head, b));
@@ -210,7 +210,7 @@ mod tests {
             (3, 1, 10),
         ];
         assert_eq!(planned(4, &alone, 2).partition_of, [0, 2, 3, 1]);
-        // more threads than parts: one part each
+        // more threads than partitions: one partition each
         assert_eq!(planned(15, &both_ways(&pairs), 9).first, [0, 1, 2, 3, 4, 5]);
         assert_eq!(planned(0, &[], 3).first, [0, 0]);
     }

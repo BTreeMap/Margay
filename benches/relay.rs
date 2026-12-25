@@ -78,7 +78,7 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<Relay> {
 /// a token is passed on every 252.5 ns on average
 const PASSES_PER_US: u64 = 4;
 
-/// parts, events and nanoseconds of one run. `threads` of kmin: the sequential executor
+/// partitions, events and nanoseconds of one run. `threads` of none: the sequential executor
 fn once(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) -> (usize, u64, f64) {
     let inputs = relays(nodes, tokens_each);
     let pending = u64::from(nodes) * tokens_each;

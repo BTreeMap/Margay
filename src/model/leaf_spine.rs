@@ -1,4 +1,4 @@
-//! two tiers: every leaf switch has a link to every spine switch, and hosts hang off
+//! two tiers: every leaf switch has a link to every spine switch, and hosts attach to
 //! the leaves. the network of pFabric (SIGCOMM 2013) is 9 leaves, 4 spines and 16
 //! hosts a leaf
 
@@ -8,7 +8,6 @@ use super::packet::Address;
 use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
-/// leaves and spines in a network
 pub struct LeafSpine {
     per_leaf: u32,
     spines: u32,
@@ -17,9 +16,8 @@ pub struct LeafSpine {
 }
 
 impl LeafSpine {
-    /// adds `leaves` leaves of `per_leaf` hosts each and `spines` spines to `network`.
-    /// `transport` makes the transport of each host from its number.
-    /// links: of a host, between two switches. queues: of every switch port, of every host port
+    /// `transport` makes the transport of each host from its number. links: of a host, then
+    /// between switches. queues: of every switch port, then of every host port
     pub fn new<T: Transport>(
         network: &mut Network<T>,
         (leaves, spines, per_leaf): (u32, u32, u32),
@@ -46,7 +44,7 @@ impl LeafSpine {
         })
     }
 
-    /// shortest paths between two hosts, by their numbers
+    /// number of shortest paths between two hosts, by host number
     pub fn paths(&self, from: u32, to: u32) -> u32 {
         match from / self.per_leaf == to / self.per_leaf {
             true => 1,

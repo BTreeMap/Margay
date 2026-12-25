@@ -158,7 +158,7 @@ impl Ran {
     }
 }
 
-/// one message from host 0 to host 1 as it arrives whole or in part
+/// one flow from host 0 to host 1 as it arrives whole or in part
 fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
     let received = udp::Done {
         src: Address { switch: 0, port: 0 },
@@ -173,7 +173,7 @@ fn arrived(packets: u64, took: Duration) -> Vec<(Time, udp::Done)> {
     vec![(Time::ZERO + took, received)]
 }
 
-/// two switches joined by a circuit that is made again every `period` packet times from the
+/// two switches connected by a circuit that is made again every `period` packet times from the
 /// moment the first packet is at the circuit switch, ten times
 fn alternating(period: u64, dark: Duration) -> Fabric {
     let mut fabric = fabric(2, dark, Duration::ZERO);

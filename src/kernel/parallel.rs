@@ -1,5 +1,6 @@
-//! the run of `Sequential`, in parts. no event reaches another part sooner than
-//! the least delay between parts, so each part runs that far on its own
+//! the run of `Sequential`, in partitions: conservative synchronization in windows. no
+//! event reaches another partition sooner than the lookahead, the least delay between
+//! partitions, so each partition runs that far on its own
 
 use super::checksum::{Checksum, Checksums};
 use super::engine::Engine;
@@ -16,12 +17,12 @@ use std::thread;
 
 /// delivers to each node the events `Sequential` does, in the same order, on several threads
 pub struct Parallel<N: Node> {
-    /// parts of thread `t`: `engines[first[t]..first[t + 1]]`
+    /// partitions of thread `t`: `engines[first[t]..first[t + 1]]`
     engines: Vec<Engine<N>>,
     first: Vec<usize>,
-    /// per part: time of its next event
+    /// per partition: time of its next event
     next: Vec<Option<u64>>,
-    /// per node: its part and its place there
+    /// per node: its partition and its place there
     home: Vec<(u32, u32)>,
     lookahead: u64,
     stopped: Option<Violation>,
@@ -30,18 +31,18 @@ pub struct Parallel<N: Node> {
 type Record<N> = (u64, NodeId, <N as Node>::Record);
 type Sent<N> = (u32, Key, <N as Node>::Message);
 
-/// the parts of one thread, for one call of `run`
+/// the partitions of one thread, for one call of `run`
 struct Crew<'a, N: Node> {
     engines: &'a mut [Engine<N>],
     next: &'a mut [Option<u64>],
-    /// number of its first part
+    /// number of its first partition
     base: usize,
-    /// per part, its thread
+    /// per partition, its thread
     thread_of: &'a [u32],
     recording: bool,
     /// of the window
     records: Vec<Record<N>>,
-    /// per thread: sent to its parts in the window
+    /// per thread: sent to its partitions in the window
     out: Vec<Vec<Sent<N>>>,
     /// least time in `out`
     sent: Option<u64>,
@@ -136,7 +137,7 @@ where
         outcome
     }
 
-    /// every part on this thread
+    /// every partition on this thread
     fn alone(&mut self, until: u64, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         let thread_of = vec![0; self.engines.len()];
         let mut crew = Crew::new(
@@ -164,7 +165,7 @@ where
         }
     }
 
-    /// a thread per group of parts. this one runs the first and keeps the windows
+    /// a thread per group of partitions. this one runs the first and keeps the windows
     fn together(&mut self, until: u64, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         let threads = self.first.len() - 1;
         let partitions = |thread| self.first[thread + 1] - self.first[thread];
@@ -240,7 +241,7 @@ where
                 report.close(sink)?;
             }
         });
-        // what the last window sent between threads waits for the next call in its part
+        // what the last window sent between threads waits for the next call in its partition
         for mail in shared.mail {
             for (partition, key, message) in
                 mail.into_inner().unwrap_or_else(PoisonError::into_inner)
@@ -294,12 +295,12 @@ where
         Some(Checksums::total(chains.collect::<Option<Vec<u64>>>()?))
     }
 
-    /// parts the nodes are in
+    /// partitions the nodes are in
     pub fn partitions(&self) -> usize {
         self.engines.len()
     }
 
-    /// how far a part runs before it hears from the others: the least delay between parts
+    /// the least delay of an edge between partitions
     pub fn lookahead(&self) -> Duration {
         Duration::from_ps(self.lookahead)
     }
@@ -329,7 +330,7 @@ impl<'a, N: Node> Crew<'a, N> {
         }
     }
 
-    /// delivers, in each part that has one, every event up to and including `limit`
+    /// delivers, in each partition that has one, every event up to and including `limit`
     fn advance(&mut self, limit: u64) {
         for partition in 0..self.engines.len() {
             if self.next[partition].is_none_or(|next| next > limit) {
@@ -356,7 +357,7 @@ impl<'a, N: Node> Crew<'a, N> {
         }
     }
 
-    /// to a part of this thread, or toward another thread
+    /// to a partition of this thread, or toward another thread
     fn pass(&mut self, (partition, key, message): Sent<N>) {
         match (partition as usize).checked_sub(self.base) {
             Some(mine) if mine < self.engines.len() => {
@@ -456,7 +457,7 @@ impl<N: Node> Report<N> {
 
     /// hands the records to `sink` in the order of `Sequential`, up to a violation
     fn close(&mut self, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
-        // stable: a node's records are in one part, already in order
+        // stable: a node's records are in one partition, already in order
         self.records.sort_by_key(|(time, node, _)| (*time, *node));
         let stop = self.violation.take();
         self.least = None;

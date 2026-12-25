@@ -1,23 +1,20 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
-//! simplified: a packet is heard at its last bit, so nothing behind the switch cuts through
+//! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
 use super::port::Speed;
 use super::{Event, Record};
 use crate::kernel::{Duration, Incoming, Outbox, Outgoing, Source, Time};
 
-/// one port of an optical circuit switch
 #[derive(Clone, Copy, Debug)]
 pub struct Fiber {
     pub speed: Speed,
-    /// bytes before each packet on the link in
     pub preamble: u32,
-    /// from this port to the queue at its far end
+    /// propagation delay from this port to the queue at its far end
     pub delay: Duration,
-    /// what the receiver at its far end needs once light returns
+    /// lock time of the receiver at its far end, once light returns
     pub lock: Duration,
 }
 
-/// a circuit, seen from one of its two ports
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Circuit {
     peer: u32,
@@ -35,16 +32,13 @@ struct Port {
     was: Option<(Circuit, Time)>,
 }
 
-/// what an optical circuit switch has done so far
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct OcsCounters {
-    /// packets that crossed
     pub packets: u64,
     /// packets that met no circuit, or a dark one
     pub lost: u64,
 }
 
-/// an optical circuit switch
 #[derive(Clone, Debug)]
 pub struct Ocs {
     reconfiguration: Duration,
@@ -53,7 +47,7 @@ pub struct Ocs {
 }
 
 impl Ocs {
-    /// a switch with these ports, none joined
+    /// no port connected
     pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>) -> Ocs {
         let port = |fiber| Port {
             fiber,
@@ -67,17 +61,15 @@ impl Ocs {
         }
     }
 
-    /// the port `port` is joined to
     pub fn peer(&self, port: u32) -> Option<u32> {
         Some(self.ports.get(port as usize)?.circuit?.peer)
     }
 
-    /// what it has done so far
     pub fn counters(&self) -> OcsCounters {
         self.counters
     }
 
-    /// the same switch with `a` and `b` joined before the run: lit, and locked
+    /// the same switch with `a` and `b` connected before the run: lit, and locked
     pub(super) fn connected(mut self, a: u32, b: u32) -> Ocs {
         self.connect(Time::ZERO, (a, b), None);
         self
@@ -90,7 +82,7 @@ impl Ocs {
         }
     }
 
-    /// each of `a` and `b` leaves the peer it had. light returns at `lit`. joined
+    /// each of `a` and `b` leaves the peer it had. light returns at `lit`. connected
     /// already, they stay as they are
     fn connect(&mut self, now: Time, (a, b): (u32, u32), lit: Option<Time>) {
         if a == b || a.max(b) as usize >= self.ports.len() || self.peer(a) == Some(b) {

@@ -1,7 +1,7 @@
 //! cost per packet-hop: a two-tier network at 800 Gb/s, as many spines as hosts
-//! per leaf. every host sends one message to a host half the network away,
+//! per leaf. every host sends one flow to a host half the network away,
 //! each packet on its own path. a packet-hop is one packet over one link.
-//! each size on the sequential executor, then in parts on one thread and on two
+//! each size on the sequential executor, then in partitions on one thread and on two
 
 // the one place that may read the wall clock
 #![allow(clippy::disallowed_methods)]
@@ -34,7 +34,7 @@ struct Ran {
     end: Time,
 }
 
-/// `threads` of kmin: the sequential executor
+/// `threads` of none: the sequential executor
 fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
     let hosts = u64::from(leaves) * u64::from(each);
     let inputs = network(leaves, each, packets).inputs;

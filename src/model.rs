@@ -36,14 +36,15 @@ use crate::kernel::{Node, Outbox, Source, Time};
 pub enum Event<H, T, S> {
     /// off an edge, when the node may act on it
     Packet(Packet<H>),
-    /// timer: the port of this number may send its next packet
+    /// timer: the port of this number may transmit its next packet
     TxDone(u32),
-    /// timer of a transport
     Timer(T),
-    /// input to a transport
     Start(S),
     /// input to an optical circuit switch: connect `port` to `peer`, or to nothing
-    Reconfigure { port: u32, peer: Option<u32> },
+    Reconfigure {
+        port: u32,
+        peer: Option<u32>,
+    },
     /// input to a host or a switch: the link at `port` is down until `until`. a host has
     /// port 0
     LinkDown {
@@ -53,63 +54,45 @@ pub enum Event<H, T, S> {
     },
 }
 
-/// entry of the trace of a network
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Record<R> {
-    /// a port had no room: the packet is gone
+    /// queue full
     Dropped {
-        /// where it was going
         dst: Address,
-        /// where it came from
         src: Address,
-        /// its length
         bytes: u32,
     },
-    /// the packet was lost on the way: by a line, or at a circuit switch with no lit circuit
+    /// lost on a link, or at an optical circuit switch with no lit circuit
     Lost {
-        /// where it was going
         dst: Address,
-        /// where it came from
         src: Address,
-        /// its length
         bytes: u32,
     },
-    /// a port had no room: the packet goes on without its payload
+    /// queue full: forwarded without its payload
     Trimmed {
-        /// where it is going
         dst: Address,
-        /// where it came from
         src: Address,
     },
-    /// a switch had no route: the packet is gone
+    /// a switch had no route
     Unroutable {
-        /// where it was going
         dst: Address,
     },
-    /// from a transport
     Transport(R),
 }
 
-/// events of a network with transport `T`
 pub type EventOf<T> =
     Event<<T as Transport>::Header, <T as Transport>::Timer, <T as Transport>::Start>;
 
-/// what handlers of a network with transport `T` write to
 pub type OutboxOf<T> = Outbox<EventOf<T>, Record<<T as Transport>::Record>>;
 
-/// node of a network
 #[derive(Clone)]
 pub enum Device<T: Transport> {
-    /// end of flows
     Host(Host<T>),
-    /// forwards packets
     Switch(Switch<T::Header>),
-    /// steers light
     Ocs(Ocs),
 }
 
 impl<T: Transport> Device<T> {
-    /// the host, if it is one
     pub fn host(&self) -> Option<&Host<T>> {
         match self {
             Device::Host(host) => Some(host),
@@ -117,7 +100,6 @@ impl<T: Transport> Device<T> {
         }
     }
 
-    /// the switch, if it is one
     pub fn switch(&self) -> Option<&Switch<T::Header>> {
         match self {
             Device::Switch(switch) => Some(switch),
@@ -125,7 +107,6 @@ impl<T: Transport> Device<T> {
         }
     }
 
-    /// the optical circuit switch, if it is one
     pub fn ocs(&self) -> Option<&Ocs> {
         match self {
             Device::Ocs(ocs) => Some(ocs),

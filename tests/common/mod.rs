@@ -97,7 +97,7 @@ where
         self.one.nodes()
     }
 
-    /// parts of each `Parallel`, and the window of the first
+    /// partitions of each `Parallel`, and the lookahead of the first
     pub fn partitions(&self) -> (Vec<usize>, Duration) {
         let parts = self.many.iter().map(Parallel::partitions).collect();
         (parts, self.many[0].lookahead())

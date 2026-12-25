@@ -1,6 +1,6 @@
-//! forwards a packet toward the switch its destination hangs off.
-//! simplified: the time a real switch takes inside is part of the links into
-//! it, so a packet is queued the instant it arrives here
+//! forwards a packet toward the switch its destination attaches to.
+//! simplified: switch latency is part of the delay of the links into it, so a packet
+//! is enqueued the instant it arrives here
 
 use super::packet::{Address, Packet};
 use super::port::Port;
@@ -8,7 +8,6 @@ use super::{Event, Record};
 use crate::kernel::{Outbox, Time};
 use crate::rapid;
 
-/// a switch
 #[derive(Clone)]
 pub struct Switch<H> {
     number: u32,
@@ -50,7 +49,6 @@ impl<H> Switch<H> {
         }
     }
 
-    /// ports, by number
     pub fn ports(&self) -> &[Port<H>] {
         &self.ports
     }

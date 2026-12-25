@@ -10,7 +10,7 @@ use margay::model::{
 };
 use std::error::Error;
 
-/// 1 us a link, no ifg between packets, nothing inside a switch: htsim's defaults
+/// 1 us a link, no IFG between packets, no switch latency: htsim's defaults
 fn link(gbps: u64) -> Link {
     Link {
         speed: Speed::gbps(gbps),

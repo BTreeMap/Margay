@@ -1,6 +1,6 @@
-//! the sending end of a link: queues by class, one packet on the wire at a time.
-//! simplified: every packet costs the same preamble and ifg, though real ports
-//! align packets to 8 bytes and let the ifg vary around 12
+//! the sending end of a link: one queue per traffic class, strict priority, one packet
+//! on the wire at a time. simplified: every packet has the same preamble and IFG, where
+//! real ports align packets to 8 bytes and let the IFG vary around 12
 
 use super::packet::{Ecn, Packet};
 use super::random::Random;
@@ -9,7 +9,7 @@ use crate::kernel::{Duration, Outbox, Outgoing, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 
-/// time a event takes through `metres` of glass or copper: about 5 ns a metre
+/// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
     Duration::from_ps(5_000 * metres)
 }
@@ -50,18 +50,16 @@ impl Speed {
     }
 }
 
-/// speed and framing of a link
+/// one direction of a link
 #[derive(Clone, Copy, Debug)]
 pub struct Link {
-    /// time of one byte: 10 ps at 800 Gb/s
     pub speed: Speed,
-    /// bytes before each packet. Ethernet: 8
+    /// bytes before each packet: 8 in Ethernet
     pub preamble: u32,
-    /// idle bytes after each packet. Ethernet: 12 on average
+    /// inter-frame gap in bytes: 12 in Ethernet
     pub ifg: u32,
-    /// cable, plus what the far end takes before the packet can be queued there
+    /// propagation delay. `Network` adds the latency of a switch at the far end
     pub delay: Duration,
-    /// packets that do not delay the far end
     pub loss: Loss,
 }
 
@@ -69,17 +67,15 @@ pub struct Link {
 /// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Loss {
-    /// none
     #[default]
     None,
     /// every packet whose count on this link is a multiple of this
     Every(NonZeroU64),
     /// each packet by itself, with this chance in 2^32
-    Chance(u32),
+    Bernoulli(u32),
 }
 
 impl From<Link> for [Link; 2] {
-    /// the same link both ways
     fn from(link: Link) -> [Link; 2] {
         [link, link]
     }
@@ -113,12 +109,12 @@ pub enum MarkAt {
     Dequeue,
 }
 
-/// cutting a packet to its headers where it would be dropped
+/// packet trimming: a packet that does not fit is cut to its header
 #[derive(Clone, Copy, Debug)]
 pub struct Trim {
-    /// length left
+    /// bytes left
     pub bytes: u32,
-    /// class the cut packet is queued in
+    /// traffic class of the trimmed packet
     pub class: u8,
     /// half the time, cut the newest packet queued and queue the arrival in its place.
     /// without it the first flows to fill a queue keep it
@@ -128,44 +124,35 @@ pub struct Trim {
 /// what a port does with the packets it is given while its link is down
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum WhileDown {
-    /// queues them
     Hold,
-    /// drops them
     Drop,
 }
 
-/// what a port did with a packet
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Admission {
     /// on the wire or queued
     Accepted,
     /// queued without its payload
     Trimmed,
-    /// gone
     Dropped,
 }
 
-/// what a port has done so far
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Counters {
     /// packets put on the wire
     pub packets: u64,
-    /// their bytes
     pub bytes: u64,
-    /// packets marked
+    /// packets marked CE
     pub marked: u64,
-    /// packets cut to their headers
     pub trimmed: u64,
-    /// packets dropped
     pub dropped: u64,
     /// packets put on the wire that the link lost
     pub lost: u64,
 }
 
-/// a class at a port: its rules, the packets that wait, and their bytes
+/// its config, the packets queued, and their bytes
 type Waiting<H> = (Queue, VecDeque<Packet<H>>, u64);
 
-/// sending end of a link
 #[derive(Clone)]
 pub struct Port<H> {
     number: u32,
@@ -181,7 +168,7 @@ pub struct Port<H> {
     /// the packet on the wire: when its last bit leaves, its class, its bytes.
     /// it holds its place in the class until then
     leaving: (Time, u8, u32),
-    /// a `Free` timer is pending
+    /// an `Event::TxDone` timer is pending
     armed: bool,
     /// the link is down until then, and what is offered meanwhile is dropped
     drops: Time,
@@ -216,7 +203,7 @@ impl<H> Port<H> {
         self
     }
 
-    /// sends `packet` now if the wire is free, else queues it, trims it or drops it
+    /// transmits `packet` now if the port is idle, else queues, trims or drops it
     pub fn enqueue<W, S, R>(
         &mut self,
         now: Time,
@@ -274,8 +261,8 @@ impl<H> Port<H> {
         offer
     }
 
-    /// on the timer `Free` of this port: the next packet goes on the wire. false if the
-    /// port may not send yet: `down` has moved that time since the timer was set
+    /// on `Event::TxDone`: transmits the next packet. false if the port may not send yet:
+    /// `link_down` has moved that time since the timer was set
     pub fn tx_done<W, S, R>(
         &mut self,
         now: Time,
@@ -300,7 +287,7 @@ impl<H> Port<H> {
         true
     }
 
-    /// asks for the timer `Free` when the port may next send
+    /// asks for `Event::TxDone` when the port may next send
     pub fn arm<W, S, R>(&mut self, now: Time, out: &mut Outbox<Event<H, W, S>, Record<R>>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
@@ -310,7 +297,7 @@ impl<H> Port<H> {
 
     /// the link is down until `until`, or up if that is not after `now`. the packet on
     /// the wire goes on, and what is queued waits. true if the port sends from now, as
-    /// on its timer `Free`
+    /// on `Event::TxDone`
     pub fn link_down<W, S, R>(
         &mut self,
         now: Time,
@@ -331,7 +318,7 @@ impl<H> Port<H> {
             return false;
         }
         if self.free_at > now {
-            // the timer set for `was` is still to come. `free` ignores it if it comes first
+            // the timer set for `was` is still to come. `tx_done` ignores it if it comes first
             out.timer(self.free_at - now, Event::TxDone(self.number));
             return false;
         }
@@ -343,7 +330,6 @@ impl<H> Port<H> {
         self.queues.iter().map(|(.., held)| held).sum()
     }
 
-    /// what it has done so far
     pub fn counters(&self) -> Counters {
         self.counters
     }
@@ -370,7 +356,7 @@ impl<H> Port<H> {
         let lost = match loss {
             Loss::None => false,
             Loss::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
-            Loss::Chance(chance) => self.random.below(1 << 32) < u64::from(chance),
+            Loss::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
         if lost {
             self.counters.lost += 1;

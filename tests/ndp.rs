@@ -9,7 +9,7 @@ use margay::model::{
     Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trim, ndp,
 };
 
-/// htsim's network: 100 Gb/s, 1 us a link, no ifg, nothing inside a switch
+/// htsim's network: 100 Gb/s, 1 us a link, no IFG, no switch latency
 const LINK: Link = Link {
     speed: Speed::gbps(100),
     preamble: 0,
@@ -22,7 +22,7 @@ const HOST: [Queue; 2] = [Queue {
     marking: None,
     trim: None,
 }; 2];
-/// a packet and an answer on the wire
+/// a packet and an ACK on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
 

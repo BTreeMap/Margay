@@ -1,21 +1,20 @@
-//! flows as measured networks carry them: sizes from a distribution, starts as a
-//! Poisson process at every host. integers only, so that a workload is the same on every
-//! machine. `presets` has published distributions
+//! flow arrivals: sizes from a flow size distribution, starts as a Poisson process at
+//! every host. integers only, so a workload is the same on every machine. `presets` has
+//! published distributions
 
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 
-/// one in a cumulative distribution
+/// probabilities are in parts of this
 const WHOLE: u32 = 10_000;
 /// no flow is larger: 2^50 bytes
 const LARGEST: u64 = 1 << 50;
 
-/// sizes of flows as a cumulative distribution: of every 10,000 flows, `.1` have `.0` bytes
-/// or fewer. between two points sizes are spread evenly
+/// CDF of flow sizes: of every 10,000 flows, `.1` have `.0` bytes or fewer. linear
+/// between two points
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FlowSizeCdf<'a>(&'a [(u64, u32)]);
 
-/// why points are no distribution
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CdfError {
     /// the first point is not at 0 of 10,000, or the last not at 10,000
@@ -34,12 +33,10 @@ impl FlowSizeCdf<'static> {
 }
 
 impl<'a> FlowSizeCdf<'a> {
-    /// its points
     pub fn points(&self) -> &'a [(u64, u32)] {
         self.0
     }
 
-    /// the distribution through `points`: bytes, and flows of 10,000 that are no larger
     pub fn new(points: &'a [(u64, u32)]) -> Result<FlowSizeCdf<'a>, CdfError> {
         let ends = (points.first(), points.last());
         if !matches!(ends, (Some((_, 0)), Some((_, WHOLE)))) {
@@ -63,12 +60,12 @@ impl<'a> FlowSizeCdf<'a> {
         self.0.windows(2).map(part).sum()
     }
 
-    /// mean size in bytes, rounded down
+    /// in bytes, rounded down
     pub fn mean(&self) -> u64 {
         (self.weight() / u128::from(2 * WHOLE)) as u64
     }
 
-    /// the size no more than `share` in 2^64 of flows are below. never 0 bytes
+    /// the size at probability `share` in 2^64. never 0 bytes
     pub fn quantile(&self, share: u64) -> u64 {
         // a point's flows of 10,000, in 2^64
         let scaled = |flows: u32| (u128::from(flows) << 64) / u128::from(WHOLE);
@@ -80,7 +77,6 @@ impl<'a> FlowSizeCdf<'a> {
         (less + between as u64).max(1)
     }
 
-    /// a size
     pub fn sample(&self, random: &mut Random) -> u64 {
         self.quantile(random.next())
     }
@@ -111,14 +107,12 @@ pub fn exponential(mean: Duration, random: &mut Random) -> Duration {
     }
 }
 
-/// a flow to start
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arrival {
-    /// when
+    /// start time
     pub at: Time,
-    /// number of the sending host
+    /// host number
     pub src: u32,
-    /// number of the receiving host
     pub dst: u32,
     /// payload bytes
     pub size: u64,

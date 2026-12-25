@@ -1,7 +1,7 @@
 //! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
 //!   cargo run --release --example mathis_1997
 //! one long flow crosses a link that loses its packets and is never short of room. the
-//! paper says its rate is MSS/RTT times C over the square root of the share lost, and
+//! paper says its rate is MSS/RTT times C over the square root of the loss rate, and
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
@@ -24,9 +24,9 @@ const ROOMY: [Queue; 1] = [Queue {
     marking: None,
     trim: None,
 }];
-/// RFC 6298's least patience. above every round trip here
+/// RFC 6298's minimum RTO. above every round trip here
 const PATIENCE: Duration = Duration::from_s(1);
-/// a lone segment is answered after this long
+/// a lone segment is acknowledged after this long
 const WAIT: Duration = Duration::from_ms(40);
 
 #[derive(Clone, Copy)]
@@ -35,7 +35,7 @@ struct Case {
     chance: bool,
     /// one packet in this many is lost
     one_in: u64,
-    /// segments a receiver takes before it answers: 1 or 2
+    /// segments a receiver takes before it acknowledges: 1 or 2
     answers: u32,
     /// segments an acknowledgement counts for as the window grows
     abc: u32,
@@ -46,7 +46,7 @@ struct Case {
 
 /// what a run measured
 struct Seen {
-    /// the paper's C: segments a round trip, times the root of the share lost
+    /// the paper's C: segments a round trip, times the root of the loss rate
     c: f64,
     /// one packet in this many was lost
     one_in: f64,
@@ -55,7 +55,7 @@ struct Seen {
 
 fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let lost = match case.chance {
-        true => Loss::Chance(((1u64 << 32) / case.one_in) as u32),
+        true => Loss::Bernoulli(((1u64 << 32) / case.one_in) as u32),
         false => Loss::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
     };
     let link = Link {

@@ -1,6 +1,6 @@
 //! cost per event of a transport: NDP on a fat tree of 432 hosts, htsim's network
-//! (100 Gb/s, 1 us a link, nothing inside a switch). every host sends 10 MB to the
-//! host half the network away. the sequential executor, then in parts on one
+//! (100 Gb/s, 1 us a link, no switch latency). every host sends 10 MB to the
+//! host half the network away. the sequential executor, then in partitions on one
 //! thread and on two
 
 // the one place that may read the wall clock
@@ -67,7 +67,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     network.build().unwrap().inputs
 }
 
-/// nanoseconds, parts, events, last time. `threads` of kmin: the sequential executor
+/// nanoseconds, partitions, events, last time. `threads` of none: the sequential executor
 fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     let inputs = inputs(bytes);
     let start = Instant::now();

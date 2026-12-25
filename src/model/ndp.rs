@@ -1,10 +1,8 @@
-//! NDP (Handley et al., SIGCOMM 2017), as htsim models it under its strategy
-//! `perm`. a sender puts a first window on the wire and then one packet for
-//! each pull. a receiver acknowledges every packet, asks again for one that
-//! arrives trimmed, and paces its pulls at the rate of its link, a flow at a
-//! time in turn. each packet takes the next path of a shuffled list.
-//! as there: no retransmission timer, so a packet whose header is lost too is
-//! lost for good
+//! NDP (Handley et al., SIGCOMM 2017), as htsim models it under its strategy `perm`. a
+//! sender sends an initial window and then one packet per PULL. a receiver ACKs every
+//! packet, NACKs one that arrives trimmed, and paces its PULLs at link speed, one flow at
+//! a time in turn. each packet takes the next path of a permutation.
+//! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
 use super::host::{Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
@@ -199,7 +197,7 @@ impl Ndp {
         nic.send(packet);
     }
 
-    /// sends an acknowledgement, with the pull if the pacer lets one go now
+    /// sends an ACK, with the PULL if the pacer lets one go now
     fn answer(
         &mut self,
         flow: (Address, u32),
@@ -225,13 +223,13 @@ impl Ndp {
                 .entry(flow)
                 .or_default()
                 .push_back(*pullno);
-            // the pull carries the count. this answer must not: its sender would run ahead
+            // the PULL carries the pull counter. this ACK must not: its sender would run ahead
             (*pullno, *pull) = (0, false);
         }
         self.control(flow.0, entropy, header, nic);
     }
 
-    /// uses the pulls a sender has heard of: a packet asked for again first, else a new one
+    /// acts on the pull counter a sender has heard: a NACKed packet first, else a new one
     fn pull(&mut self, flow: u32, heard: u32, nic: &mut Nic<Ndp>) {
         let Ndp {
             config,
@@ -414,7 +412,7 @@ impl Transport for Ndp {
         }
     }
 
-    /// the pacer's timer: the next flow in turn gets its pull
+    /// the pacer's timer: the next flow in turn gets its PULL
     fn timer(&mut self, _: (), nic: &mut Nic<Ndp>) {
         self.pacer.armed = false;
         let after = self.pacer.turn.map_or(Bound::Unbounded, Bound::Excluded);

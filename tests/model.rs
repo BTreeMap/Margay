@@ -487,7 +487,7 @@ fn a_line_loses_every_third_frame_one_way() {
 fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
-        let (mut network, hosts) = lossy(seed, Loss::Chance(429_496_730));
+        let (mut network, hosts) = lossy(seed, Loss::Bernoulli(429_496_730));
         let message = udp::Flow {
             dst: hosts[1],
             id: 0,
@@ -688,7 +688,7 @@ fn a_description_is_checked() {
         network.start(Time::ZERO, nobody, message).unwrap_err(),
         NetworkError::NoSuchHost(nobody)
     );
-    // no cable and nothing inside the host: no delay
+    // no cable and no host latency: no delay
     let link = Link {
         delay: Duration::ZERO,
         ..LINK

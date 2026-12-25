@@ -1,4 +1,4 @@
-//! `Parallel` against `Sequential`: the same events and the same trace, whatever the parts
+//! `Parallel` against `Sequential`: the same events and the same trace, whatever the partitions
 
 mod common;
 
@@ -69,7 +69,7 @@ fn the_first_violation_of_one_is_the_violation_of_all() {
         Break::TimeOverflow,
     ];
     for seed in 0..40 {
-        // several nodes break rules, in several parts, some in the same window
+        // several nodes break rules, in several partitions, some in the same window
         let breaks = |node: u32| {
             let rule = rules[(node as usize + seed as usize) % rules.len()];
             (node % 9 == seed as u32 % 9).then_some((2 + u64::from(node % 5), rule))
