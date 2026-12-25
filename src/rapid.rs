@@ -1,6 +1,9 @@
 //! the one hash that is not for security: RapidhashNano, as github.com/Nicoshev/rapidhash
 //! has it at 1ae7842, for input that is whole words of 64 bits. chosen by measurement
 //! over what was here and over XXH3-64: see benches/mixers.rs
+//!
+//! written after rapidhash.h, which is Copyright 2025 Nicolas De Carli and under the MIT
+//! licence, as this crate is
 
 const SECRET: [u64; 8] = [
     0x2d35_8dcc_aa6c_78a5,
