@@ -41,6 +41,8 @@ pub struct Plan {
     /// from a decision to the command: long enough for the racks to have stopped, and for
     /// what they sent before to be across
     pub drain: Duration,
+    /// bytes a rack holds for each other rack. what finds no room is dropped
+    pub room: u64,
     /// traffic class of reports and of what the controller says
     pub class: u8,
     pub choose: Choose,
@@ -167,10 +169,16 @@ impl<H: Clone> Holding<H> {
         }
     }
 
-    fn hold(&mut self, to: usize, packet: Held<H>) {
+    /// gives back what finds no room
+    fn hold(&mut self, to: usize, packet: Held<H>, room: u64) -> Option<Held<H>> {
         let (queue, bytes) = &mut self.queues[to];
-        *bytes += u64::from(packet.bytes);
+        let after = *bytes + u64::from(packet.bytes);
+        if after > room {
+            return Some(packet);
+        }
+        *bytes = after;
         queue.push_back(packet);
+        None
     }
 
     /// the next packet for the fiber, or for the uplink: that of the next rack in turn
@@ -252,7 +260,9 @@ impl<H: Clone + Hash> Program<H> for Demand<H> {
         match &mut self.role {
             Role::Rack(holding) if to != asic.number() => match self.racks.get(to as usize) {
                 Some(Some(to)) => {
-                    holding.hold(*to as usize, packet);
+                    if let Some(packet) = holding.hold(*to as usize, packet, self.plan.room) {
+                        return asic.drop(packet);
+                    }
                     holding.serve(asic);
                 }
                 _ => asic.discard(packet),

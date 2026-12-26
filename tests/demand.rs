@@ -49,6 +49,7 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
             racks: Vec::new(),
             period: PERIOD,
             drain,
+            room: u64::MAX,
             class: 0,
             choose: greedy,
         }),
@@ -86,6 +87,7 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         racks: plan,
         period: PERIOD,
         drain,
+        room: u64::MAX,
         class: 0,
         choose: greedy,
     }));

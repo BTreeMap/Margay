@@ -367,6 +367,14 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         self.out.fault(|| Fault::Unroutable { dst: packet.dst });
     }
 
+    fn drop(&mut self, packet: PacketOf<H, S>) {
+        self.out.fault(|| Fault::Dropped {
+            dst: packet.dst,
+            src: packet.src,
+            bytes: packet.bytes,
+        });
+    }
+
     #[inline(always)]
     fn send(&mut self, port: u32, packet: PacketOf<H, S>) {
         (self.chassis).enqueue(self.now, (self.from, port), packet, self.out);

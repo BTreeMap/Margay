@@ -14,6 +14,7 @@ The table gives each result, what margay gets, and what it was compared with.
 | PFC without congestion control, and what [DCQCN](dcqcn-2015/README.md) changes: shares of four flows, and a victim flow | the victim gets 9.3 Gb/s, and 4.7 Gb/s once two senders join elsewhere. The sender next to the receiver gets up to half the link | the testbed in the paper: 10 and 4.5 Gb/s, and up to 20 of 40 Gb/s |
 | [PowerTCP](powertcp-2022/README.md) and five others under an incast of 10 flows | peak queue within 3%, queue over time within 2% | the ns-3 of the PowerTCP authors |
 | [Opera](opera-2020/README.md), racks joined by rotors: flow completion times of web search flows on 648 hosts | median within 1% and mean within 3% at 1%, 5% and 10% load, in 10% to 43% of the time | the simulator of the Opera authors, on the same flows and paths |
+| A TCP flow over a circuit that comes and goes, [c-Through](c-through-2010/README.md) | the speed of a new circuit after 1 ms, and that of the packet switches 0 to 199 ms after it has gone, by window and buffer | the testbed in the paper: 5 ms, and a few tens of milliseconds |
 | [CONGA, LetFlow and DRILL](conga-2014/README.md) against ECMP in a leaf-spine fabric: flow completion times of web search flows under DCTCP | mean within 4% in twelve of fourteen cases and within 9% in two, in a 40th to a 47th of the time | the ns-3 of the Hermes authors, on the same flows |
 | [pFabric](pfabric-2013/README.md): flow completion times on 144 hosts | mean within 0.2%, in a third to a half of the time | the simulator of the pHost authors, on the same flows |
 | pFabric against an ideal scheduler, 10% to 80% load of web search and data mining flows | mean 0.7% to 11.1% above it | the paper: 0.7% to 17.8% |
@@ -25,7 +26,7 @@ The table gives each result, what margay gets, and what it was compared with.
 | [BBR](bbr-2016/README.md), one flow over 10 Mb/s and 40 ms | mean queue of 4.0 packets and a goodput of 9.460 Mb/s | ns-3.49 with its rate sample corrected: 3.1 packets and 9.446 Mb/s. As released it keeps 27 packets |
 | BBR's goodput against random loss of 1% to 10% | within 2% | what its gains give by arithmetic |
 | [BBR version 3](draft-ietf-ccwg-bbr-07/README.md): the queue of 1, 2 and 32 flows, in RTTs | peaks of 0.90 for one flow, a median of 1.13 to 1.18 for two and 3.26 to 3.42 for 32 | a testbed with Linux (Bless et al.): peaks near 0.95, above 1.0, and 3.67 |
-| BBR version 3 beside CUBIC with buffers of 0.25 to 16 BDPs | Jain's index within 0.09 at each of seven sizes | a testbed with Linux (Zeynali et al.) |
+| BBR version 3 beside CUBIC with buffers of 0.25 to 16 BDPs | Jain's index within 0.08 at six sizes and 0.12 at one | a testbed with Linux (Zeynali et al.) |
 | [Buffers of 2 to 200 packets](enachescu-2006/README.md) for 40 windows of 32 packets, Enachescu et al. | throughput within 0.02 | ns-2.35 on the same scenario |
 | [Incast](vasudevan-2009/README.md): goodput of a block read from 1 to 64 servers, Vasudevan et al. | collapses with an RTO of 200 ms from 2 servers on, by 1.5 orders at 8. With 1 ms the link is full to 16 servers | ns-2.35: the same collapse from 8 servers on, and a full link to 16 servers |
 | Link utilization with small buffers, [Appenzeller et al.](appenzeller-2004/README.md) | within 0.8 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
