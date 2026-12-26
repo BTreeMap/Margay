@@ -4,7 +4,7 @@
 
 use super::{Asic, PacketOf, Program};
 use crate::kernel::{Duration, Time};
-use crate::model::packet::{Address, Packet};
+use crate::model::packet::Address;
 use crate::rapid;
 use std::convert::Infallible;
 
@@ -29,14 +29,14 @@ impl FlowletTable {
         }
     }
 
-    /// the port for `packet`. at the start of a flowlet `pick` says which, given that of the
-    /// one before
-    #[inline]
-    pub fn port<C>(
+    /// the port for `packet`: that of its flowlet, or what `pick` says at the start of one,
+    /// given the port of the one before. a port that does not lead to where the packet goes
+    /// is of another flow that shares the entry, and begins a flowlet too
+    pub fn port<H, S: Program<H>, X: Asic<H, S>>(
         &mut self,
-        now: Time,
-        packet: &Packet<C>,
-        pick: impl FnOnce(Option<u32>) -> u32,
+        packet: &PacketOf<H, S>,
+        asic: &mut X,
+        pick: impl FnOnce(&mut X, Option<u32>) -> u32,
     ) -> u32 {
         if self.table.is_empty() {
             self.table = vec![None; self.size];
@@ -45,9 +45,14 @@ impl FlowletTable {
         let (src, dst) = (address(packet.src), address(packet.dst));
         let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
         let entry = &mut self.table[hash as usize & (self.size - 1)];
+        let now = asic.now();
         let port = match *entry {
-            Some((last, port)) if now - last <= self.gap => port,
-            before => pick(before.map(|(_, port)| port)),
+            Some((last, port))
+                if now - last <= self.gap && asic.next_hops(packet.dst).contains(&port) =>
+            {
+                port
+            }
+            before => pick(asic, before.map(|(_, port)| port)),
         };
         *entry = Some((now, port));
         port
@@ -70,46 +75,10 @@ impl<H> Program<H> for LetFlow {
         if count < 2 {
             return asic.forward(packet);
         }
-        let port = self.0.port(asic.now(), &packet, |_| {
+        let port = self.0.port(&packet, asic, |asic, _| {
             let pick = asic.random().below(count) as usize;
             asic.next_hops(packet.dst)[pick]
         });
         asic.send(port, packet);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::packet::{Ecn, Trim};
-
-    #[test]
-    fn a_flow_moves_only_after_a_pause() {
-        let packet = |entropy| Packet {
-            dst: Address { switch: 1, port: 0 },
-            src: Address { switch: 0, port: 0 },
-            bytes: 1_000,
-            entropy,
-            rank: 0,
-            class: 0,
-            ecn: Ecn::NotEct,
-            trim: Trim::Never,
-            header: (),
-        };
-        let us = |us| Time::ZERO + Duration::from_us(us);
-        let mut flowlets = FlowletTable::new(Duration::from_us(100), 1_000);
-        let first = flowlets.port(us(0), &packet(1), |before| {
-            assert_eq!(before, None);
-            3
-        });
-        assert_eq!(first, 3);
-        // each packet within the gap of the one before
-        for at in [60, 160, 260] {
-            assert_eq!(flowlets.port(us(at), &packet(1), |_| unreachable!()), 3);
-        }
-        assert_eq!(flowlets.port(us(261), &packet(2), |_| 5), 5);
-        let later = flowlets.port(us(361), &packet(1), |before| before.unwrap() + 1);
-        assert_eq!(later, 4);
-        assert_eq!(flowlets.table.len(), 1_024);
     }
 }

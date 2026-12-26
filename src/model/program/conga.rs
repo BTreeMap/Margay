@@ -148,7 +148,7 @@ impl Conga {
         let (now, dst) = (asic.now(), packet.dst);
         let feedback = self.feedback(dst.switch, now);
         let (age, to) = (self.config.age, self.to.get(&dst.switch));
-        let port = self.flowlets.port(now, &packet, |before| {
+        let port = self.flowlets.port(&packet, asic, |asic, before| {
             let load = |port: u32| {
                 let speed = asic.ports()[port as usize].speed();
                 let here = asic.egress(port).load(now, speed);

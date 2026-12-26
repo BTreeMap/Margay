@@ -4,10 +4,10 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::program::Program;
 use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
+use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::{
     Device, Flow, LeafSpine, Link, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
@@ -141,6 +141,84 @@ fn packets_take_the_shorter_queue() {
     for arrived in drill.arrived() {
         assert!(arrived >= alone && arrived <= alone + SLOT, "{arrived:?}");
     }
+}
+
+/// takes the paths in turn, one for each flowlet
+#[derive(Clone)]
+struct Turns(FlowletTable);
+
+impl<H> Program<H> for Turns {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+        if asic.next_hops(packet.dst).len() < 2 {
+            return asic.forward(packet);
+        }
+        let port = self.0.port(&packet, asic, |asic, before| {
+            let mut hops = asic.next_hops(packet.dst).iter().copied();
+            hops.find(|port| Some(*port) != before).unwrap()
+        });
+        asic.send(port, packet);
+    }
+}
+
+/// one entry, so packets of all flows are as those of one. a pause as long as the gap does
+/// not end a flowlet, and a longer one does
+#[test]
+fn a_flow_moves_only_after_a_pause() {
+    let us = Duration::from_us;
+    let flows = [0, 60, 160, 260, 361, 400].map(|at| (us(at), 0, 2, 1));
+    let mut turns = fabric(Turns(FlowletTable::new(us(100), 1)), 2, &flows);
+    assert_eq!(turns.sent(0, us(300)), [4, 0]);
+    assert_eq!(turns.sent(0, us(500)), [4, 2]);
+}
+
+/// from switch 0, switch 4 is two links away over 1 or 2, and switch 5 over 2 or 3. flows to
+/// both share one entry of the table, and a port that leads to one of them alone is never
+/// taken for the other. 1 and 3 would send such a packet back, and around it would go
+#[test]
+fn a_flow_that_shares_an_entry_still_goes_where_it_should() {
+    let flowlets = FlowletTable::new(Duration::from_us(100), 1);
+    let mut network = Network::with_program(1, LetFlow(flowlets));
+    let queues = [Queue::new(u64::MAX)];
+    let switches = [(); 6].map(|()| network.switch(Duration::ZERO));
+    for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 4), (2, 4), (2, 5), (3, 5)] {
+        network
+            .link(switches[a], switches[b], LINK, &queues)
+            .unwrap();
+    }
+    let hosts = [0, 4, 5].map(|at| {
+        let open = OpenLoop::new(PACKET, 100, 0, false);
+        network
+            .host(switches[at], LINK, (&queues, &queues), open, ())
+            .unwrap()
+    });
+    for id in 0..100 {
+        let flow = Flow {
+            dst: hosts[1 + id as usize % 2],
+            id,
+            size: 900,
+        };
+        // a pause after every tenth, so there are at least ten picks
+        let at = Duration::from_us(u64::from(id) + 200 * u64::from(id / 10));
+        network.start(Time::ZERO + at, hosts[0], flow).unwrap();
+    }
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut trace = Vec::new();
+    run.run(Time::ZERO + Duration::from_ms(3), &mut trace)
+        .unwrap();
+    let took: Vec<_> = (trace.iter())
+        .filter_map(|(_, _, record)| match record {
+            Record::Transport(done) => Some(done.fct),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(took, vec![(SLOT + LINK.delay) * 4; 100]);
 }
 
 /// no program is any different where there is one path, and none breaks a flow up
