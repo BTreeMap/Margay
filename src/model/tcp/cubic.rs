@@ -188,6 +188,7 @@ mod tests {
                     mss: MSS,
                     acked: covers * MSS,
                     srtt: RTT,
+                    ece: false,
                 };
                 cubic.on_ack(&mut window, &ack);
             }
@@ -231,6 +232,7 @@ mod tests {
                 mss: MSS,
                 acked: 2 * MSS,
                 srtt: RTT,
+                ece: false,
             };
             cubic.on_ack(&mut window, &ack);
             cwnd.push(window.cwnd / MSS);
@@ -292,6 +294,7 @@ mod tests {
             mss: MSS,
             acked: MSS,
             srtt: RTT,
+            ece: false,
         };
         cubic.on_ack(&mut window, &ack);
         let epoch = cubic.epoch.unwrap();

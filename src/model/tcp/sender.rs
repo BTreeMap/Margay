@@ -512,6 +512,7 @@ impl<C: CongestionControl> Sender<C> {
                 mss,
                 acked,
                 srtt: self.srtt(),
+                ece,
             };
             self.congestion.on_ack(&mut window, &ack);
             (self.cwnd, self.ssthresh) = (window.cwnd, window.ssthresh);

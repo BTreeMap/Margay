@@ -104,6 +104,7 @@ mod tests {
             mss: SEGMENT,
             acked: SEGMENT,
             srtt: Duration::ZERO,
+            ece: false,
         };
         reno.on_ack(window, &ack);
     }

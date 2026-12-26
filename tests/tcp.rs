@@ -5,15 +5,17 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010};
+use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
-    self, Algorithm, Bbr3, Cause, Config, Dctcp, Increase, Pacing, Recovery, Reduction, Reno, Tcp,
-    bbr,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing,
+    Recovery, Reduction, Reno, Segment, Tcp, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
     Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Rate, Record,
     Speed, SwitchId, WhileDown,
 };
+use std::convert::Infallible;
 use std::num::NonZeroU64;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
@@ -1471,4 +1473,82 @@ fn a_connection_keeps_its_window() {
     // 16 at once take an RTT and their own time. from 2 on it takes four RTTs
     assert!(soon < trip * 2, "{soon:?}");
     assert!(late > trip * 4, "{late:?}");
+}
+
+/// says with the ECE of ACKs that a time has come
+#[derive(Clone)]
+struct Tells(Time);
+
+impl Program<Segment> for Tells {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        mut packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        if let Some(carried) = packet.header.carried()
+            && let Segment::Ack { ece, .. } = &mut carried.header
+        {
+            *ece = asic.now() >= self.0;
+        }
+        asic.forward(packet);
+    }
+}
+
+/// a window that stays, and when it was first told
+#[derive(Clone)]
+struct Told(Option<Time>);
+
+impl CongestionControl for Told {
+    fn on_ack(&mut self, _: &mut Window, ack: &Ack) {
+        self.0 = self.0.or(ack.ece.then_some(ack.now));
+    }
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd
+    }
+}
+
+/// a switch speaks to a sender with the ECE of an ACK, and both are written outside the
+/// library. one segment at a time: it and its ACK are on two wires each. the third ACK is
+/// at the switch one wire before the third round trip ends, and says what holds then
+#[test]
+fn a_switch_tells_a_sender_with_an_ack() {
+    let delay = Duration::from_us(1);
+    let trip = (DATA + ACK) * 2 + delay * 4;
+    let at_switch = trip * 3 - (ACK + delay);
+    for (told, heard) in [
+        (at_switch, trip * 3),
+        (at_switch + Duration::from_ps(1), trip * 4),
+    ] {
+        let mut network = Network::with_program(1, Tells(Time::ZERO + told));
+        let switch = network.switch(Duration::ZERO);
+        let config = Config {
+            initial_window: 1,
+            ..Config::new(MIN_RTO, None)
+        };
+        for _ in 0..2 {
+            let tcp = Tcp::new(config, Told(None));
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            (network.host(switch, link(BYTE, delay), queues, tcp, Arrivals)).unwrap();
+        }
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 1 << 30,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        let built = network.build().unwrap();
+        let mut run = Sequential::new(built.inputs);
+        run.run(Time::ZERO + trip * 5, &mut ()).unwrap();
+        let sender = run.node(built.hosts[0]).host().unwrap().transport();
+        assert_eq!(sender.congestion(0).unwrap().0, Some(Time::ZERO + heard));
+    }
 }

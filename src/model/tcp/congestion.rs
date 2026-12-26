@@ -25,6 +25,8 @@ pub struct Ack {
     pub acked: u64,
     /// smoothed RTT (RFC 6298)
     pub srtt: Duration,
+    /// ECE of the ACK: its segment came with CE, or a switch says something with it
+    pub ece: bool,
 }
 
 /// what the sender does about losses
