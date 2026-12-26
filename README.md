@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. It can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-four papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. It can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-five papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 
@@ -10,7 +10,7 @@ margay is early: the interfaces change until 0.1.0.
 
 - Ultra Ethernet's transport (UE 1.1) with NSCC and with receiver credit (RCCC), packet trimming, and packet spraying by entropy value, REPS among the ways to do it. MRC, which leaves a path or a port that fails.
 - RoCEv2 with go-back-N and with HPCC, DCQCN, TIMELY, DCTCP, PowerTCP or Swift. NDP.
-- TCP with Reno, CUBIC, DCTCP, Vegas or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities.
+- TCP with Reno, CUBIC, DCTCP, Vegas or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities. TDTCP, with a window for each of several networks that take turns.
 - Switches with ECMP, source routing or packet spraying, store-and-forward or cut-through. Ports with traffic classes, ECN, trimming and queues by rank. Shared buffers with dynamic thresholds, PFC, and the credit-based flow control of UE 1.1. Links with random loss, and link layer retry.
 - Programs in switches: telemetry in packets, CSIG of UE 1.1, which reaches the sender with the ACK, forwarding with state such as CONGA, LetFlow and DRILL, packets held back, and messages from switch to switch.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time: over a schedule, with routes that follow it as in Opera, or by demand, with a controller that racks report to, beside packet switches or without.
@@ -103,7 +103,8 @@ The table shows how close margay comes to some of the results it has been compar
 | HPCC, DCQCN, TIMELY and DCTCP over RoCEv2, mean FCT slowdown on 320 hosts | 3% | the ns-3 of the HPCC authors |
 | A victim flow under PFC at 40 Gb/s, median throughput | 9.3 Gb/s for 10, and 4.7 Gb/s for 4.5 | the testbed of the DCQCN paper |
 | Opera, mean FCT on 648 hosts | 3% | the simulator of its authors |
-| CUBIC, and reTCP with room made ahead, on a circuit of 180 us in every 4.8 ms: share of the circuit in use | 6 points in nineteen cases, 12 at most in five | the testbed of the reTCP paper |
+| CUBIC, and reTCP with room made ahead, on a circuit of 180 us in every 4.8 ms: share of the circuit in use | 6 points in nineteen cases, 11 at most in five | the testbed of the reTCP paper |
+| TDTCP, a window for each of two networks: throughput over that of CUBIC | 26% for 24% | the testbed of its paper |
 | CONGA, LetFlow and DRILL, mean FCT | 4% in twelve cases of fourteen, 9% in two | the ns-3 of the Hermes authors |
 | pFabric, mean FCT on 144 hosts | 0.2% | the simulator of the pHost authors |
 | NDP, FCT | 0.5% | htsim |

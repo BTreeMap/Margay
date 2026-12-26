@@ -143,10 +143,11 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Routes that change: failures, circuits | Opera, Jupiter | tables by time, or messages between switches | written for circuits, over a schedule or by demand. Not for failures |
 | A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | written. Ultra Ethernet's transport uses every plane and leaves one when its port or the peer's fails |
 | Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | written |
+| A window, an RTT and a loss recovery for each of several networks that take turns | TDTCP | transport, and a message from a switch to its hosts | written |
 | Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | written |
 | Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | a constant latency is part of the delay of the link to the host. A service time is not written |
 | Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | written for NDP and RCCC |
-| Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce. The ASTRA-sim binding is not |
+| Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce, and [ASTRA-sim](../bindings/README.md#astra-sim) as another |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
 | Skipping a steady state, exactly where a state repeats | Wormhole | a copy of a run, which is written, and a fingerprint of its state relative to the present | not written |
 | Partitions and threads chosen by a policy, heuristic or learned | Unison | a result that does not depend on the choice, and event counts per partition | the first holds |
@@ -156,7 +157,7 @@ Nothing in the table needs more from the kernel than nodes, edges with a minimum
 The model interfaces that carried the first transports did not hold for all of these. Six change before 0.1.0, and the first five are written.
 
 1. Host and address. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
-2. Application. A host is a transport and an application above it. The transport tells the application what arrived and what it is done with, and the application starts flows and sets timers. Input events go to the application. A collective is one application, and the ASTRA-sim binding will be another. [Hosts](#hosts) describes both.
+2. Application. A host is a transport and an application above it. The transport tells the application what arrived and what it is done with, and the application starts flows and sets timers. Input events go to the application. A collective is one application, and a program behind the C interface is another. [Hosts](#hosts) describes both.
 3. Queue and buffer. A port has a queue per traffic class, each in order of arrival or by rank. A switch may have a buffer that all its queues share, with dynamic thresholds, and PFC accounts in it for what came in at each port. Weighted round robin is not written.
 4. Header. What a switch does with a packet goes through its program. `departs` is offered the queue length, the bytes sent and the speed of the port as a packet leaves, and writes into the header of a transport that has room for them, or into a part of its own that hosts do not see. A program that uses none of this costs nothing.
 5. Forwarding. A program sees every packet and the state of all ports, keeps state of its own, and sends the packet where it wants. It can hold packets back, set timers and exchange messages with the switch at the far end of a port. [Switch programs](#switch-programs) describes it.
@@ -243,7 +244,7 @@ What a reconfiguration costs is not one number. Published values differ by many 
 
 There are two ways to use circuits. Over a schedule given before the run, `Network::routing_schedule` works out the routes of every switch for each time slice, and the program `ScheduledRouting` forwards by them, which covers Opera and RotorNet. By demand, the program `DemandAware` gives each ToR a virtual output queue for every other rack, and the ToRs report the lengths. A controller computes the matching from that demand, with an algorithm that is a parameter, and packets without a circuit go over packet switches if there are any. Helios and c-Through work this way.
 
-A switch can also tell the hosts what it knows of the circuits. In `examples/retcp_2020.rs` it holds more packets some time before a circuit comes and says so with the ECE bit of the ACKs that pass, and the sender doubles its window while the bit is set, as in [reTCP](../reproductions/retcp-2020/README.md). Both sides are written outside the library, against `Program` and `CongestionControl`.
+A switch can also tell the hosts what it knows of the circuits, in two ways. In `examples/etalon` it holds more packets some time before a circuit comes and says so with the ECE bit of the ACKs that pass, and the sender doubles its window while the bit is set, as in [reTCP](../reproductions/retcp-2020/README.md). Both sides are written outside the library, against `Program` and `CongestionControl`. Or it sends its hosts a message when another network is there. TCP with `Config::tdns` then goes over to the window, the RTT and the loss recovery it has for that one, as in [TDTCP](../reproductions/tdtcp-2022/README.md).
 
 The limits, the one that rules out most first. All are limits of what is written.
 
