@@ -162,6 +162,8 @@ impl<T: Transport, A: Application> Host<T, A> {
         (transport, app): (T, A),
         directory: Arc<Directory>,
     ) -> Host<T, A> {
+        let numbered = Port::are_numbered(ports.iter().map(|(_, port)| port));
+        assert!(numbered, "port n of a host has number n");
         let attached = |(address, port)| Attached {
             address,
             port,

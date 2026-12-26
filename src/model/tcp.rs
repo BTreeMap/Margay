@@ -258,6 +258,10 @@ impl Config {
 impl<C: CongestionControl> Tcp<C> {
     /// every flow it sends starts with a copy of `congestion`
     pub fn new(config: Config, congestion: C) -> Tcp<C> {
+        assert!(
+            config.mss > 0 && config.initial_window > 0,
+            "a flow must send at once"
+        );
         Tcp {
             config,
             congestion,

@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 
 /// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
-    Duration::from_ps(5_000 * metres)
+    Duration::from_ns(5).times(metres)
 }
 
 /// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
@@ -21,7 +21,11 @@ pub struct Speed(Duration);
 impl Speed {
     /// panics unless a byte takes whole picoseconds: `gbps` must divide 8,000
     pub const fn gbps(gbps: u64) -> Speed {
-        Speed::mbps(gbps * 1_000)
+        assert!(
+            gbps > 0 && 8_000 % gbps == 0,
+            "a byte must take whole picoseconds"
+        );
+        Speed(Duration::from_ps(8_000 / gbps))
     }
 
     /// panics unless a byte takes whole picoseconds: `mbps` must divide 8,000,000
@@ -46,7 +50,7 @@ impl Speed {
 
     /// serialization delay of `bytes`
     pub const fn time(self, bytes: u64) -> Duration {
-        Duration::from_ps(self.0.as_ps() * bytes)
+        self.0.times(bytes)
     }
 }
 
@@ -190,6 +194,11 @@ pub struct Port<H> {
 impl<H> Port<H> {
     /// port `number` of its node, sending on the outgoing edge of that number
     pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port<H> {
+        let mut trims = queues.iter().filter_map(|queue| queue.trim);
+        assert!(
+            trims.all(|trim| usize::from(trim.class) < queues.len()),
+            "trimmed packets need a queue of their class"
+        );
         Port {
             number,
             link,
@@ -206,6 +215,16 @@ impl<H> Port<H> {
             random,
             counters: Counters::default(),
         }
+    }
+
+    /// whether `ports`, all of one node, have the numbers of their places
+    pub(super) fn are_numbered<'a>(mut ports: impl Iterator<Item = &'a Port<H>>) -> bool
+    where
+        H: 'a,
+    {
+        (0..)
+            .zip(&mut ports)
+            .all(|(place, port)| port.number == place)
     }
 
     /// the same port to an end that acts on a packet once `bytes` of it have arrived, as a
@@ -229,6 +248,13 @@ impl<H> Port<H> {
         mut packet: Packet<H>,
         out: &mut impl Wire<H>,
     ) -> Admission {
+        // checked while the port is idle too: a class it lacks is a mistake in the set-up,
+        // and would otherwise show as drops under load
+        let class = usize::from(packet.class);
+        assert!(
+            class < self.queues.len(),
+            "a packet of a class the port has no queue for"
+        );
         if now >= self.free_at && !self.armed {
             self.transmit(now, packet, out);
             return Admission::Accepted;
@@ -364,7 +390,8 @@ impl<H> Port<H> {
             delay,
             loss,
         } = self.link;
-        let sent = speed.time((preamble + packet.bytes).into());
+        let preamble = u64::from(preamble);
+        let sent = speed.time(preamble + u64::from(packet.bytes));
         self.free_at = now + sent + speed.time(ifg.into());
         self.leaving = (now + sent, packet.class, packet.bytes);
         self.counters.packets += 1;
@@ -383,7 +410,10 @@ impl<H> Port<H> {
                 bytes: packet.bytes,
             });
         }
-        let heard = speed.time((preamble + packet.bytes.min(self.head)).into());
+        let heard = match packet.bytes > self.head {
+            true => speed.time(preamble + u64::from(self.head)),
+            false => sent,
+        };
         out.send(Outgoing(self.number), heard + delay, packet);
     }
 

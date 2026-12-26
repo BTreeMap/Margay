@@ -14,8 +14,8 @@ pub struct FatTree {
 }
 
 impl FatTree {
-    /// `stack` makes the transport and the application of each host from its number.
-    /// queues: of every switch port, then of every host port
+    /// `k` is even. `stack` makes the transport and the application of each host from its
+    /// number. queues: of every switch port, then of every host port
     pub fn new<T: Transport, A: Application>(
         network: &mut Network<T, A>,
         k: u32,
@@ -23,6 +23,9 @@ impl FatTree {
         (switch, host): (&[Queue], &[Queue]),
         mut stack: impl FnMut(u32) -> (T, A),
     ) -> Result<FatTree, NetworkError> {
+        if k == 0 || !k.is_multiple_of(2) {
+            return Err(NetworkError::FatTree(k));
+        }
         let half = k / 2;
         let cores: Vec<_> = (0..half * half).map(|_| network.switch(latency)).collect();
         let mut hosts = Vec::new();

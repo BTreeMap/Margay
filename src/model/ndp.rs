@@ -156,6 +156,10 @@ impl Permutation {
 impl Ndp {
     /// `random`: the stream this host shuffles its paths with
     pub fn new(config: Config, random: Random) -> Ndp {
+        assert!(
+            config.mss > 0 && config.initial_window > 0,
+            "a flow must send at once"
+        );
         let pacer = Pacer {
             last: Time::ZERO,
             armed: false,

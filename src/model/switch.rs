@@ -81,6 +81,10 @@ impl<H> Switch<H> {
         (route, next_hops): (Vec<u32>, Vec<NextHops>),
         (multipath, salt): (Multipath, u64),
     ) -> Switch<H> {
+        assert!(
+            Port::are_numbered(ports.iter()),
+            "port n of a switch has number n"
+        );
         Switch {
             number,
             ports,

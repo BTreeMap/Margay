@@ -60,6 +60,11 @@ impl Duration {
         self.0
     }
 
+    /// `count` times as long, as `*` is outside of a constant
+    pub const fn times(self, count: u64) -> Duration {
+        Duration::scaled(count, self.0)
+    }
+
     const fn scaled(count: u64, ps: u64) -> Duration {
         match count.checked_mul(ps) {
             Some(ps) => Duration(ps),
@@ -104,7 +109,7 @@ impl Mul<u64> for Duration {
     type Output = Duration;
 
     fn mul(self, count: u64) -> Duration {
-        Duration::scaled(count, self.0)
+        self.times(count)
     }
 }
 

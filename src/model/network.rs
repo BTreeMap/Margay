@@ -117,6 +117,8 @@ pub enum NetworkError {
     NoSuchOcs(OcsId),
     /// no such port, or a port connected to itself
     NoSuchPort(u32),
+    /// a fat tree of switches of this many ports: half go up and half down
+    FatTree(u32),
     Input(InputError),
 }
 
@@ -134,6 +136,12 @@ impl std::fmt::Display for NetworkError {
             NetworkError::NoSuchOcs(ocs) => write!(f, "no optical circuit switch {}", ocs.0),
             NetworkError::NoSuchPort(port) => {
                 write!(f, "no port {port}, or port {port} joined to itself")
+            }
+            NetworkError::FatTree(ports) => {
+                write!(
+                    f,
+                    "a fat tree of switches of {ports} ports, not an even number"
+                )
             }
             NetworkError::Input(error) => error.fmt(f),
         }

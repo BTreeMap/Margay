@@ -7,8 +7,9 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Arrivals, Built, Counters, Device, Fault, Flow, HostId, Link, Loss, MarkAt, Marking,
-    Network, NetworkError, OpenLoop, Queue, Record, Speed, SwitchId, Trim, cable, open_loop,
+    Address, Arrivals, Built, Counters, Device, FatTree, Fault, Flow, HostId, Link, Loss, MarkAt,
+    Marking, Network, NetworkError, OpenLoop, Queue, Record, Speed, SwitchId, Trim, cable,
+    open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -703,4 +704,63 @@ fn a_description_is_checked() {
         to: NodeId(1),
     };
     assert!(matches!(network.build(), Err(NetworkError::Input(error)) if error == zero));
+}
+
+/// what cannot work is refused where it is set up, and not found later as odd results
+#[test]
+fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
+    for k in [0, 1, 3] {
+        let mut network = Network::new(1);
+        let stack = |_| (burst(false), Arrivals);
+        let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
+        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, stack);
+        assert_eq!(tree.err(), Some(NetworkError::FatTree(k)));
+    }
+}
+
+/// at the first packet, while the port is idle
+#[test]
+#[should_panic(expected = "a packet of a class the port has no queue for")]
+fn a_class_needs_a_queue() {
+    // the open-loop sender of these tests sends in class 1
+    let (mut network, hosts) = star(2, &[CONTROL]);
+    let flow = Flow {
+        dst: hosts[1],
+        id: 0,
+        size: PAYLOAD,
+    };
+    network.start(Time::ZERO, hosts[0], flow).unwrap();
+    run(network);
+}
+
+#[test]
+#[should_panic(expected = "trimmed packets need a queue of their class")]
+fn a_trimmed_packet_needs_a_queue() {
+    let trim = Some(Trim {
+        bytes: 64,
+        class: 2,
+        newest: false,
+        last_hop: false,
+    });
+    let queue = Queue {
+        trim,
+        ..data(1 << 20)
+    };
+    let (network, _) = star(2, &[CONTROL, queue]);
+    let _ = network.build();
+}
+
+/// in a release build too: a time past 2^64 ps does not start again at zero
+#[test]
+fn times_that_do_not_fit_are_refused() {
+    let panics = |compute: fn() -> Duration| std::panic::catch_unwind(compute).is_err();
+    assert!(panics(
+        || Speed::per_byte(Duration::from_ps(1 << 63)).time(2)
+    ));
+    assert!(panics(|| Speed::gbps((1 << 61) + 1).byte()));
+    assert!(panics(|| cable(u64::MAX)));
+    assert_eq!(
+        Speed::per_byte(Duration::from_ps(1 << 62)).time(3),
+        Duration::from_ps(3 << 62)
+    );
 }
