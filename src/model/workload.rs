@@ -1,6 +1,6 @@
 //! flow arrivals: sizes from a flow size distribution, starts as a Poisson process at
 //! every host. integers only, so a workload is the same on every machine. `presets` has
-//! published distributions
+//! published distributions. or read from a connection matrix
 
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -165,6 +165,86 @@ pub fn poisson(
     arrivals
 }
 
+/// where a connection matrix cannot be read
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MatrixError {
+    /// from 1. none if the file is not whole
+    pub line: Option<usize>,
+    /// what is wrong or missing
+    pub word: String,
+}
+
+impl std::fmt::Display for MatrixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "connection matrix, line {line}: {}", self.word),
+            None => write!(f, "connection matrix: {}", self.word),
+        }
+    }
+}
+
+impl std::error::Error for MatrixError {}
+
+/// the flows of a connection matrix, htsim's file format, in the order of the file:
+/// `7->5 id 1 start 0 size 2000000`, with the start in us. an id is read and not kept.
+/// anything else on a line, a trigger for one, is an error
+pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, MatrixError> {
+    let (mut arrivals, mut nodes, mut connections) = (Vec::new(), None, None);
+    for (number, line) in text.lines().enumerate() {
+        let wrong = |word: &str| MatrixError {
+            line: Some(number + 1),
+            word: word.to_owned(),
+        };
+        let mut words = line.split_whitespace();
+        let first = match words.next() {
+            Some(word) if !word.starts_with('#') => word,
+            _ => continue,
+        };
+        let mut value = |name: &str| words.next().ok_or_else(|| wrong(name));
+        let count = |word: &str| word.parse::<u32>().map_err(|_| wrong(word));
+        if first == "Nodes" {
+            nodes = Some(count(value(first)?)?);
+            continue;
+        }
+        if first == "Connections" {
+            connections = Some(count(value(first)?)?);
+            continue;
+        }
+        let (src, dst) = first.split_once("->").ok_or_else(|| wrong(first))?;
+        let (src, dst) = (count(src)?, count(dst)?);
+        if nodes.is_some_and(|nodes| src >= nodes || dst >= nodes) {
+            return Err(wrong(first));
+        }
+        let (mut at, mut size) = (None, None);
+        while let Ok(name) = value("") {
+            let word = value(name)?;
+            match name {
+                "id" => _ = count(word)?,
+                "size" => size = Some(word.parse().map_err(|_| wrong(word))?),
+                "start" => {
+                    let us = word.parse::<f64>().ok().filter(|us| *us >= 0.0);
+                    let ps = us.ok_or_else(|| wrong(word))? * 1e6;
+                    at = Some(Time::ZERO + Duration::from_ps(ps as u64));
+                }
+                _ => return Err(wrong(name)),
+            }
+        }
+        arrivals.push(Arrival {
+            at: at.ok_or_else(|| wrong("no start"))?,
+            src,
+            dst,
+            size: size.ok_or_else(|| wrong("no size"))?,
+        });
+    }
+    match connections {
+        Some(connections) if connections as usize != arrivals.len() => Err(MatrixError {
+            line: None,
+            word: format!("{} flows, not {connections}", arrivals.len()),
+        }),
+        _ => Ok(arrivals),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +274,32 @@ mod tests {
         assert_eq!(sizes.quantile(3 << 62), 2_000);
         assert_eq!(sizes.quantile(u64::MAX), 2_999);
         assert_eq!(sizes.mean(), 1_250);
+    }
+
+    #[test]
+    fn a_connection_matrix_is_read_in_full_or_not_at_all() {
+        let read = |text: &str| connection_matrix(text).map_err(|error| (error.line, error.word));
+        let text = "Nodes 4\nConnections 2\n# one flow and one more\n\
+                    3->1 id 7 start 0.5 size 2000\n\n0->3 start 12 size 1\n";
+        let flow = |us: f64, src, dst, size| Arrival {
+            at: Time::ZERO + Duration::from_ps((us * 1e6) as u64),
+            src,
+            dst,
+            size,
+        };
+        assert_eq!(
+            read(text),
+            Ok(vec![flow(0.5, 3, 1, 2_000), flow(12.0, 0, 3, 1)])
+        );
+        let stops = |text, line, word: &str| assert_eq!(read(text), Err((line, word.to_owned())));
+        stops("Nodes 4\n4->1 start 0 size 1", Some(2), "4->1");
+        stops("0->1 start 0", Some(1), "no size");
+        stops("0->1 size 1", Some(1), "no start");
+        stops("0->1 size", Some(1), "size");
+        stops("0->1 start -1 size 1", Some(1), "-1");
+        stops("0->1 id 1 trigger 1 size 1", Some(1), "trigger");
+        stops("trigger id 1 oneshot", Some(1), "trigger");
+        stops("Connections 2\n0->1 start 0 size 1", None, "1 flows, not 2");
     }
 
     /// 100,000 times from a mean of 1 us: the mean, and the mean square, which is twice

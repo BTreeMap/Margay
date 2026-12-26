@@ -5,6 +5,7 @@
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
+use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
     Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
     Trimming, ndp,
@@ -84,30 +85,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         host,
     )?;
 
-    // lines of htsim's format: "7->5 id 1 start 0 size 2000000", start in microseconds
-    let mut flows = Vec::new();
-    for line in std::fs::read_to_string(matrix)?
-        .lines()
-        .filter(|line| line.contains("->"))
-    {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let (from, to) = words[0].split_once("->").ok_or("a flow is from->to")?;
-        let after = |name| {
-            words
-                .iter()
-                .position(|word| *word == name)
-                .map(|at| words[at + 1])
-        };
-        let (from, to): (u32, u32) = (from.parse()?, to.parse()?);
-        let start: f64 = after("start").ok_or("no start")?.parse()?;
-        let flow = Flow {
-            dst: tree.hosts[to as usize],
-            id: flows.len() as u32,
-            size: after("size").ok_or("no size")?.parse()?,
-        };
-        let start = Time::ZERO + Duration::from_ps((start * 1e6) as u64);
-        network.start(start, tree.hosts[from as usize], flow)?;
-        flows.push((from, to));
+    let flows = connection_matrix(&std::fs::read_to_string(matrix)?)?;
+    for (id, flow) in flows.iter().enumerate() {
+        let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
+        let (id, size) = (id as u32, flow.size);
+        network.start(flow.at, src, Flow { dst, id, size })?;
     }
 
     let (inputs, _) = network.build()?;
@@ -122,9 +104,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..
         }) = record
         {
-            let (from, to) = flows[*flow as usize];
+            let Arrival { src, dst, .. } = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
-            println!("ndp::Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
+            println!("ndp::Flow ndp_{src}_{dst} finished at {micros:.3} sent again {again}");
         }
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
