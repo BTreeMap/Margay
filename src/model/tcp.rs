@@ -1,7 +1,17 @@
-//! TCP NewReno (RFC 5681, RFC 6582) with the RTO of RFC 6298, and DCTCP on top as its
+//! TCP: the loss recovery of NewReno (RFC 5681, RFC 6582) and the RTO of RFC 6298 under
+//! every congestion control. `Algorithm` has those written here, Reno and CUBIC, and
+//! `CongestionControl` is what another one implements. DCTCP reacts to ECN on top, as its
 //! paper has it (Alizadeh et al., SIGCOMM 2010) or as Linux does (`Reduction`).
 //! simplified: no handshake, no receive window, no SACK, and every segment but a flow's
 //! last is full
+
+mod congestion;
+mod cubic;
+mod reno;
+
+pub use congestion::{Ack, Algorithm, CongestionControl, Window};
+pub use cubic::Cubic;
+pub use reno::{Increase, Reno};
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
@@ -28,22 +38,8 @@ pub struct Config {
     /// full segments one ACK may count for as cwnd grows: L of RFC 3465, 1 at least.
     /// Linux has no limit: `u32::MAX`
     pub abc_limit: u32,
-    pub increase: Increase,
     /// traffic class of every packet
     pub class: u8,
-}
-
-/// additive increase in congestion avoidance: one segment per RTT (RFC 5681)
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Increase {
-    /// per ACK, by mss * acked / cwnd: that RFC's equation 3 without its rounding, as
-    /// ns-2 computes it
-    PerAck,
-    /// one segment once cwnd bytes are acknowledged, as that RFC recommends
-    PerWindow {
-        /// the count starts again when cwnd is reduced. Linux's does, ns-3's does not
-        restart: bool,
-    },
 }
 
 /// `presets` has the values of the paper, of Linux and of ns-3
@@ -141,10 +137,12 @@ pub enum Cause {
 
 /// TCP at one host
 #[derive(Clone)]
-pub struct Tcp {
+pub struct Tcp<C = Algorithm> {
     config: Config,
+    /// what every flow it sends starts with
+    congestion: C,
     /// by `Flow::id`
-    senders: BTreeMap<u32, Sender>,
+    senders: BTreeMap<u32, Sender<C>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
 }
@@ -173,10 +171,11 @@ struct Delayed {
 
 /// names as RFC 793, RFC 5681, RFC 6298 and RFC 6582 have them
 #[derive(Clone)]
-struct Sender {
+struct Sender<C> {
     flow: Flow,
     dst: Address,
     began: Time,
+    congestion: C,
     snd_una: u64,
     /// below `snd_max` after an RTO: it goes back to `snd_una`
     snd_nxt: u64,
@@ -184,9 +183,6 @@ struct Sender {
     snd_max: u64,
     cwnd: u64,
     ssthresh: u64,
-    /// acknowledged in congestion avoidance and not yet in cwnd. `Increase::PerWindow`:
-    /// bytes. `Increase::PerAck`: bytes times mss, less than one byte of cwnd
-    cwnd_cnt: u64,
     dupacks: u32,
     state: State,
     /// no fast retransmit before `snd_una` reaches this
@@ -255,16 +251,17 @@ impl Config {
             dctcp,
             delayed_ack: None,
             abc_limit: 1,
-            increase: Increase::PerAck,
             class: 0,
         }
     }
 }
 
-impl Tcp {
-    pub fn new(config: Config) -> Tcp {
+impl<C: CongestionControl> Tcp<C> {
+    /// every flow it sends starts with a copy of `congestion`
+    pub fn new(config: Config, congestion: C) -> Tcp<C> {
         Tcp {
             config,
+            congestion,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
         }
@@ -273,6 +270,11 @@ impl Tcp {
     /// in bytes, of a flow it sends
     pub fn cwnd(&self, flow: u32) -> Option<u64> {
         Some(self.senders.get(&flow)?.cwnd)
+    }
+
+    /// the congestion control of a flow it sends
+    pub fn congestion(&self, flow: u32) -> Option<&C> {
+        Some(&self.senders.get(&flow)?.congestion)
     }
 
     /// DCTCP's alpha of a flow it sends, in parts of 2^20
@@ -292,18 +294,18 @@ impl Tcp {
     }
 }
 
-impl Sender {
-    fn new(config: &Config, flow: Flow, dst: Address, began: Time) -> Sender {
+impl<C: CongestionControl> Sender<C> {
+    fn new(config: &Config, congestion: C, (flow, dst): (Flow, Address), began: Time) -> Sender<C> {
         Sender {
             flow,
             dst,
             began,
+            congestion,
             snd_una: 0,
             snd_nxt: 0,
             snd_max: 0,
             cwnd: u64::from(config.initial_window) * u64::from(config.mss),
             ssthresh: u64::MAX,
-            cwnd_cnt: 0,
             dupacks: 0,
             state: State::Open,
             recover: 0,
@@ -322,7 +324,7 @@ impl Sender {
         }
     }
 
-    fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp>) -> Packet<Segment> {
+    fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Segment> {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
         Packet {
             dst: self.dst,
@@ -347,7 +349,7 @@ impl Sender {
     }
 
     /// sends what cwnd allows
-    fn fill(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
+    fn fill(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         while self.snd_nxt < self.flow.size {
             let end = (self.snd_nxt + u64::from(config.mss)).min(self.flow.size);
             if end > self.snd_una + self.cwnd {
@@ -363,13 +365,13 @@ impl Sender {
         self.arm_rto(nic);
     }
 
-    fn retransmit(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
+    fn retransmit(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         self.retransmits += 1;
         nic.send(0, self.packet(config, self.snd_una, nic));
     }
 
     /// keeps a timer pending for `rto_at` while anything is unacknowledged
-    fn arm_rto(&mut self, nic: &mut impl Nic<Tcp>) {
+    fn arm_rto(&mut self, nic: &mut impl Nic<Tcp<C>>) {
         if self.snd_una == self.snd_max {
             self.rto_at = None;
         } else if self.rto_at.is_none() {
@@ -403,7 +405,7 @@ impl Sender {
         dctcp: Dctcp,
         acked: u64,
         ece: bool,
-        nic: &mut impl Nic<Tcp>,
+        nic: &mut impl Nic<Tcp<C>>,
     ) {
         let (alpha, shift_g) = (&mut self.dctcp, dctcp.shift_g);
         alpha.seen.0 += acked;
@@ -416,8 +418,13 @@ impl Sender {
         if ece && self.snd_una > alpha.cwr_end && !matches!(self.state, State::Recovery(_)) {
             alpha.cwr_end = self.snd_max;
             let reduced = self.cwnd - (self.cwnd * alpha.value / ONE) / 2;
-            self.restart_count(config.increase);
             let mss = u64::from(config.mss);
+            let window = Window {
+                cwnd: self.cwnd,
+                ssthresh: self.ssthresh,
+            };
+            let flight = self.snd_max - self.snd_una;
+            self.congestion.reduce(Cause::Ecn, &window, flight, mss);
             let min_cwnd = u64::from(dctcp.min_cwnd.max(1)) * mss;
             if dctcp.reduction == Reduction::Prr {
                 self.ssthresh = reduced.max(min_cwnd);
@@ -460,44 +467,17 @@ impl Sender {
         self.cwnd = flight + may;
     }
 
-    /// slow start below ssthresh (RFC 5681). `PerAck` is that RFC to the letter.
-    /// `PerWindow` is Linux's tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start
-    /// ends at ssthresh, and the rest of `acked` counts toward congestion avoidance
-    fn grow(&mut self, increase: Increase, acked: u64, mss: u64) {
-        let (above, per) = match increase {
-            Increase::PerAck if self.cwnd < self.ssthresh => {
-                self.cwnd += acked;
-                return;
-            }
-            Increase::PerAck => (acked.saturating_mul(mss), 1),
-            Increase::PerWindow { .. } => {
-                let below = acked.min(self.ssthresh.saturating_sub(self.cwnd));
-                self.cwnd += below;
-                if acked == below {
-                    return;
-                }
-                // counted at a larger cwnd: no more than a segment for it
-                if self.cwnd_cnt >= self.cwnd {
-                    self.cwnd_cnt = 0;
-                    self.cwnd += mss;
-                }
-                (acked - below, mss)
-            }
+    /// ssthresh from the congestion control, for a loss found by `cause`
+    fn reduced(&mut self, cause: Cause, mss: u64) -> u64 {
+        let window = Window {
+            cwnd: self.cwnd,
+            ssthresh: self.ssthresh,
         };
-        self.cwnd_cnt = self.cwnd_cnt.saturating_add(above);
-        let windows = self.cwnd_cnt / self.cwnd;
-        self.cwnd_cnt -= windows * self.cwnd;
-        self.cwnd += windows * per;
+        let flight = self.snd_max - self.snd_una;
+        self.congestion.reduce(cause, &window, flight, mss)
     }
 
-    /// cwnd was reduced
-    fn restart_count(&mut self, increase: Increase) {
-        if increase == (Increase::PerWindow { restart: true }) {
-            self.cwnd_cnt = 0;
-        }
-    }
-
-    fn on_ack(&mut self, config: &Config, header: Segment, nic: &mut impl Nic<Tcp>) -> bool {
+    fn on_ack(&mut self, config: &Config, header: Segment, nic: &mut impl Nic<Tcp<C>>) -> bool {
         let Segment::Ack {
             ack, ts_echo, ece, ..
         } = header
@@ -538,7 +518,18 @@ impl Sender {
                     let frozen = !matches!(self.state, State::Open) || reduce_again;
                     if !frozen {
                         let abc = u64::from(config.abc_limit.max(1));
-                        self.grow(config.increase, acked.min(mss.saturating_mul(abc)), mss);
+                        let mut window = Window {
+                            cwnd: self.cwnd,
+                            ssthresh: self.ssthresh,
+                        };
+                        let ack = Ack {
+                            now: nic.now(),
+                            mss,
+                            acked: acked.min(mss.saturating_mul(abc)),
+                            srtt: Duration::from_ps(self.srtt_rttvar.map_or(0, |(srtt, _)| srtt)),
+                        };
+                        self.congestion.on_ack(&mut window, &ack);
+                        (self.cwnd, self.ssthresh) = (window.cwnd, window.ssthresh);
                     }
                 }
             }
@@ -550,9 +541,8 @@ impl Sender {
             if matches!(self.state, State::Recovery(_)) {
                 self.cwnd += mss;
             } else if self.dupacks == 3 && self.snd_una >= self.recover {
-                self.ssthresh = ((self.snd_max - self.snd_una) / 2).max(2 * mss);
+                self.ssthresh = self.reduced(Cause::DupAcks, mss);
                 self.cwnd = self.ssthresh + 3 * mss;
-                self.restart_count(config.increase);
                 (self.state, self.recover) = (State::Recovery(self.snd_max), self.snd_max);
                 let (flow, cause, cwnd) = (self.flow.id, Cause::DupAcks, self.ssthresh);
                 nic.record(|| Record::CwndReduced { flow, cause, cwnd });
@@ -565,16 +555,15 @@ impl Sender {
 
     /// a timer fired. if the RTO has expired: back to `snd_una` with a cwnd of one
     /// segment, and twice the RTO
-    fn on_timer(&mut self, config: &Config, nic: &mut impl Nic<Tcp>) {
+    fn on_timer(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         if self.timer.is_some_and(|timer| timer <= nic.now()) {
             self.timer = None;
         }
         if self.rto_at.is_some_and(|deadline| deadline <= nic.now()) {
             let mss = u64::from(config.mss);
             self.timeouts += 1;
-            self.ssthresh = ((self.snd_max - self.snd_una) / 2).max(2 * mss);
+            self.ssthresh = self.reduced(Cause::Timeout, mss);
             self.cwnd = mss;
-            self.restart_count(config.increase);
             (self.state, self.dupacks, self.recover) = (State::Open, 0, self.snd_max);
             self.snd_nxt = self.snd_una;
             self.rto = (self.rto * 2).min(MAX_RTO);
@@ -586,15 +575,16 @@ impl Sender {
     }
 }
 
-impl Transport for Tcp {
+impl<C: CongestionControl> Transport for Tcp<C> {
     type Header = Segment;
     type Timer = Timer;
     type Record = Record;
 
-    fn start<N: Nic<Tcp>>(&mut self, flow: Flow, nic: &mut N) {
+    fn start<N: Nic<Tcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = (nic.directory().address(flow.dst, 0))
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
-        let mut sender = Sender::new(&self.config, flow, dst, nic.now());
+        let congestion = self.congestion.clone();
+        let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
         sender.fill(&self.config, nic);
         if flow.size == 0 {
             nic.record(|| Record::Done {
@@ -609,7 +599,7 @@ impl Transport for Tcp {
         self.senders.insert(flow.id, sender);
     }
 
-    fn receive<N: Nic<Tcp>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
         match packet.header {
             Segment::Data {
                 flow,
@@ -719,7 +709,7 @@ impl Transport for Tcp {
         }
     }
 
-    fn timer<N: Nic<Tcp>>(&mut self, timer: Timer, nic: &mut N) {
+    fn timer<N: Nic<Tcp<C>>>(&mut self, timer: Timer, nic: &mut N) {
         match timer {
             Timer::Rto { flow } => {
                 if let Some(sender) = self.senders.get_mut(&flow) {
@@ -765,7 +755,7 @@ mod tests {
     const SEGMENT: u64 = 1_460;
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
-    fn nine_to_seven() -> Sender {
+    fn nine_to_seven() -> Sender<Algorithm> {
         let config = Config::new(Duration::from_ms(10), None);
         let flow = Flow {
             dst: HostId(0),
@@ -773,7 +763,7 @@ mod tests {
             size: u64::MAX,
         };
         let dst = Address { switch: 0, port: 0 };
-        let mut sender = Sender::new(&config, flow, dst, Time::ZERO);
+        let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
         (sender.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
         sender.state = State::Prr(Prr {
             ssthresh: 7 * SEGMENT,
@@ -785,7 +775,7 @@ mod tests {
     }
 
     /// one segment is acknowledged, and what the window then allows is sent, as `fill` would
-    fn acknowledge(sender: &mut Sender) -> u64 {
+    fn acknowledge(sender: &mut Sender<Algorithm>) -> u64 {
         sender.snd_una += SEGMENT;
         sender.prr(SEGMENT, SEGMENT);
         let sent = (sender.snd_una + sender.cwnd - sender.snd_max) / SEGMENT;
@@ -794,59 +784,6 @@ mod tests {
             prr.prr_out += sent * SEGMENT;
         }
         sent
-    }
-
-    /// a sender in congestion avoidance with a window of `segments`
-    fn avoiding(segments: u64) -> Sender {
-        let mut sender = nine_to_seven();
-        (sender.state, sender.ssthresh) = (State::Open, SEGMENT);
-        sender.cwnd = segments * SEGMENT;
-        sender
-    }
-
-    /// RFC 5681, equation 3, with nothing rounded away. at 1,000 segments an
-    /// acknowledgement is worth 1.46 bytes. 100 of them: 213,160,000 over a window
-    /// that goes from 1,460,000 to 1,460,145 is 145.99 bytes
-    #[test]
-    fn a_smooth_window_loses_no_part_of_a_byte() {
-        let mut sender = avoiding(1_000);
-        for _ in 0..100 {
-            sender.grow(Increase::PerAck, SEGMENT, SEGMENT);
-        }
-        assert_eq!(sender.cwnd, 1_000 * SEGMENT + 145);
-        // below the threshold every byte counts, and a segment may carry the window past it
-        sender.ssthresh = sender.cwnd + 1;
-        sender.grow(Increase::PerAck, SEGMENT, SEGMENT);
-        assert_eq!(sender.cwnd, 1_001 * SEGMENT + 145);
-    }
-
-    /// Linux's way: a segment once a window is acknowledged, ten acknowledgements at ten
-    /// segments and eleven at eleven
-    #[test]
-    fn a_stepped_window_grows_once_a_window_is_acknowledged() {
-        let stepped = Increase::PerWindow { restart: true };
-        let mut sender = avoiding(10);
-        for acknowledged in 1..=21 {
-            sender.grow(stepped, SEGMENT, SEGMENT);
-            let grown = [0, 10, 21].iter().filter(|at| **at <= acknowledged).count() as u64 - 1;
-            assert_eq!(sender.cwnd, (10 + grown) * SEGMENT, "{acknowledged}");
-        }
-        // slow start ends at the threshold, and the rest of the bytes count above it
-        let mut sender = avoiding(3);
-        sender.ssthresh = 3 * SEGMENT + 730;
-        sender.grow(stepped, SEGMENT, SEGMENT);
-        assert_eq!((sender.cwnd, sender.cwnd_cnt), (3 * SEGMENT + 730, 730));
-        // a cut starts the count again in Linux and not in ns-3
-        for (restart, left) in [(true, 0), (false, 730)] {
-            let mut cut = sender.clone();
-            cut.restart_count(Increase::PerWindow { restart });
-            assert_eq!(cut.cwnd_cnt, left);
-        }
-        // what was counted at a larger window is worth one segment and no more
-        let mut sender = avoiding(4);
-        sender.cwnd_cnt = 9 * SEGMENT;
-        sender.grow(stepped, SEGMENT, SEGMENT);
-        assert_eq!((sender.cwnd, sender.cwnd_cnt), (5 * SEGMENT, SEGMENT));
     }
 
     /// RFC 6937 by hand, nine segments to seven. the first acknowledgement lets one segment

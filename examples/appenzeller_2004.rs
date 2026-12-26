@@ -10,7 +10,7 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
-use margay::model::tcp::{Config, Tcp};
+use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
 use std::error::Error;
 
@@ -59,7 +59,7 @@ fn run(
         far,
         link(FAST, SHORT),
         (&ROOMY, &ROOMY),
-        Tcp::new(config),
+        Tcp::new(config, Algorithm::RENO),
         Arrivals,
     )?;
     let mut random = Random::new(seed, u32::MAX, 0);
@@ -72,7 +72,7 @@ fn run(
             near,
             link(FAST, cable),
             (&ROOMY, &ROOMY),
-            Tcp::new(config),
+            Tcp::new(config, Algorithm::RENO),
             Arrivals,
         )?;
         let flow = Flow {

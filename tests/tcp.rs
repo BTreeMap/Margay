@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
-use margay::model::tcp::{self, Cause, Config, Dctcp, Reduction, Tcp};
+use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
 use margay::model::{
     Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
     SwitchId, WhileDown,
@@ -86,11 +86,17 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
         switch,
         slow,
         (bottleneck, &ROOMY),
-        Tcp::new(config),
+        Tcp::new(config, Algorithm::RENO),
         Arrivals,
     );
     let senders = (0..40).map(|_| {
-        let host = network.host(switch, fast, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
+        let host = network.host(
+            switch,
+            fast,
+            (&ROOMY, &ROOMY),
+            Tcp::new(config, Algorithm::RENO),
+            Arrivals,
+        );
         host.unwrap()
     });
     Dumbbell {
@@ -619,7 +625,15 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
         .unwrap();
     let mut hosts = |switch, count: u32| -> Vec<HostId> {
         let link = link(BYTE * 10, delay);
-        let host = |_| network.host(switch, link, (&slow, &ROOMY), Tcp::new(config), Arrivals);
+        let host = |_| {
+            network.host(
+                switch,
+                link,
+                (&slow, &ROOMY),
+                Tcp::new(config, Algorithm::RENO),
+                Arrivals,
+            )
+        };
         (0..count).map(host).collect::<Result<_, _>>().unwrap()
     };
     let (s1, s2) = (hosts(first, 10), hosts(first, 20));
@@ -875,18 +889,17 @@ fn repeats_after_a_wait_do_not_cut() {
 
 /// one long flow, 30 ms each way at 100 Gb/s: a round trip of 60 ms with nothing queued.
 /// the link from the sender loses every packet whose count is a multiple of `one_in`.
-/// from the 10th reduction to the last before 400 s: the round trips between two reductions, least
-/// and most, the window a reduction leaves, and the segments that arrive in a round trip times
-/// the root of the loss rate, which is the C of Mathis et al.
-fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
+/// every reduction in the first 400 s: when, in round trips, and the window it leaves
+fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)> {
     let byte = Duration::from_ps(80);
     let way = link(byte, Duration::from_ms(15));
     let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
+    let tcp = || Tcp::new(config, growth);
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), Arrivals);
     let links = [way, Link { loss, ..way }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), Arrivals);
     let flow = Flow {
         dst: receiver.unwrap(),
         id: 0,
@@ -906,7 +919,15 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
         }
         _ => None,
     };
-    let (at, left): (Vec<f64>, Vec<u64>) = trace.iter().filter_map(cut).skip(10).unzip();
+    trace.iter().filter_map(cut).collect()
+}
+
+/// that flow with Reno, from its 10th reduction on: the round trips between two
+/// reductions, least and most, the window a reduction leaves, and the segments that arrive
+/// in a round trip times the root of the loss rate, which is the C of Mathis et al.
+fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
+    let reductions = reductions(config, Algorithm::RENO, one_in);
+    let (at, left): (Vec<f64>, Vec<u64>) = reductions.into_iter().skip(10).unzip();
     assert!(left.iter().all(|window| *window == left[0]), "{left:?}");
     let between = || at.windows(2).map(|pair| pair[1] - pair[0]);
     // of the packets of a cycle one is lost, and one is that one sent again
@@ -958,6 +979,66 @@ fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
     assert!((0.98..1.0).contains(&(c / every)), "{c}");
 }
 
+/// RFC 9438: from a reduction that found a window of W_max segments, CUBIC's window is
+/// 0.4 (t - K)^3 + W_max after t seconds, where K is the cube root of 0.3 W_max / 0.4.
+/// with one packet in 30,000 lost that is above what Reno would have. from each
+/// reduction, the time that function takes to send 30,000 packets, by its integral, and
+/// the window it has then: the next reduction comes within 2% of that time and finds a
+/// window within 1% of that one
+#[cfg(not(debug_assertions))]
+#[test]
+fn cubic_follows_its_window_function_from_loss_to_loss() {
+    use margay::model::presets::rfc_9438;
+    let config = Config::new(Duration::from_s(1), None);
+    let reductions = reductions(config, rfc_9438::CUBIC_ALONE, 30_000);
+    assert!(reductions.len() > 40, "{}", reductions.len());
+    let rtt = 0.06 + 80e-12 * (2.0 * 1_500.0 + 2.0 * 40.0);
+    // seconds until the function has sent `packets` from `w_max`, and its window then
+    let stage = |w_max: f64, packets: f64| {
+        let k = (w_max * 0.3 / 0.4).cbrt();
+        let sent = |t: f64| (w_max * t + 0.1 * ((t - k).powi(4) - k.powi(4))) / rtt;
+        let (mut low, mut high) = (0.0, 100.0 * k);
+        for _ in 0..100 {
+            let middle = (low + high) / 2.0;
+            match sent(middle) < packets {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        (low, w_max + 0.4 * (low - k).powi(3))
+    };
+    // a reduction leaves 0.7 of the window it found
+    let found = |left: u64| left as f64 / 0.7 / 1_460.0;
+    for pair in reductions[10..].windows(2) {
+        let (took, next) = stage(found(pair[0].1), 30_000.0);
+        let seen = (pair[1].0 - pair[0].0) * rtt;
+        assert!((seen / took - 1.0).abs() < 0.02, "{seen} s for {took} s");
+        let window = found(pair[1].1);
+        assert!((window / next - 1.0).abs() < 0.01, "{window} for {next}");
+    }
+    // far from the 1.054 (RTT / p)^0.75 = 291 segments of the RFC's section 5, which is
+    // where this sequence ends: after 60 losses the flow is still above it
+    let last = found(reductions[reductions.len() - 1].1) * 0.925;
+    assert!((300.0..360.0).contains(&last), "{last}");
+}
+
+/// with one packet in 1,000 lost at a round trip of 60 ms the cubic function is below
+/// what Reno would have, and CUBIC has Reno's window: 4.3: the same segments a round
+/// trip as Reno, within 3%
+#[test]
+fn cubic_is_no_slower_than_reno_where_reno_is_faster() {
+    use margay::model::presets::rfc_9438;
+    let config = Config::new(Duration::from_s(1), None);
+    let rate = |growth| {
+        let reductions = reductions(config, growth, 1_000);
+        let (first, last) = (reductions[10].0, reductions[reductions.len() - 1].0);
+        (reductions.len() - 11) as f64 * 999.0 / (last - first)
+    };
+    let (reno, cubic) = (rate(Algorithm::RENO), rate(rfc_9438::CUBIC_ALONE));
+    assert!((reno - 37.0).abs() < 0.01, "{reno}");
+    assert!((cubic / reno - 1.0).abs() < 0.03, "{cubic}");
+}
+
 /// percent used, from 100 s to 400 s, of a link of 155 Mb/s that `flows` long flows share
 /// behind a buffer of `buffer` packets. round trips are uniform from 80 ms to 120 ms and
 /// flows start over the first 20 s: `examples/appenzeller_2004.rs`
@@ -983,7 +1064,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
         far,
         link(fast, short),
         (&ROOMY, &ROOMY),
-        Tcp::new(config),
+        Tcp::new(config, Algorithm::RENO),
         Arrivals,
     );
     let mut random = Random::new(1, u32::MAX, 0);
@@ -994,7 +1075,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
             near,
             link(fast, cable),
             (&ROOMY, &ROOMY),
-            Tcp::new(config),
+            Tcp::new(config, Algorithm::RENO),
             Arrivals,
         );
         let flow = Flow {

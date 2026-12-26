@@ -12,7 +12,7 @@
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
-use margay::model::tcp::{Config, Dctcp, Tcp};
+use margay::model::tcp::{Algorithm, Config, Dctcp, Tcp};
 use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
 use std::error::Error;
 
@@ -49,7 +49,10 @@ fn marking(mark: Marking) -> [Queue; 1] {
 type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
-fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rates {
+fn run(
+    (preset, growth): (Config, Algorithm),
+    (delayed, patience): (Option<Duration>, Duration),
+) -> Rates {
     // the timers are the scenario's
     let config = Config {
         delayed_ack: delayed,
@@ -66,7 +69,15 @@ fn run(preset: Config, (delayed, patience): (Option<Duration>, Duration)) -> Rat
     let second = network.switch(Duration::ZERO);
     network.link(first, second, TRUNK, &fast)?;
     let mut hosts = |switch, count: u32| -> Result<Vec<HostId>, Box<dyn Error>> {
-        let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config), Arrivals);
+        let host = |_| {
+            network.host(
+                switch,
+                HOST,
+                (&slow, &ROOMY),
+                Tcp::new(config, growth),
+                Arrivals,
+            )
+        };
         Ok((0..count).map(host).collect::<Result<_, _>>()?)
     };
     let (s1, s2) = (hosts(first, 10)?, hosts(first, 20)?);
@@ -142,9 +153,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
     };
     let senders = [
-        (paper(1), "dctcp-2010"),
-        (paper(2), "dctcp-2010, two segments kept"),
-        (linux_6_18::TCP_DCTCP, "linux-6.18"),
+        ((paper(1), Algorithm::RENO), "dctcp-2010"),
+        ((paper(2), Algorithm::RENO), "dctcp-2010, two segments kept"),
+        ((linux_6_18::TCP_DCTCP, linux_6_18::RENO), "linux-6.18"),
     ];
     println!(
         "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"

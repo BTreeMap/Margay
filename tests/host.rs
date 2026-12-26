@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::app::{Ring, RingDone, Start};
 use margay::model::presets::csg_htsim_841d9e7;
-use margay::model::tcp::{self, Tcp};
+use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
     Application, Arrivals, Device, FatTree, Fault, Flow, HostId, LeafSpine, Link, Loss, Ndp,
     Network, NetworkError, OpenLoop, Queue, Random, Record, Speed, SwitchId, Transport, Trim,
@@ -287,7 +287,9 @@ fn a_ring_waits_for_each_chunk_before_the_next_step() {
 #[test]
 fn a_ring_over_tcp_waits_for_the_acknowledgement() {
     let config = tcp::Config::new(Duration::from_ms(10), None);
-    let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO), |_| Tcp::new(config));
+    let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO), |_| {
+        Tcp::new(config, Algorithm::RENO)
+    });
     let (data, ack) = (8 + 1_500, 8 + 40);
     let trip = BYTE * (2 * data + 2 * ack) + CABLE * 4 + LATENCY * 2;
     let want = RingDone {

@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{self, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
     Arrivals, Directory, Flow, HostId, LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue,
@@ -117,7 +117,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
-    let host = |_| (Tcp::new(config), Arrivals);
+    let host = |_| (Tcp::new(config, Algorithm::RENO), Arrivals);
     let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {

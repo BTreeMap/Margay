@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Increase, Reduction};
+use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -25,9 +25,12 @@ pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(200)),
     abc_limit: u32::MAX,
-    increase: Increase::PerWindow { restart: false },
     ..Config::new(Duration::from_s(1), None)
 };
+
+/// `TcpLinuxReno`: a segment once cwnd is acknowledged, the count kept when cwnd is
+/// reduced
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerWindow { restart: false }));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

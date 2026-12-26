@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Increase, Reduction};
+use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno};
 
 /// the kernel
 pub const SOURCE: Source = Source {
@@ -21,14 +21,18 @@ pub const DCTCP: Dctcp = Dctcp {
 };
 
 /// TCP without DCTCP: a first window of 10 segments, a patience of 200 ms at least, a
-/// lone segment answered after 40 ms, and growth by every segment acknowledged
+/// lone segment answered after 40 ms, and growth by every segment acknowledged. with
+/// `RENO` it is Linux's `reno`
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
     abc_limit: u32::MAX,
-    increase: Increase::PerWindow { restart: true },
     ..Config::new(Duration::from_ms(200), None)
 };
+
+/// `tcp_reno_cong_avoid`: a segment once cwnd is acknowledged, the count starting again
+/// when cwnd is reduced
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerWindow { restart: true }));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

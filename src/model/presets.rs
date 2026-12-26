@@ -15,6 +15,7 @@ pub mod mathis_1997;
 pub mod ndp_2017;
 pub mod ns_3_49;
 pub mod pfabric_2013;
+pub mod rfc_9438;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
 
@@ -34,7 +35,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 12] = [
+pub const ALL: [&Source; 13] = [
     &appenzeller_2004::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,
@@ -45,6 +46,7 @@ pub const ALL: [&Source; 12] = [
     &ndp_2017::SOURCE,
     &ns_3_49::SOURCE,
     &pfabric_2013::SOURCE,
+    &rfc_9438::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
 ];

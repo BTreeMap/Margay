@@ -3,7 +3,7 @@
 use margay::kernel::{Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| (Tcp::new(dctcp), Arrivals),
+        |_| (Tcp::new(dctcp, Algorithm::RENO), Arrivals),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
