@@ -59,12 +59,12 @@ The table shows wall time for the whole program, start to exit, on the machine o
 
 | Flows | htsim | margay | Ratio |
 | --- | --- | --- | --- |
-| Permutation, 432 of 2 MB | 1,316 ms | 345 ms | 3.8 |
-| Incast, 431 of 135 kB | 230 ms | 34 ms | 6.8 |
-| Incast, 431 of 900 kB | 603 ms | 107 ms | 5.6 |
-| Permutation, 432 of 20 MB | 14,194 ms | 3,112 ms | 4.6 |
+| Permutation, 432 of 2 MB | 1,059 ms | 225 ms | 4.7 |
+| Incast, 431 of 135 kB | 210 ms | 32 ms | 6.6 |
+| Incast, 431 of 900 kB | 544 ms | 111 ms | 4.9 |
+| Permutation, 432 of 20 MB | 9,490 ms | 2,154 ms | 4.4 |
 
-Both use one thread: margay runs on its sequential executor here. The last row is 20.8 million events in margay, 150 ns each.
+Both use one thread. On two, margay takes 132 ms and 1,208 ms for the two permutations. The last row is 20.8 million events in margay, 104 ns each.
 
 ## To run it again
 

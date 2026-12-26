@@ -20,7 +20,7 @@ The table gives each result, what margay gets, and what it was compared with.
 | [pFabric](pfabric-2013/README.md): flow completion times on 144 hosts | mean within 0.2%, in a third to a half of the time | the simulator of the pHost authors, on the same flows |
 | pFabric against an ideal scheduler, 10% to 80% load of web search and data mining flows | mean 0.7% to 11.1% above it | the paper: 0.7% to 17.8% |
 | [NDP](ndp-2017/README.md) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
-| [DCTCP](dctcp-2010/README.md) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
+| [DCTCP](dctcp-2010/README.md) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which takes 50 to 57 times as long |
 | DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
 | TCP throughput against loss rate, [Mathis et al.](mathis-1997/README.md) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
 | [CUBIC](rfc-9438/README.md)'s average window against loss rate | follows the window function of RFC 9438 from loss to loss within 2%; as Reno, within 4% of margay's Reno | the function and the tables of RFC 9438 |

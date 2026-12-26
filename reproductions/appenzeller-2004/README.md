@@ -66,7 +66,7 @@ Reno, which the paper names, uses 5 to 10 points less of the link than NewReno b
 
 ## Time taken
 
-On the machine of [performance.md](../../docs/performance.md), start to exit, the best of three runs taken in turn: 100 flows behind 64 packets take ns-2.35 7.96 s and margay 2.26 s, and 400 flows behind 64 packets take 12.62 s and 2.74 s. That is 3.5 and 4.6 times, for 400 simulated seconds.
+On the machine of [performance.md](../../docs/performance.md), start to exit, the best of three runs taken in turn: 100 flows behind 64 packets take ns-2.35 7.72 s and margay 2.27 s, and 400 flows behind 64 packets take 11.80 s and 2.88 s. That is 3.4 and 4.1 times, for 400 simulated seconds.
 
 ## Differences
 

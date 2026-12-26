@@ -1,6 +1,6 @@
 # DCTCP
 
-[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 2 packets and its period within 4.1%. On the paper's testbed with two bottlenecks margay gives each group of senders the measured throughput to within 2.6%, with one exception that ns-3 shares and that the section on it traces to the least window a sender keeps. ns-3.49 on the scenario of the analysis is compared with margay under ns-3's own rules, which the preset `ns-3.49` holds. With 10 flows the two are at most one packet apart on the maximum, two on the swing and 0.4% on the period. With 2 and 40 flows their periods are 2% apart when a window is cut at once, and 7% to 8% apart as ns-3 ships. One simulated second takes ns-3 45 to 56 times as long as margay.
+[DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) has switches mark packets when a queue is longer than a threshold, and senders shrink their windows by half the share of packets marked. Section 3.3 of the paper predicts the queue of N long flows by analysis and checks the prediction in ns-2 (Figure 12). margay's queue agrees with the analysis to one packet on the maximum for 2, 10 and 40 flows. For 2 and 10 flows its swing is within 2 packets and its period within 4.1%. On the paper's testbed with two bottlenecks margay gives each group of senders the measured throughput to within 2.6%, with one exception that ns-3 shares and that the section on it traces to the least window a sender keeps. ns-3.49 on the scenario of the analysis is compared with margay under ns-3's own rules, which the preset `ns-3.49` holds. With 10 flows the two are at most one packet apart on the maximum, two on the swing and 0.4% on the period. With 2 and 40 flows their periods are 2% apart when a window is cut at once, and 7% to 8% apart as ns-3 ships. One simulated second takes ns-3 50 to 57 times as long as margay.
 
 ## What was run
 
@@ -69,10 +69,10 @@ The table shows the wall time of one simulated second, in which the link carries
 
 | Flows | ns-3.49 | margay | Ratio |
 | --- | --- | --- | --- |
-| 2 | 10.19 s | 0.228 s | 45 |
-| 40 | 13.90 s | 0.248 s | 56 |
+| 2 | 10.30 s | 0.206 s | 50 |
+| 40 | 13.72 s | 0.242 s | 57 |
 
-ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay runs 4.4 to 4.5 million, at 50 to 56 ns each. The two do different work for a packet. ns-3 writes real headers into a buffer of bytes and passes them through an IP layer, a socket with its buffers and an application, which lets it write capture files and exchange packets with real hosts. margay passes a typed value from handler to handler, and its TCP is the rules of a sender and a receiver. A packet and its acknowledgement cross two links each. Counted as four packet-hops, a packet-hop costs 3.1 to 4.2 µs in ns-3 and 68 to 74 ns in margay. The ratio is for this scenario on this machine.
+ns-3 runs 11.7 million events for the second, at 0.9 to 1.2 µs each. margay runs 4.4 to 4.5 million, at 46 to 55 ns each. The two do different work for a packet. ns-3 writes real headers into a buffer of bytes and passes them through an IP layer, a socket with its buffers and an application, which lets it write capture files and exchange packets with real hosts. margay passes a typed value from handler to handler, and its TCP is the rules of a sender and a receiver. A packet and its acknowledgement cross two links each. Counted as four packet-hops, a packet-hop costs 3.1 to 4.1 µs in ns-3 and 62 to 73 ns in margay. The ratio is for this scenario on this machine.
 
 ## Two bottlenecks
 

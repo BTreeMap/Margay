@@ -310,7 +310,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 76 to 118 ns per packet-hop on one thread and 53 to 86 on two, more as the network grows. A program written by hand for one of those networks takes 13 to 28 ns ([performance.md](performance.md#the-floor)). Beside other simulators on the same traffic it takes a sixth to a quarter of the time of uet-htsim, a 16th to a 24th of that of the HPCC authors' ns-3, and TIMEDCTCP of that of ns-3.49 for TCP through one link ([reproductions](../reproductions/README.md)).
+Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 76 to 118 ns per packet-hop on one thread and 53 to 86 on two, more as the network grows. A program written by hand for one of those networks takes 13 to 28 ns ([performance.md](performance.md#the-floor)). Beside other simulators on the same traffic it takes a sixth to a quarter of the time of uet-htsim, a 16th to a 24th of that of the HPCC authors' ns-3, and a 50th to a 57th of that of ns-3.49 for TCP through one link ([reproductions](../reproductions/README.md)).
 
 ## Not decided
 
