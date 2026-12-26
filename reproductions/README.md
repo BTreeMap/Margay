@@ -24,6 +24,8 @@ The table gives each result, what margay gets, and what it was compared with.
 | [Swift](swift-2020/README.md): flow completion times of a permutation of 1,024 hosts, and of incasts | within 0.3% by flow, on average, and within 1.6%, in a 17th to 40% of the time | htsim on the same flows and paths, with two errors corrected |
 | What Swift's scaling of the target delay and its windows below one packet do for 5,000 flows to one host | an RTT of 166 us and no loss, and 2 ms and loss without such windows. Jain's index of 0.89 with flow scaling and 0.77 without | the testbed in the paper: 110 us and 2 ms, 0.91 and 0.78 |
 | [NDP](ndp-2017/README.md) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
+| [Homa](homa-2018/README.md): completion times of the messages of five workloads at 80% load on 144 hosts | mean within 0.5% for three and 1.2% for two, in a 75th to a 94th of the time | the simulator of the Homa authors, on the same messages |
+| Homa's queues, the slowdown of its short messages, and the load a receiver takes with one grant at a time and with seven | 13 of 15 mean queue lengths the same to 0.1 KiB and two within 0.4 KiB, a 99th percentile of 1.89 to 2.23, and 62.5% and 88.7% | the paper: at most 2.2, and about 63% and 89% |
 | [DCTCP](dctcp-2010/README.md) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which takes 50 to 57 times as long |
 | DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
 | TCP throughput against loss rate, [Mathis et al.](mathis-1997/README.md) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
@@ -43,6 +45,7 @@ The table lists results chosen for reproduction, with what each paper says about
 
 | Paper | Simulator of its authors | Simulated network | Claim to reproduce |
 | --- | --- | --- | --- |
-| [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of flows is at most 2.2 |
+| [ABM](https://doi.org/10.1145/3544216.3544252), SIGCOMM 2022 | ns-3 | 256 hosts, 8 leaves and 8 spines at 10 Gb/s, 4 to 1 oversubscribed, buffers of 9.6 KB per port and Gb/s | With CUBIC, the 99th percentile slowdown of incast flows is 12.6%, 90% and 94% lower than the best of four other ways to share a buffer at 20%, 40% and 80% load |
+| [MPTCP](https://doi.org/10.1145/2018436.2018467), SIGCOMM 2011 | htsim | a fat tree of 128 hosts at 100 Mb/s | In a permutation TCP with ECMP gets less than half of the capacity. With 8 subflows most flows get 90% of a link, and none less than half |
 
 Congestion control for TCP is reproduced in the order of the signal each algorithm reads, because a simulator is right for a study when the signal its controller reads is right. Loss is checked by the square root law and by buffer sizing, ECN marks by DCTCP, the time between losses by CUBIC, delay by Vegas, and the rate of delivery with the lowest RTT by BBR and its version 3.

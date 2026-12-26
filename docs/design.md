@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP, PowerTCP and Swift, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. [Bindings](../bindings/README.md) let programs in C and C++ use it, ASTRA-sim among them. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and six transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP, PowerTCP and Swift, TCP with Reno, CUBIC, DCTCP, Vegas and BBR, NDP, Homa, and an open-loop sender. [Bindings](../bindings/README.md) let programs in C and C++ use it, ASTRA-sim among them. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 
@@ -119,7 +119,7 @@ Credit-based flow control shows why the kernel has no notion of a packet. Its cr
 
 ### What the models must carry
 
-The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim. Of uet-htsim, its sender and receiver, NSCC and its multipath schemes were read, and its host models were not. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole, the abstract and the passages a search returned were read. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
+The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim. Of uet-htsim, its sender and receiver, NSCC and its multipath schemes were read, and its host models were not. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole, the abstract and the passages a search returned were read. The rows for LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
 
 | Mechanism | From | Needs | State |
 | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | A window, an RTT and a loss recovery for each of several networks that take turns | TDTCP | transport, and a message from a switch to its hosts | written |
 | Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | written |
 | Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | a constant latency is part of the delay of the link to the host. A service time is not written |
-| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | written for NDP and RCCC |
+| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | written for NDP, Homa and RCCC |
 | Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce, and [ASTRA-sim](../bindings/README.md#astra-sim) as another |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
 | Skipping a steady state, exactly where a state repeats | Wormhole | a copy of a run, which is written, and a fingerprint of its state relative to the present | not written |

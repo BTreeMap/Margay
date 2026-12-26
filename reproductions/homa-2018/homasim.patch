@@ -1,0 +1,19 @@
+diff --git a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/application/WorkloadSynthesizer.cc b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/application/WorkloadSynthesizer.cc
+index aef2ba4..a4d244a 100644
+--- a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/application/WorkloadSynthesizer.cc
++++ b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/application/WorkloadSynthesizer.cc
+@@ -489,6 +489,14 @@ WorkloadSynthesizer::processRcvdMsg(cPacket* msg)
+             << "Bytes" << endl;
+ 
+     double idealDelay = idealMsgEndToEndDelay(rcvdMsg);
++    // the sender, when the message started, its bytes, and the time it took, times in ns
++    for (auto& host : hostIdAddrMap) {
++        if (host.second == rcvdMsg->getSrcAddr()) {
++            printf("message %d %.3f %lu %.3f\n", host.first,
++                rcvdMsg->getMsgCreationTime().dbl() * 1e9, (unsigned long)msgByteLen,
++                completionTime.dbl() * 1e9);
++        }
++    }
+     double queuingDelay =  completionTime.dbl() - idealDelay;
+     double stretchFactor =
+             (idealDelay == 0.0 ? 1.0 : completionTime.dbl()/idealDelay);
