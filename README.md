@@ -98,9 +98,7 @@ The table shows how close margay comes to some of the results it has been compar
 | REPS around slow links, median FCT on 1,024 hosts | 0.3% | uet-htsim |
 | MRC with failed ports, switches and paths | the same share of throughput lost | the measurements in its paper |
 | HPCC, DCQCN, TIMELY and DCTCP over RoCEv2, mean FCT slowdown on 320 hosts | 3% | the ns-3 of the HPCC authors |
-| RoCEv2 where the MRC paper sets it beside MRC: a victim of incast under PFC | 26 to 129 Gb/s for 30 to 100, of 400 | the measurements in the paper |
 | A victim flow under PFC at 40 Gb/s, median throughput | 9.3 Gb/s for 10, and 4.7 Gb/s for 4.5 | the testbed of the DCQCN paper |
-| PowerTCP under incast, peak queue | 3% | the ns-3 of its authors |
 | Opera, mean FCT on 648 hosts | 3% | the simulator of its authors |
 | CUBIC, and reTCP with room made ahead, on a circuit of 180 us in every 4.8 ms: share of the circuit in use | 6 points in nineteen cases, 12 at most in five | the testbed of the reTCP paper |
 | CONGA, LetFlow and DRILL, mean FCT | 4% in twelve cases of fourteen, 9% in two | the ns-3 of the Hermes authors |
@@ -108,7 +106,6 @@ The table shows how close margay comes to some of the results it has been compar
 | NDP, FCT | 0.5% | htsim |
 | DCTCP, peak queue | 1 packet, and 3 | the analysis in its paper, and ns-3.49 |
 | BBR version 3 beside CUBIC, Jain's index for seven buffer sizes | 0.08 for six, 0.12 for one | a testbed with Linux (Zeynali et al., PAM 2024) |
-| Utilization with small router buffers, Appenzeller et al. | 0.8 points in sixteen cases | the table in the paper, and ns-2.35 |
 
 ## Speed
 

@@ -49,7 +49,7 @@ BBR uses the least of the circuit in both, because it sets its window by the rat
 
 ## What differs
 
-- reTCP without more room gains little in the paper: 6 points with 32 packets and 2.65% on average over all sizes. In margay it goes from 47% to 73% with 16 packets and from 83% to 94% with 32. The burst of a doubled window finds more room in margay's switch than in the testbed's, and why is not known.
+- reTCP without more room gains little in the paper: 6 points with 32 packets and 2.65% on average over all sizes. In margay it goes from 47% to 73% with 16 packets and from 83% to 94% with 32. The burst of a doubled window finds more room in margay's switch than in the testbed's, and why is not known. ACKs that leave the receivers' rack in batches do not explain it: with one batch every 20 us reTCP still gains 22 points.
 - Vegas and DCTCP leave more of the circuit unused in margay, by 28 and 15 points. The causes are not known.
 - The speed of the hosts' links decides much. The paper gives 10 Gb/s, and the authors' code sets 40 Gb/s, which margay uses. At 10 Gb/s a host cannot send faster than the packet network, so packets wait at the host and not at the switch. CUBIC with 16 packets then has 38% in margay, and reTCP with room 150 us ahead has 68%.
 - The testbed slows the network down 20 times and lets the kernel keep its own time, as far as the paper and the code show. margay therefore takes an RTO of at least 10 ms where Linux has 200 ms. With 200 ms, CUBIC has 45% with 16 packets, and reTCP has 85%.
