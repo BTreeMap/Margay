@@ -36,5 +36,6 @@ const fn mark(packets: u64) -> Marking {
         kmax: packets * 1_500,
         pmax: Marking::ALWAYS,
         at: MarkAt::Enqueue,
+        last_hop: true,
     }
 }

@@ -359,6 +359,7 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
                 kmax: 2_000,
                 pmax,
                 at: MarkAt::Dequeue,
+                last_hop: true,
             }),
             ..data(1 << 20)
         };
@@ -378,6 +379,7 @@ fn a_frame_is_marked_by_what_it_finds() {
             kmax: 2_000,
             pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
+            last_hop: true,
         }),
         ..data(1 << 20)
     };
@@ -397,6 +399,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
                 kmax: 1 << 20,
                 pmax,
                 at: MarkAt::Dequeue,
+                last_hop: true,
             }),
             ..data(1 << 20)
         };

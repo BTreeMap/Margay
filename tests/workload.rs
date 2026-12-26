@@ -192,6 +192,7 @@ fn a_workload_runs_to_its_end() {
             kmax: 65 * 1_500,
             pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
+            last_hop: true,
         }),
         trim: None,
     }];

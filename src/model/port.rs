@@ -104,6 +104,9 @@ pub struct Marking {
     /// in parts per million
     pub pmax: u32,
     pub at: MarkAt,
+    /// a port that faces a host marks too. without it a mark says that another path would
+    /// have been better, as MRC has it
+    pub last_hop: bool,
 }
 
 impl Marking {
@@ -134,7 +137,8 @@ pub struct Trim {
     pub last_hop: bool,
 }
 
-/// what a port does with the packets it is given while its link is down
+/// what becomes of the packets at a port whose link is down: those queued as it goes down,
+/// and those that come meanwhile
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum WhileDown {
     Hold,
@@ -185,8 +189,9 @@ pub struct Port<H> {
     leaving: (Time, u8, u32),
     /// a `Timer::TxDone` is pending
     armed: bool,
-    /// the link is down until then, and what is offered meanwhile is dropped
-    drops: Time,
+    /// the link is down until then
+    down: Time,
+    while_down: WhileDown,
     random: Random,
     counters: Counters,
 }
@@ -211,7 +216,8 @@ impl<H> Port<H> {
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
-            drops: Time::ZERO,
+            down: Time::ZERO,
+            while_down: WhileDown::Hold,
             random,
             counters: Counters::default(),
         }
@@ -259,7 +265,7 @@ impl<H> Port<H> {
             self.transmit(now, packet, out);
             return Admission::Accepted;
         }
-        if now < self.drops {
+        if now < self.down && self.while_down == WhileDown::Drop {
             return self.lose(packet, out);
         }
         let mut offer = Admission::Accepted;
@@ -343,8 +349,7 @@ impl<H> Port<H> {
     }
 
     /// the link is down until `until`, or up if that is not after `now`. the packet on
-    /// the wire goes on, and what is queued waits. true if the port sends from now, as
-    /// on `Timer::TxDone`
+    /// the wire goes on. true if the port sends from now, as on `Timer::TxDone`
     pub fn link_down(
         &mut self,
         now: Time,
@@ -357,10 +362,16 @@ impl<H> Port<H> {
             _ => self.leaving.0 + speed.time(ifg.into()),
         };
         let was = std::mem::replace(&mut self.free_at, wire.max(until));
-        self.drops = match packets {
-            WhileDown::Hold => Time::ZERO,
-            WhileDown::Drop => until,
-        };
+        (self.down, self.while_down) = (until, packets);
+        if until > now && packets == WhileDown::Drop {
+            for class in 0..self.queues.len() {
+                let (_, queue, held) = &mut self.queues[class];
+                *held = 0;
+                for packet in std::mem::take(queue) {
+                    self.lose(packet, out);
+                }
+            }
+        }
         if !self.armed || self.free_at == was {
             return false;
         }
@@ -370,6 +381,10 @@ impl<H> Port<H> {
             return false;
         }
         self.tx_done(now, out)
+    }
+
+    pub fn is_up(&self, now: Time) -> bool {
+        now >= self.down
     }
 
     /// bytes queued, the packet on the wire not counted
@@ -435,16 +450,23 @@ impl<H> Port<H> {
     }
 
     /// marks `packet` if its class marks at this moment and `bytes` are enough
+    #[inline(always)]
     fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<H>) {
-        let class = self.queues.get(usize::from(packet.class));
-        let Some(Marking {
-            kmin, kmax, pmax, ..
-        }) = class
-            .and_then(|(class, ..)| class.marking)
-            .filter(|marking| marking.at == at && packet.ecn == Ecn::Ect)
-        else {
+        let (class, ..) = &self.queues[usize::from(packet.class)];
+        let Some(marking) = class.marking else {
             return;
         };
+        let here = marking.at == at && (marking.last_hop || !self.faces_host);
+        if here && packet.ecn == Ecn::Ect && self.marks(marking, bytes) {
+            packet.ecn = Ecn::Ce;
+            self.counters.marked += 1;
+        }
+    }
+
+    fn marks(&mut self, marking: Marking, bytes: u64) -> bool {
+        let Marking {
+            kmin, kmax, pmax, ..
+        } = marking;
         // the second number is drawn only below `ALWAYS`: a profile without `pmax` draws
         // what it drew before there was one
         let mut ramp = || {
@@ -452,10 +474,7 @@ impl<H> Port<H> {
                 && (pmax >= Marking::ALWAYS
                     || self.random.below(Marking::ALWAYS.into()) < u64::from(pmax))
         };
-        if bytes > kmin && (bytes > kmax || ramp()) {
-            packet.ecn = Ecn::Ce;
-            self.counters.marked += 1;
-        }
+        bytes > kmin && (bytes > kmax || ramp())
     }
 
     fn lose(&mut self, packet: Packet<H>, out: &mut impl Wire<H>) -> Admission {

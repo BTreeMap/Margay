@@ -54,6 +54,7 @@ fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
         kmax: packets * PACKET,
         pmax: Marking::ALWAYS,
         at: MarkAt::Enqueue,
+        last_hop: true,
     });
     [Queue {
         size: packets * PACKET,

@@ -70,6 +70,7 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn E
             kmax: MARK_ABOVE * PACKET,
             pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
+            last_hop: true,
         }),
         trim: None,
     }];
