@@ -14,6 +14,7 @@ pub mod linux_6_18;
 pub mod mathis_1997;
 pub mod mrc_2026;
 pub mod ndp_2017;
+pub mod ns3_datacenter_4dd55d8;
 pub mod ns_3_49;
 pub mod pfabric_2013;
 pub mod rfc_9438;
@@ -38,7 +39,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 16] = [
+pub const ALL: [&Source; 17] = [
     &appenzeller_2004::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,
@@ -49,6 +50,7 @@ pub const ALL: [&Source; 16] = [
     &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,
     &ns_3_49::SOURCE,
+    &ns3_datacenter_4dd55d8::SOURCE,
     &pfabric_2013::SOURCE,
     &rfc_9438::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,

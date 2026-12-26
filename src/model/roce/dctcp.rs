@@ -1,0 +1,85 @@
+//! DCTCP's reaction to marks as a rate, as the HPCC authors' simulator has it: once a round
+//! trip the rate grows by a step, or falls by the share of packets marked
+
+use super::control::{Feedback, Rate, RateControl, window};
+use crate::kernel::{Duration, Time};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub line: Rate,
+    pub least: Rate,
+    pub mss: u32,
+    /// g
+    pub gain: f64,
+    /// each round trip without a mark
+    pub additive: Rate,
+    pub window: Option<Duration>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Dctcp {
+    config: Config,
+    rate: Rate,
+    alpha: f64,
+    /// ACKs with a mark since the last update of alpha, and packets sent for it
+    marked: u32,
+    sent: u64,
+    round: u64,
+    /// reduced: no more until this byte is acknowledged
+    reduced: Option<u64>,
+}
+
+impl Dctcp {
+    pub fn new(config: Config) -> Dctcp {
+        Dctcp {
+            config,
+            rate: config.line,
+            alpha: 1.0,
+            marked: 0,
+            sent: 0,
+            round: 0,
+            reduced: None,
+        }
+    }
+}
+
+impl RateControl for Dctcp {
+    type Telemetry = ();
+
+    fn on_ack(&mut self, ack: &Feedback<()>) {
+        let mss = u64::from(self.config.mss);
+        self.marked += u32::from(ack.marked);
+        let ends_round = ack.acknowledged > self.round;
+        if ends_round {
+            if self.round == 0 {
+                self.sent = ack.next / mss + 1;
+            } else {
+                let share = (f64::from(self.marked) / self.sent as f64).min(1.0);
+                let gain = self.config.gain;
+                self.alpha = (1.0 - gain) * self.alpha + gain * share;
+                self.marked = 0;
+                self.sent = (ack.next - ack.acknowledged) / mss + 1;
+            }
+            self.round = ack.next;
+        }
+        if self.reduced.is_some_and(|until| ack.acknowledged > until) {
+            self.reduced = None;
+        }
+        if ack.marked && self.reduced.is_none() {
+            let rate = self.rate.times(1.0 - self.alpha / 2.0);
+            self.rate = rate.max(self.config.least);
+            self.reduced = Some(ack.next);
+        }
+        if ends_round && self.reduced.is_none() {
+            self.rate = self.rate.plus(self.config.additive).min(self.config.line);
+        }
+    }
+
+    fn rate(&mut self, _: Time) -> Rate {
+        self.rate
+    }
+
+    fn window(&self) -> Option<u64> {
+        window(self.rate, self.config.window)
+    }
+}

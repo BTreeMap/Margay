@@ -1,6 +1,8 @@
 //! what a switch does beyond forwarding along shortest paths: load balancing, telemetry,
 //! messages from switch to switch. a program is to a switch what a transport is to a host
 
+pub mod telemetry;
+
 use super::packet::{Address, Carried, Packet, Payload};
 use super::port::{Port, Speed};
 use super::random::Random;

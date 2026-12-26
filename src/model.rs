@@ -15,6 +15,7 @@ mod port;
 pub mod presets;
 pub mod program;
 mod random;
+pub mod roce;
 mod switch;
 pub mod tcp;
 pub mod uet;
@@ -37,6 +38,7 @@ pub use port::{
 };
 pub use program::{Asic, Hop, Program};
 pub use random::Random;
+pub use roce::Roce;
 pub use switch::{Multipath, NextHops, Switch};
 pub use tcp::Tcp;
 pub use uet::Uet;
