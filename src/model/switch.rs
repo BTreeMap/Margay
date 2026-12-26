@@ -75,11 +75,12 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
             Port::are_numbered(ports.iter()),
             "port n of a switch has number n"
         );
+        let egress = vec![program.egress(); ports.len()];
         Switch {
             program,
             chassis: Chassis {
                 number,
-                egress: vec![S::Egress::default(); ports.len()],
+                egress,
                 here: (0..ports.len() as u32).collect(),
                 notify: vec![false; ports.len()],
                 ports,

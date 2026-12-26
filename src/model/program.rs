@@ -1,6 +1,9 @@
 //! what a switch does beyond forwarding along shortest paths: load balancing, telemetry,
 //! messages from switch to switch. a program is to a switch what a transport is to a host
 
+pub mod conga;
+pub mod drill;
+pub mod flowlet;
 pub mod scheduled;
 pub mod telemetry;
 
@@ -42,6 +45,10 @@ pub trait Program<H>: Clone {
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// the link of `port` has gone down, or up before its time
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
+    /// what `departs` starts with at a port
+    fn egress(&self) -> Self::Egress {
+        Self::Egress::default()
+    }
     /// a packet goes on the wire
     #[inline(always)]
     fn departs(_egress: &mut Self::Egress, _hop: &Hop, _packet: &mut Carried<H, Self::Shim>) {}

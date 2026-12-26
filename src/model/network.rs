@@ -840,7 +840,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             let ports = ports.next().unwrap_or_default();
             if split {
                 for (number, (port, far)) in (0..).zip(ports) {
-                    inputs.node(Device::SwitchPort(SwitchPort::new(number, port, far)))?;
+                    inputs.node(Device::SwitchPort(SwitchPort::new(
+                        &self.program,
+                        number,
+                        port,
+                        far,
+                    )))?;
                 }
                 continue;
             }
