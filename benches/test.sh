@@ -35,7 +35,12 @@ units=${output%% *}
 echo "==1== I   refs:      ${units}00"
 echo "==1== D1  misses:    ${units}0  ( 1 rd + 1 wr)"
 echo "==1== LLd misses:    7  ( 1 rd + 1 wr)"
-echo "==1== LL misses:     ${units}  ( 1 rd + 1 wr)"
+# of two runs only the one of 20 goes wrong here: with both, the counts would not add up
+case ${MODE:-good}$units in
+blank20) echo "==1== LL misses:" ;;
+word20) echo "==1== LL misses:     none  ( 1 rd + 1 wr)" ;;
+*) echo "==1== LL misses:     ${units}  ( 1 rd + 1 wr)" ;;
+esac
 exit "$status"
 END
 chmod +x "$made/program" "$made/valgrind"
@@ -69,8 +74,10 @@ MODE=failing expect "count, a run that fails" 1 "" "$count" "$made/program" '10'
 MODE=silent expect "count, a run that prints nothing" 1 "" "$count" "$made/program" '10' '20'
 MODE=twice expect "count, a run that prints two times" 1 "" "$count" "$made/program" '10' '20'
 MODE=uncounted expect "count, valgrind without counts" 1 "" "$count" "$made/program" '10' '20'
+MODE=blank expect "count, one count without its number" 1 "" "$count" "$made/program" '10' '20'
+MODE=word expect "count, one count that is no number" 1 "" "$count" "$made/program" '10' '20'
 MODE=same expect "count, runs of one length" 1 "" "$count" "$made/program" '10' '20'
 expect "count, a shorter long run" 1 "" "$count" "$made/program" '20' '10'
 
-[ "$failed" = 0 ] && echo "benches/test.sh: 14 checks hold"
+[ "$failed" = 0 ] && echo "benches/test.sh: 16 checks hold"
 exit "$failed"

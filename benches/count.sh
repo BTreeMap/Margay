@@ -29,16 +29,21 @@ run() {
         --cachegrind-out-file=/dev/null "$program" "$@" 2>&1) ||
         die "'$program $*' under valgrind failed with status $?: $output"
     printf '%s\n' "$output" | awk '
-        / ns per / { units = $1; seen["units"]++ }
-        /I +refs:/ { gsub(",", "", $4); instructions = $4; seen["instructions"]++ }
-        /D1 +misses:/ { gsub(",", "", $4); first = $4; seen["first"]++ }
-        /LL misses:/ { gsub(",", "", $4); second = $4; seen["second"]++ }
+        # a count is a whole number and comes once
+        function keep(name, count) {
+            gsub(",", "", count)
+            if (name in counts || count !~ /^[0-9]+$/) bad = 1
+            counts[name] = count
+            kept++
+        }
+        / ns per / { keep("units", $1) }
+        /I +refs:/ { keep("instructions", $4) }
+        /D1 +misses:/ { keep("first", $4) }
+        /LL misses:/ { keep("second", $4) }
         END {
-            for (count in seen) once += seen[count] == 1
-            whole = units instructions first second
-            if (once != 4 || length(seen) != 4 || whole !~ /^[0-9]+$/) exit 1
-            print units, instructions, first, second
-        }' || die "'$program $*' under valgrind printed no counts, or two of one: $output"
+            if (bad || kept != 4) exit 1
+            print counts["units"], counts["instructions"], counts["first"], counts["second"]
+        }' || die "'$program $*' under valgrind did not print each count once: $output"
 }
 
 # shellcheck disable=SC2086
