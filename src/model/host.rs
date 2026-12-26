@@ -137,6 +137,7 @@ impl<P> Attached<P> {
 
 /// one port is held in the host itself: most hosts have one, and a pointer to follow is
 /// a cache miss
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 enum Ports<P> {
     One(Attached<P>),

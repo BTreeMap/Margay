@@ -1,14 +1,15 @@
-//! the sending end of a link: one queue per traffic class, strict priority, one packet
-//! on the wire at a time. simplified: every packet has the same preamble and IFG, where
+//! the sending end of a link: one queue per traffic class, strict priority or deficit round
+//! robin between them, one packet on the wire at a time. simplified: every packet has the same preamble and IFG, where
 //! real ports align packets to 8 bytes and let the IFG vary around 12
 
 use super::packet::{Ecn, Frame, Packet, Trim};
 use super::program::Hop;
 use super::random::Random;
+use super::turns::Turns;
 use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
@@ -101,6 +102,10 @@ pub struct Queue {
     /// without it a packet that does not fit is dropped
     pub trimming: Option<Trimming>,
     pub discipline: QueueDiscipline,
+    /// without it the class goes by strict priority: after those before it, and before those
+    /// after it. classes next to each other that have one share their place by deficit round
+    /// robin, and send this many bytes a turn on average
+    pub quantum: Option<NonZeroU32>,
 }
 
 impl Queue {
@@ -111,6 +116,7 @@ impl Queue {
             marking: None,
             trimming: None,
             discipline: QueueDiscipline::Fifo,
+            quantum: None,
         }
     }
 }
@@ -210,6 +216,8 @@ pub struct Port<P> {
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     queues: Box<[Waiting<P>]>,
+    /// where classes have a quantum
+    turns: Option<Box<Turns>>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
     /// the far end is a host
@@ -240,6 +248,11 @@ impl<P> Port<P> {
             "trimmed packets need a queue of their class"
         );
         assert!(queues.len() <= 32, "a port has 32 classes at most");
+        assert!(
+            (queues.iter())
+                .all(|queue| queue.quantum.is_none() || queue.discipline == QueueDiscipline::Fifo),
+            "a class with a quantum is first in, first out"
+        );
         Port {
             number,
             link,
@@ -247,6 +260,7 @@ impl<P> Port<P> {
                 .iter()
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
+            turns: Turns::new(queues).map(Box::new),
             head: u32::MAX,
             faces_host: false,
             free_at: Time::ZERO,
@@ -392,15 +406,27 @@ impl<P> Port<P> {
         true
     }
 
-    /// transmits the next packet of the first class that has one and is not paused
+    /// transmits the next packet of the first class that has one and is not paused, or of
+    /// one that takes turns with it
     #[inline(always)]
     fn serve(&mut self, now: Time, out: &mut impl Wire<P>) {
         let paused = self.paused;
-        let mut ready = (self.queues.iter_mut().enumerate())
-            .filter(|(class, (_, queue, _))| !queue.is_empty() && paused >> class & 1 == 0);
-        if let Some((_, (Queue { discipline, .. }, queue, held))) = ready.next()
-            && let Some(mut packet) = discipline.next(queue)
-        {
+        let queues = &mut self.queues;
+        let ready = |(class, (_, queue, _)): (usize, &Waiting<P>)| {
+            !queue.is_empty() && paused >> class & 1 == 0
+        };
+        let Some(mut class) = queues.iter().enumerate().position(ready) else {
+            return;
+        };
+        if let Some(turns) = &mut self.turns {
+            let next = |class: usize| {
+                let first = queues[class].1.front().filter(|_| paused >> class & 1 == 0);
+                first.map(|packet| packet.bytes)
+            };
+            class = turns.pick(class, next);
+        }
+        let (Queue { discipline, .. }, queue, held) = &mut queues[class];
+        if let Some(mut packet) = discipline.next(queue) {
             *held -= u64::from(packet.bytes);
             let left = *held;
             self.mark(MarkAt::Dequeue, left, &mut packet);

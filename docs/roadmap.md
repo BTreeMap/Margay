@@ -31,8 +31,8 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 
 8. Done: host and address, with a fabric of one plane and one of several.
 9. Done: application above the transport. Flow arrivals and a ring all-reduce run over every transport, and [ASTRA-sim](../bindings/README.md#astra-sim) over those of Ultra Ethernet and RoCEv2.
-10. Queue, buffer and link-level flow control. Strict priority with packet trimming, a shared buffer, PFC, the credit-based flow control of UE 1.1, and pFabric's queue are written. Weighted round robin is not.
-11. Header. HPCC's telemetry is written, where a program knows the header of one transport, and CSIG of UE 1.1, which reaches both ends of any transport. NDP's return-to-sender is not.
+10. Done: queue, buffer and link-level flow control. Strict priority and deficit round robin between traffic classes, packet trimming, a shared buffer, PFC, the credit-based flow control of UE 1.1, and pFabric's queue.
+11. Done: header. HPCC's telemetry, where a program knows the header of one transport, and CSIG of UE 1.1, which reaches both ends of any transport.
 12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
 13. Scenario as data: topology, workload and faults apart from the packet-level build. A topology and the flows of a run can be read from the files that ASTRA-sim and htsim use. One file for all of it is not written.
 14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with six algorithms, NDP, and TCP with Reno, CUBIC, DCTCP, Vegas and BBR.

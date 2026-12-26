@@ -8,6 +8,7 @@ use margay::model::{
     Address, Ecn, Frame, Link, Loss, LossModel, MarkAt, Marking, Packet, Port, Queue, Random,
     Record, Speed, Timer, Trim, Trimming, WhileDown,
 };
+use std::num::NonZeroU32;
 
 /// 800 Gb/s
 const LINK: Link = Link {
@@ -239,22 +240,27 @@ fn a_port_whose_link_stays_up_sends_when_its_wire_is_free() {
 /// two packets of 1,000 bytes at once into a queue of class 1. what the far end reads in
 /// each
 fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
-    let mut inputs = Inputs::new();
     let made = port(Port::new(0, LINK, &[ROOM, data], Random::new(0, 0, 0)));
-    let near = inputs.node(End::Near(made)).unwrap();
+    all_at_once(made, &[(1, 1_000); 2])
+}
+
+/// what the far end reads in packets of these classes and sizes, given at once
+fn all_at_once(port: Port<()>, packets: &[(u8, u32)]) -> Vec<u32> {
+    let mut inputs = Inputs::new();
+    let near = inputs.node(End::Near(port)).unwrap();
     let far = inputs.node(End::Far).unwrap();
     inputs.edge(near, far, LINK.delay).unwrap();
-    for number in 0..2 {
+    for (number, (class, bytes)) in (0..).zip(packets) {
         let packet = Packet {
             dst: Address { switch: 0, port: 0 },
             src: Address {
                 switch: 0,
                 port: number,
             },
-            bytes: 1_000,
+            bytes: *bytes,
             entropy: 0,
             rank: 0,
-            class: 1,
+            class: *class,
             ecn: Ecn::Ect,
             trim: Trim::Trimmable,
             header: (),
@@ -270,6 +276,25 @@ fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
         _ => None,
     };
     trace.into_iter().filter_map(arrived).collect()
+}
+
+/// classes 1 and 2 take turns, with three packets a turn and with one. class 0 goes before
+/// them and class 3 after. the port is idle when the first packet comes, and sends it
+#[test]
+fn classes_with_a_quantum_take_turns() {
+    let quantum = |bytes| Queue {
+        quantum: NonZeroU32::new(bytes),
+        ..ROOM
+    };
+    let queues = [ROOM, quantum(3_000), quantum(1_000), ROOM];
+    let port = Port::new(0, LINK, &queues, Random::new(0, 0, 0));
+    let given: Vec<_> = (0..40).flat_map(|_| [3, 2, 1, 0]).collect();
+    let packets: Vec<_> = given.iter().map(|class| (*class, 1_000)).collect();
+    let sent = all_at_once(port, &packets);
+    let classes: Vec<u8> = (sent.iter().map(|number| given[*number as usize])).collect();
+    let turns = [[1, 1, 1, 2]; 13].concat();
+    let expected = [&[3][..], &[0; 40], &turns, &[1], &[2; 27], &[3; 39]];
+    assert_eq!(classes, expected.concat());
 }
 
 /// UE 1.1, 3.6.4.4: a packet trimmed by the port that faces its host says so, if the
