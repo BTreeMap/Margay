@@ -1,0 +1,38 @@
+Two changes for opera-sim at commit c0986138. The copyright of the files is in that repository's License.txt.
+
+main_ndp_dynexpTopology.cpp: every flow had a pull pacer of its own, so two flows to one receiver were pulled at twice the speed of its link. ndp.cpp says that they must share one. With PACER_PER_FLOW in the environment they do not.
+fairpullqueue.cpp: a template is instantiated, without which the program does not link when it is compiled with -O3.
+
+--- a/src/opera/datacenter/main_ndp_dynexpTopology.cpp
++++ b/src/opera/datacenter/main_ndp_dynexpTopology.cpp
+@@ -17,6 +17,7 @@
+ #include "compositequeue.h"
+ #include "topology.h"
+ #include <list>
++#include <map>
+ #include "main.h"
+ 
+ // Choose the topology here:
+@@ -192,7 +193,11 @@
+ 
+                 // Set the pull rate to something reasonable.
+                 // we can be more aggressive if the load is lower
+-                NdpPullPacer* flowpacer = new NdpPullPacer(eventlist, pull_rate); // 1 = pull at line rate
++                // one for each receiver, as ndp.cpp asks. PACER_PER_FLOW leaves it as it was
++                static map<int, NdpPullPacer*> pacers;
++                NdpPullPacer*& shared = pacers[flow_dst];
++                if (!shared || getenv("PACER_PER_FLOW")) shared = new NdpPullPacer(eventlist, pull_rate);
++                NdpPullPacer* flowpacer = shared;
+                 //NdpPullPacer* flowpacer = new NdpPullPacer(eventlist, .17);
+ 
+                 NdpSink* flowSnk = new NdpSink(top, flowpacer, flow_src, flow_dst);
+--- a/src/opera/fairpullqueue.cpp
++++ b/src/opera/fairpullqueue.cpp
+@@ -155,6 +155,7 @@
+     return new_queue;
+ }
+ 
++template class BasePullQueue<NdpPull>;
+ template class FifoPullQueue<NdpPull>;
+ template class FairPullQueue<NdpPull>;
+ 

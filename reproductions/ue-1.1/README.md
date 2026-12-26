@@ -1,14 +1,14 @@
 # Ultra Ethernet
 
-[Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and holds one window for all of them: its congestion control, NSCC, reads ECN marks and delay. The reference is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the consortium. On the same flows the median and the last flow completion time (FCT) have ranges over four seeds that overlap in all twelve cases below, and margay takes a third to a fifth of the time.
+[Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and limits all of them together: by a window at the sender that follows ECN marks and delay (NSCC), by credit from the receiver (RCCC), or by both. The reference is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the consortium. On the same flows the median and the last flow completion time (FCT) under NSCC have ranges over four seeds that overlap in all twelve cases below. Under RCCC, alone or with NSCC, they are within 1% in nine cases, except one median. margay takes a ninth to two fifths of the time.
 
 ## What was run
 
-margay is `examples/ue_1_1.rs`. The transport, `src/model/uet.rs`, is written from the text of the standard and runs with uet-htsim's numbers, the preset `uet-htsim-65ea315`. uet-htsim is commit `65ea315`, run as `htsim_uec -sender_cc_only`. Both read the connection matrices that come with uet-htsim.
+margay is `examples/ue_1_1.rs`. The transport, `src/model/uet.rs`, is written from the text of the standard and runs with uet-htsim's numbers, the preset `uet-htsim-65ea315`. uet-htsim is commit `65ea315`, run as `htsim_uec` with `-sender_cc_only`, `-receiver_cc_only`, or `-sender_cc -receiver_cc`. Both read the connection matrices that come with uet-htsim.
 
-The network is a fat tree at 100 Gb/s with 1 µs a link. Packets are 4,150 bytes, and a flow has 64 entropy values. Switches mark from 0.2 to 0.8 of a BDP and trim at one. Where they drop instead, a queue holds five.
+The network is a fat tree at 100 Gb/s with 1 µs a link. Packets are 4,150 bytes, and a flow has 64 entropy values. Switches mark from 0.2 to 0.8 of a BDP and trim at one. Where they drop instead, a queue holds five. With RCCC the port that faces a host does not mark.
 
-## Results
+## NSCC
 
 The table gives FCT in microseconds and the number of packets sent again, each as its range over four seeds. Every flow is 2 MB. The scheme that picks entropy values is uet-htsim's default, which uses those of unmarked ACKs again, unless the row names another.
 
@@ -41,28 +41,62 @@ The table gives FCT in microseconds and the number of packets sent again, each a
 
 In the last row uet-htsim runs with `-sleek`, which counts the packets that arrived out of order, and margay with a reordering window of 18 µs, one and a half base RTTs.
 
+## RCCC
+
+The table gives the same for RCCC alone. In the last case two flows of 250 kB join one of 2 MB to the same host after 40 µs.
+
+| Flows | Simulator | Median FCT | Last FCT | Sent again |
+| --- | --- | --- | --- | --- |
+| One | uet-htsim | 177.4 | 177.4 | 0 |
+| | margay | 177.4 | 177.4 | 0 |
+| 2 to 1 | uet-htsim | 337.7 to 338.7 | 338.7 | 5 |
+| | margay | 338.3 to 338.6 | 338.7 | 3 to 4 |
+| 15 to 1 | uet-htsim | 2,454 to 2,459 | 2,464 to 2,465 | 761 to 765 |
+| | margay | 2,455 to 2,459 | 2,465 to 2,467 | 764 to 768 |
+| 127 to 1 | uet-htsim | 20,811 to 20,819 | 20,887 to 20,892 | 6,187 to 6,258 |
+| | margay | 20,814 to 20,820 | 20,995 to 21,012 | 6,425 to 6,518 |
+| Permutation of 16 hosts | uet-htsim | 190.7 to 192.6 | 194.4 to 203.1 | 0 to 2 |
+| | margay | 189.2 to 193.1 | 194.1 to 198.7 | 0 to 3 |
+| Permutation of 128 | uet-htsim | 194.6 to 195.9 | 203.2 to 207.1 | 108 to 167 |
+| | margay | 194.0 to 194.8 | 200.0 to 205.7 | 105 to 230 |
+| Permutation of 1,024 | uet-htsim | 195.8 to 196.2 | 203.8 to 207.3 | 1,386 to 1,671 |
+| | margay | 195.2 to 195.6 | 204.8 to 206.9 | 1,368 to 1,891 |
+| 3 to 1, two of them with 9 other receivers each | uet-htsim | 1,633 | 1,638 | 0 |
+| | margay | 1,633 | 1,637 | 0 |
+| 2 to 1, joining one | uet-htsim | 142.9 to 149.5 | 217.1 | 48 to 49 |
+| | margay | 130.4 to 142.4 | 217.2 | 47 to 48 |
+
+In the incast of 127, RCCC sends a twelfth of the packets again that NSCC does, because after its first window a sender sends nothing that the receiver did not ask for. Inside the fabric it is the other way round. In the permutation of 1,024 every receiver asks for 99% of its link, nothing slows a sender down when queues build on the way, and RCCC alone sends more than a thousand packets again where NSCC sends 0 to 13. With both, the standard's recommendation, the permutation sends 0 to 11 again in uet-htsim and 3 to 11 in margay. The last flow of the incast then ends at 20,889 to 20,893 µs and at 21,072 to 21,097.
+
 ## Differences
 
+- With RCCC the standard has no rule for when a sender asks for an ACK. In the incast of 127 a sender has its turn every 168 µs, and its last packets wait for an ACK until more bytes have arrived, which is after the RTO of 101 µs. By the text alone margay had 30,921 timeouts of packets that had arrived, and the last flow ended at 31.3 ms. uet-htsim asks for an ACK with the packet that spends the last credit, and margay does so too.
+- What is left of the difference in that case are 85 to 158 timeouts, of packets that arrived just before others were trimmed. uet-htsim first asks whether such a packet has arrived, and margay sends it again.
 - The standard and its simulator differ in one rule that matters here. An ACK for a packet that was sent again more than once has no valid RTT. The standard then leaves the window as it is (Section 3.6.13.5), and uet-htsim goes on with the average delay. The table has uet-htsim's rule on both sides. With the standard's, margay sends 5% more packets again in the incast of 127, 76,099 and 76,169 with two seeds.
 - margay sends 2% to 6% more packets again in the incast of 15. This is not traced.
 - In one run of four of the incast of 127 a packet waited for its RTO. We traced such a packet in another incast. NACKs had cut the window to one packet after it left, so nothing more could leave. It had not asked for an ACK, and too few bytes had arrived to cause one. The standard has no rule for this case.
 - Three rules in which margay differs on purpose are in the notes of the preset ([uet-htsim-65ea315](../../src/model/presets/uet-htsim-65ea315.md)).
-- Not compared: receiver credit (RCCC), which margay does not have, and several planes, which this commit of uet-htsim refuses.
+- Not compared: several planes, which this commit of uet-htsim refuses, and RCCC's credit rate that changes, which margay does not have.
 
 ## Time taken
 
 The table shows wall time for the whole program on the machine of [performance.md](../../docs/performance.md), one thread each, the best of three runs.
 
-| Flows | uet-htsim | margay | Ratio |
-| --- | --- | --- | --- |
-| Permutation of 1,024 | 9,493 ms | 1,940 ms | 4.9 |
-| 127 to 1 | 691 ms | 218 ms | 3.2 |
+| Flows | Control | uet-htsim | margay | Ratio |
+| --- | --- | --- | --- | --- |
+| Permutation of 1,024 | NSCC | 10,296 ms | 1,692 ms | 6.1 |
+| | RCCC | 14,540 ms | 1,676 ms | 8.7 |
+| 127 to 1 | NSCC | 697 ms | 191 ms | 3.6 |
+| | RCCC | 262 ms | 109 ms | 2.4 |
+
+On two threads margay takes 704 ms and 731 ms for the permutation.
 
 ## To run it again
 
 ```console
 $ htsim_uec -tm connection_matrices/incast.cm -sender_cc_only -end 30000 -seed 1
 $ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1
+$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
 $ cargo run --release --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
 $ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
 ```
