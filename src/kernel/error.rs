@@ -16,6 +16,8 @@ pub enum InputError {
     TooLarge,
     /// an event for a run that is as far, or further
     Past(Time),
+    /// an event at `Time::MAX`
+    TimeOverflow,
 }
 
 /// a handler broke a rule of the kernel. the run is over
@@ -47,7 +49,7 @@ pub enum Rule {
         last: Time,
     },
     ZeroTimer,
-    /// arrival past the last instant
+    /// message or timer at `Time::MAX`, or later
     TimeOverflow,
 }
 
@@ -60,6 +62,7 @@ impl fmt::Display for InputError {
             }
             InputError::TooLarge => write!(f, "more than 2^32 nodes or edges"),
             InputError::Past(time) => write!(f, "event at {time}, which the run has passed"),
+            InputError::TimeOverflow => write!(f, "event at 2^64 - 1 ps, the end of time"),
         }
     }
 }
@@ -92,7 +95,7 @@ impl fmt::Display for Rule {
                 edge.0
             ),
             Rule::ZeroTimer => write!(f, "timer with no delay"),
-            Rule::TimeOverflow => write!(f, "arrival past 2^64 ps"),
+            Rule::TimeOverflow => write!(f, "message or timer at 2^64 - 1 ps or later"),
         }
     }
 }

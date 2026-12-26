@@ -6,8 +6,8 @@
 use super::calendar::Calendar;
 use super::checksum::{Checksum, Checksums};
 use super::error::{InputError, Violation};
-use super::events::{Arrival, Cells, Edges, Events, Key};
-use super::inputs::Inputs;
+use super::events::{Arrival, Cells, Edges, Events, Key, NEVER};
+use super::inputs::{Inputs, instant};
 use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
@@ -173,8 +173,9 @@ impl<N: Node> Parallel<N> {
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
+        let time = instant(time)?;
         let crew = &mut self.crews[thread as usize];
-        let (inputs, time) = (&mut crew.inputs[place as usize], time.as_ps());
+        let inputs = &mut crew.inputs[place as usize];
         let at = inputs.partition_point(|(other, _)| *other <= time);
         inputs.insert(at, (time, input));
         cells(&mut crew.out).expect(place, time);
@@ -255,7 +256,7 @@ where
         }
         let turn = Turn {
             pass: 0,
-            until: until.as_ps(),
+            until: until.as_ps().min(NEVER - 1),
             over: false,
         };
         let mut report = Report::new();
@@ -420,41 +421,40 @@ impl<N: Node> Crew<N> {
         } = self;
         let (node, id, inputs) = (&mut nodes[at], ids[at], &mut inputs[at]);
         cells(out).open(place, limit, batch);
-        let mut messages = batch.iter().copied().peekable();
+        let mut keys = batch.iter().copied();
+        let mut key = keys.next();
+        let mut latest = 0;
         loop {
-            let times = [
-                inputs.front().map(|(time, _)| *time),
-                cells(out).next_timer(place),
-                messages.peek().map(|(time, _)| *time),
-            ];
-            let Some((time, source)) = least(times).filter(|(time, _)| *time <= limit) else {
+            let input = inputs.front().map_or(NEVER, |(time, _)| *time);
+            let timer = cells(out).cell(place).next_timer();
+            let message = key.map_or(NEVER, |(time, _)| time);
+            let time = input.min(timer).min(message);
+            if time > limit {
                 break;
-            };
-            let written = out.records.len();
-            out.begin(time, id, place);
-            let now = Time::from_ps(time);
-            match source {
-                INPUT => {
-                    let (_, input) = inputs.pop_front().expect("it is the least");
-                    note(checksums, at, (time, rank::INPUT), &input);
-                    node.input(now, input, out);
-                }
-                TIMER => {
-                    let timer = cells(out).pop_timer(place).expect("it is the least");
-                    note(checksums, at, (time, rank::TIMER), &timer);
-                    node.timer(now, timer, out);
-                }
-                _ => {
-                    let key = messages.next().expect("it is the least");
-                    let rank = (key.1 >> 32) as u32;
-                    let message = cells(out).take(place, key).expect("one for each key");
-                    note(checksums, at, (time, rank), &message);
-                    node.message(now, InEdge(rank - rank::EDGES), message, out);
-                }
             }
-            self.now = self.now.max(time);
+            let (now, written) = (Time::from_ps(time), out.records.len());
+            latest = time;
             self.events += 1;
-            if let Some(rule) = out.broken.take() {
+            out.begin(time, id, place);
+            // of one time: input events, timers, messages
+            if time == input {
+                let (_, input) = inputs.pop_front().expect("it is the least");
+                note(checksums, at, (time, rank::INPUT), &input);
+                node.input(now, input, out);
+            } else if time == timer {
+                let timer = cells(out).cell(place).pop_timer();
+                let timer = timer.expect("it is the least");
+                note(checksums, at, (time, rank::TIMER), &timer);
+                node.timer(now, timer, out);
+            } else if let Some(taken) = key {
+                key = keys.next();
+                let rank = (taken.1 >> 32) as u32;
+                let message = cells(out).cell(place).take(taken);
+                note(checksums, at, (time, rank), &message);
+                node.message(now, InEdge(rank - rank::EDGES), message, out);
+            }
+            if let Some(rule) = out.broken {
+                out.broken = None;
                 // Sequential stops here: what this event wrote is no part of the trace
                 out.records.truncate(written);
                 let violation = Violation {
@@ -468,7 +468,9 @@ impl<N: Node> Crew<N> {
                 break;
             }
         }
-        cells(out).close(place, inputs.front().map(|(time, _)| *time));
+        let input = inputs.front().map_or(NEVER, |(time, _)| *time);
+        cells(out).close(place, input);
+        self.now = self.now.max(latest);
     }
 
     /// adds what this thread found in the pass
@@ -499,24 +501,6 @@ impl<N: Node> Crew<N> {
             over: next.is_none(),
         }
     }
-}
-
-/// sources of a node's events, in the order in which it gets those of one time
-const INPUT: usize = 0;
-const TIMER: usize = 1;
-
-/// the least of the next times of the sources, and which source has it
-#[inline(always)]
-fn least(times: [Option<u64>; 3]) -> Option<(u64, usize)> {
-    let mut least = None::<(u64, usize)>;
-    for (source, time) in times.into_iter().enumerate() {
-        if let Some(time) = time
-            && least.is_none_or(|(least, _)| time < least)
-        {
-            least = Some((time, source));
-        }
-    }
-    least
 }
 
 #[inline(always)]

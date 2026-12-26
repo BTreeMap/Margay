@@ -13,7 +13,7 @@ pub struct Duration(u64);
 
 impl Time {
     pub const ZERO: Time = Time(0);
-    /// as a limit: run until no event is left
+    /// after every event: none can be at it. as a limit, run until no event is left
     pub const MAX: Time = Time(u64::MAX);
 
     pub const fn from_ps(ps: u64) -> Time {

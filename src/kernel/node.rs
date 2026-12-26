@@ -1,7 +1,7 @@
 //! what a model implements, and all a handler can do
 
 use super::error::Rule;
-use super::events::{Edges, Events};
+use super::events::{Edges, Events, NEVER};
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
@@ -117,11 +117,11 @@ impl<M, T, R> Outbox<M, T, R> {
     /// `delay` at least 1 ps. cannot be cancelled
     #[inline(always)]
     pub fn timer(&mut self, delay: Duration, timer: T) {
-        match self.now.checked_add(delay.as_ps()) {
+        match self.now.saturating_add(delay.as_ps()) {
             _ if self.broken.is_some() => {}
             _ if delay == Duration::ZERO => self.broken = Some(Rule::ZeroTimer),
-            None => self.broken = Some(Rule::TimeOverflow),
-            Some(time) => self.events.timer(time, self.place, timer),
+            NEVER => self.broken = Some(Rule::TimeOverflow),
+            time => self.events.timer(time, self.place, timer),
         }
     }
 

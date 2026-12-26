@@ -33,6 +33,12 @@ pub(super) struct Edge {
     pub(super) minimum: u64,
 }
 
+/// picoseconds of a time that an event can be at
+pub(super) fn instant(time: Time) -> Result<u64, InputError> {
+    let time = (time < Time::MAX).then_some(time.as_ps());
+    time.ok_or(InputError::TimeOverflow)
+}
+
 /// edges grouped by sender: those of node `n` are `edges[first[n]..first[n + 1]]`
 pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
@@ -129,7 +135,7 @@ impl<N: Node> Inputs<N> {
     /// simultaneous input events of a node keep the order given
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         self.known(node)?;
-        self.events.push((time.as_ps(), node.0, input));
+        self.events.push((instant(time)?, node.0, input));
         Ok(())
     }
 

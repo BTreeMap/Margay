@@ -102,7 +102,10 @@ impl Edges {
         (number, member): (OutEdge, u32),
         delay: Duration,
     ) -> Result<Arrival, Rule> {
-        let time = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
+        let time = now.saturating_add(delay.as_ps());
+        if time == NEVER {
+            return Err(Rule::TimeOverflow);
+        }
         let (first, end) = (self.first[place as usize], self.first[place as usize + 1]);
         if number.0 >= end - first {
             return Err(Rule::NoSuchEdge(number));
@@ -224,20 +227,34 @@ impl<M, T> Eq for Pending<M, T> {}
 /// in which the node gets them
 pub(super) type Key = (u64, u64);
 
+/// the time of what is not to come. no event is at it
+pub(super) const NEVER: u64 = u64::MAX;
+
 /// what one node has to come
 #[derive(Clone)]
-struct Cell<M, T> {
-    /// minimum time of an event to come
-    next: Option<u64>,
+pub(super) struct Cell<M, T> {
+    /// the least time of an event
+    next: u64,
     /// the pass the calendar has the node for. an event from `from` on is in time for it
     pass: u64,
     from: u64,
-    /// in the order they were sent to it. none in place of one delivered in this visit
-    messages: Vec<(u64, u32, Option<M>)>,
+    /// with their times, in the order they were sent to it
+    messages: Vec<(u64, Slot<M>)>,
     /// the first to go off is kept here: most nodes have one, and a heap is a cache miss
     timer: Option<Set<T>>,
     later: BinaryHeap<Set<T>>,
     timers_set: u64,
+}
+
+/// an `Option` would keep its tag in a field of the message, and a word that is written in
+/// parts and then read whole holds up the processor
+#[derive(Clone)]
+#[repr(u32)]
+enum Slot<M> {
+    /// the node got it in this visit
+    Taken,
+    /// with its rank
+    Due(u32, M),
 }
 
 #[derive(Clone)]
@@ -267,6 +284,32 @@ impl<T> PartialEq for Set<T> {
 
 impl<T> Eq for Set<T> {}
 
+impl<M, T> Cell<M, T> {
+    #[inline(always)]
+    pub(super) fn next_timer(&self) -> u64 {
+        self.timer.as_ref().map_or(NEVER, |set| set.time)
+    }
+
+    #[inline(always)]
+    pub(super) fn pop_timer(&mut self) -> Option<T> {
+        let first = self.timer.take();
+        if !self.later.is_empty() {
+            self.timer = self.later.pop();
+        }
+        first.map(|set| set.timer)
+    }
+
+    /// the message of a key. each once
+    #[inline(always)]
+    pub(super) fn take(&mut self, (_, key): Key) -> M {
+        let (_, slot) = &mut self.messages[key as u32 as usize];
+        match std::mem::replace(slot, Slot::Taken) {
+            Slot::Due(_, message) => message,
+            Slot::Taken => unreachable!("a key is taken once"),
+        }
+    }
+}
+
 /// what the nodes of one thread have to come, by place
 #[derive(Clone)]
 pub(super) struct Cells<M, T> {
@@ -277,9 +320,6 @@ pub(super) struct Cells<M, T> {
     pub(super) away: Vec<Vec<(Arrival, M)>>,
 }
 
-/// no pass
-const NEVER: u64 = u64::MAX;
-
 impl<M, T> Cells<M, T> {
     pub(super) fn new(
         thread: u32,
@@ -288,9 +328,9 @@ impl<M, T> Cells<M, T> {
         calendar: Calendar,
     ) -> Cells<M, T> {
         let cell = || Cell {
-            next: None,
+            next: NEVER,
             pass: NEVER,
-            from: u64::MAX,
+            from: NEVER,
             messages: Vec::new(),
             timer: None,
             later: BinaryHeap::new(),
@@ -311,9 +351,9 @@ impl<M, T> Cells<M, T> {
             place, rank, time, ..
         } = *arrival;
         let cell = &mut self.cells[place as usize];
-        cell.messages.push((time, rank, Some(message)));
-        if cell.next.is_none_or(|next| time < next) {
-            cell.next = Some(time);
+        cell.messages.push((time, Slot::Due(rank, message)));
+        if time < cell.next {
+            cell.next = time;
             if time < cell.from {
                 self.list(place, time);
             }
@@ -352,11 +392,11 @@ impl<M, T> Cells<M, T> {
     pub(super) fn open(&mut self, place: u32, limit: u64, batch: &mut Vec<Key>) {
         let cell = &mut self.cells[place as usize];
         batch.clear();
-        let mut next = None::<u64>;
-        for (at, (time, rank, _)) in (0..).zip(&cell.messages) {
+        let mut next = NEVER;
+        for (at, (time, slot)) in (0..).zip(&cell.messages) {
             if *time > limit {
-                next = Some(next.map_or(*time, |next| next.min(*time)));
-            } else {
+                next = next.min(*time);
+            } else if let Slot::Due(rank, _) = slot {
                 batch.push((*time, u64::from(*rank) << 32 | at));
             }
         }
@@ -366,13 +406,13 @@ impl<M, T> Cells<M, T> {
     }
 
     /// ends a visit. `input`: time of the next input event
-    pub(super) fn close(&mut self, place: u32, input: Option<u64>) {
+    pub(super) fn close(&mut self, place: u32, input: u64) {
         let cell = &mut self.cells[place as usize];
-        cell.messages.retain(|(.., message)| message.is_some());
-        let timer = cell.timer.as_ref().map(|set| set.time);
-        cell.next = [cell.next, timer, input].into_iter().flatten().min();
-        (cell.pass, cell.from) = (NEVER, u64::MAX);
-        if let Some(next) = cell.next {
+        let due = |slot: &Slot<M>| matches!(slot, Slot::Due(..));
+        cell.messages.retain(|(_, slot)| due(slot));
+        let next = cell.next.min(cell.next_timer()).min(input);
+        (cell.next, cell.pass, cell.from) = (next, NEVER, NEVER);
+        if next < NEVER {
             self.list(place, next);
         }
     }
@@ -382,8 +422,9 @@ impl<M, T> Cells<M, T> {
         self.calendar.restart(base);
         for place in 0..self.cells.len() as u32 {
             let cell = &mut self.cells[place as usize];
-            (cell.pass, cell.from) = (NEVER, u64::MAX);
-            if let Some(next) = cell.next {
+            (cell.pass, cell.from) = (NEVER, NEVER);
+            let next = cell.next;
+            if next < NEVER {
                 self.list(place, next);
             }
         }
@@ -392,7 +433,7 @@ impl<M, T> Cells<M, T> {
     /// the node has an input event at `time`. between runs
     pub(super) fn expect(&mut self, place: u32, time: u64) {
         let next = &mut self.cells[place as usize].next;
-        *next = Some(next.map_or(time, |next| next.min(time)));
+        *next = time.min(*next);
     }
 
     /// the node gets nothing more
@@ -401,34 +442,16 @@ impl<M, T> Cells<M, T> {
         cell.messages.clear();
         cell.timer = None;
         cell.later.clear();
-        cell.next = None;
+        cell.next = NEVER;
     }
 
     pub(super) fn least(&self) -> Option<u64> {
-        self.cells.iter().filter_map(|cell| cell.next).min()
+        let next = self.cells.iter().map(|cell| cell.next).min();
+        next.filter(|time| *time < NEVER)
     }
 
     #[inline(always)]
-    pub(super) fn next_timer(&self, place: u32) -> Option<u64> {
-        let first = self.cells[place as usize].timer.as_ref();
-        first.map(|set| set.time)
-    }
-
-    #[inline(always)]
-    pub(super) fn pop_timer(&mut self, place: u32) -> Option<T> {
-        let cell = &mut self.cells[place as usize];
-        let first = cell.timer.take();
-        if !cell.later.is_empty() {
-            cell.timer = cell.later.pop();
-        }
-        first.map(|set| set.timer)
-    }
-
-    /// the message of a key. alone: with its rank beside it, it was copied twice, by loads
-    /// that cannot be served from the stores before them
-    #[inline(always)]
-    pub(super) fn take(&mut self, place: u32, (_, key): Key) -> Option<M> {
-        let (.., message) = &mut self.cells[place as usize].messages[key as u32 as usize];
-        message.take()
+    pub(super) fn cell(&mut self, place: u32) -> &mut Cell<M, T> {
+        &mut self.cells[place as usize]
     }
 }

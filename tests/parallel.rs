@@ -99,6 +99,8 @@ fn an_event_cannot_be_given_for_the_past() {
     let now = run.now();
     assert_eq!(give(&mut run, now, 0), Err(InputError::Past(now)));
     assert_eq!(give(&mut run, now + Duration::from_ps(1), 0), Ok(()));
+    let end = Err(InputError::TimeOverflow);
+    assert_eq!(give(&mut run, Time::MAX, 0), end);
 }
 
 #[test]
@@ -270,14 +272,14 @@ fn nodes_without_edges_run_to_the_end_of_time() {
         let id = inputs.node(Alone).unwrap();
         inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
     }
-    // an event at the last time there is
-    inputs.event(Time::MAX, NodeId(3), 0).unwrap();
+    let last = Time::from_ps(u64::MAX - 1);
+    inputs.event(last, NodeId(3), 0).unwrap();
     let mut run = Both::on(inputs, &[1, 2, 3]);
     assert_eq!(run.pass(), (1, Duration::from_ps(u64::MAX)));
     let mut trace = Vec::new();
     run.run(Time::from_ps(40), &mut trace).unwrap();
     run.run(Time::MAX, &mut trace).unwrap();
-    assert_eq!((run.now(), run.next_event()), (Time::MAX, None));
+    assert_eq!((run.now(), run.next_event()), (last, None));
     assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 

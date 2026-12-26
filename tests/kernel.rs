@@ -230,6 +230,10 @@ fn input_is_checked() {
         inputs.event(at(0), nobody, Told::Tag(0)).unwrap_err(),
         InputError::NoSuchNode(nobody)
     );
+    assert_eq!(
+        inputs.event(Time::MAX, n[0], Told::Tag(0)).unwrap_err(),
+        InputError::TimeOverflow
+    );
     let zero = InputError::ZeroDelay {
         from: n[0],
         to: n[1],
@@ -331,12 +335,13 @@ fn a_timer_needs_a_delay() {
 
 #[test]
 fn time_ends() {
-    let forever = Duration::from_ps(u64::MAX);
-    assert_eq!(broken(one_step(NS, (None, forever, 0))), Rule::TimeOverflow);
-    assert_eq!(
-        broken(one_step(NS, (Some(OutEdge(0)), forever, 0))),
-        Rule::TimeOverflow
-    );
+    // the event of `one_step` is at 1 ns
+    let forever = Time::MAX - at(1);
+    let last = forever - Duration::from_ps(1);
+    for edge in [None, Some(OutEdge(0))] {
+        assert_eq!(broken(one_step(NS, (edge, forever, 0))), Rule::TimeOverflow);
+        assert_eq!(finish(one_step(NS, (edge, last, 0))).unwrap().len(), 1);
+    }
 }
 
 struct Ordered {

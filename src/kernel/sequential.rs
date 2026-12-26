@@ -4,7 +4,7 @@
 use super::checksum::{Checksum, Checksums};
 use super::error::{InputError, Violation};
 use super::events::{Edges, Events, Queue, Source};
-use super::inputs::Inputs;
+use super::inputs::{Inputs, instant};
 use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::time::Time;
 use super::trace::Sink;
@@ -133,7 +133,7 @@ impl<N: Node> Sequential<N> {
         if self.events > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
-        let key = (time.as_ps(), node.0);
+        let key = (instant(time)?, node.0);
         let at = (self.inputs).partition_point(|(time, node, _)| (*time, *node) <= key);
         self.inputs.insert(at, (key.0, key.1, input));
         Ok(())
