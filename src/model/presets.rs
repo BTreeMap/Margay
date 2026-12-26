@@ -6,6 +6,7 @@
 //! source does not give is margay's choice, and the file says so
 
 pub mod appenzeller_2004;
+pub mod bbr_2016;
 pub mod conga_2014;
 pub mod csg_htsim_841d9e7;
 pub mod dctcp_2010;
@@ -42,8 +43,9 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 20] = [
+pub const ALL: [&Source; 21] = [
     &appenzeller_2004::SOURCE,
+    &bbr_2016::SOURCE,
     &conga_2014::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,

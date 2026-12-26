@@ -5,9 +5,10 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::{Feedback, Fixed, Rate, RateControl};
+use margay::model::roce::control::{Feedback, Fixed, RateControl};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
     self, Alpha, Arrivals, Buffer, Device, Flow, HostId, Link, Loss, Network, Pfc, Queue, Roce,

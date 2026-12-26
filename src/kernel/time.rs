@@ -35,6 +35,8 @@ impl Time {
 
 impl Duration {
     pub const ZERO: Duration = Duration(0);
+    /// as a lowest value of none so far
+    pub const MAX: Duration = Duration(u64::MAX);
 
     pub const fn from_ps(ps: u64) -> Duration {
         Duration(ps)

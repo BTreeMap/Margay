@@ -2,9 +2,9 @@
 
 use super::Source;
 use crate::kernel::Duration;
+use crate::model::Rate;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
 use crate::model::port::{MarkAt, Marking};
-use crate::model::roce::control::Rate;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
 
 /// the simulator

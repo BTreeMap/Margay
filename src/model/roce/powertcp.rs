@@ -2,8 +2,9 @@
 //! its arrival rate times what it holds, so it reacts to a queue and to its growth. from
 //! telemetry, or from the RTT alone (theta-PowerTCP)
 
-use super::control::{Feedback, Rate, RateControl, window};
+use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 use crate::model::program::telemetry::Path;
 
 #[derive(Clone, Copy, Debug)]

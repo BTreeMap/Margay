@@ -3,9 +3,9 @@
 use super::Source;
 use super::ns3_datacenter_4dd55d8 as fork;
 use crate::kernel::Duration;
+use crate::model::Rate;
 use crate::model::buffer::Buffer;
 use crate::model::port::{MarkAt, Marking};
-use crate::model::roce::control::Rate;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, timely};
 use crate::model::workload::FlowSizeCdf;
 

@@ -2,9 +2,11 @@
 //! the sender finds losses and recovers from them the same way for every algorithm
 
 use super::Cause;
+use super::bbr::Bbr;
 use super::cubic::Cubic;
 use super::reno::{Increase, Reno};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 
 /// of one flow, in bytes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,8 +26,67 @@ pub struct Ack {
     pub srtt: Duration,
 }
 
+/// what the sender does about losses
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repair {
+    None,
+    /// fast recovery
+    Fast,
+    /// the RTO expired
+    Timeout,
+}
+
+/// any ACK, under `Recovery::Rack`: what it says of the path, in bytes
+#[derive(Clone, Copy, Debug)]
+pub struct Delivery {
+    pub now: Time,
+    pub mss: u64,
+    /// arrived, as this ACK is the first to say, and lost, as this ACK shows
+    pub acked: u64,
+    pub lost: u64,
+    /// arrived so far
+    pub delivered: u64,
+    /// sent, and neither arrived nor lost: before this ACK, and after it
+    pub prior_in_flight: u64,
+    pub in_flight: u64,
+    pub rtt: Duration,
+    pub sample: Option<RateSample>,
+    pub repair: Repair,
+}
+
+/// how fast segments arrived while the last of them was on its way
+/// (draft-ietf-ccwg-bbr, section 4.1)
+#[derive(Clone, Copy, Debug)]
+pub struct RateSample {
+    pub rate: Rate,
+    /// `Delivery::delivered` when that segment left
+    pub prior_delivered: u64,
+    /// less was in flight than the path could take
+    pub limited: bool,
+}
+
+/// what an algorithm that models the path asks for
+#[derive(Clone, Copy, Debug)]
+pub struct Control {
+    pub cwnd: u64,
+    pub pace: Rate,
+    /// what is in flight now is less than the path can take
+    pub limited: bool,
+}
+
 /// one per flow, cloned from the one its `Tcp` was made with
 pub trait CongestionControl: Clone {
+    /// flow `flow` starts. returns the pace of an algorithm that sets one
+    fn start(&mut self, _now: Time, _flow: u32, _window: &Window) -> Option<Rate> {
+        None
+    }
+
+    /// for an algorithm that sets cwnd and the pace itself, whatever the state of the
+    /// sender. if it does, there is no call of `on_ack`
+    fn on_delivery(&mut self, _window: &Window, _delivery: &Delivery) -> Option<Control> {
+        None
+    }
+
     /// slow start and congestion avoidance
     fn on_ack(&mut self, window: &mut Window, ack: &Ack);
 
@@ -40,6 +101,7 @@ pub trait CongestionControl: Clone {
 pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),
+    Bbr(Bbr),
 }
 
 impl Algorithm {
@@ -48,11 +110,26 @@ impl Algorithm {
 }
 
 impl CongestionControl for Algorithm {
+    fn start(&mut self, now: Time, flow: u32, window: &Window) -> Option<Rate> {
+        match self {
+            Algorithm::Bbr(bbr) => bbr.start(now, flow, window),
+            _ => None,
+        }
+    }
+
+    fn on_delivery(&mut self, window: &Window, delivery: &Delivery) -> Option<Control> {
+        match self {
+            Algorithm::Bbr(bbr) => bbr.on_delivery(window, delivery),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         match self {
             Algorithm::Reno(reno) => reno.on_ack(window, ack),
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
+            Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
         }
     }
 
@@ -60,6 +137,7 @@ impl CongestionControl for Algorithm {
         match self {
             Algorithm::Reno(reno) => reno.reduce(cause, window, flight, mss),
             Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
+            Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
         }
     }
 }

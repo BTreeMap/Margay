@@ -11,12 +11,13 @@
 //! microseconds from 100 on, at `load` percent of each host's link
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::Rate;
 use margay::model::presets::hpcc_2019 as preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
     ACK, HEADER, MSS, TELEMETRY, TELEMETRY_ACK, TIMESTAMP,
 };
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::{Rate, RateControl};
+use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
 use margay::model::{

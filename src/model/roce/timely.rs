@@ -1,8 +1,9 @@
 //! TIMELY (Mittal et al., SIGCOMM 2015): the rate follows the gradient of the RTT, once a
 //! round trip. algorithm 1 of the paper, with its hyperactive increase
 
-use super::control::{Feedback, Rate, RateControl, window};
+use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {

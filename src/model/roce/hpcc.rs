@@ -2,8 +2,9 @@
 //! the sender steers the fullest to `utilization`. algorithm 1 of the paper, in the form of
 //! one rate for the path
 
-use super::control::{Feedback, Rate, RateControl, window};
+use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 use crate::model::program::telemetry::Path;
 
 #[derive(Clone, Copy, Debug)]

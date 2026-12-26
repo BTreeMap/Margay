@@ -1,8 +1,9 @@
 //! DCTCP's reaction to marks as a rate, as the HPCC authors' simulator has it: once a round
 //! trip the rate grows by a step, or falls by the share of packets marked
 
-use super::control::{Feedback, Rate, RateControl, window};
+use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {

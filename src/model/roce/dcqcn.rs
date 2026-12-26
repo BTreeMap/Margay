@@ -3,8 +3,9 @@
 //! the paper's sender cuts as a CNP comes. the one in the HPCC authors' simulator, which
 //! they took from a NIC, looks every few microseconds whether one has come
 
-use super::control::{Feedback, Rate, RateControl, window};
+use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
+use crate::model::Rate;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {

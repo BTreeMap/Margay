@@ -1,47 +1,9 @@
 //! congestion control that sets the rate of a flow, and its window if it has one
 
 use crate::kernel::{Duration, Time};
-use crate::model::port::Speed;
+use crate::model::Rate;
 use crate::model::program::telemetry::Stamped;
 use std::hash::Hash;
-
-/// bits a second
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct Rate(pub u64);
-
-impl Rate {
-    pub const fn gbps(gbps: u64) -> Rate {
-        Rate(gbps * 1_000_000_000)
-    }
-
-    pub const fn mbps(mbps: u64) -> Rate {
-        Rate(mbps * 1_000_000)
-    }
-
-    /// of a link: whole bits a second
-    pub const fn of(speed: Speed) -> Rate {
-        Rate(8_000_000_000_000 / speed.byte().as_ps())
-    }
-
-    /// that `bytes` take
-    pub fn time(self, bytes: u64) -> Duration {
-        let ps = u128::from(bytes) * 8_000_000_000_000 / u128::from(self.0.max(1));
-        Duration::from_ps(u64::try_from(ps).unwrap_or(u64::MAX / 2))
-    }
-
-    /// bytes in `time`
-    pub fn bytes(self, time: Duration) -> u64 {
-        (u128::from(self.0) * u128::from(time.as_ps()) / 8_000_000_000_000) as u64
-    }
-
-    pub(super) fn times(self, factor: f64) -> Rate {
-        Rate((self.0 as f64 * factor) as u64)
-    }
-
-    pub(super) fn plus(self, more: Rate) -> Rate {
-        Rate(self.0.saturating_add(more.0))
-    }
-}
 
 /// what an ACK tells the sender
 #[derive(Clone, Copy, Debug)]

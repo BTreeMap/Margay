@@ -15,6 +15,7 @@ mod port;
 pub mod presets;
 pub mod program;
 mod random;
+mod rate;
 pub mod roce;
 mod routes;
 mod switch;
@@ -40,6 +41,7 @@ pub use port::{
 };
 pub use program::{Asic, Hop, Program};
 pub use random::Random;
+pub use rate::Rate;
 pub use roce::Roce;
 pub use routes::Multipath;
 pub use switch::Switch;
