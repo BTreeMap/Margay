@@ -30,10 +30,37 @@ Two more change what is simulated and not how fast. [SimAI](https://www.usenix.o
 Ultra Ethernet and MRC spray each connection over many paths and trim packets where RoCEv2 pauses links. That takes away what the approximate systems build on, and gives something to the exact ones.
 
 - One path per flow. Parsimon, m3 and m4 describe a flow by the links it crosses, and the authors of m4 say that theirs does not handle spraying or flowlets. A sprayed connection crosses every uplink of its leaf with a small share of its packets, and its sender reacts to all of them together.
-- Independent groups of flows. Wormhole advances a group of flows that share links as soon as that group is steady. A sprayed connection shares links with all the others, so a fabric is one group, and it is steady only when all of it is.
+- Independent groups of flows. Wormhole advances a group of flows that share links as soon as that group is steady. A sprayed connection shares links with all the others, so a fabric is one group, and it is steady only when all of it is. The next section measures how often that is.
 - Backpressure. A PFC pause makes each link a cycle of two hops, and a buffer shared by all queues of a switch couples its ports. A fabric that trims needs neither. Its output ports form a graph in which every cycle goes through a host, and what a port does is a function of what it receives.
 
 The third point is what margay uses. Each output port is a node, and a pass runs every node ahead by the least delay from host to host, where other parallel simulators advance by the least delay of a link ([design.md](design.md#executors)). The result is exact. The longer the hosts take to answer, the more a pass holds, and hosts are slow: a NIC and its bus take hundreds of nanoseconds. On the permutation of 1,024 hosts that [reproductions/ue-1.1](../reproductions/ue-1.1/README.md) compares with uet-htsim, one thread took 2.37 s with an event queue per rack and takes 1.44 s this way, with every flow ending at the same picosecond. Two threads take 0.58 s.
+
+## How often a sprayed fabric is steady
+
+`examples/ue_1_1_steady.rs` measures what a simulator could skip. 128 hosts at 800 Gb/s under a fat tree run Ultra Ethernet with NSCC. Every flow crosses the core and always has data, and a receiver has one, two or eight flows. A flow counts as steady when its rates in five windows in a row are within 5% of their mean, the bound of Wormhole. The table shows the share of windows in which one flow is steady, and in which all are at once. A base RTT is 12.3 µs.
+
+| Flows to a receiver | One flow, windows of 1 base RTT | 4 base RTTs | 10 base RTTs | All flows, 1 base RTT | 4 base RTTs | 10 base RTTs |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 83% | 99% | 99% | 0% | 72% | 94% |
+| 2 | 12% | 61% | 75% | 0% | 0% | 0% |
+| 8 | 2% | 17% | 14% | 0% | 0% | 0% |
+
+With one flow to a receiver, a run of long flows could skip most of its time once rates are taken over 50 µs or more. As soon as flows meet at a last hop, their windows under NSCC keep moving against each other, and the fabric as a whole is never steady. The flows of one receiver can be taken for a group of their own where the core is no bottleneck. Two flows are then steady together in 58% of the windows of 10 base RTTs, and eight in none.
+
+## What the core of a sprayed fabric is worth
+
+Spraying evens out the load on the uplinks, so a run might leave out the core and keep the packets of the first and the last link. `examples/ue_1_1_core.rs` does that with the fabric of the section above: its edge switches are joined directly, by links with the delay of the way through the core. The table shows how the flow completion times differ from those of the full run on the same flows.
+
+| Flows | Mean | 99th percentile | Nine flows in ten | Share of the events |
+| --- | --- | --- | --- | --- |
+| Web search sizes at 40% load | +0.1% | +0.2% | -2.2% to +1.7% | 53% |
+| Web search sizes at 80% load | +0.1% | +0.4% | -15% to +11% | 50% |
+| Permutation, 100 kB each | -1.3% | -2.7% | -2.3% to -0.5% | 50% |
+| Permutation, 2 MB each | -11% | -16% | -15% to -6.2% | 48% |
+| Permutation, 20 MB each | -5.0% | -8.1% | -6.7% to -3.5% | 43% |
+| Eight senders to a receiver, 1 MB each | -8.5% | -4.3% | -31% to +1.6% | 57% |
+
+Half of the events go, and the time falls to between 0.35 and 0.56 of the full run's. For web search flows the mean and the tail stay. A permutation at line rate fills the core: sprayed packets meet in its queues, their marks slow NSCC down, and a run that has no core ends too early. Collectives send this way, so for training workloads the core has to stay, or something has to mark packets in its place.
 
 ## What was tried and left out
 
@@ -41,6 +68,7 @@ A packet's whole path can be worked out as it is sent, if each queue on the way 
 
 ## Open
 
-- The core of a sprayed fabric. Spraying evens out the load on the uplinks, so queues there are short and the last hop is where flows meet. A run could draw the delay of the core from a distribution and keep the packets of the first and the last link, two of the six links of a path in a fat tree. Its error can be measured against the full run.
+- Steady on average. Flows that share a last hop oscillate around their shares. A group could count as steady when the sum and the spread of its rates repeat, and not each rate by itself. The error of skipping such a time can be measured against the full run.
+- A stand-in for a full core: one queue for the uplinks of a switch that marks as many packets as the queues of the core would. The load of the uplinks is known where packets enter them.
 - Repetition. A collective repeats its steps. Skipping a step exactly needs the state of the network to repeat relative to the present, which random entropy values prevent and a fixed rotation over the paths allows.
 - GPUs. A pass gives each port a batch of packets with no dependence between the ports of a tier, which is the shape GPU simulators work in.
