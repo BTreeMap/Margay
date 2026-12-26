@@ -170,6 +170,40 @@ fn error(margay: *const Margay) -> String {
     error.to_str().unwrap().to_owned()
 }
 
+/// five switches in a ring with a host each, which sends to the second host clockwise. each
+/// link of the ring is asked for twice what it carries, and every switch waits for the next
+/// to take packets
+#[test]
+fn a_deadlock_of_pfc_is_a_failure() {
+    let cables = |at| {
+        let (switch, next) = (at + 5, (at + 1) % 5 + 5);
+        format!("{at} {switch} 400Gbps 500ns 0\n{switch} {next} 400Gbps 500ns 0\n")
+    };
+    let cables: String = (0..5).map(cables).collect();
+    let topology = format!("10 5 10\n5 6 7 8 9\n{cables}");
+    let run = |bytes| {
+        let (topology, transport) = (CString::new(&topology[..]), CString::new("rocev2"));
+        let (topology, transport) = (topology.unwrap(), transport.unwrap());
+        let margay = unsafe { margay_new(topology.as_ptr(), transport.as_ptr(), 1) };
+        let null = std::ptr::null_mut();
+        for host in 0..5 {
+            let to = (host + 2) % 5;
+            assert_eq!(
+                unsafe { margay_send(margay, host, to, bytes, nothing, null) },
+                0
+            );
+        }
+        let ran = unsafe { margay_run(margay) };
+        let why = unsafe { margay_error(margay) };
+        let why = (!why.is_null()).then(|| error(margay));
+        unsafe { margay_free(margay) };
+        (ran, why)
+    };
+    assert_eq!(run(100_000), (0, None));
+    let why = "nothing is left to happen, and 5 flows have not ended";
+    assert_eq!(run(100_000_000), (-1, Some(why.to_owned())));
+}
+
 /// asks for a flow of another host
 extern "C" fn reach_over(margay: *mut c_void) {
     let null = std::ptr::null_mut();
@@ -197,6 +231,11 @@ fn what_cannot_be_is_refused() {
     let short = "topology, fewer lines than the first one says";
     failed(new("9 1 8\n8", "ue-1.1"), short);
     failed(new(&star(), "tcp"), "no transport tcp");
+    // two hosts at a switch each
+    let apart = "4 2 2\n2 3\n0 2 400Gbps 1us 0\n1 3 400Gbps 1us 0\n";
+    for transport in ["ue-1.1", "rocev2", "hpcc"] {
+        failed(new(apart, transport), "no path from node 0 to node 1");
+    }
     let margay = new(&star(), "ue-1.1");
     let null = std::ptr::null_mut();
     unsafe {

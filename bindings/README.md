@@ -12,7 +12,7 @@ $ cc example.c target/release/libmargay_c.a -lpthread -ldl -lm -o example && ./e
 answer after 22.404 us
 ```
 
-What is asked for in a call happens at the time of the call and at its host. A call at one host cannot act for another, because nothing in a network reaches another host in no time.
+What is asked for in a call happens at the time of the call and at its host. A call at one host cannot act for another, because nothing in a network reaches another host in no time. `margay_run` returns -1 if it ends with flows that were not acknowledged, as after a deadlock of PFC, and `margay_error` says how many.
 
 `c/tests/ring.rs` drives a ring all-reduce through the interface. Every member ends at the picosecond at which margay's own `RingAllReduce` does.
 
@@ -26,7 +26,7 @@ $ bindings/astra-sim/run.sh all_reduce 8 bindings/astra-sim/8-hosts-400g.txt --t
       8 97928
 ```
 
-`build.sh` fetches ASTRA-sim at a fixed commit and needs a C++ compiler, CMake, protoc and the headers of protobuf. The output says that 8 ranks took 97,928 ns.
+`build.sh` fetches ASTRA-sim at a fixed commit and needs a C++ compiler, CMake, protoc and the headers of protobuf. The output says that 8 ranks took 97,928 ns. A run in which a rank does not finish ends with an error.
 
 `ns-3.sh` runs the same case on ASTRA-sim's ns-3. The table has its collectives of 1 MB on the topology of its example, with links of 200 Gb/s and 10 us from host to host. Neither has congestion control here (`rocev2`), and there is no congestion.
 

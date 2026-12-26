@@ -54,6 +54,8 @@ pub struct Desk {
     commands: VecDeque<Command>,
     /// by place: flows that the host has started
     flows: Vec<u32>,
+    /// flows of all hosts that are not acknowledged
+    pub open: u64,
     /// by place, and by `HostId`
     hosts: Vec<HostId>,
     places: Vec<u32>,
@@ -74,6 +76,7 @@ impl Desk {
             host: 0,
             commands: VecDeque::new(),
             flows: Vec::new(),
+            open: 0,
             hosts: Vec::new(),
             places: Vec::new(),
             received: None,
@@ -149,7 +152,11 @@ impl Caller {
                 call,
             } => {
                 self.sent.insert(id, call);
-                let dst = lock(&self.desk).hosts[dst as usize];
+                let dst = {
+                    let mut desk = lock(&self.desk);
+                    desk.open += 1;
+                    desk.hosts[dst as usize]
+                };
                 let size = bytes;
                 host.start(Flow { dst, id, size });
             }
@@ -176,6 +183,7 @@ impl Application for Caller {
 
     fn sent<H: Host<Caller>>(&mut self, flow: Flow, host: &mut H) {
         if let Some(call) = self.sent.remove(&flow.id) {
+            lock(&self.desk).open -= 1;
             self.call(host, || (call.function)(call.context));
         }
     }

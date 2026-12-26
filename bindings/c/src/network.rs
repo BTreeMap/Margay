@@ -110,8 +110,11 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
     let line = Rate::gbps(nic);
     let acks_first = |header, reschedule| hpcc_preset::roce(header, ACK, reschedule, true);
     let marking: fn(u64) -> Marking = hpcc_preset::marking;
+    if transport == "ue-1.1" {
+        return uet(&topology, nic, seed);
+    }
+    let rtt = base_rtt(&topology, MSS, 0)?;
     match transport {
-        "ue-1.1" => uet(&topology, nic, seed),
         "rocev2" => {
             let transport = (acks_first(HEADER, false), FixedRate(line));
             roce(&topology, nic, transport, marking, seed)
@@ -127,12 +130,12 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
             roce(&topology, nic, transport, marking, seed)
         }
         "hpcc" => {
-            let control = hpcc::Hpcc::new(hpcc_preset::hpcc(line, base_rtt(&topology, MSS, 0)?));
+            let control = hpcc::Hpcc::new(hpcc_preset::hpcc(line, rtt));
             let config = hpcc_preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK, true, false);
             roce(&topology, nic, (config, control), marking, seed)
         }
         "dctcp" => {
-            let control = dctcp::Dctcp::new(hpcc_preset::dctcp(line, base_rtt(&topology, MSS, 0)?));
+            let control = dctcp::Dctcp::new(hpcc_preset::dctcp(line, rtt));
             let config = hpcc_preset::roce(HEADER, ACK, false, false);
             roce(
                 &topology,
@@ -146,21 +149,24 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
     }
 }
 
-/// the longest of a packet of `there` bytes and an answer of `back` between two hosts
+/// the longest of a packet of `there` bytes and an answer of `back` between two hosts. every
+/// host has to reach every other
 fn base_rtt(topology: &Topology, there: u32, back: u32) -> Result<Duration, Fail> {
-    let hosts = || {
-        (0u32..)
-            .zip(&topology.switches)
-            .filter(|(_, switch)| !**switch)
-    };
-    // a path from each host for each kind of first cable would do. this does with one per host
-    let longest = hosts().flat_map(|(from, _)| {
-        let paths = topology.paths(from);
-        let ends = hosts().filter_map(move |(to, _)| paths[to as usize]);
-        ends.map(|path| path.time(there.into()) + path.time(back.into()))
-            .max()
-    });
-    Ok(longest.max().ok_or("a topology without hosts")?)
+    let hosts: Vec<u32> = (0..)
+        .zip(&topology.switches)
+        .filter(|(_, switch)| !**switch)
+        .map(|(node, _)| node)
+        .collect();
+    let mut longest = None;
+    for from in &hosts {
+        let paths = topology.paths(*from);
+        for to in &hosts {
+            let path = paths[*to as usize];
+            let path = path.ok_or_else(|| format!("no path from node {from} to node {to}"))?;
+            longest = longest.max(Some(path.time(there.into()) + path.time(back.into())));
+        }
+    }
+    Ok(longest.ok_or("a topology without hosts")?)
 }
 
 /// the delays in the file count what a switch and a wire take besides the bytes

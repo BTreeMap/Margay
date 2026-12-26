@@ -187,6 +187,11 @@ int main(int argc, char* argv[]) {
     if (margay_run(network) != 0) {
         fail(margay_error(network));
     }
+    for (const auto& system : systems) {
+        if (!system->workload->is_finished) {
+            fail("rank " + std::to_string(system->id) + " has not finished, and nothing is left to happen");
+        }
+    }
     systems.clear();
     AstraSim::LoggerFactory::shutdown();
     margay_free(network);

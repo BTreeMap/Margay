@@ -44,7 +44,8 @@ int64_t margay_send(margay *, uint32_t src, uint32_t dst, uint64_t bytes,
 int margay_schedule(margay *, uint32_t host, uint64_t ps, void (*then)(void *context),
                     void *context);
 
-/* runs until nothing is left to happen. returns 0, or -1 */
+/* runs until nothing is left to happen. returns 0, or -1, as when flows are left that will never
+   be acknowledged, which a deadlock of PFC does */
 int margay_run(margay *);
 
 #ifdef __cplusplus

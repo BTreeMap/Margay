@@ -168,7 +168,15 @@ pub unsafe extern "C" fn margay_run(margay: *mut Margay) -> c_int {
         margay.failed("a run goes on already");
         return -1;
     };
-    match run.run() {
+    let ran = run
+        .run()
+        .and_then(|()| match caller::lock(&margay.desk).open {
+            0 => Ok(()),
+            open => {
+                Err(format!("nothing is left to happen, and {open} flows have not ended").into())
+            }
+        });
+    match ran {
         Ok(()) => 0,
         Err(error) => {
             margay.failed(error);
