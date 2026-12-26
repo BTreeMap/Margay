@@ -1,6 +1,6 @@
 # uet-htsim-65ea315
 
-The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraethernet/uet-htsim/tree/65ea315>. Read on 2026-12-25: `htsim/sim/uec.cpp`, `htsim/sim/uec_mp.cpp` and `htsim/sim/datacenter/main_uec.cpp`.
+The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraethernet/uet-htsim/tree/65ea315>. Read on 2026-12-25 and 26: `htsim/sim/uec.cpp`, `htsim/sim/uec_mp.cpp` and `htsim/sim/datacenter/main_uec.cpp`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -14,6 +14,9 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 | `nscc(..).fi`, `eta`, `alpha` | the standard's, with the payload of 4,086 bytes for the MTU | `initNsccParams` in `uec.cpp` uses `_mss` |
 | `nscc(..).qa_threshold` | 4 times the target | `initNsccParams`, with trimming and without |
 | `nscc(..).average_for_invalid` | true | `processAck`: an ACK without a valid RTT is taken to have the average delay |
+| `rccc(..).grant` | 16,384 bytes | `UecSink::_credit_per_pull`: four packets of 4,096 bytes, whatever their size is set to |
+| `rccc(..).interval` | their time at 99% of the link | `main_uec.cpp` makes each `UecPullPacer` with a rate of 0.99 |
+| `rccc(..).share` | true | `computePullTarget` in `uec.cpp` divides what it asks for by `activeSources()` |
 | `uet(..).spraying` | `Recycle` | `mixed`, the default of `-load_balancing_algo`: `UecMpMixed` in `uec_mp.cpp` |
 | `uet(..).ack_gen_trigger` | 16,128 bytes of payload | `UecSink::_bytes_unacked_threshold` is 16,384 bytes of whole packets, which four full packets pass. Less four headers, four payloads pass it |
 | `uet(..).ack_gen_min_pkt_add` | 0 | The sink counts the bytes of a packet as they are |
@@ -24,4 +27,4 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 
 An entropy value is passed over once after ECN, 4 times after a NACK and 15 times after a timeout (`src/model/uet/spray.rs`), as in `UecMpBitmap`.
 
-margay differs from this simulator in three rules. When several entropy values in a row are to be passed over, each uses up one of its times, as in Section 3.6.16.4 of the standard, where this simulator counts the first alone. A SACK covers 64 packets from a multiple of 64 on, and each ACK takes the next 64, round and round from the lowest packet missing to the highest that arrived, where this simulator starts at the packet that caused the ACK. And the flows between two hosts share one connection and its window, where this simulator gives each its own.
+margay differs from this simulator in four rules. When several entropy values in a row are to be passed over, each uses up one of its times, as in Section 3.6.16.4 of the standard, where this simulator counts the first alone. A SACK covers 64 packets from a multiple of 64 on, and each ACK takes the next 64, round and round from the lowest packet missing to the highest that arrived, where this simulator starts at the packet that caused the ACK. The flows between two hosts share one connection and its window, where this simulator gives each its own. And a packet that waits for its ACK until the RTO is sent again, with RCCC as soon as there is credit, where this simulator first asks for an ACK with a packet of its own, an RTS, and takes the packet back if that says it has arrived.

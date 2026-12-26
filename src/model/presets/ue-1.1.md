@@ -1,6 +1,6 @@
 # ue-1.1
 
-Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, from <https://ultraethernet.org/>. Read on 2026-12-25: Sections 3.5.5, 3.5.12, 3.5.15, 3.6.4, 3.6.8, 3.6.10 to 3.6.13, 3.6.16 and 3.6.17.
+Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, from <https://ultraethernet.org/>. Read on 2026-12-25 and 26: Sections 3.5.5, 3.5.12, 3.5.15, 3.5.16.6, 3.6.4, 3.6.8, 3.6.9.1, 3.6.10 to 3.6.14, 3.6.16 and 3.6.17.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -23,6 +23,11 @@ Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, 
 | `nscc(..).adjust_period` | the base RTT | Table 3-97, `adjust_period_threshold` |
 | `nscc(..).average_for_invalid` | false | Section 3.6.13.5: `OnACK` returns if the RTT is not valid |
 | `nscc(..).fast_increase_below`, `delay_gain`, `drained_delay` | uet-htsim's | The pseudocode has "delay ~= 0" and leaves the average delay to the implementation (Section 3.6.13.6) |
+| `CREDIT_MTUS` | 4 | Section 3.6.14.6: `k` is typically a small constant such as four |
+| `CREDIT_RATE` | 99% | Section 3.6.14.7: marginally smaller than `linkspeed`, for example 99% |
+| `rccc(..).max_wnd` | 1.5 BDP | Section 3.6.14.2, `MaxWnd` |
+| `rccc(..).grant`, `interval` | 4 MTU rounded down to 256 bytes, and their time at 99% of the links | Section 3.6.14.6, `OnCreditTimer` |
+| `rccc(..).share` | false | Section 3.6.9.1 lets a sender ask for less than it could use, and gives no rule |
 | `marking(..)` | 0.2 to 0.8 of Plane_BDP, at dequeue | Section 3.6.17 for the thresholds. Section 3.6.13 says switches mark at dequeue |
 
 Section 3.6.17 also recommends a trim threshold of one Plane_BDP for the class of data, and without trimming a drop threshold of 2 to 5 Plane_BDP. A queue's size takes these.

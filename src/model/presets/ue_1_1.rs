@@ -3,7 +3,7 @@
 use super::{Source, uet_htsim_65ea315};
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking, Speed};
-use crate::model::uet::nscc;
+use crate::model::uet::{nscc, rccc};
 
 /// the specification
 pub const SOURCE: Source = Source {
@@ -70,6 +70,25 @@ pub const fn nscc(speed: Speed, base_rtt: Duration, mtu: u32, trimming: bool) ->
         delay_gain: uet_htsim_65ea315::DELAY_GAIN,
         drained_delay: uet_htsim_65ea315::DRAINED_DELAY,
         average_for_invalid: false,
+    }
+}
+
+/// full packets of credit in one Credit CP
+pub const CREDIT_MTUS: u32 = 4;
+/// of its links that a receiver gives out as credit, in percent
+pub const CREDIT_RATE: u64 = 99;
+
+/// RCCC's defaults (3.6.14) for a receiver whose links have `speed` together. with it the
+/// port that faces the receiver is not to mark, and with NSCC as well the standard
+/// recommends no quick adapt
+pub const fn rccc(speed: Speed, base_rtt: Duration, mtu: u32) -> rccc::Config {
+    let grant = CREDIT_MTUS * mtu / 256 * 256;
+    rccc::Config {
+        mtu,
+        max_wnd: (bdp(speed, base_rtt) * 3 / 2) as u32,
+        grant,
+        interval: Duration::from_ps(speed.time(grant as u64).as_ps() * 100 / CREDIT_RATE),
+        share: false,
     }
 }
 

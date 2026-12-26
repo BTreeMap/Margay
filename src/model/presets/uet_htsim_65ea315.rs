@@ -3,7 +3,7 @@
 use super::{Source, ue_1_1};
 use crate::kernel::Duration;
 use crate::model::port::Speed;
-use crate::model::uet::{Config, Spraying, nscc};
+use crate::model::uet::{Config, Spraying, nscc, rccc};
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -50,6 +50,17 @@ pub const fn nscc(speed: Speed, base_rtt: Duration, trimming: bool) -> nscc::Con
     }
 }
 
+/// RCCC as it is there: a pull is for four packets of 4,096 bytes, whatever the size of one
+pub const fn rccc(speed: Speed, base_rtt: Duration) -> rccc::Config {
+    let unit = speed.time(256).as_ps() * 100 / ue_1_1::CREDIT_RATE;
+    rccc::Config {
+        grant: 16_384,
+        interval: Duration::from_ps(16_384 / 256 * unit),
+        share: true,
+        ..ue_1_1::rccc(speed, base_rtt, MSS + HEADER)
+    }
+}
+
 /// the transport as `main_uec.cpp` runs it by default, with queues of `queue` bytes
 pub const fn uet(speed: Speed, base_rtt: Duration, queue: u64, trimming: bool) -> Config {
     Config {
@@ -57,7 +68,8 @@ pub const fn uet(speed: Speed, base_rtt: Duration, queue: u64, trimming: bool) -
         header: HEADER,
         class: 1,
         rtx_class: 1,
-        nscc: nscc(speed, base_rtt, trimming),
+        nscc: Some(nscc(speed, base_rtt, trimming)),
+        rccc: None,
         spraying: Spraying::Recycle,
         evs: EVS,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet

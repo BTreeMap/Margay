@@ -6,7 +6,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315};
-use margay::model::uet::{self, Done, EarlyLoss, Spraying};
+use margay::model::uet::{self, Done, EarlyLoss, Spraying, rccc};
 use margay::model::{
     Arrivals, Device, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Queue, Random,
     Record, Speed, Trim, Uet,
@@ -193,7 +193,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "6893ff477a1f1850");
+    assert_eq!(checksum(), "793af4ae554c600d");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -439,4 +439,119 @@ fn a_path_that_fails_is_left_until_probes_cross_it() {
         }
         assert_eq!(in_use, 3);
     }
+}
+
+/// packets of 4,096 bytes, 16 units of credit, for a receiver that gives out half of what
+/// its link carries: four packets every eight slots. a sender starts with eight
+fn half_rate() -> uet::Config {
+    let config = uet::Config {
+        nscc: None,
+        rccc: Some(rccc::Config {
+            mtu: 4_096,
+            max_wnd: 8 * 4_096,
+            grant: 4 * 4_096,
+            interval: Duration::from_ps(8 * PACED),
+            share: false,
+        }),
+        mss: 4_096 - 64,
+        ..config(true)
+    };
+    uet::Config {
+        ack_gen_trigger: 4 * config.mss,
+        ..config
+    }
+}
+
+/// `SLOT` and `ACROSS` for packets of 4,096 bytes
+const PACED: u64 = BYTE * (8 + 4_096 + 12);
+const PACED_ACROSS: u64 = BYTE * (8 + 4_096) + 1_000_000;
+
+/// 48 packets: eight at once, which ask for as many more, and so on. the receiver gives
+/// credit for what it has been asked for, each time when what it gave before has had two
+/// slots a packet: for the last two when 38 have
+#[test]
+fn a_receiver_paces_its_sender() {
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let hosts = [0, 1].map(|number| {
+        let stack = uet(half_rate(), number);
+        (network.host(switch, LINK, (&ROOMY, &ROOMY), stack.0, stack.1)).unwrap()
+    });
+    let flow = |id, packets: u64| Flow {
+        dst: hosts[0],
+        id,
+        size: packets * (4_096 - 64),
+    };
+    network.start(Time::ZERO, hosts[1], flow(0, 48)).unwrap();
+    let later = Time::ZERO + Duration::from_ms(1);
+    network.start(later, hosts[1], flow(1, 8)).unwrap();
+    let (_, _, trace) = run(network);
+    let done = done(&trace);
+    let rtt = 2 * PACED_ACROSS + 2 * ACK_ACROSS;
+    let last = 2 * PACED_ACROSS + 2 * 38 * PACED + 2 * ACK_ACROSS + PACED;
+    assert_eq!(done[0].1.fct.as_ps(), last + rtt);
+    // the sender was given as much as it starts with while it was idle
+    assert_eq!(done[1].1.fct.as_ps(), 7 * PACED + rtt);
+}
+
+/// credit alone, and with NSCC: only the first window is trimmed, and the rest arrives as
+/// fast as 99% of the link carries it
+#[test]
+fn an_incast_is_paced_by_its_receiver() {
+    let (packets, senders) = (2_000, 8);
+    let window = 3 * ue_1_1::bdp(SPEED, BASE_RTT) / 2 / PACKET;
+    let mut down = trimming(true);
+    down[1].marking = None;
+    for nscc in [None, config(true).nscc] {
+        let config = uet::Config {
+            nscc,
+            rccc: Some(ue_1_1::rccc(SPEED, BASE_RTT, PACKET as u32)),
+            ..config(true)
+        };
+        let (_, _, trace) = star(config, senders, packets, &down, LINK);
+        let done = done(&trace);
+        assert_eq!(done.len(), senders as usize);
+        let trimmed: u32 = done.iter().map(|(_, done)| done.trimmed).sum();
+        assert!(
+            u64::from(trimmed) < u64::from(senders) * window,
+            "{trimmed}"
+        );
+        assert!(done.iter().all(|(_, done)| done.timeouts == 0));
+        let sent = u64::from(senders) * packets + u64::from(trimmed);
+        let last = done.iter().map(|(at, _)| *at).max().unwrap();
+        assert!(last > u64::from(senders) * packets * SLOT);
+        assert!(last < sent * SLOT * 101 / 99, "{last} {sent}");
+    }
+}
+
+/// every third packet that the receiver sends is lost, credit and ACKs alike
+#[test]
+fn a_sender_asks_again_for_credit_that_is_lost() {
+    let lossy = Link {
+        loss: Loss::Every(NonZeroU64::new(3).unwrap()),
+        ..LINK
+    };
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let config = half_rate();
+    let receiver = network.host(
+        switch,
+        [LINK, lossy],
+        (&ROOMY, &ROOMY),
+        uet(config, 0).0,
+        Arrivals,
+    );
+    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1).0, Arrivals);
+    let flow = Flow {
+        dst: receiver.unwrap(),
+        id: 0,
+        size: 1_000 * (4_096 - 64),
+    };
+    network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
+    let (_, _, trace) = run(network);
+    let [(at, done)] = done(&trace)[..] else {
+        panic!("one flow, done once");
+    };
+    // totals make up for the credit lost
+    assert!(at < 2 * 1_000 * PACED * 11 / 10, "{at} {done:?}");
 }

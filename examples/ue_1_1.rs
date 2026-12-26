@@ -1,8 +1,8 @@
 //! the Ultra Ethernet transport on a fat tree, with uet-htsim's numbers and its
 //! connection matrices:
-//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [spraying=recycle] [trim=1] [reordering=0] [threads=1]
-//! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does with
-//! -sender_cc_only. `spraying` is oblivious, bitmap or recycle, which is that
+//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [trim=1] [reordering=0] [threads=1]
+//! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does. `cc` is
+//! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is oblivious, bitmap or recycle, which is that
 //! simulator's `mixed`. `trim=0`: switches drop, and queues hold 5 BDP. `reordering`: the
 //! reordering window in microseconds, and 0 for none.
 //! any number of threads gives the same lines
@@ -42,8 +42,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
-            "usage: ue_1_1 <k> <connection matrix> [seed=1] [gbps=100] [spraying=recycle] \
-                    [trim=1] [reordering=0] [threads=1]"
+            "usage: ue_1_1 <k> <connection matrix> [seed=1] [gbps=100] [cc=nscc] \
+                    [spraying=recycle] [trim=1] [reordering=0] [threads=1]"
                 .into(),
         );
     };
@@ -54,6 +54,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let option = |name: &str, default: u64| word(name).map_or(Ok(default), str::parse);
     let (seed, trimming) = (option("seed", 1)?, option("trim", 1)? != 0);
     let speed = Speed::gbps(option("gbps", 100)?);
+    let (nscc, rccc) = match word("cc") {
+        None | Some("nscc") => (true, false),
+        Some("rccc") => (false, true),
+        Some("both") => (true, true),
+        Some(other) => return Err(format!("cc={other}: nscc, rccc or both").into()),
+    };
     // no preamble or IFG and no switch latency, as there
     let link = Link {
         speed,
@@ -74,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         kmax: (bdp * 8).div_ceil(10) * PACKET,
         pmax: Marking::ALWAYS,
         at: MarkAt::Dequeue,
-        last_hop: true,
+        last_hop: !rccc,
     };
     let trim = trimming.then_some(Trim {
         bytes: HEADER,
@@ -97,13 +103,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(other) => return Err(format!("spraying={other}: oblivious, bitmap or recycle").into()),
     };
     let reordering = Duration::from_us(option("reordering", 0)?);
+    let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trimming);
     let config = uet::Config {
+        nscc: base.nscc.filter(|_| nscc),
+        rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
         spraying,
         early_loss: (reordering > Duration::ZERO).then_some(EarlyLoss {
             reordering_window: reordering,
             tail_loss_time: reordering,
         }),
-        ..uet_htsim_65ea315::uet(speed, base_rtt, queue, trimming)
+        ..base
     };
     let mut network = Network::new(seed);
     let host = |number| (Uet::new(config, Random::new(seed, number, 0)), Arrivals);
