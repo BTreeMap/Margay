@@ -12,12 +12,20 @@ use crate::rapid;
 pub struct Switch<H> {
     number: u32,
     ports: Vec<Port<H>>,
-    /// per switch a packet may be for: which of `paths` leads there
+    /// per switch a packet may be for: which of `next_hops` leads there
     route: Vec<u32>,
-    /// sets of ports, each the first hops of the shortest paths to some switch
-    paths: Vec<Vec<u32>>,
+    next_hops: Vec<NextHops>,
     salt: u64,
     multipath: Multipath,
+}
+
+/// the ports on the shortest paths to some switch
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct NextHops {
+    ports: Vec<u32>,
+    /// `through[i]`: shortest paths by way of the first `i + 1` ports. empty where every
+    /// port leads to as many, as in a Clos
+    through: Vec<u32>,
 }
 
 /// how a switch picks one of its equal-cost next hops
@@ -26,24 +34,58 @@ pub enum Multipath {
     /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
     /// its entropy keeps its path, and a new entropy for each packet sprays
     Ecmp,
-    /// the entropy value is the path: with `n` next hops, take `entropy % n` and pass on
-    /// `entropy / n`
+    /// the entropy value is the number of the path: `0..Directory::paths` name each
+    /// shortest path once, and higher ones start over. a switch takes the part that picks
+    /// its next hop and passes on the rest: with `n` next hops that lead to equally many
+    /// paths, `entropy % n` and `entropy / n`
     SourceRouting,
 }
 
+impl NextHops {
+    /// ports, each with the number of shortest paths from the switch it leads to
+    pub fn new(ports: impl Iterator<Item = (u32, u32)>) -> NextHops {
+        let (ports, paths): (Vec<u32>, Vec<u32>) = ports.unzip();
+        let through = match paths.windows(2).all(|pair| pair[0] == pair[1]) {
+            true => Vec::new(),
+            false => (paths.iter())
+                .scan(0u32, |sum, paths| {
+                    *sum = sum.saturating_add(*paths);
+                    Some(*sum)
+                })
+                .collect(),
+        };
+        NextHops { ports, through }
+    }
+
+    /// index of the port that path `path` takes. `path` becomes its number from there on
+    #[inline]
+    fn follow(&self, path: &mut u32) -> usize {
+        let Some(all) = self.through.last() else {
+            let count = self.ports.len() as u32;
+            let pick = *path % count;
+            *path /= count;
+            return pick as usize;
+        };
+        *path %= all;
+        let pick = self.through.partition_point(|through| through <= path);
+        *path -= pick.checked_sub(1).map_or(0, |before| self.through[before]);
+        pick
+    }
+}
+
 impl<H> Switch<H> {
-    /// switch `number`. `paths[route[s]]`: the ports toward switch `s`
+    /// switch `number`. `next_hops[route[s]]`: the ports toward switch `s`
     pub fn new(
         number: u32,
         ports: Vec<Port<H>>,
-        (route, paths): (Vec<u32>, Vec<Vec<u32>>),
+        (route, next_hops): (Vec<u32>, Vec<NextHops>),
         (multipath, salt): (Multipath, u64),
     ) -> Switch<H> {
         Switch {
             number,
             ports,
             route,
-            paths,
+            next_hops,
             salt,
             multipath,
         }
@@ -85,9 +127,10 @@ impl<H> Switch<H> {
         if packet.dst.switch == self.number {
             return Some(packet.dst.port);
         }
-        let ports = self
-            .paths
+        let next_hops = self
+            .next_hops
             .get(*self.route.get(packet.dst.switch as usize)? as usize)?;
+        let ports = &next_hops.ports;
         let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
         let pick = match self.multipath {
             Multipath::Ecmp => {
@@ -98,14 +141,10 @@ impl<H> Switch<H> {
                     packet.entropy.into(),
                 ];
                 let hash = rapid::hash(&flow, self.salt);
-                ((u128::from(hash) * u128::from(count)) >> 64) as u32
+                ((u128::from(hash) * u128::from(count)) >> 64) as usize
             }
-            Multipath::SourceRouting => {
-                let digit = packet.entropy % count;
-                packet.entropy /= count;
-                digit
-            }
+            Multipath::SourceRouting => next_hops.follow(&mut packet.entropy),
         };
-        ports.get(pick as usize).copied()
+        ports.get(pick).copied()
     }
 }

@@ -37,7 +37,7 @@ The second table defines the network terms.
 | Queue size, queue length | The bytes a queue can hold, and the bytes it holds now. |
 | ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, and between them with a probability that rises from 0 to Pmax. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |
 | Packet trimming | A packet that does not fit in its queue is cut to its header and queued in another traffic class, as in NDP and Ultra Ethernet. A packet is trimmable, trimmed, or trimmed at the last hop, which is the port that faces its destination host (UE 1.1 §3.6.4.4). |
-| Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value names the path instead. |
+| Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value is the number of a path instead: the numbers below the count of shortest paths name each of them once, on any topology. |
 | Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
 | Plane | One of several fabrics side by side that meet at hosts alone. A host has one port on each, as in the multi-plane networks of the MRC paper. |
 | Flow | Payload bytes, one at least, that the application at one host sends to another host. Its size is that payload. Its id names it at its sender for the whole run. |

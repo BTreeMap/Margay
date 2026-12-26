@@ -31,7 +31,7 @@ pub use port::{
     Admission, Counters, Link, Loss, MarkAt, Marking, Port, Queue, Speed, Trim, WhileDown, cable,
 };
 pub use random::Random;
-pub use switch::{Multipath, Switch};
+pub use switch::{Multipath, NextHops, Switch};
 pub use tcp::Tcp;
 
 use crate::kernel::{Duration, Incoming, Node, Outbox, OutboxOf, Outgoing, Time};

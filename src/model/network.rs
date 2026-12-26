@@ -8,7 +8,7 @@ use super::ocs::{Fiber, Ocs};
 use super::packet::Address;
 use super::port::{Link, Port, Queue, WhileDown};
 use super::random::Random;
-use super::switch::{Multipath, Switch};
+use super::switch::{Multipath, NextHops, Switch};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use std::collections::BTreeMap;
@@ -421,7 +421,7 @@ impl<T: Transport, A: Application> Network<T, A> {
     pub fn build(self) -> Result<Built<T, A>, NetworkError> {
         let count = self.switches.len();
         let mut route = vec![vec![u32::MAX; count]; count];
-        let mut paths = vec![BTreeMap::<Vec<u32>, u32>::new(); count];
+        let mut next_hops = vec![BTreeMap::<NextHops, u32>::new(); count];
         let attached: Vec<Vec<Address>> = (self.hosts.iter())
             .map(|(addresses, ..)| addresses.clone())
             .collect();
@@ -446,14 +446,18 @@ impl<T: Transport, A: Application> Network<T, A> {
                     toward.fold(0, |sum, next| sum.saturating_add(shortest[next as usize]));
             }
             directory.set_paths(to as u32, &shortest);
+            // only source routing looks behind the next hop
+            let behind = |next: u32| match self.multipath {
+                Multipath::Ecmp => 1,
+                Multipath::SourceRouting => shortest[next as usize],
+            };
             for (switch, (_, ports)) in self.switches.iter().enumerate() {
-                let first: Vec<u32> = (0..)
+                let toward = (0..)
                     .zip(ports)
-                    .filter(|(_, far)| nearer(switch, far).is_some())
-                    .map(|(port, _)| port)
-                    .collect();
-                let known = paths[switch].len() as u32;
-                route[switch][to] = *paths[switch].entry(first).or_insert(known);
+                    .filter_map(|(port, far)| Some((port, behind(nearer(switch, far)?))));
+                let known = next_hops[switch].len() as u32;
+                let hops = NextHops::new(toward);
+                route[switch][to] = *next_hops[switch].entry(hops).or_insert(known);
             }
         }
         let directory = Arc::new(directory);
@@ -496,16 +500,15 @@ impl<T: Transport, A: Application> Network<T, A> {
         let mut ports = ports.into_iter();
         let mut inputs = Inputs::new();
         let mut switches = Vec::new();
-        for (number, (route, paths)) in (0..).zip(route.into_iter().zip(paths)) {
-            let mut sets = vec![Vec::new(); paths.len()];
-            paths
-                .into_iter()
-                .for_each(|(ports, set)| sets[set as usize] = ports);
+        for (number, (route, numbers)) in (0..).zip(route.into_iter().zip(next_hops)) {
+            let mut next_hops: Vec<_> = numbers.into_iter().collect();
+            next_hops.sort_unstable_by_key(|(_, number)| *number);
+            let next_hops = next_hops.into_iter().map(|(hops, _)| hops).collect();
             let salt = Random::new(self.seed, number, SALT).next();
             let switch = Switch::new(
                 number,
                 ports.next().unwrap_or_default(),
-                (route, sets),
+                (route, next_hops),
                 (self.multipath, salt),
             );
             switches.push(inputs.node(Device::Switch(switch))?);
