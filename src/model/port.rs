@@ -598,6 +598,16 @@ impl<P> Port<P> {
         self.queues.len()
     }
 
+    /// a packet of these classes, one bit each, leaves its queue at the head alone and enters
+    /// as it came
+    pub(super) fn is_fifo(&self, classes: u32) -> bool {
+        let among = |class: u8| classes >> class & 1 != 0;
+        (0..).zip(&self.queues).all(|(class, (queue, ..))| {
+            let trims = (queue.trimming).is_some_and(|to| among(class) || among(to.class));
+            !trims && (!among(class) || queue.discipline == QueueDiscipline::Fifo)
+        })
+    }
+
     /// class and bytes of the packet sent last
     pub(super) fn last_sent(&self) -> (u8, u32) {
         (self.leaving.1, self.leaving.2)

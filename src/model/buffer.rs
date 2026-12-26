@@ -52,7 +52,8 @@ impl Alpha {
 /// buffer than `xoff` pauses that class at the far end of its link
 #[derive(Clone, Copy, Debug)]
 pub struct Pfc {
-    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for
+    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for, are
+    /// FIFO, and have no part in trimming
     pub classes: u32,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
@@ -95,12 +96,17 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        if let (Some(pfc), Some(cbfc)) = (buffer.pfc, buffer.cbfc) {
-            assert!(
-                pfc.classes & cbfc.classes == 0,
-                "a class is lossless by PFC or by credits"
-            );
-        }
+        let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
+        let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
+        assert!(
+            paused & credited == 0,
+            "a class is lossless by PFC or by credits"
+        );
+        // both are told which packet left by its place in the queue
+        assert!(
+            ports.iter().all(|port| port.is_fifo(paused | credited)),
+            "a lossless class is first in, first out, and trimming neither takes from it nor adds to it"
+        );
         let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
         Shared {
             buffer,

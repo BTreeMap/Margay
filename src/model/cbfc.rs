@@ -15,7 +15,8 @@ use std::collections::VecDeque;
 /// the same at every port of a network
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cbfc {
-    /// bit `c`: class `c` is lossless, and a virtual channel (VC) of its own
+    /// bit `c`: class `c` is lossless, and a virtual channel (VC) of its own. its queues are
+    /// FIFO, and have no part in trimming
     pub classes: u32,
     /// CreditSize, in bytes: the cell of the buffers
     pub credit_size: u32,

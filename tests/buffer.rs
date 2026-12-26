@@ -5,9 +5,10 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc, PortCounters,
-    Queue, Record, Xoff,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
+    PortCounters, Queue, QueueDiscipline, Record, Trimming, Xoff,
 };
 
 /// 800 Gb/s, 2 m
@@ -132,6 +133,68 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     assert!(ran.peak() > 2 * xoff);
     assert!(ran.pauses(1) > 1 && ran.pauses(2) > 1);
     assert_eq!(ran.pauses(0), 0);
+}
+
+/// a switch whose class `data` is lossless, with these queues
+fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
+    let cbfc = ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000));
+    let pfc = Pfc {
+        classes: 1 << 1,
+        xoff: Xoff::Bytes(0),
+        resume: 0,
+    };
+    std::panic::catch_unwind(|| {
+        let mut network: Network<OpenLoop> = Network::new(1);
+        network.buffer(Buffer {
+            cbfc: credits.then_some(cbfc),
+            pfc: (!credits).then_some(pfc),
+            ..Buffer::new(1 << 20)
+        });
+        let switch = network.switch(LATENCY);
+        let transport = OpenLoop::new(PACKET as u32, 64, 1, false);
+        (network.host(switch, LINK, (queues, queues), transport, ())).unwrap();
+        network.build().unwrap();
+    })
+}
+
+/// a packet that leaves from the middle of a queue, or that goes from one class to another,
+/// is not one that PFC or credits can tell the ingress port of
+#[test]
+fn a_lossless_class_is_fifo_and_not_trimmed() {
+    let queue = Queue::new(1 << 20);
+    let trims = |class| Queue {
+        trimming: Some(Trimming {
+            bytes: 64,
+            class,
+            newest: false,
+            last_hop: false,
+        }),
+        ..queue
+    };
+    let ranked = Queue {
+        discipline: QueueDiscipline::Pfabric,
+        ..queue
+    };
+    for credits in [false, true] {
+        let good = [
+            [queue, queue, queue],
+            [queue, queue, trims(0)],
+            [ranked, queue, ranked],
+        ];
+        for queues in good {
+            assert!(lossless(&queues, credits).is_ok(), "{queues:?}");
+        }
+        let bad = [
+            [queue, ranked, queue],
+            [queue, trims(0), queue],
+            [queue, queue, trims(1)],
+        ];
+        for queues in bad {
+            let refused = lossless(&queues, credits).unwrap_err();
+            let why = refused.downcast_ref::<&str>().unwrap();
+            assert!(why.starts_with("a lossless class is first in"), "{why}");
+        }
+    }
 }
 
 /// PFC stops a class, not a flow: what a paused host sends elsewhere waits as well, though
