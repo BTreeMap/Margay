@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-two papers and standards so far.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-three papers and standards so far.
 
 A reproduction takes a claim that a paper's authors tested on a simulator or a testbed. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -35,7 +35,7 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 11. Header. HPCC's telemetry is written. NDP's return-to-sender is not.
 12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
 13. Scenario as data: topology, workload and faults apart from the packet-level build. Not written.
-14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with five algorithms, NDP, and TCP with Reno, CUBIC, DCTCP and BBR.
+14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with five algorithms, NDP, and TCP with Reno, CUBIC, DCTCP, Vegas and BBR.
 
 The results:
 
@@ -52,8 +52,8 @@ The proofs:
 
 1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
 2. What is left of Ultra Ethernet and MRC: credit-based flow control and CSIG, and the collectives of the MRC paper over RoCEv2.
-3. More published results: Homa, Swift, and Vegas for the signal of delay ([reproductions](../reproductions/README.md#next)).
+3. More published results: Homa and Swift ([reproductions](../reproductions/README.md#next)).
 4. The engine, lines 3 and 4, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
-6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few.
+6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few, and Vegas uses 28 points less of a circuit than there.
 7. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.

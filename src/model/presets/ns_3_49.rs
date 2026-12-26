@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno};
+use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno, Vegas, vegas};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -31,6 +31,14 @@ pub const TCP: Config = Config {
 /// once cwnd is, the count kept when cwnd is reduced
 pub const RENO: Algorithm =
     Algorithm::Reno(Reno::new(Increase::PerWindow { restart: false }, u32::MAX));
+
+/// `TcpVegas`
+pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
+    alpha: 2,
+    beta: 4,
+    gamma: 1,
+    rtt: vegas::Rtt::Least,
+}));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

@@ -13,6 +13,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016::{TCP, bbr};
 use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
+use margay::model::presets::ns_3_49::VEGAS;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Arrivals, Built, Device, Flow, HostId, Link, Loss, Network, Queue, Speed};
@@ -44,7 +45,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "bbr3" => Ok(bbr3(seed)),
         "cubic" => Ok(CUBIC),
         "reno" => Ok(Algorithm::RENO),
-        other => Err(format!("{name}={other}: bbr, bbr3, cubic or reno")),
+        "vegas" => Ok(VEGAS),
+        other => Err(format!("{name}={other}: bbr, bbr3, cubic, reno or vegas")),
     };
     let (own, other) = (congestion("cc", "bbr")?, congestion("other", "cubic")?);
     let rtt = Duration::from_ms(option("rtt", 100)?);

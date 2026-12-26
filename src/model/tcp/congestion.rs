@@ -6,6 +6,7 @@ use super::bbr::Bbr;
 use super::bbr3::Bbr3;
 use super::cubic::Cubic;
 use super::reno::{Increase, Reno};
+use super::vegas::Vegas;
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 
@@ -25,6 +26,8 @@ pub struct Ack {
     pub acked: u64,
     /// smoothed RTT (RFC 6298)
     pub srtt: Duration,
+    /// of the segment it acknowledges
+    pub rtt: Duration,
     /// ECE of the ACK: its segment came with CE, or a switch says something with it
     pub ece: bool,
 }
@@ -129,6 +132,7 @@ pub enum Algorithm {
     Cubic(Cubic),
     Bbr(Bbr),
     Bbr3(Bbr3),
+    Vegas(Vegas),
 }
 
 impl Algorithm {
@@ -166,6 +170,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
             Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
             Algorithm::Bbr3(bbr) => bbr.on_ack(window, ack),
+            Algorithm::Vegas(vegas) => vegas.on_ack(window, ack),
         }
     }
 
@@ -175,6 +180,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
             Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
+            Algorithm::Vegas(vegas) => vegas.reduce(cause, window, flight, mss),
         }
     }
 }

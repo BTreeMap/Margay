@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-two papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-three papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 
@@ -10,7 +10,7 @@ margay is early: the interfaces change until 0.1.0.
 
 - Ultra Ethernet's transport (UE 1.1) with NSCC and with receiver credit (RCCC), packet trimming, and packet spraying by entropy value, REPS among the ways to do it. MRC, which leaves a path or a port that fails.
 - RoCEv2 with go-back-N and with HPCC, DCQCN, TIMELY, DCTCP or PowerTCP. NDP.
-- TCP with Reno, CUBIC, DCTCP or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities.
+- TCP with Reno, CUBIC, DCTCP, Vegas or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities.
 - Switches with ECMP, source routing or packet spraying, store-and-forward or cut-through. Ports with traffic classes, ECN, trimming and queues by rank. Shared buffers with dynamic thresholds, and PFC. Links with random loss, and link layer retry.
 - Programs in switches: telemetry in packets, forwarding with state such as CONGA, LetFlow and DRILL, packets held back, and messages from switch to switch.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time: over a schedule, with routes that follow it as in Opera, or by demand, with a controller that racks report to, beside packet switches or without.

@@ -3,7 +3,7 @@
 //!   cargo run --release --example retcp_2020 [-- congestion small large ahead weeks]
 //! 16 hosts of a rack send to 16 of another. the switch of a rack holds `small` packets for
 //! the other rack, and `large` from `ahead` us before the circuit until it goes. `congestion`
-//! is cubic, reno, dctcp, bbr or retcp. prints the share of the circuit in use, and the
+//! is cubic, reno, dctcp, vegas, bbr or retcp. prints the share of the circuit in use, and the
 //! median and the 99th percentile of the time packets take from switch to switch, in us.
 //! both ideas of the paper are written here, against the interfaces of the library: a switch
 //! that makes room ahead of a circuit, and a window that follows it
@@ -13,7 +13,7 @@ use margay::model::presets::retcp_2020::{
     CIRCUIT, CIRCUIT_DELAY, DAY, HOST, HOSTS_PER_RACK, LARGE, MARKS, NIGHT, PACKET, PACKET_DELAY,
     RACKS, SMALL, TCP,
 };
-use margay::model::presets::{bbr_2016, linux_6_18, rfc_9438};
+use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{Ack, Algorithm, Cause, Config, CongestionControl, Segment, Tcp, Window};
 use margay::model::{Arrivals, Ecn, Flow, HostId, Link, Loss, Network, Queue, Rotation, Speed};
@@ -284,6 +284,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "cubic" => run(rfc_9438::CUBIC, TCP, week, weeks),
         "reno" => run(linux_6_18::RENO, TCP, week, weeks),
         "bbr" => run(bbr_2016::bbr(1), TCP, week, weeks),
+        "vegas" => run(ns_3_49::VEGAS, TCP, week, weeks),
         "dctcp" => {
             let dctcp = Some(linux_6_18::DCTCP);
             week.room = [(small, MARKS[0]), (large, MARKS[1])];

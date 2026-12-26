@@ -17,6 +17,7 @@ pub mod enachescu_2006;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod linux_6_18;
+pub mod low_2000;
 pub mod mathis_1997;
 pub mod mrc_2026;
 pub mod ndp_2017;
@@ -49,7 +50,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 27] = [
+pub const ALL: [&Source; 28] = [
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
     &c_through_2010::SOURCE,
@@ -62,6 +63,7 @@ pub const ALL: [&Source; 27] = [
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &linux_6_18::SOURCE,
+    &low_2000::SOURCE,
     &mathis_1997::SOURCE,
     &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,

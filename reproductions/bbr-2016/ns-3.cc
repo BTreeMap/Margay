@@ -1,6 +1,6 @@
 // the scenario of examples/bbr_2016.rs on ns-3, with the same arguments behind two dashes:
 //   reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --cc=TcpBbr --mbps=100 --rtt=100
-// --cc and --other: TcpBbr, TcpCubic or TcpLinuxReno. every segment is acknowledged at once.
+// --cc and --other: TcpBbr, TcpCubic, TcpLinuxReno or TcpVegas. every segment is acknowledged at once.
 
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"

@@ -13,6 +13,7 @@ mod cubic;
 mod filter;
 mod reno;
 mod sender;
+pub mod vegas;
 
 pub use bbr::Bbr;
 pub use bbr3::Bbr3;
@@ -21,6 +22,7 @@ pub use congestion::{
 };
 pub use cubic::Cubic;
 pub use reno::{Increase, Reno};
+pub use vegas::Vegas;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};

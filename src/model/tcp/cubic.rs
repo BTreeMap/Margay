@@ -188,6 +188,7 @@ mod tests {
                     mss: MSS,
                     acked: covers * MSS,
                     srtt: RTT,
+                    rtt: RTT,
                     ece: false,
                 };
                 cubic.on_ack(&mut window, &ack);
@@ -232,6 +233,7 @@ mod tests {
                 mss: MSS,
                 acked: 2 * MSS,
                 srtt: RTT,
+                rtt: RTT,
                 ece: false,
             };
             cubic.on_ack(&mut window, &ack);
@@ -294,6 +296,7 @@ mod tests {
             mss: MSS,
             acked: MSS,
             srtt: RTT,
+            rtt: RTT,
             ece: false,
         };
         cubic.on_ack(&mut window, &ack);

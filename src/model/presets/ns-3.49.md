@@ -1,6 +1,6 @@
 # ns-3.49
 
-ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-3-dev-git/tree/ns-3.49>. Read on 2026-12-25: `src/internet/model/tcp-socket.cc`, `tcp-socket-base.cc`, `tcp-dctcp.cc`, `tcp-linux-reno.cc`, `tcp-l4-protocol.cc` and `tcp-prr-recovery.cc`.
+ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-3-dev-git/tree/ns-3.49>. Read on 2026-12-25: `src/internet/model/tcp-socket.cc`, `tcp-socket-base.cc`, `tcp-dctcp.cc`, `tcp-linux-reno.cc`, `tcp-l4-protocol.cc` and `tcp-prr-recovery.cc`. `tcp-vegas.cc` on 2026-12-26.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 | `TCP.delayed_ack` | 200 ms | `DelAckTimeout`, with a `DelAckCount` of 2, in `tcp-socket.cc` |
 | `RENO.abc_limit` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
 | `RENO` | `Increase::PerWindow`, the count kept at a cut | `TcpLinuxReno::CongestionAvoidance` adds a segment once `m_cWndCnt` reaches the window, and nothing in `tcp-linux-reno.cc` sets that count to 0 at a cut |
+| `VEGAS` | 2, 4 and 1 segments, the least RTT of a window | `Alpha`, `Beta` and `Gamma` in `tcp-vegas.cc`, and `m_minRtt` there |
 | `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
 
 A socket of ns-3 is `TcpCubic` unless a program sets `SocketType` (`tcp-l4-protocol.cc`). margay has NewReno and DCTCP, so `TCP` is ns-3's timers and first window on NewReno.
