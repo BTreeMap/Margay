@@ -136,6 +136,7 @@ mod tests {
             srtt: Duration::ZERO,
             rtt: Duration::from_us(us),
             ece: false,
+            signal: None,
         };
         for (us, after) in [(100, 10), (90, 11), (160, 9)] {
             let mut vegas = Vegas::new(config);

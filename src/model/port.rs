@@ -528,11 +528,13 @@ impl<P> Port<P> {
     #[inline(always)]
     fn transmit(&mut self, now: Time, mut packet: Packet<P>, out: &mut impl Wire<P>) {
         let packet_bytes = packet.bytes;
+        let trimmed = !matches!(packet.trim, Trimming::Never | Trimming::Trimmable);
         let hop = || Hop {
             now,
             port: self.number,
             speed: self.link.speed,
             bytes: packet_bytes,
+            trimmed,
             queue: self.queue_length(),
             sent: self.counters.bytes,
         };

@@ -4,6 +4,7 @@ Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, 
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
+| `CSIG_INTERVAL` | 102.4 us | Section 4.2.8, the interval a switch should support and start with |
 | `ACK_GEN_TRIGGER` | 16 KB | Section 3.5.12.4.1, informative text: `ACK_Gen_Trigger` defaults to 16 KB |
 | `ACK_GEN_MIN_PKT_ADD` | 1 KB | The same text: `ACK_Gen_Min_Pkt_Add` defaults to 1 KB |
 | `MAX_RTO_RETX_CNT` | 5 | Section 3.5.5, `Max_RTO_Retx_Cnt`. Section 3.5.12.7 doubles the RTO with each retry |

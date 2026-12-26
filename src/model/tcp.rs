@@ -359,7 +359,7 @@ fn send_ack<C: CongestionControl>(
         trim: Trimming::Never,
         header: ack,
     };
-    nic.send(0, packet);
+    nic.reply(0, packet);
 }
 
 impl<C: CongestionControl> Tcp<C> {

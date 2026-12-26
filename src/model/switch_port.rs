@@ -67,14 +67,14 @@ type Out<H, S, T, A, R, B> = Outbox<
 impl<H, S: Program<H>> SwitchPort<H, S> {
     pub(super) fn new(
         program: &S,
-        number: u32,
+        (switch, number): (u32, u32),
         port: Port<PayloadOf<H, S>>,
         far: Far,
     ) -> SwitchPort<H, S> {
         SwitchPort {
             number,
             port,
-            state: program.egress(),
+            state: program.egress(switch, number),
             far,
         }
     }

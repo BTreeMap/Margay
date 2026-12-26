@@ -2,6 +2,7 @@
 //! messages from switch to switch. a program is to a switch what a transport is to a host
 
 pub mod conga;
+pub mod csig;
 pub mod demand;
 pub mod drill;
 pub mod flowlet;
@@ -15,10 +16,20 @@ use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
 
-/// every switch of a network runs a clone. three ways to tell others what a switch knows:
-/// `Shim` goes with each packet of a transport and is for the switches behind, `Message` is
-/// a packet of its own to the far end of a port, and a program for one kind of header, such
-/// as `Program<hpcc::Header>`, writes what the receiving host reads
+/// what switches say to a host whatever its transport is: the worst value of one measure
+/// along the way of a packet, and the port it was found at
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Signal {
+    pub value: u64,
+    pub switch: u32,
+    pub port: u32,
+}
+
+/// every switch of a network runs a clone. four ways to tell others what a switch knows:
+/// `Shim` goes with each packet of a transport and is for the switches behind, `signal`
+/// gives every transport the gist of it, `Message` is a packet of its own to the far end of a
+/// port, and a program for one kind of header, such as `Program<hpcc::Header>`, writes what
+/// the receiving host reads
 pub trait Program<H>: Clone {
     type Shim: Hash + Clone + Default;
     type Message: Hash + Clone;
@@ -46,13 +57,23 @@ pub trait Program<H>: Clone {
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// the link of `port` has gone down, or up before its time
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
-    /// what `departs` starts with at a port
-    fn egress(&self) -> Self::Egress {
+    /// what `departs` starts with at `port` of `switch`
+    fn egress(&self, _switch: u32, _port: u32) -> Self::Egress {
         Self::Egress::default()
     }
     /// a packet goes on the wire
     #[inline(always)]
     fn departs(_egress: &mut Self::Egress, _hop: &Hop, _packet: &mut Carried<H, Self::Shim>) {}
+    /// what a host hears with a packet that came with `shim`
+    #[inline(always)]
+    fn signal(_shim: &Self::Shim) -> Option<Signal> {
+        None
+    }
+    /// the shim of a host's answer to a packet that came with `shim`
+    #[inline(always)]
+    fn reflect(_shim: &Self::Shim) -> Self::Shim {
+        Self::Shim::default()
+    }
 }
 
 /// what a packet carries in a network whose switches run `S`
@@ -67,6 +88,8 @@ pub struct Hop {
     pub speed: Speed,
     /// bytes of the packet
     pub bytes: u32,
+    /// a switch has trimmed it, here or before
+    pub trimmed: bool,
     /// bytes queued behind the packet
     pub queue: u64,
     /// bytes the port sent before the packet

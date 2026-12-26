@@ -4,7 +4,7 @@ use super::app::{Application, Arrivals, Socket};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
-use super::program::{PayloadOf, Program};
+use super::program::{PayloadOf, Program, Signal};
 use super::routes::{Far, Onward};
 use super::{Fault, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
@@ -71,6 +71,12 @@ pub trait Nic<T: Transport> {
     fn address(&self, port: u32) -> Address;
     fn directory(&self) -> &Directory;
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
+    /// sends the answer to the packet being received: what switches said with that one goes
+    /// back with this one. in any other call it is `send`
+    fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
+    /// what switches say with the packet being received: on its own way, or in an answer on
+    /// the way of the packet it answers. none if their program does not signal
+    fn signal(&self) -> Option<Signal>;
     /// queue length of `port`, in bytes
     fn queue_length(&self, port: u32) -> u64;
     /// the link of `port` is up, for what the host sends
@@ -177,6 +183,8 @@ struct Below<'a, T: Transport, A: Application, S: Program<T::Header>> {
     id: HostId,
     ports: &'a mut [Attached<PayloadOf<T::Header, S>>],
     directory: &'a Directory,
+    /// of the packet being received
+    shim: S::Shim,
     notices: &'a mut Vec<Notice>,
     /// `notices` got one in this call. kept here so that a call without one reads
     /// nothing more of the host
@@ -258,6 +266,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
             id: self.id,
             ports: self.ports.all_mut(),
             directory: &self.directory,
+            shim: S::Shim::default(),
             notices: &mut self.notices,
             told: false,
             out,
@@ -318,7 +327,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
             Ok(_) if calls.below.ports[port as usize].address != dst => {
                 return calls.below.out.fault(|| Fault::Unroutable { dst });
             }
-            Ok(packet) => {
+            Ok((packet, shim)) => {
+                calls.below.shim = shim;
                 calls.transport.receive(port, packet, &mut calls.below);
             }
         }
@@ -412,7 +422,19 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
         let (port, mut wire) = self.ports[port as usize].parts(self.out);
-        port.enqueue(self.now, packet.seal(), &mut wire)
+        port.enqueue(self.now, packet.seal(S::Shim::default()), &mut wire)
+    }
+
+    #[inline(always)]
+    fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
+        let packet = packet.seal(S::reflect(&self.shim));
+        let (port, mut wire) = self.ports[port as usize].parts(self.out);
+        port.enqueue(self.now, packet, &mut wire)
+    }
+
+    #[inline(always)]
+    fn signal(&self) -> Option<Signal> {
+        S::signal(&self.shim)
     }
 
     fn queue_length(&self, port: u32) -> u64 {

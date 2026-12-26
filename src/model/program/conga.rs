@@ -192,7 +192,7 @@ impl<H> Program<H> for Conga {
     type Record = Infallible;
     type Egress = Dre;
 
-    fn egress(&self) -> Dre {
+    fn egress(&self, _: u32, _: u32) -> Dre {
         Dre::new(self.config)
     }
 

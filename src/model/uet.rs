@@ -840,7 +840,7 @@ impl Uet {
             }
         };
         let ends = (nic.address(port), dst);
-        nic.send(port, control(&self.config, ends, entropy, header));
+        nic.reply(port, control(&self.config, ends, entropy, header));
     }
 
     /// `packet`, whose header is `request`

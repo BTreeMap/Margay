@@ -39,7 +39,7 @@ pub use port::{
     Admission, Counters, Link, Loss, MarkAt, Marking, Order, Port, Queue, Speed, Trim, WhileDown,
     cable,
 };
-pub use program::{Asic, Hop, Program};
+pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;

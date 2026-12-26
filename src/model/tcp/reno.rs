@@ -106,6 +106,7 @@ mod tests {
             srtt: Duration::ZERO,
             rtt: Duration::ZERO,
             ece: false,
+            signal: None,
         };
         reno.on_ack(window, &ack);
     }

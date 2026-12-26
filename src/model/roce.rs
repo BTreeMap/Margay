@@ -267,7 +267,7 @@ impl<C: RateControl> Roce<C> {
                 marked,
             };
             let ack = reply(kind, packet.header.telemetry.clone());
-            nic.send(port, ack);
+            nic.reply(port, ack);
             return;
         }
         let state = self.receiving.entry((from, id)).or_default();
@@ -284,7 +284,7 @@ impl<C: RateControl> Roce<C> {
                     marked: std::mem::take(&mut state.marked),
                 };
                 let nack = reply(kind, packet.header.telemetry.clone());
-                nic.send(port, nack);
+                nic.reply(port, nack);
             }
             return;
         }
@@ -304,7 +304,7 @@ impl<C: RateControl> Roce<C> {
                 marked: std::mem::take(&mut state.marked),
             };
             let ack = reply(kind, packet.header.telemetry.clone());
-            nic.send(port, ack);
+            nic.reply(port, ack);
         }
         if ended {
             self.receiving.remove(&(from, id));

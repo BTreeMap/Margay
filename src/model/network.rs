@@ -913,10 +913,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         for (number, routes) in (0..).zip(&routes) {
             let ports = ports.next().unwrap_or_default();
             if split {
-                for (number, (port, far)) in (0..).zip(ports) {
+                for (at, (port, far)) in (0..).zip(ports) {
                     inputs.node(Device::SwitchPort(SwitchPort::new(
                         &self.program,
-                        number,
+                        (number, at),
                         port,
                         far,
                     )))?;

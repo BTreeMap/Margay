@@ -120,7 +120,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Packet trimming into a higher traffic class | NDP, UE 1.1 §4.1, MRC | port | written |
 | A trimmed packet that says whether the last hop trimmed it | UE 1.1 §3.6.4.4 | a port that knows a host is at its far end | written |
 | In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | written |
-| CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | not written |
+| CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | `Csig` for available bandwidth, absolute or as a share of the link. Delay and queue depth are not written |
 | Service order from the packet: remaining flow size, message priority | pFabric, Homa | a queue ordered by a rank the packet has | written |
 | Packets a switch makes: return-to-sender, a congestion notice to the sender | NDP, Bolt | a program that makes a header of the transport | messages between switches are written, these two are not |
 | Weighted round robin between traffic classes | NDP (headers 10:1), UE traffic classes | queue discipline | strict priority only |
@@ -183,7 +183,7 @@ RoCEv2 has a trait of its own, `RateControl`: a NIC sends at a rate, and what an
 
 ### Switch programs
 
-A program is to a switch what a transport is to a host. Every switch of a network runs a clone of it, and it is told of packets to forward, messages from other switches, its timers, a link that goes down or comes up, and a port that has run empty. There are three ways to pass on what a switch knows: a field that travels with a packet from switch to switch and that hosts do not see, as CONGA has it, a message to the far end of a link, and the header the receiving host reads, as in HPCC.
+A program is to a switch what a transport is to a host. Every switch of a network runs a clone of it, and it is told of packets to forward, messages from other switches, its timers, a link that goes down or comes up, and a port that has run empty. There are four ways to pass on what a switch knows. A field can travel with a packet from switch to switch, as CONGA has it. The program can give hosts the gist of that field: `Nic::signal` says it to the receiver, `Nic::reply` sends it back with the answer, and the sender hears it there, whatever its transport is. CSIG works this way, and TCP hands the signal to its congestion control. A program for one kind of header can write into it, as HPCC's telemetry does. And a message goes to the far end of a link.
 
 A switch without a program that forwards runs its ports as nodes of their own, which is faster. LetFlow, CONGA, DRILL, the telemetry of HPCC and the tables of a rotor network are programs.
 

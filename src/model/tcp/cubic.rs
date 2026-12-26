@@ -190,6 +190,7 @@ mod tests {
                     srtt: RTT,
                     rtt: RTT,
                     ece: false,
+                    signal: None,
                 };
                 cubic.on_ack(&mut window, &ack);
             }
@@ -235,6 +236,7 @@ mod tests {
                 srtt: RTT,
                 rtt: RTT,
                 ece: false,
+                signal: None,
             };
             cubic.on_ack(&mut window, &ack);
             cwnd.push(window.cwnd / MSS);
@@ -298,6 +300,7 @@ mod tests {
             srtt: RTT,
             rtt: RTT,
             ece: false,
+            signal: None,
         };
         cubic.on_ack(&mut window, &ack);
         let epoch = cubic.epoch.unwrap();

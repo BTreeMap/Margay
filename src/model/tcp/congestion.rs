@@ -9,6 +9,7 @@ use super::reno::{Increase, Reno};
 use super::vegas::Vegas;
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::program::Signal;
 
 /// of one flow, in bytes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +31,8 @@ pub struct Ack {
     pub rtt: Duration,
     /// ECE of the ACK: its segment came with CE, or a switch says something with it
     pub ece: bool,
+    /// what switches said with that segment
+    pub signal: Option<Signal>,
 }
 
 /// what the sender does about losses

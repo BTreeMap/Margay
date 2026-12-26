@@ -13,6 +13,9 @@ pub const SOURCE: Source = Source {
     notes: include_str!("ue-1.1.md"),
 };
 
+/// over which a switch takes the rates of its ports for CSIG
+pub const CSIG_INTERVAL: Duration = Duration::from_ns(102_400);
+
 /// bytes after which a receiver ACKs
 pub const ACK_GEN_TRIGGER: u32 = 16 << 10;
 /// the least a packet counts toward that

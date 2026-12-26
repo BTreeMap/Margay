@@ -56,7 +56,8 @@ pub struct Packet<H> {
 }
 
 /// a packet of a transport as switches see it: `shim` is for the programs of switches,
-/// which put into it what one tells the next. hosts send it empty and never see it
+/// which put into it what one tells the next. a transport sees of it what `Program::signal`
+/// makes of it
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Carried<H, G> {
     pub header: H,
@@ -82,9 +83,9 @@ impl<H, G, M> Payload<Carried<H, G>, M> {
 }
 
 impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
-    /// what the transport at a host sent, or a message
+    /// what the transport at a host sent and the shim it came with, or a message
     #[inline(always)]
-    pub(super) fn open(self) -> Result<Packet<H>, M> {
+    pub(super) fn open(self) -> Result<(Packet<H>, G), M> {
         let Packet {
             dst,
             src,
@@ -97,17 +98,20 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
             header,
         } = self;
         match header {
-            Payload::Transport(Carried { header, .. }) => Ok(Packet {
-                dst,
-                src,
-                bytes,
-                entropy,
-                rank,
-                class,
-                ecn,
-                trim,
-                header,
-            }),
+            Payload::Transport(Carried { header, shim }) => {
+                let packet = Packet {
+                    dst,
+                    src,
+                    bytes,
+                    entropy,
+                    rank,
+                    class,
+                    ecn,
+                    trim,
+                    header,
+                };
+                Ok((packet, shim))
+            }
             Payload::Message(message) => Err(message),
         }
     }
@@ -116,7 +120,7 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
 impl<H> Packet<H> {
     /// the packet as switches see it, before any has
     #[inline(always)]
-    pub(super) fn seal<G: Default, M>(self) -> Packet<Payload<Carried<H, G>, M>> {
+    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Payload<Carried<H, G>, M>> {
         let Packet {
             dst,
             src,
@@ -128,7 +132,6 @@ impl<H> Packet<H> {
             trim,
             header,
         } = self;
-        let shim = G::default();
         Packet {
             dst,
             src,

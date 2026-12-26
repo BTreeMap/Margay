@@ -489,7 +489,14 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// cwnd on an ACK with no loss to repair
-    fn grow(&mut self, config: &Config, acked: u64, (ts_echo, ece): (Time, bool), now: Time) {
+    fn grow(
+        &mut self,
+        config: &Config,
+        acked: u64,
+        (ts_echo, ece): (Time, bool),
+        nic: &impl Nic<Tcp<C>>,
+    ) {
+        let now = nic.now();
         let mss = u64::from(config.mss);
         // everything sent before the reduction for ECN is acknowledged
         let cwr_done = self.snd_una > self.dctcp.cwr_end;
@@ -514,6 +521,7 @@ impl<C: CongestionControl> Sender<C> {
                 srtt: self.srtt(),
                 rtt: now - ts_echo,
                 ece,
+                signal: nic.signal(),
             };
             self.congestion.on_ack(&mut window, &ack);
             (self.cwnd, self.ssthresh) = (window.cwnd, window.ssthresh);
@@ -580,7 +588,7 @@ impl<C: CongestionControl> Sender<C> {
             self.rtt_sample((nic.now() - ts_echo).as_ps(), config);
             if !self.recovers() {
                 self.dupacks = 0;
-                self.grow(config, acked, (ts_echo, ece), nic.now());
+                self.grow(config, acked, (ts_echo, ece), nic);
             } else if ack >= self.recover {
                 // full ACK: recovery ends
                 self.cwnd = self.ssthresh.min(self.flight().max(mss) + mss);
@@ -693,7 +701,7 @@ impl<C: CongestionControl> Sender<C> {
         } else if acked > 0 {
             match self.state {
                 State::Fast(_) => self.prr(acked, mss),
-                _ => self.grow(config, acked, (ts_echo, ece), now),
+                _ => self.grow(config, acked, (ts_echo, ece), nic),
             }
         }
         if let Some(dctcp) = config.dctcp {

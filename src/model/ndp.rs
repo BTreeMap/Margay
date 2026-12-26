@@ -187,7 +187,7 @@ impl Ndp {
             trim: Trimming::Never,
             header,
         };
-        nic.send(0, packet);
+        nic.reply(0, packet);
     }
 
     /// sends an ACK, with the PULL if the pacer lets one go now
