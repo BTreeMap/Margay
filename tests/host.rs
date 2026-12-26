@@ -9,8 +9,8 @@ use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
     Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
-    Network, NetworkError, OpenLoop, Queue, Random, Record, RingAllReduce, Speed, SwitchId,
-    Transport, Trimming, WhileDown, ndp, open_loop,
+    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Record, RingAllReduce, Speed,
+    SwitchId, Transport, Trimming, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -348,6 +348,55 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
         (sender.unfinished_flows(), sender.port(0).counters().packets),
         (0, 11)
     );
+}
+
+/// sends a packet each time its port is idle, and a short one in between
+#[derive(Clone)]
+struct OneByOne;
+
+impl Transport for OneByOne {
+    type Header = ();
+    type Timer = ();
+    /// the port was called idle
+    type Record = ();
+
+    fn start<N: Nic<OneByOne>>(&mut self, flow: Flow, nic: &mut N) {
+        let dst = nic.directory().address(flow.dst, 0).unwrap();
+        nic.send(0, Packet::new(dst, nic.address(0), PACKET, ()));
+        nic.notify_idle(0);
+        nic.timer(CABLE, ());
+    }
+
+    fn timer<N: Nic<OneByOne>>(&mut self, (): (), nic: &mut N) {
+        let own = nic.address(0);
+        nic.send(0, Packet::new(own, own, 64, ()));
+    }
+
+    fn port_idle<N: Nic<OneByOne>>(&mut self, _: u32, nic: &mut N) {
+        nic.record(|| ());
+        if nic.now() < Time::ZERO + SLOT * 5 {
+            let own = nic.address(0);
+            nic.send(0, Packet::new(own, own, PACKET, ()));
+            nic.notify_idle(0);
+        }
+    }
+
+    fn receive<N: Nic<OneByOne>>(&mut self, _: u32, _: Packet<()>, _: &mut N) {}
+}
+
+/// a port is idle when its last packet has left, not when it starts to
+#[test]
+fn a_port_is_idle_when_all_has_left() {
+    let (_, hosts, trace) = run(pair(|_| OneByOne, LINK, &[(Duration::ZERO, 0, 1)]));
+    let idle = trace
+        .iter()
+        .filter_map(|(time, node, record)| match record {
+            Record::Transport(()) => Some((*time - Time::ZERO, *node)),
+            _ => None,
+        });
+    let short = BYTE * (8 + 64 + 12);
+    let want = (1..=5).map(|packets| (SLOT * packets + short, hosts[0]));
+    assert!(idle.eq(want), "{trace:?}");
 }
 
 /// flows of one packet that start together leave one after another, however many

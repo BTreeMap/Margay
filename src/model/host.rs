@@ -82,7 +82,8 @@ pub trait Nic<T: Transport> {
     fn queue_length(&self, port: u32) -> u64;
     /// the link of `port` is up, for what the host sends
     fn is_up(&self, port: u32) -> bool;
-    /// asks for `Transport::port_idle` once `port` has sent everything
+    /// asks for `Transport::port_idle` once `port` has sent everything. nothing comes of it if
+    /// it has already
     fn notify_idle(&mut self, port: u32);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
@@ -497,7 +498,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Below<'_, T, A, S> {
 
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
         let at = &mut self.ports[port as usize];
-        if freed && at.notify && at.port.queue_length() == 0 {
+        if !freed || !at.notify || at.port.queue_length() > 0 {
+            return;
+        }
+        // the last packet may have started just now
+        let (sends, mut wire) = at.parts(self.out);
+        if !sends.arm(self.now, &mut wire) {
             at.notify = false;
             transport.port_idle(port, self);
         }

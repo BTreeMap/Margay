@@ -516,12 +516,13 @@ impl<P> Port<P> {
         out.send(OutEdge(self.number), sent - now + delay, frame);
     }
 
-    /// asks for `Timer::TxDone` when the port may next send
-    pub fn arm(&mut self, now: Time, out: &mut impl Wire<P>) {
+    /// asks for `Timer::TxDone` when the port may next send. false if it may now
+    pub fn arm(&mut self, now: Time, out: &mut impl Wire<P>) -> bool {
         if !self.armed && self.free_at > now {
             self.armed = true;
             self.wake(now, out);
         }
+        self.armed
     }
 
     /// a link that is down for good says when it comes up again, if it does

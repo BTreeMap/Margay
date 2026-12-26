@@ -115,7 +115,8 @@ pub trait Asic<H, S: Program<H>> {
     /// a command to the optical circuit switch at the far end of `port`. it goes ahead of
     /// what is queued
     fn connect(&mut self, port: u32, connections: Connections);
-    /// asks for `Program::port_idle` once `port` has sent everything
+    /// asks for `Program::port_idle` once `port` has sent everything. nothing comes of it if
+    /// it has already
     fn notify_idle(&mut self, port: u32);
     fn timer(&mut self, delay: Duration, timer: S::Timer);
     fn random(&mut self) -> &mut Random;

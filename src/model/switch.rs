@@ -233,7 +233,11 @@ impl<H, S: Program<H>> Switch<H, S> {
     #[inline(always)]
     fn freed(&mut self, now: Time, port: u32, freed: bool, out: &mut impl Out<H, S>) {
         let at = port as usize;
-        if freed && self.chassis.notify[at] && self.chassis.ports[at].queue_length() == 0 {
+        if !freed || !self.chassis.notify[at] || self.chassis.ports[at].queue_length() > 0 {
+            return;
+        }
+        // the last packet may have started just now
+        if !self.chassis.ports[at].arm(now, out) {
             self.chassis.notify[at] = false;
             let (program, mut asic) = self.parts(now, NONE, out);
             program.port_idle(port, &mut asic);
