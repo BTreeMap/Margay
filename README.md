@@ -97,7 +97,7 @@ The table shows how close margay comes to some of the results it has been compar
 | Result | Difference | Compared with |
 | --- | --- | --- |
 | Ultra Ethernet with NSCC, flow completion times (FCT) under incast and permutation | none beyond that between seeds, in twelve cases | uet-htsim |
-| Ultra Ethernet with RCCC, median and last FCT | 1% in nine cases, except one median | uet-htsim |
+| Ultra Ethernet with RCCC, median and last FCT | less than 1% between the ranges over four seeds, in nine cases | uet-htsim |
 | REPS around slow links, median FCT on 1,024 hosts | 0.3% | uet-htsim |
 | MRC with failed ports, switches and paths | the same share of throughput lost | the measurements in its paper |
 | HPCC, DCQCN, TIMELY and DCTCP over RoCEv2, mean FCT slowdown on 320 hosts | 3% | the ns-3 of the HPCC authors |

@@ -8,7 +8,7 @@ The table gives each result, what margay gets, and what it was compared with.
 | --- | --- | --- |
 | [Ultra Ethernet](ue-1.1/README.md) with NSCC: flow completion times | ranges over four seeds overlap in twelve cases, in a sixth to a quarter of the time | uet-htsim on the same flows |
 | [REPS](ue-1.1/README.md#packet-spraying-around-slow-links) and three other ways to spray packets around slow links | median flow completion time within 0.3% for each on 1,024 hosts | uet-htsim on the same flows |
-| Ultra Ethernet with receiver credit, RCCC, alone and with NSCC | median and last completion time within 1% in nine cases, except one median | uet-htsim on the same flows |
+| Ultra Ethernet with receiver credit, RCCC, alone and with NSCC | ranges over four seeds of the median and the last completion time overlap or are less than 1% apart, in nine cases | uet-htsim on the same flows |
 | [MRC](mrc-2026/README.md) with failed ports, switches and paths | the same share of throughput lost for each, and none for failures between switches | the measurements in the paper |
 | [RoCEv2 beside MRC](mrc-2026/README.md#beside-rocev2) on 16 hosts at 400 Gb/s: collisions under ECMP, and a victim of incast | flows at line rate, a half, a third and a quarter. The victim has 26 to 129 Gb/s with PFC alone and is 30% below line rate with DCQCN | the measurements in the paper: line rate, a half and a third, 30 to 100 Gb/s, and about 25% |
 | [HPCC](hpcc-2019/README.md), DCQCN, TIMELY and DCTCP over RoCEv2: flow completion times of web search flows on 320 hosts | mean slowdown within 3% for each at 30% and 50% load, in a 16th to a 24th of the time | the ns-3 of the HPCC authors, on the same flows |

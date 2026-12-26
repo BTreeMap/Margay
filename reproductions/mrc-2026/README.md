@@ -33,9 +33,9 @@ Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 G
 | --- | --- | --- | --- | --- | --- | --- |
 | 4 MB | 43 | 34 | 12 | 12 | 6 | 5 |
 | 16 MB | 104 | 106 | 31 | 28 | 17 | 12 |
-| 64 MB | 183 | 228 | 81 | 78 | 45 | 39 |
-| 256 MB | 272 | 325 | 131 | 192 | 75 | 113 |
-| 1 GB | 378 | 365 | 220 | 307 | 106 | 154 |
+| 64 MB | 183 | 228 | 81 | 79 | 45 | 38 |
+| 256 MB | 272 | 325 | 131 | 192 | 75 | 114 |
+| 1 GB | 378 | 365 | 220 | 308 | 106 | 151 |
 | 4 GB | 381 | not run | 339 | not run | 146 | not run |
 
 Three timers that the paper leaves open are fitted to these curves: an RTO of 144 µs, a reordering window of 7.2 µs, and a probe of each retired path every 0.58 ms. The table therefore shows that one set of timers explains both loss rates. It is no prediction.
