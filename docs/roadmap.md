@@ -32,7 +32,7 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 8. Done: host and address, with a fabric of one plane and one of several.
 9. Application above the transport. Flow arrivals and a ring all-reduce are written over every transport. The ASTRA-sim binding is not.
 10. Queue, buffer and link-level flow control. Strict priority with packet trimming, a shared buffer with PFC, and pFabric's queue are written. Credit-based flow control as UE 1.1 has it is not.
-11. Header. HPCC's telemetry is written. NDP's return-to-sender is not.
+11. Header. HPCC's telemetry is written, where a program knows the header of one transport. CSIG of UE 1.1 is not: every packet carries the worst value of one signal along its path, and the receiver sends it back whatever the transport is. That needs a way for a host to read what switches wrote and to return it. NDP's return-to-sender is not written either.
 12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
 13. Scenario as data: topology, workload and faults apart from the packet-level build. Not written.
 14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with five algorithms, NDP, and TCP with Reno, CUBIC, DCTCP, Vegas and BBR.
@@ -51,7 +51,7 @@ The proofs:
 ## Order of work
 
 1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
-2. What is left of Ultra Ethernet and MRC: credit-based flow control and CSIG, and the collectives of the MRC paper over RoCEv2.
+2. What is left of Ultra Ethernet and MRC: CSIG, credit-based flow control, and the collectives of the MRC paper over RoCEv2. CSIG comes first, because everything that switches are to tell hosts, circuits to come among it, can then go the same way.
 3. More published results: Homa and Swift ([reproductions](../reproductions/README.md#next)).
 4. The engine, lines 3 and 4, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
