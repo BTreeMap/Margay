@@ -2,7 +2,7 @@
 //! on the wire at a time. simplified: every packet has the same preamble and IFG, where
 //! real ports align packets to 8 bytes and let the IFG vary around 12
 
-use super::packet::{Ecn, Packet};
+use super::packet::{Ecn, Packet, Trimming};
 use super::random::Random;
 use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
@@ -126,6 +126,8 @@ pub struct Trim {
     /// half the time, cut the newest packet queued and queue the arrival in its place.
     /// without it the first flows to fill a queue keep it
     pub newest: bool,
+    /// a port that faces a host says so in what it trims: `Trimming::TrimmedLastHop`
+    pub last_hop: bool,
 }
 
 /// what a port does with the packets it is given while its link is down
@@ -169,6 +171,8 @@ pub struct Port<H> {
     queues: Box<[Waiting<H>]>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
+    /// the far end is a host
+    faces_host: bool,
     /// when it may next send: the packet on the wire has left, ifg included, and the
     /// link is up
     free_at: Time,
@@ -194,6 +198,7 @@ impl<H> Port<H> {
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
             head: u32::MAX,
+            faces_host: false,
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
@@ -207,6 +212,12 @@ impl<H> Port<H> {
     /// switch that cuts through does. the end must send no faster than it receives
     pub fn cut_through(mut self, bytes: u32) -> Port<H> {
         self.head = bytes;
+        self
+    }
+
+    /// the same port with a host at the far end
+    pub fn facing_host(mut self) -> Port<H> {
+        self.faces_host = true;
         self
     }
 
@@ -238,13 +249,14 @@ impl<H> Port<H> {
             else {
                 return self.lose(packet, out);
             };
-            if !packet.trimmable || packet.trimmed {
+            if packet.trim != Trimming::Trimmable {
                 return self.lose(packet, out);
             }
             let trim = *trim;
             offer = Admission::Trimmed;
-            let fits_in_place =
-                |newest: &Packet<H>| newest.trimmable && newest.bytes >= packet.bytes;
+            let fits_in_place = |newest: &Packet<H>| {
+                newest.trim == Trimming::Trimmable && newest.bytes >= packet.bytes
+            };
             if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
                 let newest = queue.back_mut().expect("checked");
                 *held -= u64::from(newest.bytes - packet.bytes);
@@ -252,7 +264,11 @@ impl<H> Port<H> {
                 offer = Admission::Accepted;
             }
             packet.bytes = packet.bytes.min(trim.bytes);
-            (packet.class, packet.trimmed) = (trim.class, true);
+            packet.class = trim.class;
+            packet.trim = match trim.last_hop && self.faces_host {
+                true => Trimming::TrimmedLastHop,
+                false => Trimming::Trimmed,
+            };
             if !self.fits(now, &packet) {
                 return self.lose(packet, out);
             }

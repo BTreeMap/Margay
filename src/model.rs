@@ -26,7 +26,7 @@ pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
 pub use ocs::{Fiber, Ocs, OcsCounters};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Packet};
+pub use packet::{Address, Ecn, Packet, Trimming};
 pub use port::{
     Admission, Counters, Link, Loss, MarkAt, Marking, Port, Queue, Speed, Trim, WhileDown, cable,
 };

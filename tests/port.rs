@@ -5,7 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Fault, Link, Loss, Packet, Port, Queue, Random, Record, Speed, Timer, WhileDown,
+    Address, Ecn, Fault, Link, Loss, Packet, Port, Queue, Random, Record, Speed, Timer, Trim,
+    Trimming, WhileDown,
 };
 
 /// 800 Gb/s
@@ -21,6 +22,10 @@ const ROOM: Queue = Queue {
     marking: None,
     trim: None,
 };
+
+/// added to the number of a packet that arrives trimmed
+const TRIMMED: u32 = 1_000;
+const TRIMMED_LAST_HOP: u32 = 2_000;
 
 /// a port, and the far end of its link, which writes down each packet as its last bit comes
 #[derive(Clone)]
@@ -45,7 +50,12 @@ impl Node for End {
     type Record = Record<u32>;
 
     fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out) {
-        out.record(|| Record::Transport(packet.src.port));
+        let trimmed = match packet.trim {
+            Trimming::Never | Trimming::Trimmable => 0,
+            Trimming::Trimmed => TRIMMED,
+            Trimming::TrimmedLastHop => TRIMMED_LAST_HOP,
+        };
+        out.record(|| Record::Transport(packet.src.port + trimmed));
     }
 
     fn timer(&mut self, now: Time, _: Timer<()>, out: &mut Out) {
@@ -169,8 +179,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             entropy: 0,
             class: 0,
             ecn: Ecn::NotEct,
-            trimmable: false,
-            trimmed: false,
+            trim: Trimming::Never,
             header: (),
         };
         let at = Time::from_ps(given[number as usize].at);
@@ -217,4 +226,62 @@ fn a_port_whose_link_stays_up_sends_when_its_wire_is_free() {
     let expected = expected(&given, &[]);
     assert_eq!((expected.arrived.len(), expected.dropped.len()), (400, 0));
     assert!(run(&given, &[]) == expected);
+}
+
+/// two packets of 1,000 bytes at once into a class that holds one: the second is cut to
+/// 64 bytes and follows in class 0. what the far end reads in it
+fn second_of_two(port: impl Fn(Port<()>) -> Port<()>, last_hop: bool) -> Vec<u32> {
+    let trim = Trim {
+        bytes: 64,
+        class: 0,
+        newest: false,
+        last_hop,
+    };
+    let data = Queue {
+        size: 1_000,
+        marking: None,
+        trim: Some(trim),
+    };
+    let mut inputs = Inputs::new();
+    let made = port(Port::new(0, LINK, &[ROOM, data], Random::new(0, 0, 0)));
+    let near = inputs.node(End::Near(made)).unwrap();
+    let far = inputs.node(End::Far).unwrap();
+    inputs.edge(near, far, LINK.delay).unwrap();
+    for number in 0..2 {
+        let packet = Packet {
+            dst: Address { switch: 0, port: 0 },
+            src: Address {
+                switch: 0,
+                port: number,
+            },
+            bytes: 1_000,
+            entropy: 0,
+            class: 1,
+            ecn: Ecn::NotEct,
+            trim: Trimming::Trimmable,
+            header: (),
+        };
+        inputs.event(Time::ZERO, near, Told::Send(packet)).unwrap();
+    }
+    let mut trace: Vec<(Time, NodeId, Record<u32>)> = Vec::new();
+    Both::with_checksum(inputs)
+        .run(Time::MAX, &mut trace)
+        .unwrap();
+    let arrived = |(_, _, record)| match record {
+        Record::Transport(number) => Some(number),
+        _ => None,
+    };
+    trace.into_iter().filter_map(arrived).collect()
+}
+
+/// UE 1.1, 3.6.4.4: a packet trimmed by the port that faces its host says so, if the
+/// queue is set to say it. a port that faces a switch never does
+#[test]
+fn a_trim_at_the_last_hop_is_told_apart() {
+    assert_eq!(
+        second_of_two(Port::facing_host, true),
+        [0, 1 + TRIMMED_LAST_HOP]
+    );
+    assert_eq!(second_of_two(Port::facing_host, false), [0, 1 + TRIMMED]);
+    assert_eq!(second_of_two(|port| port, true), [0, 1 + TRIMMED]);
 }

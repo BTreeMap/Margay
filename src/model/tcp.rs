@@ -15,7 +15,7 @@ pub use reno::{Increase, Reno};
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet};
+use super::packet::{Address, Ecn, Packet, Trimming};
 use crate::kernel::{Duration, Time};
 use std::collections::BTreeMap;
 
@@ -336,8 +336,7 @@ impl<C: CongestionControl> Sender<C> {
                 Some(_) => Ecn::Ect,
                 None => Ecn::NotEct,
             },
-            trimmable: false,
-            trimmed: false,
+            trim: Trimming::Never,
             header: Segment::Data {
                 flow: self.flow.id,
                 seq,
@@ -638,8 +637,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                             entropy: packet.entropy,
                             class: self.config.class,
                             ecn: Ecn::NotEct,
-                            trimmable: false,
-                            trimmed: false,
+                            trim: Trimming::Never,
                             header: Segment::Ack {
                                 flow,
                                 ack: rcv_nxt,
@@ -732,8 +730,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                             entropy: delayed.entropy,
                             class: self.config.class,
                             ecn: Ecn::NotEct,
-                            trimmable: false,
-                            trimmed: false,
+                            trim: Trimming::Never,
                             header: Segment::Ack {
                                 flow,
                                 ack: receiver.rcv_nxt,

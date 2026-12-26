@@ -28,6 +28,7 @@ fn switch(packets: u64) -> [Queue; 2] {
         bytes: 64,
         class: 0,
         newest: true,
+        last_hop: false,
     });
     [
         Queue {

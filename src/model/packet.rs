@@ -14,6 +14,26 @@ pub enum Ecn {
     Ce,
 }
 
+/// whether a full queue may cut the packet to its header, and whether one has: the
+/// DSCP_TRIMMABLE, DSCP_TRIMMED and DSCP_TRIMMED_LASTHOP of UE 1.1, 3.6.4.4.
+/// two bytes, so that it fills a word with `class` and `ecn` and the three move as one:
+/// as one byte it costs 6 instructions more per packet-hop
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u16)]
+pub enum Trimming {
+    Never,
+    Trimmable,
+    Trimmed,
+    /// by the port that faces the destination host: no other path would have fared better
+    TrimmedLastHop,
+}
+
+impl Trimming {
+    pub fn trimmed(self) -> bool {
+        matches!(self, Trimming::Trimmed | Trimming::TrimmedLastHop)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Packet<H> {
     pub dst: Address,
@@ -25,8 +45,6 @@ pub struct Packet<H> {
     /// traffic class. class 0 is served first
     pub class: u8,
     pub ecn: Ecn,
-    /// a full queue may trim it to its header
-    pub trimmable: bool,
-    pub trimmed: bool,
+    pub trim: Trimming,
     pub header: H,
 }

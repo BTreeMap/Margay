@@ -312,6 +312,7 @@ fn a_full_queue_trims_what_may_be_trimmed() {
             bytes: 64,
             class: 0,
             newest: false,
+            last_hop: false,
         }),
         ..data(5_000)
     };
@@ -637,7 +638,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "30089b67c46d58b1");
+    assert_eq!(checksum(5).to_string(), "5c6814610bd47d5b");
 }
 
 #[test]

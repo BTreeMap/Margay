@@ -5,7 +5,7 @@
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet};
+use super::packet::{Address, Ecn, Packet, Trimming};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -123,8 +123,7 @@ impl OpenLoop {
                 entropy,
                 class: self.class,
                 ecn: Ecn::Ect,
-                trimmable: true,
-                trimmed: false,
+                trim: Trimming::Trimmable,
                 header: Segment {
                     src: nic.host(),
                     flow: flow.id,
@@ -184,7 +183,7 @@ impl Transport for OpenLoop {
             began,
         } = packet.header;
         let arrived = self.arrived.entry((src, flow)).or_default();
-        match packet.trimmed {
+        match packet.trim.trimmed() {
             true => arrived.trimmed += 1,
             false => {
                 arrived.bytes += u64::from(payload);

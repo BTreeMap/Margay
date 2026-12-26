@@ -488,6 +488,7 @@ impl<T: Transport, A: Application> Network<T, A> {
                 let port = Port::new(number, link, queues, Random::new(self.seed, node.0, number));
                 made.push(match (far, self.head) {
                     (End::Switch(_), Some(bytes)) => port.cut_through(bytes),
+                    (End::Host(_), _) => port.facing_host(),
                     _ => port,
                 });
             }

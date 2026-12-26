@@ -6,7 +6,7 @@
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet};
+use super::packet::{Address, Ecn, Packet, Trimming};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -181,8 +181,7 @@ impl Ndp {
             entropy,
             class: 0,
             ecn: Ecn::NotEct,
-            trimmable: false,
-            trimmed: false,
+            trim: Trimming::Never,
             header,
         };
         nic.send(0, packet);
@@ -264,8 +263,7 @@ impl Sender {
             entropy: self.paths.next(random),
             class: config.class,
             ecn: Ecn::NotEct,
-            trimmable: true,
-            trimmed: false,
+            trim: Trimming::Trimmable,
             header: Segment::Data {
                 flow,
                 seq,
@@ -324,7 +322,7 @@ impl Transport for Ndp {
                 });
                 receiver.pullno += 1;
                 let (pullno, entropy) = (receiver.pullno, receiver.paths.next(&mut self.random));
-                if packet.trimmed {
+                if packet.trim.trimmed() {
                     let nack = Segment::Nack {
                         flow,
                         seq,

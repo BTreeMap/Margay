@@ -32,6 +32,7 @@ fn switch(packets: u64) -> [Queue; 2] {
         bytes: 64,
         class: 0,
         newest: true,
+        last_hop: false,
     });
     [
         Queue {
@@ -191,7 +192,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "25b33f4df5a74ef4");
+    assert_eq!(checksum(1), "54a1ad509d5b44dd");
 }
 
 /// the size of the comparison with htsim in docs/reproductions.md: 432 hosts

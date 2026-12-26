@@ -40,6 +40,7 @@ const SWITCH: [Queue; 2] = [
             bytes: 64,
             class: 0,
             newest: true,
+            last_hop: false,
         }),
     },
 ];

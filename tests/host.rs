@@ -318,6 +318,7 @@ fn a_ring_over_ndp_ends() {
             bytes: 64,
             class: 0,
             newest: true,
+            last_hop: false,
         }),
     };
     let queues = [ROOMY[0], data];
