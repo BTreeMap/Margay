@@ -90,12 +90,11 @@ pub mod roce {
 
     /// a port pauses when it holds an eighth of what is free
     pub const BUFFER: Buffer = Buffer {
-        size: 165_200_000,
-        alpha: None,
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 8)),
             resume: 2 * 4_194,
         }),
+        ..Buffer::new(165_200_000)
     };
 }

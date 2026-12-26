@@ -144,12 +144,11 @@ pub const fn marking(gbps: u64) -> Marking {
 /// 4 MiB and `headroom` bytes for what comes after a pause
 pub const fn buffer(headroom: u64) -> Buffer {
     Buffer {
-        size: (4 << 20) + headroom,
-        alpha: None,
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 8)),
             resume: 0,
         }),
+        ..Buffer::new((4 << 20) + headroom)
     }
 }

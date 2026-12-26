@@ -2,6 +2,7 @@
 //! nothing: no buffer, and no program that forwards. whoever sends to the switch looks up
 //! the port. a packet is queued where and when it would be in a `Switch`
 
+use super::cbfc::CreditUpdate;
 use super::packet::{Frame, Packet};
 use super::port::{Port, WhileDown};
 use super::program::{HeadersOf, Hop, Program};
@@ -37,6 +38,10 @@ where
     #[inline(always)]
     fn tx_done(&mut self, delay: Duration, port: u32) {
         self.onward.tx_done(delay, port);
+    }
+
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.onward.credit_update(delay, port, update);
     }
 
     #[inline(always)]

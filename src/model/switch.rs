@@ -3,6 +3,7 @@
 //! is enqueued the instant it arrives here
 
 use super::buffer::Shared;
+use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::packet::{Address, Connections, Ecn, Frame, Headers, Packet, Trim};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
@@ -27,6 +28,7 @@ struct Chassis<H, S: Program<H>> {
     /// ports of this switch by number, for a packet whose destination attaches here
     here: Vec<u32>,
     buffer: Option<Box<Shared>>,
+    credits: Option<Box<Credits>>,
     /// per port: the program asked for `port_idle`
     notify: Vec<bool>,
     random: Random,
@@ -44,6 +46,7 @@ pub(super) struct Made<H, S: Program<H>> {
     pub ports: Vec<Port<HeadersOf<H, S>>>,
     pub routes: Routes,
     pub buffer: Option<Box<Shared>>,
+    pub credits: Option<Box<Credits>>,
     pub random: Random,
 }
 
@@ -69,6 +72,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
             ports,
             routes,
             buffer,
+            credits,
             random,
         } = made;
         assert!(
@@ -87,6 +91,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
                 ports,
                 routes,
                 buffer,
+                credits,
                 random,
             },
         }
@@ -98,6 +103,12 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
 
     pub fn program(&self) -> &S {
         &self.program
+    }
+
+    /// credits that `port` has used at the far end of its link, for packets of `class`. none
+    /// if that class has no credits
+    pub fn credits_used(&self, port: u32, class: u8) -> Option<u32> {
+        self.chassis.credits.as_ref()?.used(port, class)
     }
 
     /// most bytes its shared buffer has held. none if it has none
@@ -139,8 +150,15 @@ impl<H, S: Program<H>> Switch<H, S> {
             Frame::LossOfSignal { until, packets } => {
                 return self.link_down(now, from, (until, packets), out);
             }
+            Frame::Credits(update, counts) => {
+                return self.credits(now, from, (update, counts), out);
+            }
             Frame::Connect(_) => return,
         };
+        let credits = self.chassis.credits.is_some();
+        if credits {
+            self.chassis.arrives(from, &packet);
+        }
         let (program, mut asic) = self.parts(now, from, out);
         if let Headers::Transport { .. } = packet.header {
             program.packet(from, packet, &mut asic);
@@ -148,6 +166,37 @@ impl<H, S: Program<H>> Switch<H, S> {
             asic.from = NONE;
             program.message(from, message, &mut asic);
         }
+        if credits {
+            self.chassis.passed(now, out);
+        }
+    }
+
+    fn credits(
+        &mut self,
+        now: Time,
+        from: u32,
+        (update, counts): (CreditUpdate, CreditCounts),
+        out: &mut impl Out<H, S>,
+    ) {
+        match update {
+            CreditUpdate::Consumed => self.chassis.synchronized(now, from, counts, out),
+            CreditUpdate::Freed => {
+                // the edges for control ordered sets come after those for packets
+                let port = from - self.chassis.ports.len() as u32;
+                let freed = self.chassis.returned(now, port, counts, out);
+                self.freed(now, port, freed, out);
+            }
+        }
+    }
+
+    pub(super) fn credit_update(
+        &mut self,
+        now: Time,
+        port: u32,
+        update: CreditUpdate,
+        out: &mut impl Out<H, S>,
+    ) {
+        self.chassis.due(now, port, update, out);
     }
 
     pub(super) fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Out<H, S>) {
@@ -216,9 +265,12 @@ impl<H, S: Program<H>> Chassis<H, S> {
         };
         let (class, bytes, before) = (packet.class, packet.bytes, port.queue_length());
         let limit = |class, held| shared.limit(class, held);
-        let admission = port.admit(now, packet, limit, wire);
+        let admission = match &mut self.credits {
+            None => port.admit(now, packet, limit, wire),
+            Some(credits) => credits.admit(now, (from, to), port, packet, limit, wire),
+        };
         let after = port.queue_length();
-        shared.changed(before, after);
+        shared.changed(class, before, after);
         if admission == Admission::Accepted
             && after > before
             && let Some(pause) = shared.stored((from, to), class, bytes)
@@ -268,12 +320,74 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let done = next(at, wire);
         let after = at.queue_length();
         if after < before {
-            shared.changed(before, after);
-            if let Some((from, resume)) = shared.released(port, at.sent_class()) {
+            let (class, _) = at.last_sent();
+            shared.changed(class, before, after);
+            if let Some(credits) = &mut self.credits
+                && let Some(freed) = credits.dequeued(now, port, at, wire)
+                && let Some(from) = self.ports.get_mut(freed.0 as usize)
+            {
+                credits.free(now, freed, from, wire);
+            }
+            if let Some((from, resume)) = shared.released(port, class) {
                 self.ports[from as usize].control(now, resume, wire);
             }
         }
         done
+    }
+
+    /// `packet` has come in at port `from`
+    fn arrives(&mut self, from: u32, packet: &Packet<HeadersOf<H, S>>) {
+        if let Some(credits) = &mut self.credits {
+            credits.arrives(from, packet.class, packet.bytes);
+        }
+    }
+
+    /// that packet is handled: unless it is queued it has left the buffer
+    fn passed(&mut self, now: Time, out: &mut impl Wire<HeadersOf<H, S>>) {
+        if let Some(credits) = &mut self.credits
+            && let Some(freed) = credits.passed()
+        {
+            credits.free(now, freed, &mut self.ports[freed.0 as usize], out);
+        }
+    }
+
+    /// a CF_Update has come to `port`. whether the port may send
+    fn returned(
+        &mut self,
+        now: Time,
+        port: u32,
+        counts: CreditCounts,
+        out: &mut impl Wire<HeadersOf<H, S>>,
+    ) -> bool {
+        if let Some(credits) = &mut self.credits {
+            credits.returned(port, &mut self.ports[port as usize], counts);
+        }
+        self.dequeue(now, port, out, |port, wire| port.resume(now, wire))
+    }
+
+    /// a CC_Update has come in at port `from`
+    fn synchronized(
+        &mut self,
+        now: Time,
+        from: u32,
+        counts: CreditCounts,
+        out: &mut impl Wire<HeadersOf<H, S>>,
+    ) {
+        if let Some(credits) = &mut self.credits {
+            credits.synchronized(now, from, &mut self.ports[from as usize], counts, out);
+        }
+    }
+
+    fn due(
+        &mut self,
+        now: Time,
+        port: u32,
+        update: CreditUpdate,
+        out: &mut impl Wire<HeadersOf<H, S>>,
+    ) {
+        if let Some(credits) = &mut self.credits {
+            credits.due(now, port, update, &mut self.ports[port as usize], out);
+        }
     }
 
     fn link_down(
@@ -292,10 +406,20 @@ impl<H, S: Program<H>> Chassis<H, S> {
             state: &mut self.egress,
             out,
         };
-        let before = at.queue_length();
-        let freed = at.link_down(now, down, wire);
         if let Some(shared) = &mut self.buffer {
-            shared.changed(before, 0);
+            for class in 0..at.classes() as u8 {
+                shared.changed(class, at.held(class), 0);
+            }
+        }
+        let freed = at.link_down(now, down, wire);
+        if let Some(credits) = &mut self.credits {
+            while let Some(freed) = credits.emptied(port) {
+                if let Some(from) = self.ports.get_mut(freed.0 as usize) {
+                    credits.free(now, freed, from, wire);
+                }
+            }
+        }
+        if let Some(shared) = &mut self.buffer {
             while let Some((from, resume)) = shared.emptied(port) {
                 self.ports[from as usize].control(now, resume, wire);
             }
@@ -313,6 +437,10 @@ impl<H, S: Program<H>, O: Wire<HeadersOf<H, S>>> Wire<HeadersOf<H, S>> for Egres
     #[inline(always)]
     fn tx_done(&mut self, delay: Duration, port: u32) {
         self.out.tx_done(delay, port);
+    }
+
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.out.credit_update(delay, port, update);
     }
 
     #[inline(always)]

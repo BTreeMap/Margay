@@ -56,11 +56,10 @@ pub const MARKING: Marking = Marking {
 /// of a switch: 12 MB without the headroom of 32 ports of 8 classes, 22.4 kB each. an
 /// ingress port pauses when it holds as much as is free
 pub const BUFFER: Buffer = Buffer {
-    size: 12_000_000 - 32 * 8 * 22_400,
-    alpha: None,
     pfc: Some(Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 1)),
         resume: 3_000,
     }),
+    ..Buffer::new(12_000_000 - 32 * 8 * 22_400)
 };

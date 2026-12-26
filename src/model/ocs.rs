@@ -256,6 +256,7 @@ impl Ocs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CreditUpdate;
 
     /// 800 Gb/s: a packet of 1,000 bytes after 8 of preamble is 10,080 ps on the link
     const FIBER: Fiber = Fiber {
@@ -285,6 +286,10 @@ mod tests {
         }
 
         fn tx_done(&mut self, _: Duration, _: u32) {}
+        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
+            unreachable!("no credits here");
+        }
+
         fn lost(&mut self, _: impl Fn() -> Loss) {}
     }
 

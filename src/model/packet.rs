@@ -1,5 +1,6 @@
 //! what crosses a link: a packet's description, not its bytes
 
+use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
 use crate::kernel::Time;
 use std::hash::{Hash, Hasher};
@@ -152,6 +153,8 @@ pub enum Frame<P> {
     },
     /// a command to an optical circuit switch, at any port of it
     Connect(Connections),
+    /// credit-based flow control, between the two ends of a link
+    Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
     LossOfSignal {
@@ -164,14 +167,14 @@ pub enum Frame<P> {
 /// at once
 pub type Connections = Arc<[(u32, Option<u32>)]>;
 
-/// bytes of a pause frame, and of a command without its connections
+/// bytes of a pause frame, of a CC_Update, and of a command without its connections
 pub(super) const CONTROL: u32 = 64;
 
 impl<P> Frame<P> {
     pub fn bytes(&self) -> u32 {
         match self {
             Frame::Packet(packet) => packet.bytes,
-            Frame::Pause { .. } => CONTROL,
+            Frame::Pause { .. } | Frame::Credits(..) => CONTROL,
             Frame::Connect(connections) => CONTROL + 8 * connections.len() as u32,
             Frame::LossOfSignal { .. } => 0,
         }
@@ -196,6 +199,7 @@ impl<P: Hash> Hash for Frame<P> {
             Frame::Pause { class, paused } => (u64::MAX, class, paused).hash(state),
             Frame::Connect(connections) => (u64::MAX - 1, connections).hash(state),
             Frame::LossOfSignal { until, packets } => (u64::MAX - 2, until, packets).hash(state),
+            Frame::Credits(update, counts) => (u64::MAX - 3, update, counts).hash(state),
         }
     }
 }

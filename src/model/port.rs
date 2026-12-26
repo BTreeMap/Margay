@@ -420,9 +420,45 @@ impl<P> Port<P> {
             return;
         }
         self.paused &= !class;
-        if now >= self.free_at && !self.armed {
+        self.resume(now, out);
+    }
+
+    /// keeps `class` from sending, or no longer. `resume` follows
+    pub(super) fn hold(&mut self, class: u8, held: bool) {
+        self.paused = self.paused & !(1 << class) | u32::from(held) << class;
+    }
+
+    /// an idle port sends its next packet, if one may leave. whether it was idle
+    pub(super) fn resume(&mut self, now: Time, out: &mut impl Wire<P>) -> bool {
+        let idle = now >= self.free_at && !self.armed;
+        if idle {
             self.serve(now, out);
         }
+        idle
+    }
+
+    /// when the first `bytes` of the packet on the wire have left, or now
+    pub(super) fn past_head(&self, now: Time, bytes: u32) -> Time {
+        let (until, _, whole) = self.leaving;
+        let rest = self.link.speed.time((whole - whole.min(bytes)).into());
+        now.max(Time::from_ps(until.as_ps() - rest.as_ps()))
+    }
+
+    /// a control ordered set of `bytes` takes its time on the wire. whether the packet after
+    /// the one on the wire is what waits for it, by `delay_next`
+    pub(super) fn takes(&mut self, now: Time, bytes: u32) -> bool {
+        let busy = now < self.free_at || self.armed;
+        if busy {
+            self.delay_next(bytes as i32);
+        } else {
+            self.free_at = now + self.link.speed.time(bytes.into());
+        }
+        busy
+    }
+
+    /// the next packet begins `bytes` later
+    pub(super) fn delay_next(&mut self, bytes: i32) {
+        self.link.preamble = self.link.preamble.wrapping_add_signed(bytes);
     }
 
     fn is_paused(&self, class: u8) -> bool {
@@ -517,9 +553,30 @@ impl<P> Port<P> {
         self.queues.len()
     }
 
-    /// class of the packet sent last
-    pub(super) fn sent_class(&self) -> u8 {
-        self.leaving.1
+    /// class and bytes of the packet sent last
+    pub(super) fn last_sent(&self) -> (u8, u32) {
+        (self.leaving.1, self.leaving.2)
+    }
+
+    /// bytes queued of `class`
+    pub(super) fn held(&self, class: u8) -> u64 {
+        self.queues
+            .get(usize::from(class))
+            .map_or(0, |queue| queue.2)
+    }
+
+    /// bytes of the packet that `class` sends next, if it is a FIFO
+    pub(super) fn next_bytes(&self, class: u8) -> Option<u32> {
+        let (_, queue, _) = self.queues.get(usize::from(class))?;
+        queue.front().map(|packet| packet.bytes)
+    }
+
+    /// packets sent and corrupted on the link, unless it sent them again
+    pub(super) fn corrupted_for_good(&self) -> u64 {
+        match self.link.loss {
+            LossModel::LinkLayerRetry { .. } => 0,
+            _ => self.counters.corrupted,
+        }
     }
 
     /// bytes queued, the packet on the wire not counted
@@ -661,6 +718,7 @@ impl QueueDiscipline {
 mod tests {
     use super::super::packet::Address;
     use super::*;
+    use crate::model::CreditUpdate;
 
     /// what a port sent, by the ranks, and the ranks it dropped
     #[derive(Default)]
@@ -679,6 +737,10 @@ mod tests {
 
         fn tx_done(&mut self, delay: Duration, _: u32) {
             self.timers.push(delay);
+        }
+
+        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
+            unreachable!("no credits here");
         }
 
         fn lost(&mut self, _: impl Fn() -> Loss) {

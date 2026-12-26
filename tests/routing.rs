@@ -211,11 +211,7 @@ fn packets_take_the_next_hops_in_turn() {
         let mut network = Network::new(1);
         network.multipath(Multipath::RoundRobin);
         if shared {
-            network.buffer(Buffer {
-                size: 1 << 30,
-                alpha: None,
-                pfc: None,
-            });
+            network.buffer(Buffer::new(1 << 30));
         }
         let made: Vec<_> = (0..6).map(|_| network.switch(Duration::ZERO)).collect();
         for middle in &made[1..5] {

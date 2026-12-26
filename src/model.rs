@@ -2,6 +2,7 @@
 
 pub mod app;
 mod buffer;
+mod cbfc;
 mod directory;
 mod fat_tree;
 mod host;
@@ -26,6 +27,7 @@ pub mod workload;
 
 pub use app::{Application, Host, RingAllReduce};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
+pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
 pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;
 pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
@@ -64,6 +66,8 @@ pub enum Timer<T, A = Infallible, S = Infallible> {
     Program(S),
     /// an optical circuit switch goes on to its next matching
     Rotate,
+    /// the port of this number may send its next credit update
+    Credits(u32, CreditUpdate),
 }
 
 /// input event
@@ -127,6 +131,8 @@ pub trait Wire<P> {
     fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<P>);
     /// asks for `Timer::TxDone` of `port`
     fn tx_done(&mut self, delay: Duration, port: u32);
+    /// asks for `Timer::Credits` of `port`
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate);
     /// for the records of the run
     fn lost(&mut self, loss: impl Fn() -> Loss);
     /// `packet` goes on the wire, as soon as this returns
@@ -143,6 +149,10 @@ impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R,
     #[inline]
     fn tx_done(&mut self, delay: Duration, port: u32) {
         self.timer(delay, Timer::TxDone(port));
+    }
+
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.timer(delay, Timer::Credits(port, update));
     }
 
     #[inline]
@@ -249,6 +259,9 @@ where
             (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
             (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
+            (Device::Switch(switch), Timer::Credits(port, update)) => {
+                switch.credit_update(now, port, update, out);
+            }
             (Device::Ocs(ocs), Timer::Rotate) => {
                 if let Some(slot) = ocs.rotate(now, out) {
                     out.timer(slot, Timer::Rotate);

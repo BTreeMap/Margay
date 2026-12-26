@@ -89,9 +89,8 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
     for (alpha, share) in [(Alpha(1, 1), 1.0), (Alpha(1, 4), 0.25), (Alpha(8, 1), 8.0)] {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
-                size,
                 alpha: Some(alpha),
-                pfc: None,
+                ..Buffer::new(size)
             };
             // hosts 0..k receive, two of the rest send to each
             let flows: Vec<_> = (0..k)
@@ -118,13 +117,12 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
 fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     let (xoff, each) = (100 * PACKET, 2_000);
     let buffer = Buffer {
-        size: 1 << 20,
-        alpha: None,
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(xoff),
             resume: 10 * PACKET,
         }),
+        ..Buffer::new(1 << 20)
     };
     let ran = run(3, buffer, &[(1, 0, each), (2, 0, each)], Time::MAX);
     let (counters, _) = ran.port(0);
@@ -146,9 +144,8 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
 #[test]
 fn a_pause_stops_flows_that_meet_no_congestion() {
     let buffer = |pfc| Buffer {
-        size: 200 * PACKET,
-        alpha: None,
         pfc,
+        ..Buffer::new(200 * PACKET)
     };
     let pfc = Pfc {
         classes: 1 << 1,
@@ -174,13 +171,12 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
     let size = 2_000_000u64;
     for senders in [2u32, 4, 8] {
         let buffer = Buffer {
-            size,
-            alpha: None,
             pfc: Some(Pfc {
                 classes: 1 << 1,
                 xoff: Xoff::Free(Alpha(1, 8)),
                 resume: 0,
             }),
+            ..Buffer::new(size)
         };
         let flows: Vec<_> = (1..=senders).map(|from| (from, 0, 9_999)).collect();
         let ran = run(

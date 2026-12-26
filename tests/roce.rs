@@ -186,9 +186,8 @@ fn a_loss_at_the_end_waits_for_the_timeout() {
 fn a_lossless_class_loses_nothing() {
     let flows = [(Duration::ZERO, 1_000_000); 8];
     let buffer = |pfc| Buffer {
-        size: 2_000_000,
-        alpha: None,
         pfc,
+        ..Buffer::new(2_000_000)
     };
     let pfc = Pfc {
         classes: 1 << 1,

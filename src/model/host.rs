@@ -1,6 +1,7 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
 use super::app::{Application, Host};
+use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
@@ -98,6 +99,7 @@ pub(super) type PortIn<T, S> = Port<HeadersOf<<T as Transport>::Header, S>>;
 pub struct HostNode<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     id: HostId,
     ports: Ports<HeadersOf<T::Header, S>>,
+    credits: Option<Box<Credits>>,
     transport: T,
     app: A,
     flows: Flows,
@@ -182,6 +184,7 @@ struct Below<'a, T: Transport, A: Application, S: Program<T::Header>> {
     now: Time,
     id: HostId,
     ports: &'a mut [Attached<HeadersOf<T::Header, S>>],
+    credits: Option<&'a mut Credits>,
     directory: &'a Directory,
     /// of the packet being received
     shim: S::Shim,
@@ -205,6 +208,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     pub(super) fn new(
         id: HostId,
         ports: Vec<(Address, PortIn<T, S>, Far)>,
+        credits: Option<Box<Credits>>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
     ) -> HostNode<T, A, S> {
@@ -224,6 +228,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
         HostNode {
             id,
             ports,
+            credits,
             transport,
             app,
             flows: Flows::default(),
@@ -238,6 +243,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
 
     pub fn app(&self) -> &A {
         &self.app
+    }
+
+    /// as `Switch::credits_used`
+    pub fn credits_used(&self, port: u32, class: u8) -> Option<u32> {
+        self.credits.as_ref()?.used(port, class)
     }
 
     /// flows the application has started and the transport is not done with. what is left
@@ -265,6 +275,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
             now,
             id: self.id,
             ports: self.ports.all_mut(),
+            credits: self.credits.as_deref_mut(),
             directory: &self.directory,
             shim: S::Shim::default(),
             notices: &mut self.notices,
@@ -317,11 +328,20 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                 }
                 return;
             }
+            Frame::Credits(update, counts) => {
+                let (_, mut calls) = self.parts(now, out);
+                calls.below.credits(port, update, counts, calls.transport);
+                if calls.below.told {
+                    self.settle(now, out);
+                }
+                return;
+            }
             // no host has a fiber to an optical circuit switch
             Frame::LossOfSignal { .. } | Frame::Connect(_) => return,
         };
         let dst = packet.dst;
         let (_, mut calls) = self.parts(now, out);
+        calls.below.arrives(port, packet.class, packet.bytes);
         match packet.open() {
             Err(message) => calls.transport.message(port, message, &mut calls.below),
             Ok(_) if calls.below.ports[port as usize].address != dst => {
@@ -349,10 +369,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
             Timer::App(timer) => app.timer(timer, &mut calls),
             Timer::Program(_) | Timer::Rotate => {}
             Timer::TxDone(port) => {
-                let (at, mut wire) = calls.below.ports[port as usize].parts(calls.below.out);
-                let freed = at.tx_done(now, &mut wire);
+                let freed = calls
+                    .below
+                    .serve(port, |port, wire| port.tx_done(now, wire));
                 calls.below.freed(port, freed, calls.transport);
             }
+            Timer::Credits(port, update) => calls.below.due(port, update),
         }
         if calls.below.told {
             self.settle(now, out);
@@ -375,11 +397,17 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
         out: &mut OutOf<T, A, S>,
     ) {
         let (_, mut calls) = self.parts(now, out);
-        let Some(at) = calls.below.ports.get_mut(port as usize) else {
+        if port as usize >= calls.below.ports.len() {
             return;
-        };
-        let (at, mut wire) = at.parts(calls.below.out);
-        let freed = at.link_down(now, down, &mut wire);
+        }
+        if let (true, WhileDown::Drop, Some(credits)) =
+            (down.0 > now, down.1, &mut calls.below.credits)
+        {
+            while credits.emptied(port).is_some() {}
+        }
+        let freed = calls
+            .below
+            .serve(port, |port, wire| port.link_down(now, down, wire));
         calls.below.freed(port, freed, calls.transport);
         calls.transport.link_changed(port, &mut calls.below);
         if calls.below.told {
@@ -389,6 +417,83 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
 }
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Below<'_, T, A, S> {
+    /// `next` may send one packet of `port`
+    #[inline(always)]
+    fn serve<R>(
+        &mut self,
+        port: u32,
+        next: impl FnOnce(&mut PortIn<T, S>, &mut Onward<OutOf<T, A, S>>) -> R,
+    ) -> R {
+        let (at, mut wire) = self.ports[port as usize].parts(self.out);
+        let before = at.counters().packets;
+        let done = next(at, &mut wire);
+        if let Some(credits) = &mut self.credits
+            && at.counters().packets > before
+        {
+            credits.dequeued(self.now, port, at, &mut wire);
+        }
+        done
+    }
+
+    #[inline(always)]
+    fn enqueue(&mut self, port: u32, packet: Packet<HeadersOf<T::Header, S>>) -> Admission {
+        let (at, mut wire) = self.ports[port as usize].parts(self.out);
+        match &mut self.credits {
+            None => at.enqueue(self.now, packet, &mut wire),
+            Some(credits) => {
+                let own = (u32::MAX, port);
+                credits.admit(self.now, own, at, packet, |_, _| u64::MAX, &mut wire)
+            }
+        }
+    }
+
+    /// a packet has come in at `port`. a host has room for the next at once
+    #[inline(always)]
+    fn arrives(&mut self, port: u32, class: u8, bytes: u32) {
+        if let Some(credits) = &mut self.credits {
+            credits.arrives(port, class, bytes);
+            if let Some(freed) = credits.passed() {
+                let (at, mut wire) = self.ports[port as usize].parts(self.out);
+                credits.free(self.now, freed, at, &mut wire);
+            }
+        }
+    }
+
+    /// a credit update has come to `port`: from the edge for control ordered sets, whose
+    /// numbers come after those of the ports, or from that for packets
+    fn credits(
+        &mut self,
+        from: u32,
+        update: CreditUpdate,
+        counts: CreditCounts,
+        transport: &mut T,
+    ) {
+        let Some(credits) = &mut self.credits else {
+            return;
+        };
+        let ports = self.ports.len() as u32;
+        match update {
+            CreditUpdate::Freed => {
+                let port = from - ports;
+                credits.returned(port, &mut self.ports[port as usize].port, counts);
+                let now = self.now;
+                let freed = self.serve(port, |port, wire| port.resume(now, wire));
+                self.freed(port, freed, transport);
+            }
+            CreditUpdate::Consumed => {
+                let (at, mut wire) = self.ports[from as usize].parts(self.out);
+                credits.synchronized(self.now, from, at, counts, &mut wire);
+            }
+        }
+    }
+
+    fn due(&mut self, port: u32, update: CreditUpdate) {
+        if let Some(credits) = &mut self.credits {
+            let (at, mut wire) = self.ports[port as usize].parts(self.out);
+            credits.due(self.now, port, update, at, &mut wire);
+        }
+    }
+
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
         let at = &mut self.ports[port as usize];
         if freed && at.notify && at.port.queue_length() == 0 {
@@ -421,15 +526,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        let (port, mut wire) = self.ports[port as usize].parts(self.out);
-        port.enqueue(self.now, packet.seal(S::Shim::default()), &mut wire)
+        self.enqueue(port, packet.seal(S::Shim::default()))
     }
 
     #[inline(always)]
     fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        let packet = packet.seal(S::reflect(&self.shim));
-        let (port, mut wire) = self.ports[port as usize].parts(self.out);
-        port.enqueue(self.now, packet, &mut wire)
+        self.enqueue(port, packet.seal(S::reflect(&self.shim)))
     }
 
     #[inline(always)]

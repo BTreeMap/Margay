@@ -3,6 +3,7 @@
 
 use super::app::Application;
 use super::buffer::{Buffer, Shared};
+use super::cbfc::{Credits, SET};
 use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, RotorSchedule};
@@ -145,6 +146,9 @@ pub enum NetworkError {
     /// no matching, one that is not mutual, or a first change later than one slot. of
     /// `routing_schedule`: no rotation, or rotations that never start over together
     RotorSchedule,
+    /// a buffer without the room its credits stand for at this switch, or a fiber to an optical
+    /// circuit switch in a network with credits
+    Cbfc(SwitchId),
     Input(InputError),
 }
 
@@ -167,6 +171,13 @@ impl std::fmt::Display for NetworkError {
                 write!(
                     f,
                     "a fat tree of switches of {ports} ports, not an even number"
+                )
+            }
+            NetworkError::Cbfc(switch) => {
+                write!(
+                    f,
+                    "switch {} has no room for its credits, or a fiber",
+                    switch.0
                 )
             }
             NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
@@ -812,6 +823,21 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         })
     }
 
+    /// whether each switch has the room its credits stand for
+    fn check_credits(&self) -> Result<(), NetworkError> {
+        let Some(buffer) = self.buffer.filter(|buffer| buffer.cbfc.is_some()) else {
+            return Ok(());
+        };
+        let short = (0..).zip(&self.switches).find(|(_, (_, ports))| {
+            let fiber = ports.iter().any(|far| matches!(far, End::Ocs(..)));
+            fiber || buffer.reserved(ports.len()) > buffer.size
+        });
+        match short {
+            Some((switch, _)) => Err(NetworkError::Cbfc(SwitchId(switch))),
+            None => Ok(()),
+        }
+    }
+
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number. a switch is one node, or one for each of its ports where they share
     /// nothing
@@ -820,6 +846,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
+        let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
+        self.check_credits()?;
         let (routes, directory, leaves) = self.routes();
         let directory = Arc::new(directory);
         let mut nodes = 0;
@@ -849,8 +877,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
         let mut edges: Vec<(NodeId, Nodes, Duration)> = Vec::new();
+        // as `ports`, with credits: the delay of a control ordered set. their edges come last
+        let mut sets: Vec<Vec<Duration>> = vec![Vec::new(); ports.len()];
+        let mut set_edges: Vec<(NodeId, Nodes, Duration)> = Vec::new();
         let mut dark = Vec::new();
         for cable in &self.cables {
+            // what one way has on top is time its end takes
+            let propagation = cable.links[0].delay.min(cable.links[1].delay);
             for (near, far, link, queues) in cable.ways() {
                 let link = Link {
                     delay: link.delay + self.latency(far),
@@ -872,6 +905,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     }
                 };
                 let number = ports[unit].len() as u32;
+                if cbfc.is_some() {
+                    let delay = link.speed.time(SET.into()) + propagation;
+                    sets[unit].push(delay);
+                    set_edges.push((node(near, number), node(far, 0).into(), delay));
+                }
                 if let End::Ocs(ocs, port) = far
                     && let optical = &self.optical[ocs as usize]
                     && let path = &optical.ports[port as usize]
@@ -918,6 +956,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
 
         let mut inputs = Inputs::new();
+        let mut sets = sets.into_iter();
+        let mut credits = |ports: &[PortIn<T, S>]| {
+            let delays = sets.next().unwrap_or_default();
+            cbfc.map(|cbfc| Box::new(Credits::new(cbfc, delays, ports)))
+        };
         let mut ports = ports.into_iter();
         for (number, routes) in (0..).zip(&routes) {
             let ports = ports.next().unwrap_or_default();
@@ -939,6 +982,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 buffer: self
                     .buffer
                     .map(|buffer| Box::new(Shared::new(buffer, &ports))),
+                credits: credits(&ports),
                 random: Random::new(self.seed, number, PROGRAM),
                 ports,
             };
@@ -949,10 +993,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         for (id, ((addresses, transport, app), ports)) in
             (0..).zip(self.hosts.into_iter().zip(ports))
         {
-            let ports = addresses.into_iter().zip(ports);
-            let ports = ports.map(|(address, (port, far))| (address, port, far));
-            let layers = (transport, app);
-            let host = HostNode::new(HostId(id), ports.collect(), layers, directory.clone());
+            let (ports, fars): (Vec<_>, Vec<_>) = ports.into_iter().unzip();
+            let credits = credits(&ports);
+            let ports = addresses.into_iter().zip(ports).zip(fars);
+            let ports = ports.map(|((address, port), far)| (address, port, far));
+            let (layers, directory) = ((transport, app), directory.clone());
+            let host = HostNode::new(HostId(id), ports.collect(), credits, layers, directory);
             hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
@@ -971,7 +1017,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             ocs.push(inputs.node(Device::Ocs(made))?);
         }
         // an edge each way per link, in the order the ports were numbered
-        for (from, to, delay) in edges {
+        for (from, to, delay) in edges.into_iter().chain(set_edges) {
             inputs.edge(from, to, delay)?;
         }
         for (at, port, packets) in dark {

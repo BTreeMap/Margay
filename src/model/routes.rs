@@ -1,6 +1,7 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
+use super::cbfc::CreditUpdate;
 use super::packet::{Address, Frame, Packet};
 use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, OutEdge, Outbox};
@@ -237,6 +238,10 @@ impl<P, T, A, S, R, B, Q> Wire<P>
     #[inline(always)]
     fn tx_done(&mut self, delay: Duration, port: u32) {
         self.out.tx_done(delay, port);
+    }
+
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.out.credit_update(delay, port, update);
     }
 
     #[inline(always)]
