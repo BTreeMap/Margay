@@ -11,4 +11,4 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `ndp(..).pull_interval` | a packet's time over 0.99 | `main_ndp.cpp` makes its pull pacers with a rate of 0.99 of the link |
 | `ndp(..).class` | 1 | margay's: data in a class below headers and control, as htsim's queues serve headers first |
 
-docs/reproductions.md compares the two simulators with these numbers.
+reproductions/ndp-2017 compares the two simulators with these numbers.

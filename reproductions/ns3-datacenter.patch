@@ -1,0 +1,34 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Two switches for ns3-datacenter at commit 4dd55d8. The copyright of the files it changes is in those files.
+
+rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with memory that nothing has written. It is set to zero here, unless KEEP_HOPS is in the environment.
+powertcp-evaluation-burst.cc: with ACKS_FIRST in the environment, switches put ACKs ahead of data. ACK_HIGH_PRIO of the configuration does so at hosts alone.
+
+--- a/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
++++ b/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
+@@ -1048,6 +1048,8 @@
+ 		if (n.Get(i)->GetNodeType()) { // switch
+ 			Ptr<SwitchNode> sw = DynamicCast<SwitchNode>(n.Get(i));
+ 			sw->SetAttribute("CcMode", UintegerValue(cc_mode));
++			// ACK_HIGH_PRIO set the order at hosts alone
++			if (getenv("ACKS_FIRST")) sw->SetAttribute("AckHighPrio", UintegerValue(1));
+ 			sw->SetAttribute("MaxRtt", UintegerValue(maxRtt));
+ 			sw->SetAttribute("PowerEnabled", BooleanValue(wien));
+ 		}
+--- a/simulator/ns-3.39/src/point-to-point/model/rdma-queue-pair.cc
++++ b/simulator/ns-3.39/src/point-to-point/model/rdma-queue-pair.cc
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <ns3/hash.h>
+ #include <ns3/uinteger.h>
+ #include <ns3/seq-ts-header.h>
+@@ -48,6 +49,8 @@
+ 	hp.m_incStage = 0;
+ 	hp.m_lastGap = 0;
+ 	hp.u = 1;
++	// the first ACK of a flow is compared with these. KEEP_HOPS leaves them as they were found
++	if (!std::getenv("KEEP_HOPS")) for (uint32_t i = 0; i < IntHeader::maxHop; i++) hp.hop[i].Set(0, 0, 0, 0);
+ 	for (uint32_t i = 0; i < IntHeader::maxHop; i++) {
+ 		hp.hopState[i].u = 1;
+ 		hp.hopState[i].incStage = 0;

@@ -17,4 +17,4 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 
 A socket of ns-3 is `TcpCubic` unless a program sets `SocketType` (`tcp-l4-protocol.cc`). margay has NewReno and DCTCP, so `TCP` is ns-3's timers and first window on NewReno.
 
-These presets put ns-3's numbers on margay's model. They do not make margay behave as ns-3: its receiver can leave a pair of segments unanswered until its timer when the mark changes between them, and margay's does not (docs/reproductions.md, under the two bottlenecks).
+These presets put ns-3's numbers on margay's model. They do not make margay behave as ns-3: its receiver can leave a pair of segments unanswered until its timer when the mark changes between them, and margay's does not (reproductions/dctcp-2010, under the two bottlenecks).
