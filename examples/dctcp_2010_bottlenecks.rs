@@ -13,20 +13,14 @@
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
-use margay::model::{Device, Flow, HostId, Link, LossModel, Marking, Network, Queue, Speed};
+use margay::model::{Device, Flow, HostId, Link, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
 const BUFFER: u64 = 4_000_000;
 /// 10 us, as in the example of ns-3 for this figure. the paper does not give its cables
 const CABLE: Duration = Duration::from_us(10);
-const HOST: Link = Link {
-    speed: Speed::gbps(1),
-    preamble: 0,
-    ifg: 0,
-    delay: CABLE,
-    loss: LossModel::None,
-};
+const HOST: Link = Link::new(Speed::gbps(1), CABLE);
 const TRUNK: Link = Link {
     speed: Speed::gbps(10),
     ..HOST

@@ -9,9 +9,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{
-    Application, Flow, Host, HostId, Link, LossModel, Network, Queue, Random, Record,
-};
+use margay::model::{Application, Flow, Host, HostId, Link, Network, Queue, Random, Record};
 use std::error::Error;
 
 /// at the client and at each server
@@ -104,14 +102,9 @@ fn run(
     let config = tcp(min_rto);
     let packet = u64::from(config.mss + config.header);
     let ack = u64::from(config.header);
-    let link = Link {
-        speed: SPEED,
-        preamble: 0,
-        ifg: 0,
-        // what is left of the RTT after a segment and its ACK have crossed two links each
-        delay: Duration::from_ps((RTT - SPEED.time(2 * packet + 2 * ack)).as_ps() / 4),
-        loss: LossModel::None,
-    };
+    // what is left of the RTT after a segment and its ACK have crossed two links each
+    let delays = RTT - SPEED.time(2 * packet + 2 * ack);
+    let link = Link::new(SPEED, Duration::from_ps(delays.as_ps() / 4));
     let (small, roomy) = ([Queue::new(buffer)], [Queue::new(u64::MAX)]);
     let mut network = Network::new(seed);
     let switch = network.switch(Duration::ZERO);

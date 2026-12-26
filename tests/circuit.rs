@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::{
-    Device, Flow, HostId, Link, Loss, LossModel, Network, OcsCounters, OcsId, OpenLoop, Queue,
-    Record, RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
+    Device, Flow, HostId, Link, Loss, Network, OcsCounters, OcsId, OpenLoop, Queue, Record,
+    RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
 };
 use std::sync::Arc;
 
@@ -16,11 +16,9 @@ const BYTE: Duration = Duration::from_ps(10);
 const CABLE: Duration = Duration::from_ns(10);
 const LATENCY: Duration = Duration::from_ns(250);
 const LINK: Link = Link {
-    speed: Speed::per_byte(BYTE),
     preamble: 8,
     ifg: 12,
-    delay: CABLE,
-    loss: LossModel::None,
+    ..Link::new(Speed::per_byte(BYTE), CABLE)
 };
 /// a packet of 1,000 bytes: 936 of payload
 const PAYLOAD: u64 = 936;

@@ -11,7 +11,7 @@ use margay::model::roce::Record;
 use margay::model::roce::swift::{Config, Swift};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
-    FatTree, Flow, Link, LossModel, Multipath, Network, Queue, Rate, Record as Entry, Roce, Speed,
+    FatTree, Flow, Link, Multipath, Network, Queue, Rate, Record as Entry, Roce, Speed,
 };
 use std::error::Error;
 
@@ -32,13 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let gbps = option("gbps", 100)?;
     // 1 us a link, no IFG between packets, no switch latency: htsim's defaults
-    let link = Link {
-        speed: Speed::gbps(gbps),
-        preamble: 0,
-        ifg: 0,
-        delay: Duration::from_us(1),
-        loss: LossModel::None,
-    };
+    let link = Link::new(Speed::gbps(gbps), Duration::from_us(1));
     let mut network = Network::with_program(1, Telemetry);
     network.multipath(Multipath::SourceRouting);
     let control = Swift::new(Config {

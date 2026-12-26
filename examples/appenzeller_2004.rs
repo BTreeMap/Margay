@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Flow, Link, LossModel, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
 
 /// 1 Gb/s: the links to hosts are not the limit
@@ -31,13 +31,7 @@ fn run(
     trips: (u64, u64),
     seed: u64,
 ) -> Result<(f64, u64), Box<dyn Error>> {
-    let link = |byte, delay| Link {
-        speed: Speed::per_byte(byte),
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    };
+    let link = |byte, delay| Link::new(Speed::per_byte(byte), delay);
     // `buffer` packets wait, and one more is on the wire
     let queue = [Queue::new((buffer + 1) * PACKET)];
     let config = Config::new(MIN_RTO, None);

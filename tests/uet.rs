@@ -18,11 +18,9 @@ const SPEED: Speed = Speed::gbps(100);
 const BYTE: u64 = 80;
 const HOP: Duration = Duration::from_us(1);
 const LINK: Link = Link {
-    speed: SPEED,
     preamble: 8,
     ifg: 12,
-    delay: HOP,
-    loss: LossModel::None,
+    ..Link::new(SPEED, HOP)
 };
 /// payload of a full packet, the packet, and an ACK
 const MSS: u64 = uet_htsim_65ea315::MSS as u64;

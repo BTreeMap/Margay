@@ -10,7 +10,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    FatTree, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Speed, Trimming, Uet,
+    FatTree, Flow, HostId, Link, Network, Queue, Random, Record, Speed, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -24,13 +24,7 @@ const FAST: Speed = Speed::per_byte(Duration::from_ps(1));
 
 /// ps to complete each flow, and the events of the run
 fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64), Box<dyn Error>> {
-    let link = |speed, delay| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    };
+    let link = |speed, delay| Link::new(speed, delay);
     let hop = HOP + SPEED.time(PACKET);
     let base_rtt = (hop + HOP + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);

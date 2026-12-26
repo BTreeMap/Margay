@@ -20,7 +20,7 @@ use margay::model::presets::pfabric_2013::{
 };
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{Arrival, poisson};
-use margay::model::{Flow, LeafSpine, Link, LossModel, Multipath, Network, Queue, Record, Speed};
+use margay::model::{Flow, LeafSpine, Link, Multipath, Network, Queue, Record, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -98,13 +98,7 @@ fn simulate(
     host: Duration,
     (seed, threads, until): (u64, usize, Time),
 ) -> Result<(Vec<Duration>, (f64, f64)), Fail> {
-    let link = |gbps, delay| Link {
-        speed: Speed::gbps(gbps),
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    };
+    let link = |gbps, delay| Link::new(Speed::gbps(gbps), delay);
     let links = (
         Duration::ZERO,
         link(SPEEDS.0, DELAYS.0 + host),

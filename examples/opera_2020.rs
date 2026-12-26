@@ -13,8 +13,8 @@ use margay::model::presets::opera_sim_c098613 as preset;
 use margay::model::program::PacketOf;
 use margay::model::program::scheduled::RoutingSchedule;
 use margay::model::{
-    Asic, Flow, HostId, Link, Loss, LossModel, Ndp, Network, Program, Queue, Random, Record,
-    RotorSchedule, SwitchId, ndp,
+    Asic, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record, RotorSchedule,
+    SwitchId, ndp,
 };
 use std::convert::Infallible;
 use std::error::Error;
@@ -23,14 +23,8 @@ use std::sync::Arc;
 
 type Fail = Box<dyn Error>;
 
-const LINK: Link = Link {
-    speed: preset::SPEED,
-    preamble: 0,
-    ifg: 0,
-    // to or from a host: the least there can be
-    delay: Duration::from_ps(1),
-    loss: LossModel::None,
-};
+/// of a host, with the least delay there can be
+const LINK: Link = Link::new(preset::SPEED, Duration::from_ps(1));
 /// a circuit switch is halfway between two racks
 const FIBER: Link = Link {
     delay: Duration::from_ps(preset::HOP.as_ps() / 2),

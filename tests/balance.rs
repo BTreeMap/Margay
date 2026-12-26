@@ -9,17 +9,11 @@ use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::{
-    Device, Flow, LeafSpine, Link, LossModel, Network, OpenLoop, Queue, Record, Speed, open_loop,
+    Device, Flow, LeafSpine, Link, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
 use std::convert::Infallible;
 
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const PACKET: u32 = 1_000;
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);

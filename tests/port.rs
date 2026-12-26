@@ -4,20 +4,15 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, InEdge, Inputs, Node, NodeId, Outbox, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Address, Ecn, Frame, Link, Loss, LossModel, MarkAt, Marking, Packet, Port, Queue, Random,
-    Record, Speed, Timer, Trim, Trimming, WhileDown,
+    Address, Ecn, Frame, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record, Timer,
+    Trim, Trimming, WhileDown,
 };
 use std::num::NonZeroU32;
 
 /// 800 Gb/s
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const ROOM: Queue = Queue::new(1 << 40);
 
 /// added to the number of a packet that arrives trimmed, or with CE

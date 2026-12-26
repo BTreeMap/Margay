@@ -7,7 +7,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::low_2000::{BOTTLENECK, DELAYS, HOST, TCP, VEGAS};
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Flow, HostId, Link, LossModel, Network, Queue, Speed};
+use margay::model::{Flow, HostId, Link, Network, Queue, Speed};
 use std::error::Error;
 
 const PACKET: u64 = (TCP.mss + TCP.header) as u64;
@@ -22,13 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let seconds: u64 = std::env::args()
         .nth(1)
         .map_or(Ok(60), |text| text.parse())?;
-    let link = |speed: Speed, delay| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    };
+    let link = |speed: Speed, delay| Link::new(speed, delay);
     let queue = [Queue::new(1 << 40)];
     let mut network = Network::new(1);
     let routers = [(); 2].map(|()| network.switch(Duration::ZERO));

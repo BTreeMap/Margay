@@ -4,6 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
     NetworkError, NodeMap, OpenLoop, PortId, Queue, Random, Record, Speed, SwitchId, open_loop,
@@ -11,13 +12,7 @@ use margay::model::{
 use std::num::NonZeroU64;
 
 /// 800 Gb/s, 2 m: a byte takes 10 ps
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 /// bytes of a full packet, and of its header
 const PACKET: u32 = 1_000;

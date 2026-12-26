@@ -54,13 +54,10 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         true => LossModel::Bernoulli(((1u64 << 32) / case.one_in) as u32),
         false => LossModel::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
     };
-    let link = Link {
-        speed: Speed::per_byte(BYTE),
-        preamble: 0,
-        ifg: 0,
-        delay: Duration::from_ps(case.one_way.as_ps() / 2),
-        loss: LossModel::None,
-    };
+    let link = Link::new(
+        Speed::per_byte(BYTE),
+        Duration::from_ps(case.one_way.as_ps() / 2),
+    );
     let config = Config {
         mss: case.segment,
         header: HEADER,

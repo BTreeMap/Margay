@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::{Link, LossModel, Speed};
+use crate::model::port::{Link, Speed};
 
 /// the standard, as reported
 pub const SOURCE: Source = Source {
@@ -19,10 +19,8 @@ pub const SPEEDS: [u64; 10] = [1, 10, 25, 40, 50, 100, 200, 400, 800, 1_600];
 /// a byte takes a whole number of picoseconds at every speed in `SPEEDS`
 pub const fn ethernet(gbps: u64, delay: Duration) -> Link {
     Link {
-        speed: Speed::gbps(gbps),
         preamble: 8,
         ifg: 12,
-        delay,
-        loss: LossModel::None,
+        ..Link::new(Speed::gbps(gbps), delay)
     }
 }

@@ -20,9 +20,7 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
-use margay::model::{
-    Cable, Flow, Link, LossModel, Marking, Network, Queue, Record, Roce, Speed, Topology,
-};
+use margay::model::{Cable, Flow, Link, Marking, Network, Queue, Record, Roce, Speed, Topology};
 use std::collections::BTreeMap;
 use std::error::Error;
 
@@ -65,13 +63,7 @@ where
     let mut network = Network::with_program(seed, Telemetry);
     network.buffer(preset::buffer(nic(topology)?));
     let wire = |cable: &Cable| {
-        let link = Link {
-            speed: Speed::gbps(cable.gbps),
-            preamble: 0,
-            ifg: 0,
-            delay: cable.delay,
-            loss: LossModel::None,
-        };
+        let link = Link::new(Speed::gbps(cable.gbps), cable.delay);
         let data = Queue {
             marking: Some(marking(cable.gbps)),
             ..Queue::new(u64::MAX)

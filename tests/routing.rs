@@ -4,19 +4,13 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Buffer, Flow, Link, LossModel, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
-    open_loop,
+    Buffer, Flow, Link, Multipath, Network, OpenLoop, Queue, Random, Record, open_loop,
 };
 use std::collections::BTreeSet;
 
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
 
 /// the shortest paths from switch 0 to the last of `switches`, by the switches they pass,

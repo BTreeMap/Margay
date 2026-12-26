@@ -7,20 +7,14 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
-    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
-    Trimming, ndp,
+    Device, FatTree, Flow, Link, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trimming,
+    ndp,
 };
 use std::error::Error;
 
 /// 1 us a link, no IFG between packets, no switch latency: htsim's defaults
 fn link(gbps: u64) -> Link {
-    Link {
-        speed: Speed::gbps(gbps),
-        preamble: 0,
-        ifg: 0,
-        delay: Duration::from_us(1),
-        loss: LossModel::None,
-    }
+    Link::new(Speed::gbps(gbps), Duration::from_us(1))
 }
 
 /// `packets` of data that may be trimmed, twice that of headers

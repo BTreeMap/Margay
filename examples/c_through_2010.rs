@@ -13,7 +13,7 @@ use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATI
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
 use margay::model::tcp::{self, Segment, Tcp};
-use margay::model::{Flow, HostId, Link, LossModel, Network, Queue, Record, Speed, WhileDown};
+use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, WhileDown};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -35,11 +35,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (voq_size, window) = (next(256)? * 1_000, next(1_000)? as u32 * 1_000);
     let (seconds, every) = (next(4)?.max(3), next(1)?);
     let link = |speed: Speed| Link {
-        speed,
         preamble: 8,
         ifg: 12,
-        delay: Duration::from_us(25),
-        loss: LossModel::None,
+        ..Link::new(speed, Duration::from_us(25))
     };
     let queue = [Queue::new(1 << 30)];
     let tcp = tcp::Config {

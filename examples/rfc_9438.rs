@@ -41,13 +41,10 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     // a segment out and its ACK back cross four links: what is left of the round trip
     // after their bytes is the delay of the cables
     let bytes = BYTE * (2 * u64::from(SEGMENT + HEADER) + 2 * u64::from(HEADER));
-    let link = Link {
-        speed: Speed::per_byte(BYTE),
-        preamble: 0,
-        ifg: 0,
-        delay: Duration::from_ps((rtt - bytes).as_ps() / 4),
-        loss: LossModel::None,
-    };
+    let link = Link::new(
+        Speed::per_byte(BYTE),
+        Duration::from_ps((rtt - bytes).as_ps() / 4),
+    );
     let lost = LossModel::Every(NonZeroU64::new(one_in).ok_or("one in none")?);
     let config = Config {
         mss: SEGMENT,

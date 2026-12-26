@@ -15,9 +15,7 @@ use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{Segment, Tcp};
-use margay::model::{
-    Application, Flow, Host, HostId, Link, LossModel, Network, Record, Speed, SwitchId,
-};
+use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error;
@@ -59,13 +57,7 @@ struct Scenario {
 }
 
 fn link(speed: Speed) -> Link {
-    Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay: DELAY,
-        loss: LossModel::None,
-    }
+    Link::new(speed, DELAY)
 }
 
 impl Scenario {

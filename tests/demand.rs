@@ -4,22 +4,17 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::demand::{Config, DemandAware, NewMatching, Rack, Start, greedy};
 use margay::model::{
-    Device, Flow, HostId, Link, LossModel, Network, OcsCounters, OpenLoop, Queue, Random, Record,
-    Speed, WhileDown, open_loop,
+    Device, Flow, HostId, Link, Network, OcsCounters, OpenLoop, Queue, Random, Record, Speed,
+    WhileDown, open_loop,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
 
 /// 800 Gb/s
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 /// a packet of 1,000 bytes: 936 of payload

@@ -11,8 +11,8 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::{
-    Cable, HostId, Input, Link, LossModel, Marking, Network, NodeMap, Queue, Random, Rate, Roce,
-    Speed, Topology, Trimming, Uet,
+    Cable, HostId, Input, Link, Marking, Network, NodeMap, Queue, Random, Rate, Roce, Speed,
+    Topology, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -165,13 +165,7 @@ fn base_rtt(topology: &Topology, there: u32, back: u32) -> Result<Duration, Fail
 
 /// the delays in the file count what a switch and a wire take besides the bytes
 fn link(cable: &Cable) -> Link {
-    Link {
-        speed: Speed::gbps(cable.gbps),
-        preamble: 0,
-        ifg: 0,
-        delay: cable.delay,
-        loss: LossModel::None,
-    }
+    Link::new(Speed::gbps(cable.gbps), cable.delay)
 }
 
 fn roce<C: RateControl + Send + 'static>(

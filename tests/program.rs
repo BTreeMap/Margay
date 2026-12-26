@@ -5,20 +5,15 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Asic, Flow, Hop, HostId, LeafSpine, Link, LossModel, MessageHandler, Network, Nic,
-    OpenLoop, Program, Queue, Record, Speed, SwitchId, open_loop,
+    Address, Asic, Flow, Hop, HostId, LeafSpine, Link, MessageHandler, Network, Nic, OpenLoop,
+    Program, Queue, Record, SwitchId, open_loop,
 };
 
 /// 800 Gb/s, 2 m
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 const QUEUES: [Queue; 2] = [Queue::new(1 << 20); 2];
 /// serialization delay of `bytes`, a cable, and the switch at its end

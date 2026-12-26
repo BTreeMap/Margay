@@ -19,13 +19,7 @@ use margay::model::{
 use std::num::NonZeroU64;
 
 /// 100 Gb/s, 1 us, no preamble and no gap
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const LINE: Rate = Rate::gbps(100);
 /// 1,000 bytes of payload in 1,048, which take 83.84 ns, and an ACK of 60
 const CONFIG: Config = preset::roce(48, 60, false);

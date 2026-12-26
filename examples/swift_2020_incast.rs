@@ -15,17 +15,11 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::Config;
 use margay::model::roce::control::{Feedback, RateControl};
 use margay::model::roce::swift::{Hops, Swift};
-use margay::model::{Flow, HostId, Link, LossModel, Network, Queue, Rate, Roce, Speed};
+use margay::model::{Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
 use std::error::Error;
 
 const GBPS: u64 = 50;
-const LINK: Link = Link {
-    speed: Speed::gbps(GBPS),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(GBPS), Duration::from_us(1));
 const FROM: Duration = Duration::from_ms(20);
 
 /// Swift, and of the RTTs it was told: their sum in ps, and how many

@@ -9,8 +9,7 @@ use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
-    Directory, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking, Network, Queue, Record,
-    Speed,
+    Directory, Flow, HostId, LeafSpine, Link, MarkAt, Marking, Network, Queue, Record, Speed,
 };
 use std::sync::Arc;
 
@@ -90,21 +89,9 @@ fn nothing_arrives_without_load_or_a_second_host() {
 }
 
 const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
-const ACCESS: Link = Link {
-    speed: Speed::gbps(10),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const ACCESS: Link = Link::new(Speed::gbps(10), Duration::from_us(1));
 /// 40 Gb/s
-const TRUNK: Link = Link {
-    speed: Speed::gbps(40),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(2),
-    loss: LossModel::None,
-};
+const TRUNK: Link = Link::new(Speed::gbps(40), Duration::from_us(2));
 
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 

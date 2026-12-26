@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
-use margay::model::{Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Record, Speed};
+use margay::model::{Flow, Link, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -23,13 +23,7 @@ const BYTE: Duration = Duration::from_ps(800);
 const MARK_ABOVE: u64 = 40;
 /// four cables and two packets and two acknowledgements on the wire: 100 us
 const CABLE: Duration = Duration::from_ps((100_000_000 - 2 * 800 * 1_500 - 2 * 800 * 40) / 4);
-const LINK: Link = Link {
-    speed: Speed::per_byte(BYTE),
-    preamble: 0,
-    ifg: 0,
-    delay: CABLE,
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::per_byte(BYTE), CABLE);
 const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// what the queue toward the receiver did between two times, in packets

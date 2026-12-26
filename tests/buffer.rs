@@ -4,19 +4,14 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Queue, Record, Speed, Xoff,
+    Alpha, Buffer, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc, PortCounters,
+    Queue, Record, Xoff,
 };
 
 /// 800 Gb/s, 2 m
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 /// bytes of a full packet, and of its payload
 const PACKET: u64 = 1_000;

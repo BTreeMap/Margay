@@ -7,18 +7,12 @@ use margay::kernel::{Duration, Time};
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::tcp::{Ack, Cause, Config, CongestionControl, Tcp, Window};
 use margay::model::{
-    Ecn, Flow, HostId, Link, LossModel, Network, Nic, Packet, Queue, Signal, Speed, Transport, Trim,
+    Ecn, Flow, HostId, Link, Network, Nic, Packet, Queue, Signal, Speed, Transport, Trim,
 };
 use std::convert::Infallible;
 
 /// 10 Gb/s: 125,000 bytes in 100 us
-const LINK: Link = Link {
-    speed: Speed::gbps(10),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(1));
 const INTERVAL: Duration = Duration::from_us(100);
 const ROOM: [Queue; 1] = [Queue::new(1 << 30)];
 

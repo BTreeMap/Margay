@@ -7,7 +7,7 @@ use margay::model::presets::ns3_datacenter_4dd55d8::{ACK, HEADER};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::FixedRate;
 use margay::model::{
-    HostId, Link, LossModel, Network, Queue, Rate, Record, RingAllReduce, Roce, Speed, Topology,
+    HostId, Link, Network, Queue, Rate, Record, RingAllReduce, Roce, Speed, Topology,
 };
 use margay_c::*;
 use std::ffi::{CStr, CString, c_void};
@@ -111,13 +111,7 @@ fn native(compute: u64) -> Vec<u64> {
     let hosts = topology.build(
         &mut network,
         |cable| {
-            let link = Link {
-                speed: Speed::gbps(cable.gbps),
-                preamble: 0,
-                ifg: 0,
-                delay: cable.delay,
-                loss: LossModel::None,
-            };
+            let link = Link::new(Speed::gbps(cable.gbps), cable.delay);
             let data = Queue {
                 marking: Some(preset::marking(400)),
                 ..Queue::new(u64::MAX)

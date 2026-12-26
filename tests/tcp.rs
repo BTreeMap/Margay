@@ -45,13 +45,7 @@ fn kept(shrink: Reduction) -> u32 {
 }
 
 fn link(byte: Duration, delay: Duration) -> Link {
-    Link {
-        speed: Speed::per_byte(byte),
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    }
+    Link::new(Speed::per_byte(byte), delay)
 }
 
 fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {

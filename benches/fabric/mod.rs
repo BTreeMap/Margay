@@ -5,16 +5,11 @@
 #![allow(dead_code)]
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::{Flow, Link, Network, OpenLoop, Queue};
 use std::time::Instant;
 
-pub const HOST: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+pub const HOST: Link = ethernet(800, Duration::from_ns(10));
 /// a host acts on a packet 500 ns after its last bit: a NIC and the bus behind it
 pub const TO_HOST: Link = Link {
     delay: Duration::from_ns(510),

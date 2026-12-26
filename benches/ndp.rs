@@ -9,17 +9,11 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Speed, Trimming,
+    Device, FatTree, Flow, Link, Multipath, Ndp, Network, Queue, Random, Speed, Trimming,
 };
 use std::time::Instant;
 
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// htsim's queues: 15 packets of data that trim, twice that of headers
 const SWITCH: [Queue; 2] = [

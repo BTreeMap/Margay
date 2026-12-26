@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::enachescu_2006::{PACED, PACKET, RENO};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Flow, Link, LossModel, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -40,12 +40,11 @@ struct Scenario {
 impl Scenario {
     /// the share of the link in use from `from` to `to`
     fn run(self) -> Result<f64, Fail> {
-        let link = |kbps: u64, delay| Link {
-            speed: Speed::per_byte(Duration::from_ps(8_000_000_000 / kbps)),
-            preamble: 0,
-            ifg: 0,
-            delay,
-            loss: LossModel::None,
+        let link = |kbps: u64, delay| {
+            Link::new(
+                Speed::per_byte(Duration::from_ps(8_000_000_000 / kbps)),
+                delay,
+            )
         };
         // `buffer` packets wait, and one more is on the wire
         let queue = [Queue::new((self.buffer + 1) * PACKET)];

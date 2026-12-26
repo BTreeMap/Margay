@@ -19,11 +19,9 @@ const BYTE: Duration = Duration::from_ps(10);
 const CABLE: Duration = Duration::from_ns(10);
 const LATENCY: Duration = Duration::from_ns(250);
 const LINK: Link = Link {
-    speed: Speed::per_byte(BYTE),
     preamble: 8,
     ifg: 12,
-    delay: CABLE,
-    loss: LossModel::None,
+    ..Link::new(Speed::per_byte(BYTE), CABLE)
 };
 /// a full packet: 64 bytes of headers, 936 of payload
 const PACKET: u32 = 1_000;

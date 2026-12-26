@@ -14,8 +14,8 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
-    Device, FatTree, Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Random, Record, Speed,
-    Trimming, Uet,
+    Device, FatTree, Flow, Link, MarkAt, Marking, Network, Queue, Random, Record, Speed, Trimming,
+    Uet,
 };
 use std::error::Error;
 
@@ -65,13 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(other) => return Err(format!("cc={other}: nscc, rccc or both").into()),
     };
     // no preamble or IFG and no switch latency, as there
-    let link = Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay: HOP,
-        loss: LossModel::None,
-    };
+    let link = Link::new(speed, HOP);
     // what main_uec.cpp calls network_max_unloaded_rtt: a packet and its ACK over the
     // longest path, serialized at every hop
     let base_rtt = (HOP * 2 + speed.time(PACKET) + speed.time(HEADER.into())) * DIAMETER;

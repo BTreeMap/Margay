@@ -6,7 +6,8 @@ use common::{Both, Break, Chatty, Word, chatter_with};
 use margay::kernel::{
     Duration, InEdge, InputError, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
 };
-use margay::model::{Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::{Flow, Link, Network, OpenLoop, Queue};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -283,13 +284,7 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 
-const HOST: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: LossModel::None,
-};
+const HOST: Link = ethernet(800, Duration::from_ns(10));
 const QUEUES: [Queue; 1] = [Queue::new(1 << 20)];
 
 /// `leaves` switches of `each` hosts under `spines` switches, every host sending to another

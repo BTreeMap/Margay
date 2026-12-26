@@ -13,7 +13,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{FABRIC_LINK, NIC_LINK, SWITCH, roce};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
-use margay::model::{Flow, LeafSpine, Link, LossModel, Network, Queue, Rate, Roce, Speed};
+use margay::model::{Flow, LeafSpine, Link, Network, Queue, Rate, Roce, Speed};
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(400);
@@ -28,11 +28,9 @@ where
     C::Telemetry: Send,
 {
     let link = |delay| Link {
-        speed: SPEED,
         preamble: 8,
         ifg: 12,
-        delay,
-        loss: LossModel::None,
+        ..Link::new(SPEED, delay)
     };
     let data = Queue {
         marking: Some(roce::MARKING),

@@ -12,13 +12,7 @@ use margay::model::{
 use std::num::NonZeroU64;
 
 /// htsim's network: 100 Gb/s, 1 us a link, no IFG, no switch latency
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: LossModel::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// a packet and an ACK on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);

@@ -585,7 +585,7 @@ impl<C: CongestionControl> MessageHandler<Tdn> for Tcp<C> {
 mod tests {
     use super::*;
     use crate::kernel::Sequential;
-    use crate::model::{Link, LossModel, Network, Queue, Speed};
+    use crate::model::{Link, Network, Queue, Speed};
 
     /// 50 flows one after another, and with delayed ACKs, whose last ACK comes once the
     /// flow has arrived: no flow is left among those in progress, at either end
@@ -593,11 +593,9 @@ mod tests {
     fn flows_that_have_ended_are_not_in_progress() {
         for delayed_ack in [None, Some(Duration::from_us(100))] {
             let link = Link {
-                speed: Speed::gbps(100),
                 preamble: 8,
                 ifg: 12,
-                delay: Duration::from_ns(10),
-                loss: LossModel::None,
+                ..Link::new(Speed::gbps(100), Duration::from_ns(10))
             };
             let queue = [Queue::new(1 << 20)];
             let config = Config {

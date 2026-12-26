@@ -13,9 +13,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcqcn_2015::{BUFFER, DCQCN, MARKING, ROCE, SPEED};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
-use margay::model::{
-    Flow, HostId, Link, LossModel, Network, NetworkError, Queue, Rate, Roce, SwitchId,
-};
+use margay::model::{Flow, HostId, Link, Network, NetworkError, Queue, Rate, Roce, SwitchId};
 use std::error::Error;
 
 /// throughput is taken from here on, for as long again
@@ -28,11 +26,9 @@ type Testbed<C> = (Network<Roce<C>, ()>, Vec<HostId>);
 /// all leaves, with five hosts in each rack
 fn clos<C: RateControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkError> {
     let link = Link {
-        speed: SPEED,
         preamble: 8,
         ifg: 12,
-        delay: Duration::from_ns(500),
-        loss: LossModel::None,
+        ..Link::new(SPEED, Duration::from_ns(500))
     };
     let queues = [
         Queue::new(u64::MAX),

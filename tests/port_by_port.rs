@@ -3,6 +3,7 @@
 //! same in both
 
 use margay::kernel::{Duration, Sequential, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
@@ -24,13 +25,7 @@ impl<H> Program<H> for Whole {
     type Egress = ();
 }
 
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(500),
-    loss: LossModel::None,
-};
+const LINK: Link = ethernet(100, Duration::from_ns(500));
 
 const fn trimming(packets: u64) -> [Queue; 2] {
     let trimming = Some(Trimming {

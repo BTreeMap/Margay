@@ -69,6 +69,20 @@ pub struct Link {
     pub loss: LossModel,
 }
 
+impl Link {
+    /// loses nothing, and has nothing between two packets. `presets::ieee_802_3dj_2026` has
+    /// Ethernet
+    pub const fn new(speed: Speed, delay: Duration) -> Link {
+        Link {
+            speed,
+            preamble: 0,
+            ifg: 0,
+            delay,
+            loss: LossModel::None,
+        }
+    }
+}
+
 /// packets a link loses. simplified: by packet, whatever its length, where bit errors
 /// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -799,13 +813,7 @@ mod tests {
 
     /// 1 ns a byte, no preamble, no gap
     fn port(size: u64) -> Port<u32> {
-        let link = Link {
-            speed: Speed::gbps(8),
-            preamble: 0,
-            ifg: 0,
-            delay: Duration::from_ns(1),
-            loss: LossModel::None,
-        };
+        let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
         let queue = Queue {
             discipline: QueueDiscipline::Pfabric,
             ..Queue::new(size)

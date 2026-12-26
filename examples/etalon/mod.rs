@@ -10,7 +10,7 @@ use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
     Ack, Algorithm, Cause, Config, CongestionControl, Segment, Tcp, Tdn, Window,
 };
-use margay::model::{Ecn, Flow, HostId, Link, LossModel, Network, Queue, RotorSchedule, Speed};
+use margay::model::{Ecn, Flow, HostId, Link, Network, Queue, RotorSchedule, Speed};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
@@ -189,11 +189,11 @@ impl Rack {
         };
         let speed = asic.ports()[port as usize].speed();
         // what would not be across in time waits
-        let in_time = |packet: &mut PacketOf<Segment, Rack>| {
-            now + speed.time(packet.bytes.into()) + NEAR <= end
-        };
+        let in_time =
+            |packet: &PacketOf<Segment, Rack>| now + speed.time(packet.bytes.into()) + NEAR <= end;
         if !self.busy[port as usize]
-            && let Some(packet) = self.queue.pop_front_if(in_time)
+            && self.queue.front().is_some_and(in_time)
+            && let Some(packet) = self.queue.pop_front()
         {
             self.busy[port as usize] = true;
             asic.send(port, packet);
@@ -306,13 +306,7 @@ pub fn run<C>(
 where
     C: CongestionControl + Send + Sync,
 {
-    let link = |(speed, delay): (Speed, Duration)| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: LossModel::None,
-    };
+    let link = |(speed, delay): (Speed, Duration)| Link::new(speed, delay);
     let queue = [Queue::new(1 << 30)];
     let program = Rack {
         week: None,
