@@ -110,7 +110,7 @@ Link layer retry shows why the kernel has no notion of a packet. Its acknowledge
 
 ### What the models must carry
 
-The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim, and the multipath and credit schemes of UET in uet-htsim. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole the abstract or the paper was fetched. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
+The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim. Of uet-htsim, the interfaces of its NIC with several ports, its multipath schemes and its host models were read, and their bodies were not. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole, the abstract and the passages a search returned were read. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
 
 | Mechanism | From | Needs | State |
 | --- | --- | --- | --- |
