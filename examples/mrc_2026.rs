@@ -18,12 +18,12 @@
 //! (Figure 16)
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::app::{Ring, RingDone, Start};
+use margay::model::app::Done;
 use margay::model::presets::mrc_2026::{self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH};
 use margay::model::uet;
 use margay::model::{
-    Application, Arrivals, Device, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Queue,
-    Random, Record, Speed, Trim, Uet,
+    Application, Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue,
+    Random, Record, RingAllReduce, Speed, Trim, Uet,
 };
 use std::error::Error;
 
@@ -32,7 +32,7 @@ const STEP: Duration = Duration::from_us(100);
 /// more than any host sends in a run
 const ENDLESS: u64 = 1 << 40;
 
-fn link(speed: Speed, delay: Duration, loss: Loss) -> Link {
+fn link(speed: Speed, delay: Duration, loss: LossModel) -> Link {
     Link {
         speed,
         preamble: 8,
@@ -53,7 +53,7 @@ fn base_rtt(port: Speed) -> Duration {
 /// to the hosts
 fn fabric<A: Application>(
     (planes, port, shape): (u32, Speed, (u32, u32, u32)),
-    (config, loss): (uet::Config, Loss),
+    (config, loss): (uet::Config, LossModel),
     seed: u64,
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpine), Box<dyn Error>> {
@@ -78,7 +78,7 @@ fn fabric<A: Application>(
         (
             SWITCH,
             link(port, NIC_LINK, loss),
-            link(port, FABRIC_LINK, Loss::None),
+            link(port, FABRIC_LINK, LossModel::None),
         ),
         (&[control, data, data], &[control; 3]),
         |host| (Uet::new(config, Random::new(seed, host, 0)), app(host)),
@@ -127,7 +127,7 @@ fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn E
     let mut config = mrc_2026::mrc(8, PORT, base_rtt(PORT));
     config.evs = evs.unwrap_or(config.evs);
     let shape = t1s.map_or((1, 0, 2), |t1s| (2, t1s, 1));
-    let (mut network, fabric) = fabric((8, PORT, shape), (config, Loss::None), seed, |_| Arrivals)?;
+    let (mut network, fabric) = fabric((8, PORT, shape), (config, LossModel::None), seed, |_| ())?;
     let [a, b] = fabric.hosts[..] else {
         unreachable!("two hosts");
     };
@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "path" => {
             let (mut network, fabric, flows) = pair(Some(2), Some(1), seed)?;
             for leaf in &fabric.leaves {
-                network.link_from((*leaf, 0))?.loss = Loss::Bernoulli(u32::MAX / 5);
+                network.link_from((*leaf, 0))?.loss = LossModel::Bernoulli(u32::MAX / 5);
             }
             watch(network, 16, &flows)
         }
@@ -194,7 +194,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let config = mrc_2026::mrc(1, speed, base_rtt(speed));
             let shape = (4, 4, 4);
             let (mut network, fabric) =
-                fabric((1, speed, shape), (config, Loss::None), seed, |_| Arrivals)?;
+                fabric((1, speed, shape), (config, LossModel::None), seed, |_| ())?;
             let hosts = &fabric.hosts;
             let flows = if args[0] == "balance" {
                 (0..8).map(|host| (hosts[host], hosts[host + 8])).collect()
@@ -216,7 +216,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         "ring" => {
             let (bytes, permille) = (option("megabytes", 64)? << 20, option("permille", 0)?);
-            let loss = Loss::Bernoulli(((permille << 32) / 1_000) as u32);
+            let loss = LossModel::Bernoulli(((permille << 32) / 1_000) as u32);
             let config = mrc_2026::mrc(4, PORT, base_rtt(PORT));
             let (leaves, spines, per_leaf) = (4, 64, 16);
             let members = leaves * per_leaf;
@@ -228,18 +228,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let ring = |host| {
                 let chunk = bytes / u64::from(members);
-                Ring::new(HostId(next(host)), chunk, steps, Duration::ZERO)
+                RingAllReduce::new(HostId(next(host)), chunk, steps, Duration::ZERO)
             };
             let shape = (leaves, spines, per_leaf);
             let (mut network, fabric) = fabric((4, PORT, shape), (config, loss), seed, ring)?;
             for host in &fabric.hosts {
-                network.start(Time::ZERO, *host, Start)?;
+                network.start(Time::ZERO, *host, ())?;
             }
             let mut run = Parallel::new(network.build()?.inputs, 1);
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace)?;
             let took = trace.iter().filter_map(|(_, _, record)| match record {
-                Record::App(RingDone { took, .. }) => Some(*took),
+                Record::App(Done { took, .. }) => Some(*took),
                 _ => None,
             });
             let took = took.max().ok_or("no member ended")?;

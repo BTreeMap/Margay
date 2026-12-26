@@ -7,8 +7,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Arrivals, Asic, Carried, Flow, Hears, Hop, HostId, LeafSpine, Link, Loss, Network,
-    Nic, OpenLoop, Program, Queue, Record, Speed, SwitchId, open_loop,
+    Address, Asic, Carried, Flow, Hears, Hop, HostId, LeafSpine, Link, LossModel, Network, Nic,
+    OpenLoop, Program, Queue, Record, Speed, SwitchId, open_loop,
 };
 
 /// 800 Gb/s, 2 m
@@ -17,7 +17,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const LATENCY: Duration = Duration::from_ns(250);
 const QUEUES: [Queue; 2] = [Queue::new(1 << 20); 2];
@@ -143,7 +143,7 @@ fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>
         (2, 2, 4),
         (LATENCY, LINK, LINK),
         (&QUEUES, &QUEUES),
-        |_| (OpenLoop::new(1_000, 64, 1, true), Arrivals),
+        |_| (OpenLoop::new(1_000, 64, 1, true), ()),
     )
     .unwrap();
     for (id, (from, to, packets)) in (0..).zip(flows) {

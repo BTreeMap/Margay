@@ -9,8 +9,7 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed,
-    Trim,
+    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Speed, Trim,
 };
 use std::time::Instant;
 
@@ -19,7 +18,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// htsim's queues: 15 packets of data that trim, twice that of headers
@@ -42,7 +41,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
-    let host = |number| (Ndp::new(config, Random::new(1, number, 0)), Arrivals);
+    let host = |number| (Ndp::new(config, Random::new(1, number, 0)), ());
     let tiers = (Duration::ZERO, LINK);
     let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
     let hosts = tree.hosts.len() as u32;

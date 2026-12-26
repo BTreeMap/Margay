@@ -10,7 +10,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{
-    Application, Flow, HostId, Link, Loss, Network, Queue, Random, Record, Socket,
+    Application, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Stack,
 };
 use std::error::Error;
 
@@ -38,14 +38,14 @@ struct Answer(HostId, u32);
 
 impl Storage {
     /// a request to every server
-    fn ask<S: Socket<Storage>>(&mut self, socket: &mut S) {
+    fn ask<S: Stack<Storage>>(&mut self, stack: &mut S) {
         let Storage::Client { servers, done, .. } = self else {
             return;
         };
         let first = *done * servers.len() as u32;
         for (id, dst) in (first..).zip(servers.iter()) {
             let (dst, size) = (*dst, 64);
-            socket.start(Flow { dst, id, size });
+            stack.start(Flow { dst, id, size });
         }
     }
 }
@@ -56,22 +56,22 @@ impl Application for Storage {
     /// the last block has arrived
     type Record = ();
 
-    fn input<S: Socket<Storage>>(&mut self, _: Begin, socket: &mut S) {
-        self.ask(socket);
+    fn input<S: Stack<Storage>>(&mut self, _: Begin, stack: &mut S) {
+        self.ask(stack);
     }
 
-    fn timer<S: Socket<Storage>>(&mut self, Answer(dst, id): Answer, socket: &mut S) {
+    fn timer<S: Stack<Storage>>(&mut self, Answer(dst, id): Answer, stack: &mut S) {
         if let Storage::Server { part, .. } = self {
             let size = *part;
-            socket.start(Flow { dst, id, size });
+            stack.start(Flow { dst, id, size });
         }
     }
 
-    fn received<S: Socket<Storage>>(&mut self, src: HostId, id: u32, socket: &mut S) {
+    fn received<S: Stack<Storage>>(&mut self, src: HostId, id: u32, stack: &mut S) {
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());
-                socket.timer(Duration::from_ps(wait), Answer(src, id));
+                stack.timer(Duration::from_ps(wait), Answer(src, id));
             }
             Storage::Client {
                 servers,
@@ -85,8 +85,8 @@ impl Application for Storage {
                 }
                 (*parts, *done) = (0, *done + 1);
                 match done < blocks {
-                    true => self.ask(socket),
-                    false => socket.record(|| ()),
+                    true => self.ask(stack),
+                    false => stack.record(|| ()),
                 }
             }
         }
@@ -110,7 +110,7 @@ fn run(
         ifg: 0,
         // what is left of the RTT after a segment and its ACK have crossed two links each
         delay: Duration::from_ps((RTT - SPEED.time(2 * packet + 2 * ack)).as_ps() / 4),
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let (small, roomy) = ([Queue::new(buffer)], [Queue::new(u64::MAX)]);
     let mut network = Network::new(seed);

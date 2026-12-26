@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Arrivals, Buffer, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
+    Buffer, Flow, Link, LossModel, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
     open_loop,
 };
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
 
@@ -51,7 +51,7 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
     }
     let hosts = [made[0], made[made.len() - 1]].map(|switch| {
         let transport = OpenLoop::new(1_000, 64, 0, false);
-        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
         host.unwrap()
     });
     // the open-loop sender gives a flow its id as entropy value
@@ -156,13 +156,13 @@ fn a_cut_cable_is_cut_both_ways() {
         let switches = [0; 2].map(|_| network.switch(Duration::ZERO));
         let transport = || OpenLoop::new(1_000, 64, 0, false);
         // the hosts first at one switch and last at the other: a cable has two numbers
-        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), ());
         for _ in 0..3 {
             network
                 .link(switches[0], switches[1], LINK, &ROOMY)
                 .unwrap();
         }
-        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), ());
         let hosts = [left.unwrap(), right.unwrap()];
         if let Some((switch, port)) = cut {
             let port = (switches[switch as usize], port);
@@ -224,7 +224,7 @@ fn packets_take_the_next_hops_in_turn() {
         }
         let hosts = [made[0], made[5]].map(|switch| {
             let transport = OpenLoop::new(1_000, 64, 0, false);
-            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
         let flow = Flow {

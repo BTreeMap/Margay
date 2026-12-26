@@ -16,7 +16,7 @@ use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
 use margay::model::presets::ns_3_49::VEGAS;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Arrivals, Built, Device, Flow, HostId, Link, Loss, Network, Queue, Speed};
+use margay::model::{Built, Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -60,8 +60,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         loss,
     };
     let lost = match option("loss", 0)? {
-        0 => Loss::None,
-        ppm => Loss::Bernoulli(((ppm << 32) / 1_000_000) as u32),
+        0 => LossModel::None,
+        ppm => LossModel::Bernoulli(((ppm << 32) / 1_000_000) as u32),
     };
     let slow = Speed::per_byte(Duration::from_ps(8_000_000 / option("mbps", 100)?));
     let config = TCP;
@@ -71,23 +71,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [near, far] = [(); 2].map(|_| network.switch(Duration::ZERO));
     let bottleneck = [
         link(slow, quarter * 2, lost),
-        link(slow, quarter * 2, Loss::None),
+        link(slow, quarter * 2, LossModel::None),
     ];
     network.link(near, far, bottleneck, &room(option("queue", 2_000)?))?;
-    let edge = link(Speed::gbps(1), quarter, Loss::None);
+    let edge = link(Speed::gbps(1), quarter, LossModel::None);
     let flows = option("flows", 1)? as u32;
     let all = flows + option("others", 0)? as u32;
     let mut senders = Vec::new();
     for id in 0..all {
         let mut host = |switch| {
             let tcp = Tcp::new(config, if id < flows { own } else { other });
-            network.host(
-                switch,
-                edge,
-                (&room(1 << 20), &room(1 << 20)),
-                tcp,
-                Arrivals,
-            )
+            network.host(switch, edge, (&room(1 << 20), &room(1 << 20)), tcp, ())
         };
         let (from, dst) = (host(near)?, host(far)?);
         let flow = Flow {

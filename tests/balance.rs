@@ -9,8 +9,7 @@ use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{Flowlets, LetFlow};
 use margay::model::{
-    Arrivals, Device, Flow, LeafSpine, Link, Loss, Network, OpenLoop, Queue, Record, Speed,
-    open_loop,
+    Device, Flow, LeafSpine, Link, LossModel, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
 use std::convert::Infallible;
 
@@ -19,14 +18,14 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const PACKET: u32 = 1_000;
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);
 
 type Segment = open_loop::Segment;
-type Node<S> = Device<OpenLoop, Arrivals, S>;
+type Node<S> = Device<OpenLoop, (), S>;
 
 type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, R>)>;
 
@@ -48,8 +47,8 @@ where
     let queues = [Queue::new(u64::MAX)];
     let shape = (leaves, 2, 2);
     let links = (Duration::ZERO, LINK, LINK);
-    let stack = |_| (OpenLoop::new(PACKET, 100, 0, false), Arrivals);
-    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), stack).unwrap();
+    let host = |_| (OpenLoop::new(PACKET, 100, 0, false), ());
+    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), host).unwrap();
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {
             dst: made.hosts[*to as usize],

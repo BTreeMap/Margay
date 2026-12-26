@@ -13,7 +13,7 @@
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
-use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
+use margay::model::{Device, Flow, HostId, Link, LossModel, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
@@ -25,7 +25,7 @@ const HOST: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: CABLE,
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const TRUNK: Link = Link {
     speed: Speed::gbps(10),
@@ -64,15 +64,7 @@ fn run(
     let second = network.switch(Duration::ZERO);
     network.link(first, second, TRUNK, &fast)?;
     let mut hosts = |switch, count: u32| -> Result<Vec<HostId>, Box<dyn Error>> {
-        let host = |_| {
-            network.host(
-                switch,
-                HOST,
-                (&slow, &ROOMY),
-                Tcp::new(config, growth),
-                Arrivals,
-            )
-        };
+        let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config, growth), ());
         Ok((0..count).map(host).collect::<Result<_, _>>()?)
     };
     let (s1, s2) = (hosts(first, 10)?, hosts(first, 20)?);

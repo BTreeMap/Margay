@@ -16,7 +16,7 @@ use margay::model::presets::retcp_2020::{
 use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{Ack, Algorithm, Cause, Config, CongestionControl, Segment, Tcp, Window};
-use margay::model::{Arrivals, Ecn, Flow, HostId, Link, Loss, Network, Queue, Rotation, Speed};
+use margay::model::{Ecn, Flow, HostId, Link, LossModel, Network, Queue, Rotation, Speed};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
@@ -197,7 +197,7 @@ where
         preamble: 0,
         ifg: 0,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let queue = [Queue::new(1 << 30)];
     let tor = Tor {
@@ -220,7 +220,7 @@ where
         for _ in 0..HOSTS_PER_RACK {
             let tcp = Tcp::new(tcp, congestion.clone());
             let link = link(HOST, Duration::from_ns(1));
-            network.host(rack, link, (&queue, &queue), tcp, Arrivals)?;
+            network.host(rack, link, (&queue, &queue), tcp, ())?;
         }
     }
     // a circuit from the first rack to the second in the last slot, and one back in the others,
@@ -257,13 +257,13 @@ where
     let mut delays = to.program().delays.clone();
     delays.sort_unstable();
     let quantile = |percent| f64::from(delays[delays.len() * percent / 100]) / 1e3;
-    let lost = run.node(built.ocs[0]).ocs().ok_or("a circuit switch")?;
+    let ocs = run.node(built.ocs[0]).ocs().ok_or("a circuit switch")?;
     println!(
         "{:.1}% of the circuit, {:.0} us, {:.0} us, {} lost in the dark",
         used * 100.0,
         quantile(50),
         quantile(99),
-        lost.counters().lost
+        ocs.counters().dark
     );
     Ok(())
 }

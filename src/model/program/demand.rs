@@ -265,7 +265,7 @@ impl<H: Clone + Hash> Program<H> for Demand<H> {
                     }
                     holding.serve(asic);
                 }
-                _ => asic.discard(packet),
+                _ => asic.unroutable(packet),
             },
             _ => asic.forward(packet),
         }

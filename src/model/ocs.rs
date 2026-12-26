@@ -3,7 +3,7 @@
 
 use super::packet::Frame;
 use super::port::{Speed, WhileDown};
-use super::{Fault, Wire};
+use super::{Loss, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 
 #[derive(Clone, Copy, Debug)]
@@ -38,8 +38,8 @@ struct Port {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct OcsCounters {
     pub packets: u64,
-    /// packets that met no circuit, or a dark one
-    pub lost: u64,
+    /// packets that met no circuit, or one not yet lit
+    pub dark: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -237,8 +237,8 @@ impl Ocs {
                 out.send(Outgoing(to), delay, frame);
             }
             (None, Frame::Packet(packet)) => {
-                self.counters.lost += 1;
-                out.fault(|| Fault::Lost {
+                self.counters.dark += 1;
+                out.lost(|| Loss::Dark {
                     dst: packet.dst,
                     src: packet.src,
                     bytes: packet.bytes,
@@ -281,7 +281,7 @@ mod tests {
         }
 
         fn tx_done(&mut self, _: Duration, _: u32) {}
-        fn fault(&mut self, _: impl Fn() -> Fault) {}
+        fn lost(&mut self, _: impl Fn() -> Loss) {}
     }
 
     /// a circuit made at 1 us with 1 us of dark and 1 us of lock is lit from 3 us. a packet

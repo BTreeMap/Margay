@@ -11,7 +11,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1;
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::{
-    Arrivals, FatTree, Flow, Link, Loss, Marking, Network, Queue, Random, Speed, Trim, Uet,
+    FatTree, Flow, Link, LossModel, Marking, Network, Queue, Random, Speed, Trim, Uet,
 };
 use std::error::Error;
 
@@ -32,7 +32,7 @@ fn arrivals(
         preamble: 0,
         ifg: 0,
         delay: HOP,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     // a packet and its ACK over the six links of the longest path
     let base_rtt = (HOP * 2 + SPEED.time(PACKET) + SPEED.time(HEADER.into())) * 6;
@@ -60,7 +60,7 @@ fn arrivals(
         8,
         (Duration::ZERO, link),
         (&queues, &[Queue::new(u64::MAX); 2]),
-        |host| (Uet::new(config, Random::new(1, host, 0)), Arrivals),
+        |host| (Uet::new(config, Random::new(1, host, 0)), ()),
     )?;
     let senders = if per_receiver == 1 { HOSTS } else { HOSTS / 2 };
     let flows: Vec<_> = (0..senders)

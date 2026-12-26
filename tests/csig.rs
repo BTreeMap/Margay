@@ -7,7 +7,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::program::csig::{Csig, Measure};
 use margay::model::tcp::{Ack, Cause, Config, CongestionControl, Tcp, Window};
 use margay::model::{
-    Arrivals, Ecn, Flow, HostId, Link, Loss, Network, Nic, Packet, Queue, Signal, Speed, Transport,
+    Ecn, Flow, HostId, Link, LossModel, Network, Nic, Packet, Queue, Signal, Speed, Transport,
     Trimming,
 };
 use std::convert::Infallible;
@@ -18,7 +18,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const INTERVAL: Duration = Duration::from_us(100);
 const ROOM: [Queue; 1] = [Queue::new(1 << 30)];
@@ -98,7 +98,7 @@ fn heard(measure: Measure) -> Vec<Vec<Option<Signal>>> {
             heard: Vec::new(),
         };
         network
-            .host(switches[at], LINK, (&ROOM, &ROOM), host, Arrivals)
+            .host(switches[at], LINK, (&ROOM, &ROOM), host, ())
             .unwrap();
     }
     // apart, so that no packet meets another at a switch
@@ -190,7 +190,7 @@ fn a_congestion_control_hears_where_its_way_is_full() {
     };
     for switch in switches {
         let tcp = Tcp::new(config, Told(None));
-        (network.host(switch, LINK, (&ROOM, &ROOM), tcp, Arrivals)).unwrap();
+        (network.host(switch, LINK, (&ROOM, &ROOM), tcp, ())).unwrap();
     }
     let flow = Flow {
         dst: HostId(1),

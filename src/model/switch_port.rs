@@ -6,7 +6,7 @@ use super::packet::{Frame, Packet, Payload};
 use super::port::{Port, WhileDown};
 use super::program::{Hop, PayloadOf, Program};
 use super::routes::{Far, Onward};
-use super::{Fault, Record, Timer, Wire};
+use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Outgoing, Time};
 
 #[derive(Clone)]
@@ -40,8 +40,8 @@ where
     }
 
     #[inline(always)]
-    fn fault(&mut self, fault: impl Fn() -> Fault) {
-        self.onward.fault(fault);
+    fn lost(&mut self, loss: impl Fn() -> Loss) {
+        self.onward.lost(loss);
     }
 
     #[inline(always)]

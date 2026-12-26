@@ -9,8 +9,8 @@ use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
-    Arrivals, Directory, Flow, HostId, LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue,
-    Record, Speed,
+    Directory, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking, Network, Queue, Record,
+    Speed,
 };
 use std::sync::Arc;
 
@@ -95,7 +95,7 @@ const ACCESS: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 /// 40 Gb/s
 const TRUNK: Link = Link {
@@ -103,7 +103,7 @@ const TRUNK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(2),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
@@ -113,7 +113,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
-    let host = |_| (Tcp::new(config, Algorithm::RENO), Arrivals);
+    let host = |_| (Tcp::new(config, Algorithm::RENO), ());
     let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {

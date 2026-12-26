@@ -2,7 +2,7 @@
 //! which of them a packet takes
 
 use super::packet::{Address, Frame, Packet};
-use super::{Fault, Record, Timer, Wire};
+use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Outgoing};
 use crate::rapid;
 use std::collections::BTreeMap;
@@ -229,7 +229,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
             Some(member) => self.out.send_to(edge, member, delay, frame),
             None => {
                 let dst = packet.dst;
-                self.out.fault(|| Fault::Unroutable { dst });
+                self.out.lost(|| Loss::Unroutable { dst });
             }
         }
     }
@@ -240,7 +240,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
     }
 
     #[inline(always)]
-    fn fault(&mut self, fault: impl Fn() -> Fault) {
-        self.out.fault(fault);
+    fn lost(&mut self, loss: impl Fn() -> Loss) {
+        self.out.lost(loss);
     }
 }

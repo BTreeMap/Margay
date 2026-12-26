@@ -13,7 +13,7 @@ use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATI
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::program::demand::{Demand, Plan, Rack, Start};
 use margay::model::tcp::{Config, Segment, Tcp};
-use margay::model::{Arrivals, Flow, HostId, Link, Loss, Network, Queue, Record, Speed, WhileDown};
+use margay::model::{Flow, HostId, Link, LossModel, Network, Queue, Record, Speed, WhileDown};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         preamble: 8,
         ifg: 12,
         delay: Duration::from_us(25),
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let queue = [Queue::new(1 << 30)];
     let tcp = Config {
@@ -62,13 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let core = network.switch(Duration::ZERO);
     for at in 0..2 {
         let rack = network.switch(Duration::ZERO);
-        network.host(
-            rack,
-            link(HOST),
-            (&queue, &queue),
-            Tcp::new(tcp, CUBIC),
-            Arrivals,
-        )?;
+        network.host(rack, link(HOST), (&queue, &queue), Tcp::new(tcp, CUBIC), ())?;
         network.link(controller, rack, link(HOST), &queue)?;
         let there = network.fiber(rack, ocs, link(HOST), &queue, Duration::ZERO)?;
         network.link(rack, core, link(PACKET), &queue)?;
@@ -100,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         run.run(now, &mut trace)?;
         drops += trace
             .iter()
-            .filter(|(_, _, record)| matches!(record, Record::Fault(_)))
+            .filter(|(_, _, record)| matches!(record, Record::Loss(_)))
             .count();
         let host = run.node(built.hosts[0]).host().ok_or("a host")?;
         let done = host.transport().snd_una(0).ok_or("a flow")?;

@@ -529,7 +529,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
 mod tests {
     use super::*;
     use crate::kernel::Sequential;
-    use crate::model::{Arrivals, Link, Loss, Network, Queue, Speed};
+    use crate::model::{Link, LossModel, Network, Queue, Speed};
 
     /// 50 flows one after another, and with delayed ACKs, whose last ACK comes once the
     /// flow has arrived: no flow is left among those in progress, at either end
@@ -541,7 +541,7 @@ mod tests {
                 preamble: 8,
                 ifg: 12,
                 delay: Duration::from_ns(10),
-                loss: Loss::None,
+                loss: LossModel::None,
             };
             let queue = [Queue::new(1 << 20)];
             let config = Config {
@@ -553,7 +553,7 @@ mod tests {
             let hosts = [0, 1].map(|_| {
                 let tcp = Tcp::new(config, Algorithm::RENO);
                 network
-                    .host(switch, link, (&queue, &queue), tcp, Arrivals)
+                    .host(switch, link, (&queue, &queue), tcp, ())
                     .unwrap()
             });
             for id in 0..50 {

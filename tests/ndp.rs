@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
-    Speed, Trim, ndp,
+    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
+    Trim, ndp,
 };
 use std::num::NonZeroU64;
 
@@ -17,7 +17,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// a packet and an ACK on the wire
@@ -52,7 +52,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
-    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), Arrivals);
+    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), ());
     let tree = FatTree::new(
         &mut network,
         k,
@@ -217,14 +217,14 @@ fn first_windows_spread_over_the_paths() {
 
 /// host 0 sends a flow of `size` bytes to host 1 over a switch. the link of host 0 loses
 /// packets as `loss` says
-fn two_hosts(size: u64, loss: Loss) -> Network<Ndp> {
+fn two_hosts(size: u64, loss: LossModel) -> Network<Ndp> {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let up = Link { loss, ..LINK };
     let hosts = [0, 1].map(|number| {
         let ndp = Ndp::new(config, Random::new(1, number, 0));
-        let host = network.host(switch, [LINK, up], (&HOST, &HOST), ndp, Arrivals);
+        let host = network.host(switch, [LINK, up], (&HOST, &HOST), ndp, ());
         host.unwrap()
     });
     let flow = Flow {
@@ -241,7 +241,7 @@ fn two_hosts(size: u64, loss: Loss) -> Network<Ndp> {
 #[test]
 fn a_flow_that_lost_a_packet_is_left_unfinished() {
     for (nth, unfinished) in [(5, 1), (21, 0)] {
-        let loss = Loss::Every(NonZeroU64::new(nth).unwrap());
+        let loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
         let built = two_hosts(20 * 9_000, loss).build().unwrap();
         let mut run = Both::with_checksum(built.inputs);
         let mut trace = Vec::new();
@@ -258,6 +258,9 @@ fn a_flow_that_lost_a_packet_is_left_unfinished() {
 #[test]
 #[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
 fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
-    let inputs = two_hosts(9_000 << 32, Loss::None).build().unwrap().inputs;
+    let inputs = two_hosts(9_000 << 32, LossModel::None)
+        .build()
+        .unwrap()
+        .inputs;
     let _ = Sequential::new(inputs).run(Time::MAX, &mut ());
 }

@@ -20,9 +20,7 @@ use margay::model::presets::pfabric_2013::{
 };
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{Arrival, poisson};
-use margay::model::{
-    Arrivals, Flow, LeafSpine, Link, Loss, Multipath, Network, Queue, Record, Speed,
-};
+use margay::model::{Flow, LeafSpine, Link, LossModel, Multipath, Network, Queue, Record, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -105,7 +103,7 @@ fn simulate(
         preamble: 0,
         ifg: 0,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let links = (
         Duration::ZERO,
@@ -115,7 +113,7 @@ fn simulate(
     let mut network = Network::new(seed);
     network.multipath(Multipath::RoundRobin);
     let fabric = LeafSpine::new(&mut network, SHAPE, links, (&[queue], &[queue]), |_| {
-        (Tcp::new(config, Algorithm::RENO), Arrivals)
+        (Tcp::new(config, Algorithm::RENO), ())
     })?;
     for (id, flow) in (0..).zip(flows) {
         let Arrival { at, src, dst, size } = *flow;

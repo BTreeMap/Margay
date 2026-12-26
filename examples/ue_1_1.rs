@@ -13,8 +13,8 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::{
-    Arrivals, Device, FatTree, Flow, Link, Loss, MarkAt, Marking, Network, Queue, Random, Record,
-    Speed, Trim, Uet,
+    Device, FatTree, Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Random, Record, Speed,
+    Trim, Uet,
 };
 use std::error::Error;
 
@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         preamble: 0,
         ifg: 0,
         delay: HOP,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     // what main_uec.cpp calls network_max_unloaded_rtt: a packet and its ACK over the
     // longest path, serialized at every hop
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..base
     };
     let mut network = Network::new(seed);
-    let host = |number| (Uet::new(config, Random::new(seed, number, 0)), Arrivals);
+    let host = |number| (Uet::new(config, Random::new(seed, number, 0)), ());
     let k: u32 = k.parse()?;
     let tree = FatTree::new(
         &mut network,

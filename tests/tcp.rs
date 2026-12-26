@@ -12,8 +12,8 @@ use margay::model::tcp::{
     bbr3::{self, Mode},
 };
 use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Rate, Record,
-    Speed, SwitchId, WhileDown,
+    Device, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, Queue, Rate, Record, Speed,
+    SwitchId, WhileDown,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -50,7 +50,7 @@ fn link(byte: Duration, delay: Duration) -> Link {
         preamble: 0,
         ifg: 0,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     }
 }
 
@@ -99,7 +99,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
         slow,
         (bottleneck, &ROOMY),
         Tcp::new(config, growth(config)),
-        Arrivals,
+        (),
     );
     let senders = (0..40).map(|_| {
         let host = network.host(
@@ -107,7 +107,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
             fast,
             (&ROOMY, &ROOMY),
             Tcp::new(config, growth(config)),
-            Arrivals,
+            (),
         );
         host.unwrap()
     });
@@ -219,7 +219,7 @@ fn a_burst_limit_holds_a_large_window_back() {
 fn an_echo_on_a_duplicate_ack_counts() {
     let delay = Duration::from_us(5);
     let fast = Link {
-        loss: Loss::Every(NonZeroU64::new(3).unwrap()),
+        loss: LossModel::Every(NonZeroU64::new(3).unwrap()),
         ..link(Duration::from_ps(80), delay)
     };
     let config = Config {
@@ -678,15 +678,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
         .unwrap();
     let mut hosts = |switch, count: u32| -> Vec<HostId> {
         let link = link(BYTE * 10, delay);
-        let host = |_| {
-            network.host(
-                switch,
-                link,
-                (&slow, &ROOMY),
-                Tcp::new(config, PAIRS),
-                Arrivals,
-            )
-        };
+        let host = |_| network.host(switch, link, (&slow, &ROOMY), Tcp::new(config, PAIRS), ());
         (0..count).map(host).collect::<Result<_, _>>().unwrap()
     };
     let (s1, s2) = (hosts(first, 10), hosts(first, 20));
@@ -943,13 +935,13 @@ fn repeats_after_a_wait_do_not_cut() {
 fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)> {
     let byte = Duration::from_ps(80);
     let way = link(byte, Duration::from_ms(15));
-    let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
+    let loss = LossModel::Every(NonZeroU64::new(one_in).unwrap());
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let tcp = || Tcp::new(config, growth);
-    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), Arrivals);
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), ());
     let links = [way, Link { loss, ..way }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), Arrivals);
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), ());
     let flow = Flow {
         dst: receiver.unwrap(),
         id: 0,
@@ -1118,7 +1110,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
         link(fast, short),
         (&ROOMY, &ROOMY),
         Tcp::new(config, Algorithm::RENO),
-        Arrivals,
+        (),
     );
     let mut random = Random::new(1, u32::MAX, 0);
     for id in 0..flows {
@@ -1129,7 +1121,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
             link(fast, cable),
             (&ROOMY, &ROOMY),
             Tcp::new(config, Algorithm::RENO),
-            Arrivals,
+            (),
         );
         let flow = Flow {
             dst: receiver.unwrap(),
@@ -1175,7 +1167,7 @@ fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration)
     let fast = link(BYTE, Duration::from_us(25));
     let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
     let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
-    from.loss = Loss::Every(NonZeroU64::new(nth).unwrap());
+    from.loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
     tcp.flow(0, Duration::ZERO, u64::from(segments) * 1_460);
     let (trace, ..) = tcp.finish();
     let done = trace.iter().find_map(|(.., record)| match record {
@@ -1232,7 +1224,7 @@ fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, 
     let hosts = [0, 1].map(|_| {
         let tcp = Tcp::new(config, congestion);
         network
-            .host(switch, slow, (queue, &ROOMY), tcp, Arrivals)
+            .host(switch, slow, (queue, &ROOMY), tcp, ())
             .unwrap()
     });
     let fast = network.link_from((hosts[1], 0)).unwrap();
@@ -1408,7 +1400,7 @@ fn flows_by_rank_end_one_after_another() {
         .map(|_| {
             let tcp = Tcp::new(PFABRIC, Algorithm::RENO);
             network
-                .host(switch, there, (&[QUEUE], &[QUEUE]), tcp, Arrivals)
+                .host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())
                 .unwrap()
         })
         .collect();
@@ -1537,7 +1529,7 @@ fn a_switch_tells_a_sender_with_an_ack() {
         for _ in 0..2 {
             let tcp = Tcp::new(config, Told(None));
             let queues = (&ROOMY[..], &ROOMY[..]);
-            (network.host(switch, link(BYTE, delay), queues, tcp, Arrivals)).unwrap();
+            (network.host(switch, link(BYTE, delay), queues, tcp, ())).unwrap();
         }
         let flow = Flow {
             dst: HostId(1),

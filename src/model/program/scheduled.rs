@@ -63,7 +63,7 @@ impl<H> Program<H> for Scheduled {
         let part = *(carried.shim).get_or_insert_with(|| timetable.part(asic.now()));
         match timetable.port(part, asic.number(), &mut packet) {
             Some(port) => asic.send(port, packet),
-            None => asic.discard(packet),
+            None => asic.unroutable(packet),
         }
     }
 }

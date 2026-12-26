@@ -1,12 +1,12 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Arrivals, Socket};
+use super::app::{Application, Stack};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{PayloadOf, Program, Signal};
 use super::routes::{Far, Onward};
-use super::{Fault, Record, Timer, Wire};
+use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -95,7 +95,7 @@ pub trait Nic<T: Transport> {
 pub(super) type PortIn<T, S> = Port<PayloadOf<<T as Transport>::Header, S>>;
 
 #[derive(Clone)]
-pub struct Host<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
+pub struct Host<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     id: HostId,
     ports: Ports<PayloadOf<T::Header, S>>,
     transport: T,
@@ -325,7 +325,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
         match packet.open() {
             Err(message) => calls.transport.message(port, message, &mut calls.below),
             Ok(_) if calls.below.ports[port as usize].address != dst => {
-                return calls.below.out.fault(|| Fault::Unroutable { dst });
+                return calls.below.out.lost(|| Loss::Unroutable { dst });
             }
             Ok((packet, shim)) => {
                 calls.below.shim = shim;
@@ -471,7 +471,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Socket<A> for Calls<'_, T, A, S> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Stack<A> for Calls<'_, T, A, S> {
     fn now(&self) -> Time {
         self.below.now
     }

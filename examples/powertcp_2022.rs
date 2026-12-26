@@ -12,9 +12,7 @@ use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
-use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, Network, Queue, Roce, Speed, cable,
-};
+use margay::model::{Device, Flow, HostId, Link, LossModel, Network, Queue, Roce, Speed, cable};
 use std::error::Error;
 
 const GBPS: u64 = 25;
@@ -24,7 +22,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: cable(200),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const SAMPLE: Duration = Duration::from_ns(6_960);
 const BURST: Duration = Duration::from_ms(3);
@@ -49,7 +47,7 @@ where
     let queues = [queue; 2];
     for _ in 0..senders + 2 {
         let host = Roce::new(config, control.clone());
-        network.host(switch, LINK, (&queues, &queues), host, Arrivals)?;
+        network.host(switch, LINK, (&queues, &queues), host, ())?;
     }
     let receiver = HostId(0);
     let long = 1_000_000_000_000;
@@ -73,7 +71,7 @@ where
         sample += 1;
         let now = Time::ZERO + SAMPLE.times(sample);
         run.run(now, &mut ())?;
-        let device: &Device<Roce<C>, Arrivals, Telemetry> = run.node(node);
+        let device: &Device<Roce<C>, (), Telemetry> = run.node(node);
         let port = device.port(0);
         let sent = port.counters().bytes;
         let us = (now.as_ps() as f64 - BURST.as_ps() as f64) / 1e6;

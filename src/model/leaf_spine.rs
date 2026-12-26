@@ -22,7 +22,7 @@ pub struct LeafSpine {
 }
 
 impl LeafSpine {
-    /// one plane. `stack` makes the transport and the application of each host from its
+    /// one plane. `host` makes the transport and the application of each host from its
     /// number. `latency` is that of every switch. queues: of every switch port, then of
     /// every host port
     pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
@@ -30,9 +30,9 @@ impl LeafSpine {
         shape: (u32, u32, u32),
         links: (Duration, Link, Link),
         queues: (&[Queue], &[Queue]),
-        stack: impl FnMut(u32) -> (T, A),
+        host: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
-        LeafSpine::planes(network, 1, shape, links, queues, stack)
+        LeafSpine::planes(network, 1, shape, links, queues, host)
     }
 
     /// `planes` fabrics of the same shape. port `p` of a host is on plane `p`, at the
@@ -42,8 +42,8 @@ impl LeafSpine {
         planes: u32,
         (leaves, spines, per_leaf): (u32, u32, u32),
         (latency, host_link, fabric_link): (Duration, Link, Link),
-        (switch, host): (&[Queue], &[Queue]),
-        mut stack: impl FnMut(u32) -> (T, A),
+        queues: (&[Queue], &[Queue]),
+        mut host: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
         let mut fabric = LeafSpine {
             hosts: Vec::new(),
@@ -58,15 +58,15 @@ impl LeafSpine {
                 let leaf = network.switch(latency);
                 fabric.leaves.push(leaf);
                 for spine in &above {
-                    network.link(leaf, *spine, fabric_link, switch)?;
+                    network.link(leaf, *spine, fabric_link, queues.0)?;
                 }
                 for number in at * per_leaf..(at + 1) * per_leaf {
                     if plane > 0 {
-                        network.attach(hosts[number as usize], leaf, host_link, (switch, host))?;
+                        network.attach(hosts[number as usize], leaf, host_link, queues)?;
                         continue;
                     }
-                    let (transport, app) = stack(number);
-                    hosts.push(network.host(leaf, host_link, (switch, host), transport, app)?);
+                    let (transport, app) = host(number);
+                    hosts.push(network.host(leaf, host_link, queues, transport, app)?);
                 }
             }
         }

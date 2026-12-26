@@ -3,7 +3,7 @@
 
 use super::checksum::{Checksum, Checksums};
 use super::error::Violation;
-use super::events::{Events, Payload, Queue, Wires};
+use super::events::{Edges, Events, Payload, Queue};
 use super::inputs::Inputs;
 use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
 use super::time::Time;
@@ -34,14 +34,14 @@ impl<N: Node> Sequential<N> {
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
         let nodes = sealed.nodes.len() as u32;
-        let mut wires = Wires::new((0..nodes).map(|node| (0, node)).collect());
+        let mut edges = Edges::new((0..nodes).map(|node| (0, node)).collect());
         for node in 0..sealed.nodes.len() as u32 {
-            wires.node(sealed.from(node));
+            edges.node(sealed.from(node));
         }
         Sequential {
             checksums: checksum.then(|| Checksums::new(sealed.nodes.len())),
             nodes: sealed.nodes,
-            out: Outbox::new(wires, Events::Queue(Queue::new())),
+            out: Outbox::new(edges, Events::Queue(Queue::new())),
             inputs: sealed.events.into_iter(),
             now: 0,
             delivered: 0,

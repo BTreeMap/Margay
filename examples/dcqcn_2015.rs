@@ -14,7 +14,7 @@ use margay::model::presets::dcqcn_2015::{BUFFER, DCQCN, MARKING, ROCE, SPEED};
 use margay::model::roce::control::{Fixed, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
-    Arrivals, Flow, HostId, Link, Loss, Network, NetworkError, Queue, Rate, Roce, SwitchId,
+    Flow, HostId, Link, LossModel, Network, NetworkError, Queue, Rate, Roce, SwitchId,
 };
 use std::error::Error;
 
@@ -22,7 +22,7 @@ use std::error::Error;
 const WARM: Duration = Duration::from_ms(50);
 
 /// a network, and its hosts rack by rack
-type Testbed<C> = (Network<Roce<C>, Arrivals>, Vec<HostId>);
+type Testbed<C> = (Network<Roce<C>, ()>, Vec<HostId>);
 
 /// racks T1 and T2 under leaves L1 and L2, T3 and T4 under L3 and L4, and two spines over
 /// all leaves, with five hosts in each rack
@@ -32,7 +32,7 @@ fn clos<C: RateControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkErr
         preamble: 8,
         ifg: 12,
         delay: Duration::from_ns(500),
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let queues = [
         Queue::new(u64::MAX),
@@ -60,7 +60,7 @@ fn clos<C: RateControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkErr
         }
         for _ in 0..5 {
             let roce = Roce::new(ROCE, control.clone());
-            hosts.push(network.host(*tor, link, (&queues, &queues), roce, Arrivals)?);
+            hosts.push(network.host(*tor, link, (&queues, &queues), roce, ())?);
         }
     }
     Ok((network, hosts))

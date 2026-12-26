@@ -13,7 +13,7 @@ use margay::model::presets::opera_sim_c098613 as preset;
 use margay::model::program::PacketOf;
 use margay::model::program::scheduled::Timetable;
 use margay::model::{
-    Arrivals, Asic, Fault, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record,
+    Asic, Flow, HostId, Link, Loss, LossModel, Ndp, Network, Program, Queue, Random, Record,
     Rotation, SwitchId, ndp,
 };
 use std::convert::Infallible;
@@ -29,7 +29,7 @@ const LINK: Link = Link {
     ifg: 0,
     // to or from a host: the least there can be
     delay: Duration::from_ps(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 /// a circuit switch is halfway between two racks
 const FIBER: Link = Link {
@@ -108,7 +108,7 @@ impl<H> Program<H> for Routing {
             let part = carried.shim.get_or_insert_with(first).route;
             return match self.timetable.port(part, here, &mut packet) {
                 Some(port) => asic.send(port, packet),
-                None => asic.discard(packet),
+                None => asic.unroutable(packet),
             };
         };
         let way = carried.shim.get_or_insert_with(|| {
@@ -252,7 +252,7 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
         let rack = racks[number / (topology.hosts / topology.racks)];
         let random = Random::new(how.seed, number as u32, 0);
         let ndp = Ndp::new(preset::ndp(how.window), random);
-        hosts.push(network.host(rack, LINK, (&preset::QUEUES, &HOST), ndp, Arrivals)?);
+        hosts.push(network.host(rack, LINK, (&preset::QUEUES, &HOST), ndp, ())?);
     }
     for rotor in 0..topology.rotors {
         let ocs = network.ocs(preset::RECONFIGURATION);
@@ -294,8 +294,8 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
                 println!("FCT {from} {to} {size} {fct:.6} {at:.6}");
                 ended += 1;
             }
-            Record::Fault(Fault::Trimmed { .. }) => {}
-            Record::Fault(_) => lost += 1,
+            Record::Loss(Loss::Trimmed { .. }) => {}
+            Record::Loss(_) => lost += 1,
             _ => {}
         }
     }

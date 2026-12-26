@@ -5,7 +5,7 @@
 use super::packet::{Ecn, Frame, Packet, Trimming};
 use super::program::Hop;
 use super::random::Random;
-use super::{Fault, Wire};
+use super::{Loss, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -65,13 +65,13 @@ pub struct Link {
     pub ifg: u32,
     /// propagation delay. `Network` adds the latency of a switch at the far end
     pub delay: Duration,
-    pub loss: Loss,
+    pub loss: LossModel,
 }
 
 /// packets a link loses. simplified: by packet, whatever its length, where bit errors
 /// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum Loss {
+pub enum LossModel {
     #[default]
     None,
     /// every packet whose count on this link is a multiple of this
@@ -193,8 +193,8 @@ pub struct Counters {
     pub marked: u64,
     pub trimmed: u64,
     pub dropped: u64,
-    /// packets put on the wire that the link lost. with link layer retry they went again
-    pub lost: u64,
+    /// packets the link corrupted. with link layer retry they went again
+    pub corrupted: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
 }
@@ -363,7 +363,7 @@ impl<P> Port<P> {
             }
             self.counters.trimmed += 1;
             let (to, from) = (packet.dst, packet.src);
-            out.fault(|| Fault::Trimmed { dst: to, src: from });
+            out.lost(|| Loss::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
         self.mark(MarkAt::Enqueue, found, &mut packet);
@@ -549,25 +549,25 @@ impl<P> Port<P> {
         let preamble = u64::from(preamble);
         let sent = speed.time(preamble + u64::from(packet.bytes));
         let mut begins = now;
-        if let Loss::Retried { chance, turnaround } = loss {
+        if let LossModel::Retried { chance, turnaround } = loss {
             while self.random.below(1 << 32) < u64::from(chance) {
                 begins = begins + sent + turnaround;
-                self.counters.lost += 1;
+                self.counters.corrupted += 1;
             }
         }
         self.free_at = begins + sent + speed.time(ifg.into());
         self.leaving = (begins + sent, packet.class, packet.bytes);
         self.counters.packets += 1;
         self.counters.bytes += u64::from(packet.bytes);
-        // a lost packet takes its time on the wire all the same
-        let lost = match loss {
-            Loss::None | Loss::Retried { .. } => false,
-            Loss::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
-            Loss::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
+        // a corrupted packet takes its time on the wire all the same
+        let corrupted = match loss {
+            LossModel::None | LossModel::Retried { .. } => false,
+            LossModel::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
+            LossModel::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
-        if lost {
-            self.counters.lost += 1;
-            return out.fault(|| Fault::Lost {
+        if corrupted {
+            self.counters.corrupted += 1;
+            return out.lost(|| Loss::Corrupted {
                 dst: packet.dst,
                 src: packet.src,
                 bytes: packet.bytes,
@@ -629,7 +629,7 @@ impl<P> Port<P> {
 
     fn lose(&mut self, packet: Packet<P>, out: &mut impl Wire<P>) -> Admission {
         self.counters.dropped += 1;
-        out.fault(|| Fault::Dropped {
+        out.lost(|| Loss::Dropped {
             dst: packet.dst,
             src: packet.src,
             bytes: packet.bytes,
@@ -675,7 +675,7 @@ mod tests {
             self.timers.push(delay);
         }
 
-        fn fault(&mut self, _: impl Fn() -> Fault) {
+        fn lost(&mut self, _: impl Fn() -> Loss) {
             self.dropped += 1;
         }
     }
@@ -703,7 +703,7 @@ mod tests {
             preamble: 0,
             ifg: 0,
             delay: Duration::from_ns(1),
-            loss: Loss::None,
+            loss: LossModel::None,
         };
         let queue = Queue {
             order: Order::Rank,

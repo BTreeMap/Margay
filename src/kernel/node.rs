@@ -1,7 +1,7 @@
 //! what a model implements, and all a handler can do
 
 use super::error::Rule;
-use super::events::{Events, Wires};
+use super::events::{Edges, Events};
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
@@ -56,7 +56,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Timer, <N as No
 /// where the effects of a handler go. an effect that breaks a rule ends the run, and what
 /// the handler does after it has no effect
 pub struct Outbox<M, T, R> {
-    pub(super) wires: Wires,
+    pub(super) edges: Edges,
     pub(super) events: Events<M, T>,
     pub(super) records: Vec<(u64, NodeId, R)>,
     pub(super) recording: bool,
@@ -68,9 +68,9 @@ pub struct Outbox<M, T, R> {
 }
 
 impl<M, T, R> Outbox<M, T, R> {
-    pub(super) fn new(wires: Wires, events: Events<M, T>) -> Outbox<M, T, R> {
+    pub(super) fn new(edges: Edges, events: Events<M, T>) -> Outbox<M, T, R> {
         Outbox {
-            wires,
+            edges,
             events,
             records: Vec::new(),
             recording: false,
@@ -95,7 +95,7 @@ impl<M, T, R> Outbox<M, T, R> {
     /// to node `member` of those the edge leads to
     #[inline(always)]
     pub fn send_to(&mut self, edge: Outgoing, member: u32, delay: Duration, message: M) {
-        match (self.wires).send((self.place, self.now), (edge, member), delay) {
+        match (self.edges).send((self.place, self.now), (edge, member), delay) {
             Ok(_) if self.broken.is_some() => {}
             Ok(arrival) => self.events.message(arrival, message),
             Err(rule) => self.broken = self.broken.or(Some(rule)),

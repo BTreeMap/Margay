@@ -24,7 +24,7 @@ pub mod tcp;
 pub mod uet;
 pub mod workload;
 
-pub use app::{Application, Arrivals, Socket};
+pub use app::{Application, RingAllReduce, Stack};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;
@@ -36,8 +36,8 @@ pub use ocs::{Fiber, Ocs, OcsCounters, Rotation};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Carried, Ecn, Frame, Packet, Payload, Trimming};
 pub use port::{
-    Admission, Counters, Link, Loss, MarkAt, Marking, Order, Port, Queue, Speed, Trim, WhileDown,
-    cable,
+    Admission, Counters, Link, LossModel, MarkAt, Marking, Order, Port, Queue, Speed, Trim,
+    WhileDown, cable,
 };
 pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
@@ -87,21 +87,27 @@ pub enum Input<A, S = Infallible> {
 
 /// a packet that did not get through whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Fault {
+pub enum Loss {
     /// queue full
     Dropped {
         dst: Address,
         src: Address,
         bytes: u32,
     },
-    /// lost on a link, or at an optical circuit switch with no lit circuit
-    Lost {
+    /// queue full: forwarded without its payload
+    Trimmed { dst: Address, src: Address },
+    /// on a link, as its `LossModel` says
+    Corrupted {
         dst: Address,
         src: Address,
         bytes: u32,
     },
-    /// queue full: forwarded without its payload
-    Trimmed { dst: Address, src: Address },
+    /// at an optical circuit switch, with no circuit or before it is lit
+    Dark {
+        dst: Address,
+        src: Address,
+        bytes: u32,
+    },
     /// a switch had no route, or a host got a packet for another address
     Unroutable { dst: Address },
 }
@@ -110,18 +116,19 @@ pub enum Fault {
 /// program at a switch
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Record<R, A = Infallible, S = Infallible> {
-    Fault(Fault),
+    Loss(Loss),
     Transport(R),
     App(A),
     Program(S),
 }
 
-/// what a port needs of the node it is part of. `P`: what a packet carries
+/// what a port may do during one call. `P`: what a packet carries
 pub trait Wire<P> {
     fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<P>);
     /// asks for `Timer::TxDone` of `port`
     fn tx_done(&mut self, delay: Duration, port: u32);
-    fn fault(&mut self, fault: impl Fn() -> Fault);
+    /// for the records of the run
+    fn lost(&mut self, loss: impl Fn() -> Loss);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
     fn departs(&mut self, _hop: impl FnOnce() -> Hop, _packet: &mut Packet<P>) {}
@@ -139,8 +146,8 @@ impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R,
     }
 
     #[inline]
-    fn fault(&mut self, fault: impl Fn() -> Fault) {
-        self.record(|| Record::Fault(fault()));
+    fn lost(&mut self, loss: impl Fn() -> Loss) {
+        self.record(|| Record::Loss(loss()));
     }
 }
 
@@ -159,7 +166,7 @@ impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
 /// a node of a network whose hosts have the transport `T` and the application `A`, and whose
 /// switches run `S`
 #[derive(Clone)]
-pub enum Device<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
+pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     /// in a box: it is the largest, and most nodes are ports
     Host(Box<Host<T, A, S>>),
     Switch(Switch<T::Header, S>),

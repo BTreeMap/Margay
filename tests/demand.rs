@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::demand::{Decided, Demand, Plan, Rack, Start, greedy};
 use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, Network, OcsCounters, OpenLoop, Queue, Random,
-    Record, Speed, WhileDown, open_loop,
+    Device, Flow, HostId, Link, LossModel, Network, OcsCounters, OpenLoop, Queue, Random, Record,
+    Speed, WhileDown, open_loop,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const LATENCY: Duration = Duration::from_ns(250);
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
@@ -42,7 +42,7 @@ struct Ran {
 /// racks of one host, a controller, and for `uplinks` a packet switch between the racks.
 /// each flow is a rack, another, and packets, from time zero
 fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u64)]) -> Ran {
-    let mut network: Network<OpenLoop, Arrivals, Program> = Network::with_program(
+    let mut network: Network<OpenLoop, (), Program> = Network::with_program(
         1,
         Demand::new(Plan {
             controller: (0, 0),
@@ -63,7 +63,7 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         let rack = network.switch(LATENCY);
         let host = OpenLoop::new(1_000, 64, 1, false);
         network
-            .host(rack, LINK, (&ROOMY, &ROOMY), host, Arrivals)
+            .host(rack, LINK, (&ROOMY, &ROOMY), host, ())
             .unwrap();
         network.link(controller, rack, LINK, &ROOMY).unwrap();
         let there = network.fiber(rack, ocs, LINK, &ROOMY, Duration::ZERO);
@@ -113,7 +113,7 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         match record {
             Record::Transport(done) => ran.done.push((done.src.0, done.flow, time)),
             Record::Program(Decided(circuits)) => ran.decided.push((time, circuits)),
-            other => assert!(ran.counters.lost > 0, "{other:?}"),
+            other => assert!(ran.counters.dark > 0, "{other:?}"),
         }
     }
     ran
@@ -133,7 +133,7 @@ fn a_circuit_comes_when_asked_for() {
     let circuits = vec![Some(1), Some(0), None, None];
     let decided = Time::ZERO + Duration::from_ns(2_300);
     assert_eq!(ran.decided, [(decided, circuits)]);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (500, 0));
+    assert_eq!((ran.counters.packets, ran.counters.dark), (500, 0));
 }
 
 /// at the first report rack 0 holds 170 packets for rack 2, and rack 3 holds 100 for rack 1:
@@ -149,9 +149,9 @@ fn racks_stop_before_a_circuit_moves() {
     assert_eq!(done, [(0, 0), (0, 1), (3, 2)]);
     assert_eq!(ran.decided[0].1, [Some(2), Some(3), Some(0), Some(1)]);
     assert!(ran.decided.len() > 1);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (1_000, 0));
+    assert_eq!((ran.counters.packets, ran.counters.dark), (1_000, 0));
     let hasty = run(4, Duration::ZERO, None, &flows);
-    assert!(hasty.counters.lost > 0);
+    assert!(hasty.counters.dark > 0);
 }
 
 /// with a packet switch at a tenth of the speed between the racks. rack 0 sends a packet
@@ -167,7 +167,7 @@ fn what_has_no_circuit_goes_over_packet_switches() {
     let ran = run(3, DRAIN, Some(slow), &[(0, 1, 5_000), (2, 1, 100)]);
     assert_eq!(ran.done.len(), 2);
     assert_eq!(ran.decided.len(), 1);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (5_000 - 33, 0));
+    assert_eq!((ran.counters.packets, ran.counters.dark), (5_000 - 33, 0));
 }
 
 /// the racks and circuits as an input-queued switch, worked out apart from margay: by rack
@@ -288,7 +288,7 @@ fn racks_and_circuits_are_an_input_queued_switch() {
             }
         }
         let ran = run(6, DRAIN, None, &flows);
-        assert_eq!((ran.done.len(), ran.counters.lost), (36, 0), "seed {seed}");
+        assert_eq!((ran.done.len(), ran.counters.dark), (36, 0), "seed {seed}");
         let mut done = ran.done;
         done.sort_unstable_by_key(|(_, id, _)| *id);
         let ends: Vec<Time> = done.iter().map(|(.., time)| *time).collect();

@@ -11,8 +11,8 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::{Feedback, Fixed, RateControl};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
-    self, Alpha, Arrivals, Buffer, Device, Flow, HostId, Link, Loss, Network, Pfc, Queue, Roce,
-    Speed, Xoff,
+    self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
+    Xoff,
 };
 use std::num::NonZeroU64;
 
@@ -22,7 +22,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: Duration::from_us(1),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const LINE: Rate = Rate::gbps(100);
 /// 1,000 bytes of payload in 1,048, which take 83.84 ns, and an ACK of 60
@@ -33,7 +33,7 @@ const ACK: Duration = Duration::from_ps(60 * 80);
 const RTT: Duration = Duration::from_ps(2 * (1_048 + 60) * 80 + 4_000_000);
 
 struct Ran<C: RateControl> {
-    run: Both<Device<Roce<C>, Arrivals, Telemetry>>,
+    run: Both<Device<Roce<C>, (), Telemetry>>,
     hosts: Vec<margay::kernel::NodeId>,
     trace: Vec<(Time, Record)>,
 }
@@ -43,7 +43,7 @@ struct Ran<C: RateControl> {
 fn run<C: RateControl + Send>(
     (config, control): (Config, C),
     flows: &[(Duration, u64)],
-    (queue, buffer, lossy): (Queue, Option<Buffer>, Loss),
+    (queue, buffer, lossy): (Queue, Option<Buffer>, LossModel),
     until: Time,
 ) -> Ran<C>
 where
@@ -57,12 +57,12 @@ where
     let queues = [queue; 2];
     for host in 0..=flows.len() {
         let from = Link {
-            loss: if host == 1 { lossy } else { Loss::None },
+            loss: if host == 1 { lossy } else { LossModel::None },
             ..LINK
         };
         let transport = Roce::new(config, control.clone());
         let links = [LINK, from];
-        (network.host(switch, links, (&queues, &queues), transport, Arrivals)).unwrap();
+        (network.host(switch, links, (&queues, &queues), transport, ())).unwrap();
     }
     for (host, (start, size)) in (1..).zip(flows) {
         let flow = Flow {
@@ -120,7 +120,7 @@ where
     }
 }
 
-const ROOMY: (Queue, Option<Buffer>, Loss) = (Queue::new(1 << 40), None, Loss::None);
+const ROOMY: (Queue, Option<Buffer>, LossModel) = (Queue::new(1 << 40), None, LossModel::None);
 
 /// at line rate packets leave back to back, at a quarter of it one in four
 #[test]
@@ -141,7 +141,7 @@ fn a_flow_is_paced_at_its_rate() {
 /// sent in vain, and all of them again
 #[test]
 fn a_loss_sends_a_flow_back() {
-    let every = Loss::Every(NonZeroU64::new(50).unwrap());
+    let every = LossModel::Every(NonZeroU64::new(50).unwrap());
     let link = (Queue::new(1 << 40), None, every);
     let ran = run(
         (CONFIG, Fixed(LINE)),
@@ -163,7 +163,7 @@ fn a_loss_sends_a_flow_back() {
 /// packet left, since the last ACK came before
 #[test]
 fn a_loss_at_the_end_waits_for_the_timeout() {
-    let every = Loss::Every(NonZeroU64::new(20).unwrap());
+    let every = LossModel::Every(NonZeroU64::new(20).unwrap());
     let link = (Queue::new(1 << 40), None, every);
     let rto = Duration::from_us(50);
     let config = Config {
@@ -195,7 +195,7 @@ fn a_lossless_class_loses_nothing() {
         xoff: Xoff::Free(Alpha(1, 16)),
         resume: 0,
     };
-    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), Loss::None);
+    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LossModel::None);
     let ran = run((CONFIG, Fixed(LINE)), &flows, lossless, Time::MAX);
     assert_eq!((ran.went_back(), ran.done().len()), (0, 8));
     assert_eq!(ran.receiver().0, 8_000);
@@ -205,7 +205,7 @@ fn a_lossless_class_loses_nothing() {
         PACKET.times(8_000 - 1) + RTT,
         "the link to the receiver was idle"
     );
-    let lossy = (ROOMY.0, Some(buffer(None)), Loss::None);
+    let lossy = (ROOMY.0, Some(buffer(None)), LossModel::None);
     let ran = run(
         (CONFIG, Fixed(LINE)),
         &flows,
@@ -354,7 +354,7 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
     let ran = run(
         transport,
         &flows,
-        (marked, None, Loss::None),
+        (marked, None, LossModel::None),
         Time::ZERO + Duration::from_ms(10),
     );
     let (_, bytes, queue) = ran.receiver();

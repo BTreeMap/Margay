@@ -12,9 +12,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
-use margay::model::{
-    Arrivals, Built, Flow, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
-};
+use margay::model::{Built, Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -30,7 +28,7 @@ const LINK: Link = Link {
     preamble: 0,
     ifg: 0,
     delay: CABLE,
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
@@ -76,16 +74,10 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn E
         LINK,
         (&marking, &ROOMY),
         Tcp::new(config, growth),
-        Arrivals,
+        (),
     )?;
     for id in 0..flows {
-        let sender = network.host(
-            switch,
-            LINK,
-            (&ROOMY, &ROOMY),
-            Tcp::new(config, growth),
-            Arrivals,
-        )?;
+        let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config, growth), ())?;
         let flow = Flow {
             dst: receiver,
             id,

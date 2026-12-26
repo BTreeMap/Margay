@@ -7,7 +7,7 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Arrivals, Built, Counters, Device, FatTree, Fault, Flow, HostId, Link, Loss, MarkAt,
+    Address, Built, Counters, Device, FatTree, Flow, HostId, Link, Loss, LossModel, MarkAt,
     Marking, Network, NetworkError, OpenLoop, Queue, Record, Speed, SwitchId, Trim, cable,
     open_loop,
 };
@@ -23,7 +23,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: CABLE,
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 /// a full packet: 64 bytes of headers, 936 of payload
 const PACKET: u32 = 1_000;
@@ -102,7 +102,7 @@ fn star(hosts: u32, queues: &[Queue]) -> (Network<OpenLoop>, Vec<HostId>) {
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINK, (queues, queues), burst(false), Arrivals)
+                .host(switch, LINK, (queues, queues), burst(false), ())
                 .unwrap()
         })
         .collect();
@@ -172,7 +172,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let host = |network: &mut Network<OpenLoop>| {
         let burst = burst(false);
         network
-            .host(switch, link, (&queues, &queues), burst, Arrivals)
+            .host(switch, link, (&queues, &queues), burst, ())
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
@@ -298,7 +298,7 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     assert_eq!(ran.received(), [(first.latest, flow(hosts[0], took))]);
     // the second sender, by where it attaches
     let from = Address { switch: 0, port: 1 };
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Fault(Fault::Dropped { src, bytes: 1_000, .. }) if *src == from));
+    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
     assert_eq!(dropped.count(), 16);
 }
 
@@ -403,7 +403,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
                         LINK,
                         (&[CONTROL, class], &[CONTROL, class]),
                         burst(false),
-                        Arrivals,
+                        (),
                     )
                     .unwrap()
             })
@@ -430,7 +430,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
 }
 
 /// two hosts on a switch. the link from the first host to the switch loses packets
-fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
+fn lossy(seed: u64, loss: LossModel) -> (Network<OpenLoop>, Vec<HostId>) {
     let mut network = Network::new(seed);
     let switch = network.switch(LATENCY);
     let queues: &[Queue] = &[CONTROL, data(1 << 30)];
@@ -438,7 +438,7 @@ fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
     let hosts = [[LINK, up], [LINK, LINK]]
         .map(|links| {
             network
-                .host(switch, links, (queues, queues), burst(false), Arrivals)
+                .host(switch, links, (queues, queues), burst(false), ())
                 .unwrap()
         })
         .to_vec();
@@ -447,7 +447,7 @@ fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
 
 #[test]
 fn a_line_loses_every_third_frame_one_way() {
-    let third = Loss::Every(NonZeroU64::new(3).unwrap());
+    let third = LossModel::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
         let message = Flow {
@@ -469,7 +469,7 @@ fn a_line_loses_every_third_frame_one_way() {
     };
     assert_eq!(ran.received(), [(Time::ZERO + took, done)]);
     let lost: Vec<_> = (ran.trace.iter())
-        .filter(|(.., record)| matches!(record, Record::Fault(Fault::Lost { .. })))
+        .filter(|(.., record)| matches!(record, Record::Loss(Loss::Corrupted { .. })))
         .map(|(time, node, _)| (*time, *node))
         .collect();
     let first = ran.built.1[0];
@@ -481,10 +481,10 @@ fn a_line_loses_every_third_frame_one_way() {
         let node = ran.run.node(ran.built.1[host]);
         node.host().unwrap().port(0).counters()
     };
-    assert_eq!((counters(0).packets, counters(0).lost), (10, 3));
-    assert_eq!((counters(1).packets, counters(1).lost), (10, 0));
+    assert_eq!((counters(0).packets, counters(0).corrupted), (10, 3));
+    assert_eq!((counters(1).packets, counters(1).corrupted), (10, 0));
     assert_eq!(
-        ran.port(SwitchId(0), 0).lost + ran.port(SwitchId(0), 1).lost,
+        ran.port(SwitchId(0), 0).corrupted + ran.port(SwitchId(0), 1).corrupted,
         0
     );
 }
@@ -493,7 +493,7 @@ fn a_line_loses_every_third_frame_one_way() {
 fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
-        let (mut network, hosts) = lossy(seed, Loss::Bernoulli(429_496_730));
+        let (mut network, hosts) = lossy(seed, LossModel::Bernoulli(429_496_730));
         let message = Flow {
             dst: hosts[1],
             id: 0,
@@ -502,7 +502,10 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port(0).counters().lost, ran.checksum())
+        (
+            node.host().unwrap().port(0).counters().corrupted,
+            ran.checksum(),
+        )
     };
     let (some, checksum) = lost(1);
     // of 20,000 packets 2,000 on average, with a deviation of 42
@@ -518,7 +521,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
 fn a_link_that_retries_is_late_and_loses_nothing() {
     let turnaround = Duration::from_ns(100);
     let chance = 429_496_730;
-    let (mut network, hosts) = lossy(1, Loss::Retried { chance, turnaround });
+    let (mut network, hosts) = lossy(1, LossModel::Retried { chance, turnaround });
     let message = Flow {
         dst: hosts[1],
         id: 0,
@@ -528,7 +531,7 @@ fn a_link_that_retries_is_late_and_loses_nothing() {
     let ran = run(network);
     let node = ran.run.node(ran.built.1[0]);
     let counters = node.host().unwrap().port(0).counters();
-    let lost = counters.lost;
+    let lost = counters.corrupted;
     assert!((2_000..2_450).contains(&lost), "{lost} lost");
     assert_eq!(counters.packets, 20_000);
     let wire = BYTE * u64::from(8 + PACKET);
@@ -567,7 +570,7 @@ fn clos(
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINK, (&queues, &queues), burst(spray), Arrivals)
+                    .host(*leaf, LINK, (&queues, &queues), burst(spray), ())
                     .unwrap(),
             );
         }
@@ -592,7 +595,7 @@ fn every_host_reaches_every_other() {
     assert_eq!(ran.received().len(), 6 * 5);
     assert!(!ran.trace.iter().any(|(.., record)| matches!(
         record,
-        Record::Fault(Fault::Unroutable { .. } | Fault::Dropped { .. })
+        Record::Loss(Loss::Unroutable { .. } | Loss::Dropped { .. })
     )));
 }
 
@@ -659,7 +662,7 @@ fn a_frame_for_nowhere_is_recorded() {
             LINK,
             (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
             burst(false),
-            Arrivals,
+            (),
         )
         .unwrap();
     network
@@ -682,7 +685,7 @@ fn a_frame_for_nowhere_is_recorded() {
         .collect();
     assert_eq!(
         lost,
-        [(ran.built.1[0], Record::Fault(Fault::Unroutable { dst }))]
+        [(ran.built.1[0], Record::Loss(Loss::Unroutable { dst }))]
     );
 }
 
@@ -698,7 +701,7 @@ fn a_description_is_checked() {
     );
     assert_eq!(
         network
-            .host(nowhere, LINK, (&queues, &queues), burst(false), Arrivals)
+            .host(nowhere, LINK, (&queues, &queues), burst(false), ())
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
@@ -718,7 +721,7 @@ fn a_description_is_checked() {
         ..LINK
     };
     network
-        .host(switch, link, (&queues, &queues), burst(false), Arrivals)
+        .host(switch, link, (&queues, &queues), burst(false), ())
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),
@@ -732,9 +735,9 @@ fn a_description_is_checked() {
 fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
     for k in [0, 1, 3] {
         let mut network = Network::new(1);
-        let stack = |_| (burst(false), Arrivals);
+        let host = |_| (burst(false), ());
         let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
-        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, stack);
+        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, host);
         assert_eq!(tree.err(), Some(NetworkError::FatTree(k)));
     }
 }

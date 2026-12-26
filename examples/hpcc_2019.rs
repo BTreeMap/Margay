@@ -21,7 +21,7 @@ use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
-    Arrivals, Flow, HostId, Link, Loss, Marking, Network, Queue, Record, Roce, Speed, SwitchId,
+    Flow, HostId, Link, LossModel, Marking, Network, Queue, Record, Roce, Speed, SwitchId,
 };
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -182,7 +182,7 @@ where
             preamble: 0,
             ifg: 0,
             delay: *delay,
-            loss: Loss::None,
+            loss: LossModel::None,
         };
         let queues = queues(*gbps);
         match (switches.get(a), switches.get(b)) {
@@ -190,7 +190,7 @@ where
             (Some(switch), None) | (None, Some(switch)) => {
                 let node = if topology.switch[*a] { b } else { a };
                 let transport = Roce::new(config, control.clone());
-                let host = network.host(*switch, link, (&queues, &queues), transport, Arrivals)?;
+                let host = network.host(*switch, link, (&queues, &queues), transport, ())?;
                 hosts.insert(*node, host);
             }
             (None, None) => return Err("a cable between two hosts".into()),

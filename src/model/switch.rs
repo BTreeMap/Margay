@@ -8,7 +8,7 @@ use super::port::{Admission, Port, WhileDown};
 use super::program::{Asic, Hop, PacketOf, PayloadOf, Program};
 use super::random::Random;
 use super::routes::Routes;
-use super::{Fault, Wire};
+use super::{Loss, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 
 /// a switch and the program it runs
@@ -316,8 +316,8 @@ impl<H, S: Program<H>, O: Wire<PayloadOf<H, S>>> Wire<PayloadOf<H, S>> for Egres
     }
 
     #[inline(always)]
-    fn fault(&mut self, fault: impl Fn() -> Fault) {
-        self.out.fault(fault);
+    fn lost(&mut self, loss: impl Fn() -> Loss) {
+        self.out.lost(loss);
     }
 
     #[inline(always)]
@@ -360,16 +360,16 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         let toward = self.chassis.routes.toward(&mut packet);
         match toward.filter(|port| (*port as usize) < self.chassis.ports.len()) {
             Some(port) => self.send(port, packet),
-            None => self.discard(packet),
+            None => self.unroutable(packet),
         }
     }
 
-    fn discard(&mut self, packet: PacketOf<H, S>) {
-        self.out.fault(|| Fault::Unroutable { dst: packet.dst });
+    fn unroutable(&mut self, packet: PacketOf<H, S>) {
+        self.out.lost(|| Loss::Unroutable { dst: packet.dst });
     }
 
     fn drop(&mut self, packet: PacketOf<H, S>) {
-        self.out.fault(|| Fault::Dropped {
+        self.out.lost(|| Loss::Dropped {
             dst: packet.dst,
             src: packet.src,
             bytes: packet.bytes,

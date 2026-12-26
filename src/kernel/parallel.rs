@@ -6,7 +6,7 @@
 use super::calendar::Calendar;
 use super::checksum::{Checksum, Checksums};
 use super::error::Violation;
-use super::events::{Arrival, Cells, Events, Key, Wires};
+use super::events::{Arrival, Cells, Edges, Events, Key};
 use super::inputs::Inputs;
 use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
 use super::plan::{Plan, plan};
@@ -86,18 +86,18 @@ impl<N: Node> Parallel<N> {
             home,
         } = plan(&sealed, threads);
         let home: Arc<[(u32, u32)]> = home.into();
-        let mut wires: Vec<Wires> = (0..threads).map(|_| Wires::new(home.clone())).collect();
+        let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new(home.clone())).collect();
         let mut orders = vec![Vec::new(); threads];
         let mut ids = vec![Vec::new(); threads];
         let mut by_place: Vec<u32> = (0..home.len() as u32).collect();
         by_place.sort_unstable_by_key(|node| home[*node as usize]);
         for node in &by_place {
             let (thread, _) = home[*node as usize];
-            wires[thread as usize].node(sealed.from(*node));
+            edges[thread as usize].node(sealed.from(*node));
             orders[thread as usize].push(visits[*node as usize]);
             ids[thread as usize].push(NodeId(*node));
         }
-        let crew = |(((wires, order), ids), thread): (((Wires, Vec<_>), Vec<NodeId>), u32)| {
+        let crew = |(((edges, order), ids), thread): (((Edges, Vec<_>), Vec<NodeId>), u32)| {
             let calendar = Calendar::new(step, phases, order);
             let cells = Cells::new(thread, threads, ids.len(), calendar);
             Crew {
@@ -105,14 +105,14 @@ impl<N: Node> Parallel<N> {
                 inputs: ids.iter().map(|_| VecDeque::new()).collect(),
                 checksums: checksum.then(|| Checksums::new(ids.len())),
                 ids,
-                out: Outbox::new(wires, Events::Cells(cells)),
+                out: Outbox::new(edges, Events::Cells(cells)),
                 batch: Vec::new(),
                 now: 0,
                 delivered: 0,
                 violation: None,
             }
         };
-        let mut crews: Vec<Crew<N>> = (wires.into_iter().zip(orders).zip(ids).zip(0..))
+        let mut crews: Vec<Crew<N>> = (edges.into_iter().zip(orders).zip(ids).zip(0..))
             .map(crew)
             .collect();
         let mut nodes: Vec<Option<N>> = sealed.nodes.into_iter().map(Some).collect();

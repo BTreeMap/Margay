@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::{Link, Loss, Speed};
+use crate::model::port::{Link, LossModel, Speed};
 
 /// the standard, as reported
 pub const SOURCE: Source = Source {
@@ -23,6 +23,6 @@ pub const fn ethernet(gbps: u64, delay: Duration) -> Link {
         preamble: 8,
         ifg: 12,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     }
 }

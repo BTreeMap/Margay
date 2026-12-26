@@ -1,7 +1,7 @@
 //! builds a network: switches, hosts, links, and shortest-path routes.
 //! simplified: routes follow the circuits connected before the run, and stay
 
-use super::app::{Application, Arrivals};
+use super::app::Application;
 use super::buffer::{Buffer, Shared};
 use super::directory::{Directory, HostId};
 use super::host::{Hears, Host, PortIn, Transport};
@@ -47,7 +47,7 @@ impl From<(HostId, u32)> for PortOf {
 }
 
 /// `S`: the program every switch runs, none by default
-pub struct Network<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
+pub struct Network<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     seed: u64,
     program: S,
     multipath: Multipath,
@@ -119,7 +119,7 @@ impl Cable {
 }
 
 #[non_exhaustive]
-pub struct Built<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()>
+pub struct Built<T: Transport, A: Application = (), S: Program<T::Header> = ()>
 where
     T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
 {
@@ -942,8 +942,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         {
             let ports = addresses.into_iter().zip(ports);
             let ports = ports.map(|(address, (port, far))| (address, port, far));
-            let stack = (transport, app);
-            let host = Host::new(HostId(id), ports.collect(), stack, directory.clone());
+            let layers = (transport, app);
+            let host = Host::new(HostId(id), ports.collect(), layers, directory.clone());
             built.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();

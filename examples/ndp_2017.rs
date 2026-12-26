@@ -6,8 +6,8 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
-    Speed, Trim, ndp,
+    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
+    Trim, ndp,
 };
 use std::error::Error;
 
@@ -18,7 +18,7 @@ fn link(gbps: u64) -> Link {
         preamble: 0,
         ifg: 0,
         delay: Duration::from_us(1),
-        loss: Loss::None,
+        loss: LossModel::None,
     }
 }
 
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         initial_window: option("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)
     };
-    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), Arrivals);
+    let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), ());
     let queues = switch(option("queue", 15)?);
     let tree = FatTree::new(
         &mut network,

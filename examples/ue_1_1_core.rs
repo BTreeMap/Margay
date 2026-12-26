@@ -10,7 +10,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    Arrivals, FatTree, Flow, HostId, Link, Loss, Network, Queue, Random, Record, Speed, Trim, Uet,
+    FatTree, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Speed, Trim, Uet,
 };
 use std::error::Error;
 
@@ -29,7 +29,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
         preamble: 0,
         ifg: 0,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let hop = HOP + SPEED.time(PACKET);
     let base_rtt = (hop + HOP + SPEED.time(HEADER.into())) * 6;
@@ -48,7 +48,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     let queues = [Queue::new(2 * bdp), data];
     let own = [Queue::new(u64::MAX); 2];
     let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
-    let host = |number| (Uet::new(config, Random::new(1, number, 0)), Arrivals);
+    let host = |number| (Uet::new(config, Random::new(1, number, 0)), ());
     let mut network = Network::new(1);
     let slow = link(SPEED, HOP);
     if core {

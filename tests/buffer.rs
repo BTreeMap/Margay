@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::{
-    Alpha, Arrivals, Buffer, Built, Counters, Device, Flow, HostId, Link, Loss, Network, OpenLoop,
-    Pfc, Queue, Record, Speed, Xoff,
+    Alpha, Buffer, Built, Counters, Device, Flow, HostId, Link, LossModel, Network, OpenLoop, Pfc,
+    Queue, Record, Speed, Xoff,
 };
 
 /// 800 Gb/s, 2 m
@@ -15,7 +15,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const LATENCY: Duration = Duration::from_ns(250);
 /// bytes of a full packet, and of its payload
@@ -42,7 +42,7 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
     for _ in 0..hosts {
         let host = OpenLoop::new(PACKET as u32, 64, 1, false);
         let queues = (&QUEUES[..], &QUEUES[..]);
-        network.host(switch, LINK, queues, host, Arrivals).unwrap();
+        network.host(switch, LINK, queues, host, ()).unwrap();
     }
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {

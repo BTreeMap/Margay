@@ -3,7 +3,7 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
+use margay::model::{Built, Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
 use std::time::Instant;
 
 pub const HOST: Link = Link {
@@ -11,7 +11,7 @@ pub const HOST: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 /// a host acts on a packet 500 ns after its last bit: a NIC and the bus behind it
 pub const TO_HOST: Link = Link {
@@ -42,7 +42,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         }
         for _ in 0..each {
             let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
-            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, Arrivals);
+            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, ());
             hosts.push(host.unwrap());
         }
     }

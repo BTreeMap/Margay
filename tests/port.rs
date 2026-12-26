@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Fault, Frame, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record,
-    Speed, Timer, Trim, Trimming, WhileDown,
+    Address, Ecn, Frame, Link, Loss, LossModel, MarkAt, Marking, Packet, Port, Queue, Random,
+    Record, Speed, Timer, Trim, Trimming, WhileDown,
 };
 
 /// 800 Gb/s
@@ -15,7 +15,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: Duration::from_ns(10),
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 const ROOM: Queue = Queue::new(1 << 40);
 
@@ -205,7 +205,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     for (time, _, record) in trace {
         match record {
             Record::Transport(number) => arrived.push((time.as_ps(), number)),
-            Record::Fault(Fault::Dropped { src: from, .. }) => {
+            Record::Loss(Loss::Dropped { src: from, .. }) => {
                 dropped.push((time.as_ps(), from.port))
             }
             other => panic!("{other:?}"),

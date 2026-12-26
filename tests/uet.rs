@@ -8,8 +8,8 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315};
 use margay::model::uet::{self, Done, EarlyLoss, Spraying, rccc};
 use margay::model::{
-    Arrivals, Device, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Queue, Random,
-    Record, Speed, Trim, Uet,
+    Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
+    Speed, Trim, Uet,
 };
 use std::num::NonZeroU64;
 
@@ -22,7 +22,7 @@ const LINK: Link = Link {
     preamble: 8,
     ifg: 12,
     delay: HOP,
-    loss: Loss::None,
+    loss: LossModel::None,
 };
 /// payload of a full packet, the packet, and an ACK
 const MSS: u64 = uet_htsim_65ea315::MSS as u64;
@@ -49,8 +49,8 @@ fn config(trimming: bool) -> uet::Config {
     uet_htsim_65ea315::uet(SPEED, BASE_RTT, queue, trimming)
 }
 
-fn uet(config: uet::Config, host: u32) -> (Uet, Arrivals) {
-    (Uet::new(config, Random::new(7, host, 0)), Arrivals)
+fn uet(config: uet::Config, host: u32) -> Uet {
+    Uet::new(config, Random::new(7, host, 0))
 }
 
 fn run(network: Network<Uet>) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
@@ -81,10 +81,10 @@ fn star(
 ) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINK, (down, &ROOMY), uet(config, 0).0, Arrivals);
+    let receiver = network.host(switch, LINK, (down, &ROOMY), uet(config, 0), ());
     for sender in 1..=senders {
-        let stack = uet(config, sender);
-        let host = (network.host(switch, [LINK, up], (&ROOMY, &ROOMY), stack.0, stack.1)).unwrap();
+        let transport = uet(config, sender);
+        let host = (network.host(switch, [LINK, up], (&ROOMY, &ROOMY), transport, ())).unwrap();
         let flow = Flow {
             dst: receiver.unwrap(),
             id: sender,
@@ -121,8 +121,8 @@ fn the_last_packet_is_as_long_as_what_is_left() {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let config = config(true);
-    let receiver = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 0).0, Arrivals);
-    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1).0, Arrivals);
+    let receiver = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 0), ());
+    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1), ());
     for (id, size) in [(0, MSS + 100), (1, 1)] {
         let flow = Flow {
             dst: receiver.unwrap(),
@@ -221,7 +221,7 @@ fn an_incast_without_trimming_times_out_and_ends() {
 #[test]
 fn a_lost_packet_is_sent_again_after_its_rto() {
     let lossy = Link {
-        loss: Loss::Every(NonZeroU64::new(10).unwrap()),
+        loss: LossModel::Every(NonZeroU64::new(10).unwrap()),
         ..LINK
     };
     let (run, hosts, trace) = star(config(true), 1, 100, &ROOMY, lossy);
@@ -235,7 +235,7 @@ fn a_lost_packet_is_sent_again_after_its_rto() {
     assert_eq!(
         (
             host.ports().next().unwrap().counters().packets,
-            host.ports().next().unwrap().counters().lost
+            host.ports().next().unwrap().counters().corrupted
         ),
         (111, 11)
     );
@@ -246,7 +246,7 @@ fn a_lost_packet_is_sent_again_after_its_rto() {
 #[test]
 fn a_lost_packet_is_missed_when_later_ones_arrive() {
     let lossy = Link {
-        loss: Loss::Every(NonZeroU64::new(10).unwrap()),
+        loss: LossModel::Every(NonZeroU64::new(10).unwrap()),
         ..LINK
     };
     let config = uet::Config {
@@ -259,7 +259,7 @@ fn a_lost_packet_is_missed_when_later_ones_arrive() {
     };
     // 1,000 packets, 111 of them again, and the probe
     let sent = host(&run, hosts[1]).port(0).counters();
-    assert_eq!((sent.packets, sent.lost), (1_112, 111));
+    assert_eq!((sent.packets, sent.corrupted), (1_112, 111));
     assert_eq!((done.retransmits, done.trimmed), (111, 0));
     assert_eq!((done.missed, done.timeouts), (111, 0));
 }
@@ -283,9 +283,9 @@ fn planes(
     };
     let mut network = Network::new(1);
     let (shape, links) = ((1, 0, 2), (Duration::ZERO, LINK, LINK));
-    let stack = |host| uet(config, host);
+    let host = |number| (uet(config, number), ());
     let queues = (&ROOMY[..], &ROOMY[..]);
-    let hosts = LeafSpine::planes(&mut network, planes, shape, links, queues, stack)
+    let hosts = LeafSpine::planes(&mut network, planes, shape, links, queues, host)
         .unwrap()
         .hosts;
     let flow = Flow {
@@ -387,8 +387,8 @@ fn four_paths(
     network.multipath(Multipath::SourceRouting);
     let (shape, links) = ((2, 4, 1), (Duration::ZERO, LINK, LINK));
     let queues = (&trimming(true)[..], &ROOMY[..]);
-    let stack = |host| uet(config, host);
-    let fabric = LeafSpine::new(&mut network, shape, links, queues, stack).unwrap();
+    let host = |number| (uet(config, number), ());
+    let fabric = LeafSpine::new(&mut network, shape, links, queues, host).unwrap();
     let flow = Flow {
         dst: fabric.hosts[1],
         id: 0,
@@ -474,8 +474,8 @@ fn a_receiver_paces_its_sender() {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let hosts = [0, 1].map(|number| {
-        let stack = uet(half_rate(), number);
-        (network.host(switch, LINK, (&ROOMY, &ROOMY), stack.0, stack.1)).unwrap()
+        let transport = uet(half_rate(), number);
+        (network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ())).unwrap()
     });
     let flow = |id, packets: u64| Flow {
         dst: hosts[0],
@@ -528,20 +528,14 @@ fn an_incast_is_paced_by_its_receiver() {
 #[test]
 fn a_sender_asks_again_for_credit_that_is_lost() {
     let lossy = Link {
-        loss: Loss::Every(NonZeroU64::new(3).unwrap()),
+        loss: LossModel::Every(NonZeroU64::new(3).unwrap()),
         ..LINK
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let config = half_rate();
-    let receiver = network.host(
-        switch,
-        [LINK, lossy],
-        (&ROOMY, &ROOMY),
-        uet(config, 0).0,
-        Arrivals,
-    );
-    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1).0, Arrivals);
+    let receiver = network.host(switch, [LINK, lossy], (&ROOMY, &ROOMY), uet(config, 0), ());
+    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1), ());
     let flow = Flow {
         dst: receiver.unwrap(),
         id: 0,

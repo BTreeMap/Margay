@@ -13,7 +13,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{FABRIC_LINK, NIC_LINK, SWITCH, roce};
 use margay::model::roce::control::{Fixed, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
-use margay::model::{Arrivals, Flow, LeafSpine, Link, Loss, Network, Queue, Rate, Roce, Speed};
+use margay::model::{Flow, LeafSpine, Link, LossModel, Network, Queue, Rate, Roce, Speed};
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(400);
@@ -32,7 +32,7 @@ where
         preamble: 8,
         ifg: 12,
         delay,
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let data = Queue {
         marking: Some(roce::MARKING),
@@ -48,7 +48,7 @@ where
             (4, 4, 4),
             (SWITCH, link(NIC_LINK), link(FABRIC_LINK)),
             (&queues, &queues),
-            |_| (Roce::new(roce::ROCE, control.clone()), Arrivals),
+            |_| (Roce::new(roce::ROCE, control.clone()), ()),
         )?;
         for (number, (from, to)) in (0..).zip(transfers) {
             for pair in 0..queue_pairs {

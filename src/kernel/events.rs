@@ -51,15 +51,15 @@ impl<M, T> Events<M, T> {
 }
 
 /// the edges of the nodes of one thread
-pub(super) struct Wires {
+pub(super) struct Edges {
     /// per node: its thread, and its place there
     home: Arc<[(u32, u32)]>,
     /// edges of the node at place `p`: `edges[first[p]..first[p + 1]]`
     first: Vec<u32>,
-    edges: Vec<Wire>,
+    edges: Vec<EdgeState>,
 }
 
-struct Wire {
+struct EdgeState {
     minimum: u64,
     /// arrival of the last message
     last: u64,
@@ -69,9 +69,9 @@ struct Wire {
     rank: u32,
 }
 
-impl Wires {
-    pub(super) fn new(home: Arc<[(u32, u32)]>) -> Wires {
-        Wires {
+impl Edges {
+    pub(super) fn new(home: Arc<[(u32, u32)]>) -> Edges {
+        Edges {
             home,
             first: vec![0],
             edges: Vec::new(),
@@ -80,7 +80,7 @@ impl Wires {
 
     /// the node of the next place, with its edges
     pub(super) fn node(&mut self, edges: &[Edge]) {
-        self.edges.extend(edges.iter().map(|edge| Wire {
+        self.edges.extend(edges.iter().map(|edge| EdgeState {
             minimum: edge.minimum,
             last: 0,
             to: edge.to,

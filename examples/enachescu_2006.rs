@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::enachescu_2006::{PACED, PACKET, RENO};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
+use margay::model::{Built, Flow, Link, LossModel, Network, Queue, Random, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -45,7 +45,7 @@ impl Scenario {
             preamble: 0,
             ifg: 0,
             delay,
-            loss: Loss::None,
+            loss: LossModel::None,
         };
         // `buffer` packets wait, and one more is on the wire
         let queue = [Queue::new((self.buffer + 1) * PACKET)];
@@ -59,7 +59,7 @@ impl Scenario {
             let cable = Duration::from_ps(rtt.as_ps() / 2) - SHORT * 2;
             let mut host = |switch, link| {
                 let tcp = Tcp::new(self.config, Algorithm::RENO);
-                network.host(switch, link, (&ROOMY, &ROOMY), tcp, Arrivals)
+                network.host(switch, link, (&ROOMY, &ROOMY), tcp, ())
             };
             let sender = host(near, link(self.access, cable))?;
             // the receiver's link is never the limit

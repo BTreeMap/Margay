@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
 use margay::model::tcp::{Algorithm, Config, Increase, Reno, Tcp};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
+use margay::model::{Built, Flow, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
@@ -51,15 +51,15 @@ struct Seen {
 
 fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let lost = match case.chance {
-        true => Loss::Bernoulli(((1u64 << 32) / case.one_in) as u32),
-        false => Loss::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
+        true => LossModel::Bernoulli(((1u64 << 32) / case.one_in) as u32),
+        false => LossModel::Every(NonZeroU64::new(case.one_in).ok_or("one in none")?),
     };
     let link = Link {
         speed: Speed::per_byte(BYTE),
         preamble: 0,
         ifg: 0,
         delay: Duration::from_ps(case.one_way.as_ps() / 2),
-        loss: Loss::None,
+        loss: LossModel::None,
     };
     let config = Config {
         mss: case.segment,
@@ -70,13 +70,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let growth = Algorithm::Reno(Reno::new(Increase::PerAck, case.abc));
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(
-        switch,
-        link,
-        (&ROOMY, &ROOMY),
-        Tcp::new(config, growth),
-        Arrivals,
-    )?;
+    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config, growth), ())?;
     // the way from the sender to the switch loses
     let links = [link, Link { loss: lost, ..link }];
     let sender = network.host(
@@ -84,7 +78,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         links,
         (&ROOMY, &ROOMY),
         Tcp::new(config, growth),
-        Arrivals,
+        (),
     )?;
     let flow = Flow {
         dst: receiver,
@@ -123,7 +117,8 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         })
         .count() as u32;
     let trips = (to - from).as_ps() as f64 / trip.as_ps() as f64;
-    let share = (counted.lost - counters.lost) as f64 / (counted.packets - counters.packets) as f64;
+    let share = (counted.corrupted - counters.corrupted) as f64
+        / (counted.packets - counters.packets) as f64;
     Ok(Seen {
         c: (after - before) as f64 / segment as f64 / trips * share.sqrt(),
         one_in: 1.0 / share,
