@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-one papers and standards so far.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-two papers and standards so far.
 
 A reproduction takes a claim that a paper's authors tested on a simulator or a testbed. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -50,10 +50,10 @@ The proofs:
 
 ## Order of work
 
-1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds, and TCP over circuits that come and go within microseconds, as reTCP has it.
+1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
 2. What is left of Ultra Ethernet and MRC: credit-based flow control and CSIG, and the collectives of the MRC paper over RoCEv2.
 3. More published results: Homa, Swift, and Vegas for the signal of delay ([reproductions](../reproductions/README.md#next)).
 4. The engine, lines 3 and 4, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
-6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3.
+6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few.
 7. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.

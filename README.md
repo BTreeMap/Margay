@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-one papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-two papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 
@@ -102,6 +102,7 @@ The table shows how close margay comes to some of the results it has been compar
 | A victim flow under PFC at 40 Gb/s, median throughput | 9.3 Gb/s for 10, and 4.7 Gb/s for 4.5 | the testbed of the DCQCN paper |
 | PowerTCP under incast, peak queue | 3% | the ns-3 of its authors |
 | Opera, mean FCT on 648 hosts | 3% | the simulator of its authors |
+| CUBIC, and reTCP with room made ahead, on a circuit of 180 us in every 4.8 ms: share of the circuit in use | 6 points in nineteen cases, 12 at most in five | the testbed of the reTCP paper |
 | CONGA, LetFlow and DRILL, mean FCT | 4% in twelve cases of fourteen, 9% in two | the ns-3 of the Hermes authors |
 | pFabric, mean FCT on 144 hosts | 0.2% | the simulator of the pHost authors |
 | NDP, FCT | 0.5% | htsim |

@@ -177,7 +177,7 @@ What this simplifies. An application cannot cancel a flow. The open-loop transpo
 
 TCP's congestion control is a trait, `CongestionControl`. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written: Reno, CUBIC, and BBR in versions 1 and 3. The sender keeps what every algorithm shares: how losses are found and repaired, the ACK clock, delayed ACKs, pacing and the ECN echo.
 
-An algorithm that goes by losses has two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. It is told how many bytes an ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. An algorithm that models the path has `on_delivery` instead, with a sample of the delivery rate for every ACK, and `on_loss` for every segment lost. It sets cwnd and the pace itself. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+An algorithm that goes by losses has two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. It is told whether the ACK has ECE, which a switch may have set, and how many bytes the ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. An algorithm that models the path has `on_delivery` instead, with a sample of the delivery rate for every ACK, and `on_loss` for every segment lost. It sets cwnd and the pace itself. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
 
 RoCEv2 has a trait of its own, `RateControl`: a NIC sends at a rate, and what an ACK brings back, telemetry included, is of the algorithm's own type. Ultra Ethernet's NSCC and RCCC are its profile's and have no trait.
 
@@ -235,6 +235,8 @@ What a reconfiguration costs is not one number. Published values differ by many 
 | Draining, and restoring routes | switches and the controller | with `Demand` racks are told to stop, and the command follows after a drain time. Over a schedule, routes leave a circuit a guard time before it ends |
 
 There are two ways to use circuits. Over a schedule given before the run, `Network::timetable` works out the tables of every switch for each part of it, and the program `Scheduled` goes by them, which carries Opera and RotorNet. By demand, the program `Demand` has racks hold their packets apart for each other rack and report how much they hold. A controller chooses the circuits from that, with a rule that is a parameter, and packets without a circuit go over packet switches if there are any. Helios and c-Through work this way.
+
+A switch can also tell the hosts what it knows of the circuits. In `examples/retcp_2020.rs` it holds more packets some time before a circuit comes and says so with the ECE bit of the ACKs that pass, and the sender doubles its window while the bit is set, as in [reTCP](../reproductions/retcp-2020/README.md). Both sides are written outside the library, against `Program` and `CongestionControl`.
 
 The limits, the one that rules out most first. All are limits of what is written.
 

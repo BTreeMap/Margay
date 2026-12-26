@@ -25,6 +25,7 @@ pub mod ns3_load_balance_41a1350;
 pub mod ns_3_49;
 pub mod opera_sim_c098613;
 pub mod pfabric_2013;
+pub mod retcp_2020;
 pub mod rfc_9438;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
@@ -48,7 +49,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 26] = [
+pub const ALL: [&Source; 27] = [
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
     &c_through_2010::SOURCE,
@@ -69,6 +70,7 @@ pub const ALL: [&Source; 26] = [
     &ns3_load_balance_41a1350::SOURCE,
     &opera_sim_c098613::SOURCE,
     &pfabric_2013::SOURCE,
+    &retcp_2020::SOURCE,
     &rfc_9438::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
