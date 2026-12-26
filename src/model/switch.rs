@@ -3,7 +3,7 @@
 //! is enqueued the instant it arrives here
 
 use super::buffer::Shared;
-use super::packet::{Address, Ecn, Frame, Packet, Payload, Trimming};
+use super::packet::{Address, Connections, Ecn, Frame, Packet, Payload, Trimming};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{Asic, Hop, PacketOf, PayloadOf, Program};
 use super::random::Random;
@@ -135,6 +135,10 @@ impl<H, S: Program<H>> Switch<H, S> {
             Frame::Pause { class, paused } => {
                 return self.chassis.pause(now, from, (class, paused), out);
             }
+            Frame::Dark { until, packets } => {
+                return self.link_down(now, from, (until, packets), out);
+            }
+            Frame::Connect(_) => return,
         };
         let (program, mut asic) = self.parts(now, from, out);
         if let Payload::Transport(_) = packet.header {
@@ -385,6 +389,11 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
             header: Payload::Message(message),
         };
         (self.chassis).enqueue(self.now, (NONE, port), packet, self.out);
+    }
+
+    fn connect(&mut self, port: u32, connections: Connections) {
+        let port = &mut self.chassis.ports[port as usize];
+        port.control(self.now, Frame::Connect(connections), self.out);
     }
 
     fn notify_idle(&mut self, port: u32) {

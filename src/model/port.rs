@@ -433,7 +433,7 @@ impl<P> Port<P> {
         self.free_at = sent + speed.time(ifg.into());
         if self.armed {
             // `tx_done` ignores the timer that is set, which now comes too early
-            out.tx_done(self.free_at - now, self.number);
+            self.wake(now, out);
         }
         out.send(Outgoing(self.number), sent - now + delay, frame);
     }
@@ -442,6 +442,13 @@ impl<P> Port<P> {
     pub fn arm(&mut self, now: Time, out: &mut impl Wire<P>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
+            self.wake(now, out);
+        }
+    }
+
+    /// a link that is down for good says when it comes up again, if it does
+    fn wake(&self, now: Time, out: &mut impl Wire<P>) {
+        if self.free_at < Time::MAX {
             out.tx_done(self.free_at - now, self.number);
         }
     }
@@ -475,7 +482,7 @@ impl<P> Port<P> {
         }
         if self.free_at > now {
             // the timer set for `was` is still to come. `tx_done` ignores it if it comes first
-            out.tx_done(self.free_at - now, self.number);
+            self.wake(now, out);
             return false;
         }
         self.tx_done(now, out)

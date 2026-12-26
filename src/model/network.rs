@@ -6,7 +6,7 @@ use super::buffer::{Buffer, Shared};
 use super::directory::{Directory, HostId};
 use super::host::{Hears, Host, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, Rotation};
-use super::packet::{Address, PAUSE};
+use super::packet::{Address, CONTROL};
 use super::port::{Link, Port, Queue, WhileDown};
 use super::program::Program;
 use super::program::scheduled::Timetable;
@@ -84,6 +84,8 @@ struct Optical {
     reconfiguration: Duration,
     ports: Vec<Lightpath>,
     rotation: Option<Rotation>,
+    /// whether switches see their light go, and what their ports do then
+    seen: Option<WhileDown>,
 }
 
 /// per optical circuit switch and port: the port it is connected to
@@ -95,6 +97,8 @@ struct Lightpath {
     lock: Duration,
     /// connected to before the run
     peer: Option<u32>,
+    /// no light: a cable for commands
+    management: bool,
 }
 
 /// per direction, from the first end and then from the second: its link and its queues
@@ -236,7 +240,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     /// its lookahead, which matters where links are slow and short. a run that sends a
     /// shorter packet ends with `Rule::ShortDelay`
     pub fn least_packet(&mut self, bytes: u32) {
-        self.least = bytes.min(PAUSE);
+        self.least = bytes.min(CONTROL);
     }
 
     /// `latency`: from the last bit in to the egress queue
@@ -311,8 +315,18 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             reconfiguration,
             ports: Vec::new(),
             rotation: None,
+            seen: None,
         });
         OcsId(self.optical.len() as u32 - 1)
+    }
+
+    /// a switch sees the light from `ocs` go and come back: its port there is down until a
+    /// new circuit is lit and both receivers have locked, and `packets` says what it does
+    /// with its packets meanwhile. it sees so after its latency, like all that comes in.
+    /// without this a port sends into the dark
+    pub fn see_light(&mut self, ocs: OcsId, packets: WhileDown) -> Result<(), NetworkError> {
+        self.optical(ocs)?.seen = Some(packets);
+        Ok(())
     }
 
     /// connects `switch` to the next port of `ocs` and returns that port's number. `link`
@@ -326,16 +340,41 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         queues: &[Queue],
         lock: Duration,
     ) -> Result<u32, NetworkError> {
-        self.ports(switch)?;
-        let ports = &mut self.optical(ocs)?.ports;
-        let port = ports.len() as u32;
-        ports.push(Lightpath {
+        let path = Lightpath {
             switch: switch.0,
             lock,
             peer: None,
-        });
-        let ends = (End::Switch(switch.0), End::Ocs(ocs.0, port));
-        self.cable(ends.0, ends.1, [link; 2], [queues.to_vec(), Vec::new()]);
+            management: false,
+        };
+        self.attach_to(ocs, path, link, queues)
+    }
+
+    /// a cable from the next port of `switch` to `ocs`, over which the program of the switch
+    /// tells it what to connect: `Asic::connect`
+    pub fn manage(&mut self, switch: SwitchId, ocs: OcsId, link: Link) -> Result<(), NetworkError> {
+        let path = Lightpath {
+            switch: switch.0,
+            lock: Duration::ZERO,
+            peer: None,
+            management: true,
+        };
+        self.attach_to(ocs, path, link, &[]).map(|_| ())
+    }
+
+    fn attach_to(
+        &mut self,
+        ocs: OcsId,
+        path: Lightpath,
+        link: Link,
+        queues: &[Queue],
+    ) -> Result<u32, NetworkError> {
+        let near = End::Switch(path.switch);
+        self.ports(SwitchId(path.switch))?;
+        let ports = &mut self.optical(ocs)?.ports;
+        let port = ports.len() as u32;
+        ports.push(path);
+        let far = End::Ocs(ocs.0, port);
+        self.cable(near, far, [link; 2], [queues.to_vec(), Vec::new()]);
         Ok(port)
     }
 
@@ -343,6 +382,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     pub fn connect(&mut self, ocs: OcsId, a: u32, b: u32) -> Result<(), NetworkError> {
         let ports = &mut self.optical(ocs)?.ports;
         if a == b || a.max(b) as usize >= ports.len() {
+            return Err(NetworkError::NoSuchPort(a.max(b)));
+        }
+        if [a, b].iter().any(|port| ports[*port as usize].management) {
             return Err(NetworkError::NoSuchPort(a.max(b)));
         }
         for port in [a, b] {
@@ -363,9 +405,14 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         port: u32,
         peer: Option<u32>,
     ) -> Result<(), NetworkError> {
-        let ports = self.optical(ocs)?.ports.len();
+        let ports = &self.optical(ocs)?.ports;
         let most = port.max(peer.unwrap_or(port));
-        if peer == Some(port) || most as usize >= ports {
+        let light = |port: u32| {
+            ports
+                .get(port as usize)
+                .is_some_and(|path| !path.management)
+        };
+        if peer == Some(port) || !light(port) || !light(peer.unwrap_or(port)) {
             return Err(NetworkError::NoSuchPort(most));
         }
         self.changes.push((time, ocs.0, port, peer));
@@ -794,6 +841,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
         let mut edges: Vec<(NodeId, Nodes, Duration)> = Vec::new();
+        let mut dark = Vec::new();
         for cable in &self.cables {
             for (near, far, link, queues) in cable.ways() {
                 let link = Link {
@@ -808,6 +856,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                             speed: link.speed,
                             preamble: link.preamble,
                             delay: link.delay,
+                            latency: self.latency(far),
                             lock: self.optical[ocs as usize].ports[port as usize].lock,
                         });
                         edges.push((node(near, port), node(far, 0).into(), link.delay));
@@ -815,6 +864,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     }
                 };
                 let number = ports[unit].len() as u32;
+                if let End::Ocs(ocs, port) = far
+                    && let optical = &self.optical[ocs as usize]
+                    && let path = &optical.ports[port as usize]
+                    && let (Some(packets), None, false) = (optical.seen, path.peer, path.management)
+                {
+                    dark.push((node(near, number), number, packets));
+                }
                 let (beyond, to) = match far {
                     End::Switch(switch) if split => {
                         let span = match near {
@@ -900,12 +956,21 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 .fold(Ocs::new(optical.reconfiguration, fibers), |ocs, (a, b)| {
                     ocs.connected(a, b)
                 });
-            let made = made.rotating(optical.rotation.clone());
+            let made = made.rotating(optical.rotation.clone()).seen(optical.seen);
             ocs.push(inputs.node(Device::Ocs(made))?);
         }
         // an edge each way per link, in the order the ports were numbered
         for (from, to, delay) in edges {
             inputs.edge(from, to, delay)?;
+        }
+        for (at, port, packets) in dark {
+            let until = Time::MAX;
+            let down = Input::LinkDown {
+                port,
+                until,
+                packets,
+            };
+            inputs.event(Time::ZERO, at, down)?;
         }
         for (optical, ocs) in self.optical.iter().zip(&ocs) {
             if let Some(rotation) = &optical.rotation {

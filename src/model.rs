@@ -248,7 +248,11 @@ where
             (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
             (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
-            (Device::Ocs(ocs), Timer::Rotate) => rotate(ocs, now, out),
+            (Device::Ocs(ocs), Timer::Rotate) => {
+                if let Some(slot) = ocs.rotate(now, out) {
+                    out.timer(slot, Timer::Rotate);
+                }
+            }
             _ => {}
         }
     }
@@ -277,16 +281,14 @@ where
                 port.link_down(now, (until, packets), out);
             }
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
-                ocs.reconfigure(now, port, peer)
+                ocs.reconfigure(now, [(port, peer)], out);
             }
-            (Device::Ocs(ocs), Input::Rotate) => rotate(ocs, now, out),
+            (Device::Ocs(ocs), Input::Rotate) => {
+                if let Some(slot) = ocs.rotate(now, out) {
+                    out.timer(slot, Timer::Rotate);
+                }
+            }
             _ => {}
         }
-    }
-}
-
-fn rotate<M, T, A, S, R>(ocs: &mut Ocs, now: Time, out: &mut Outbox<M, Timer<T, A, S>, R>) {
-    if let Some(slot) = ocs.rotate(now) {
-        out.timer(slot, Timer::Rotate);
     }
 }

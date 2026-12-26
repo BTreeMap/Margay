@@ -308,6 +308,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
                 }
                 return;
             }
+            // no host has a fiber to an optical circuit switch
+            Frame::Dark { .. } | Frame::Connect(_) => return,
         };
         let dst = packet.dst;
         let (_, mut calls) = self.parts(now, out);

@@ -268,6 +268,27 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
     ran.conserves();
 }
 
+/// the same, with a port that sees its light go. it learns of a change after its cable and
+/// the latency of its switch, 260 ns or 25.5 packet times. what it has begun to send until
+/// then is lost, and what was on its way: 27 packets at each change. it goes on 10 ns after
+/// light is back. from there to where the next change stops it are 900 packet times and
+/// 250 ns, in which 925 packets begin, and the rest begin after the last change
+#[test]
+fn a_port_that_sees_its_light_loses_what_is_under_way() {
+    let mut fabric = alternating(1_000, SLOT * 100);
+    (fabric.network)
+        .see_light(fabric.ocs, WhileDown::Hold)
+        .unwrap();
+    fabric.send(0, 1, 10_000);
+    let ran = fabric.run();
+    assert_eq!(ran.counters().lost, 270);
+    let rest = 10_000 - 27 - 9 * 925;
+    let last = SLOT * (9_000 + 100 + rest - 1) + CABLE * 2;
+    let took = FIRST + last + ONWARD;
+    assert_eq!(ran.arrived(), arrived(10_000 - 270, took));
+    ran.conserves();
+}
+
 /// 1,000 packets from host 0 to host 2. by the circuit of the start they go through switch
 /// 1 and a link half as fast, which takes two packet times a packet. a circuit straight to
 /// switch 2 takes one, so a gap of 999 packet times, and the fixed delays the way through

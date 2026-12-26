@@ -2,12 +2,13 @@
 //! messages from switch to switch. a program is to a switch what a transport is to a host
 
 pub mod conga;
+pub mod demand;
 pub mod drill;
 pub mod flowlet;
 pub mod scheduled;
 pub mod telemetry;
 
-use super::packet::{Address, Carried, Packet, Payload};
+use super::packet::{Address, Carried, Connections, Packet, Payload};
 use super::port::{Port, Speed};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -88,6 +89,9 @@ pub trait Asic<H, S: Program<H>> {
     fn discard(&mut self, packet: PacketOf<H, S>);
     /// a packet of `bytes` with `message`, to what is at the far end of `port`
     fn tell(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
+    /// a command to the optical circuit switch at the far end of `port`. it goes ahead of
+    /// what is queued
+    fn connect(&mut self, port: u32, connections: Connections);
     /// asks for `Program::port_idle` once `port` has sent everything
     fn notify_idle(&mut self, port: u32);
     fn timer(&mut self, delay: Duration, timer: S::Timer);

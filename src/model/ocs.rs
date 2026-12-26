@@ -2,7 +2,7 @@
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
 use super::packet::Frame;
-use super::port::Speed;
+use super::port::{Speed, WhileDown};
 use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
 
@@ -10,8 +10,10 @@ use crate::kernel::{Duration, Outgoing, Time};
 pub struct Fiber {
     pub speed: Speed,
     pub preamble: u32,
-    /// propagation delay from this port to the queue at its far end
+    /// from this port to the queue at its far end: propagation, and `latency` of the
+    /// switch there
     pub delay: Duration,
+    pub latency: Duration,
     /// lock time of the receiver at its far end, once light returns
     pub lock: Duration,
 }
@@ -45,6 +47,8 @@ pub struct Ocs {
     reconfiguration: Duration,
     ports: Vec<Port>,
     rotation: Option<Rotation>,
+    /// whether the ports at the far ends see their light go, and what they do then
+    seen: Option<WhileDown>,
     counters: OcsCounters,
 }
 
@@ -84,6 +88,7 @@ impl Ocs {
             reconfiguration,
             ports: fibers.into_iter().map(port).collect(),
             rotation: None,
+            seen: None,
             counters: OcsCounters::default(),
         }
     }
@@ -102,6 +107,12 @@ impl Ocs {
         self
     }
 
+    /// the same switch, whose light the far ends see
+    pub(super) fn seen(mut self, seen: Option<WhileDown>) -> Ocs {
+        self.seen = seen;
+        self
+    }
+
     /// the same switch, to be told once to `rotate`
     pub(super) fn rotating(mut self, rotation: Option<Rotation>) -> Ocs {
         self.rotation = rotation;
@@ -109,25 +120,63 @@ impl Ocs {
     }
 
     /// goes on to the next matching. how long until the one after
-    pub(super) fn rotate(&mut self, now: Time) -> Option<Duration> {
+    pub(super) fn rotate<P>(&mut self, now: Time, out: &mut impl Wire<P>) -> Option<Duration> {
         let rotation = self.rotation.take()?;
         let (at, _) = rotation.at(now);
-        for (port, peer) in (0..).zip(&rotation.matchings[at]) {
-            match peer {
-                // one of the two ends says it
-                Some(peer) if port > *peer => {}
-                peer => self.reconfigure(now, port, *peer),
-            }
-        }
+        let matching = (0..).zip(&rotation.matchings[at]);
+        // one of the two ends says it
+        let once = matching.filter(|(port, peer)| peer.is_none_or(|peer| *port < peer));
+        self.reconfigure(now, once.map(|(port, peer)| (port, *peer)), out);
         let slot = rotation.slot;
         self.rotation = Some(rotation);
         Some(slot)
     }
 
-    pub(super) fn reconfigure(&mut self, now: Time, port: u32, peer: Option<u32>) {
-        match peer {
-            Some(peer) => self.connect(now, (port, peer), Some(now + self.reconfiguration)),
-            None => self.disconnect(now, port),
+    /// connects each port to its peer, or to nothing
+    pub(super) fn reconfigure<P>(
+        &mut self,
+        now: Time,
+        connections: impl IntoIterator<Item = (u32, Option<u32>)>,
+        out: &mut impl Wire<P>,
+    ) {
+        let circuits =
+            |ocs: &Ocs| -> Vec<_> { ocs.ports.iter().map(|port| port.circuit).collect() };
+        let before = self.seen.map(|_| circuits(self));
+        let lit = now + self.reconfiguration;
+        for (port, peer) in connections {
+            match peer {
+                Some(peer) => self.connect(now, (port, peer), Some(lit)),
+                None => self.disconnect(now, port),
+            }
+        }
+        if let (Some(packets), Some(before)) = (self.seen, before) {
+            self.show(lit, packets, &before, out);
+        }
+    }
+
+    /// tells the far end of each port whose circuit is not that of `before`
+    fn show<P>(
+        &self,
+        lit: Time,
+        packets: WhileDown,
+        before: &[Option<Circuit>],
+        out: &mut impl Wire<P>,
+    ) {
+        for (number, (port, before)) in (0..).zip(self.ports.iter().zip(before)) {
+            if port.circuit == *before {
+                continue;
+            }
+            let Fiber {
+                delay,
+                latency,
+                lock,
+                ..
+            } = port.fiber;
+            // the link is up again once both receivers have locked
+            let locked = |peer: u32| lock.max(self.ports[peer as usize].fiber.lock);
+            let until = (port.circuit).map(|to| lit + (delay - latency) + locked(to.peer));
+            let until = until.unwrap_or(Time::MAX);
+            out.send(Outgoing(number), delay, Frame::Dark { until, packets });
         }
     }
 
@@ -178,6 +227,9 @@ impl Ocs {
         frame: Frame<P>,
         out: &mut impl Wire<P>,
     ) {
+        if let Frame::Connect(connections) = frame {
+            return self.reconfigure(now, connections.iter().copied(), out);
+        }
         match (self.through(now, port, frame.bytes()), frame) {
             (Some(to), frame) => {
                 self.counters.packets += 1;
@@ -192,7 +244,7 @@ impl Ocs {
                     bytes: packet.bytes,
                 });
             }
-            (None, Frame::Pause { .. }) => {}
+            (None, _) => {}
         }
     }
 }
@@ -206,12 +258,30 @@ mod tests {
         speed: Speed::gbps(800),
         preamble: 8,
         delay: Duration::from_ns(10),
+        latency: Duration::ZERO,
         lock: Duration::ZERO,
     };
     const PACKET: u64 = 10_080;
 
     fn at(ps: u64) -> Time {
         Time::from_ps(ps)
+    }
+
+    /// port, delay in ns and `until` in ns of every `Dark`
+    #[derive(Default)]
+    struct Log(Vec<(u32, u64, u64)>);
+
+    impl Wire<()> for Log {
+        fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<()>) {
+            let Frame::Dark { until, .. } = frame else {
+                panic!("{frame:?}");
+            };
+            let delay = delay.as_ps() / 1_000;
+            self.0.push((edge.0, delay, until.as_ps() / 1_000));
+        }
+
+        fn tx_done(&mut self, _: Duration, _: u32) {}
+        fn fault(&mut self, _: impl Fn() -> Fault) {}
     }
 
     /// a circuit made at 1 us with 1 us of dark and 1 us of lock is lit from 3 us. a packet
@@ -223,7 +293,7 @@ mod tests {
             ..FIBER
         };
         let mut ocs = Ocs::new(Duration::from_us(1), vec![locks; 2]);
-        ocs.reconfigure(at(1_000_000), 0, Some(1));
+        ocs.reconfigure(at(1_000_000), [(0, Some(1))], &mut Log::default());
         assert_eq!(ocs.through(at(3_000_000 + PACKET - 1), 0, 1_000), None);
         assert_eq!(ocs.through(at(3_000_000 + PACKET), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(3_000_000 + PACKET), 1, 1_000), Some(0));
@@ -233,7 +303,7 @@ mod tests {
     #[test]
     fn a_frame_passes_if_it_ends_before_its_circuit_does() {
         let mut ocs = Ocs::new(Duration::ZERO, vec![FIBER; 3]).connected(0, 1);
-        ocs.reconfigure(at(5_000_000), 0, Some(2));
+        ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000), 1, 1_000), Some(0));
         assert_eq!(ocs.through(at(5_000_001), 0, 1_000), None);
@@ -248,12 +318,12 @@ mod tests {
     #[test]
     fn a_circuit_that_was_never_lit_hides_none_before_it() {
         let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 4]).connected(0, 1);
-        ocs.reconfigure(at(5_000_000), 0, Some(2));
-        ocs.reconfigure(at(5_000_000), 0, Some(3));
-        ocs.reconfigure(at(5_000_000), 3, None);
+        ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
+        ocs.reconfigure(at(5_000_000), [(0, Some(3))], &mut Log::default());
+        ocs.reconfigure(at(5_000_000), [(3, None)], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
-        ocs.reconfigure(at(5_000_000), 0, Some(2));
-        ocs.reconfigure(at(5_500_000), 0, Some(3));
+        ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
+        ocs.reconfigure(at(5_500_000), [(0, Some(3))], &mut Log::default());
         assert_eq!(ocs.through(at(5_500_000), 0, 1_000), None);
         assert_eq!(ocs.through(at(6_500_000 + PACKET), 0, 1_000), Some(3));
     }
@@ -262,9 +332,34 @@ mod tests {
     #[test]
     fn joining_what_is_joined_changes_nothing() {
         let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 2]).connected(0, 1);
-        ocs.reconfigure(at(5_000_000), 0, Some(1));
-        ocs.reconfigure(at(5_000_000), 1, Some(0));
+        ocs.reconfigure(at(5_000_000), [(0, Some(1))], &mut Log::default());
+        ocs.reconfigure(at(5_000_000), [(1, Some(0))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 1, 1_000), Some(0));
+    }
+
+    /// 0 and 1 were connected, as were 2 and 3. at 5 us 0 goes to 2, dark for 1 us. the
+    /// receiver of 2 locks in 500 ns, that of 0 in none, and both ends wait for it. 1 and 3
+    /// are left without. what stays as it is says nothing
+    #[test]
+    fn the_far_ends_see_their_light_go() {
+        let slow = Fiber {
+            lock: Duration::from_ns(500),
+            delay: Duration::from_ns(270),
+            latency: Duration::from_ns(250),
+            ..FIBER
+        };
+        let ocs = Ocs::new(Duration::from_us(1), vec![FIBER, FIBER, slow, FIBER, FIBER]);
+        let mut ocs = ocs.connected(0, 1).connected(2, 3);
+        let mut log = Log::default();
+        ocs.reconfigure(at(4_000_000), [(4, None)], &mut log);
+        ocs = ocs.seen(Some(WhileDown::Hold));
+        ocs.reconfigure(at(4_000_000), [(1, Some(0))], &mut log);
+        assert_eq!(log.0, []);
+        ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut log);
+        let gone = Time::MAX.as_ps() / 1_000;
+        let lost = [(1, 10, gone), (3, 10, gone)];
+        let lit = [(0, 10, 6_510), (2, 270, 6_520)];
+        assert_eq!(log.0, [lit[0], lost[0], lit[1], lost[1]]);
     }
 }

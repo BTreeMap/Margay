@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer and PFC, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC and PowerTCP, TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. Routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer and PFC, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP and PowerTCP, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 
@@ -119,25 +119,25 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | ECN marking by threshold or with a probability that rises to Pmax, at enqueue or dequeue, off on the last hop | DCTCP, DCQCN, UE 1.1 §3.6.4.1, MRC | a marking profile per queue | written |
 | Packet trimming into a higher traffic class | NDP, UE 1.1 §4.1, MRC | port | written |
 | A trimmed packet that says whether the last hop trimmed it | UE 1.1 §3.6.4.4 | a port that knows a host is at its far end | written |
-| In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | not written |
+| In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | written |
 | CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | not written |
-| Service order from the packet: remaining flow size, message priority | pFabric, Homa | a queue ordered by a rank the header gives | not written |
-| Packets a switch makes: return-to-sender, a congestion notice to the sender | NDP, Bolt | a header that can make a reply from itself | not written |
+| Service order from the packet: remaining flow size, message priority | pFabric, Homa | a queue ordered by a rank the packet has | written |
+| Packets a switch makes: return-to-sender, a congestion notice to the sender | NDP, Bolt | a program that makes a header of the transport | messages between switches are written, these two are not |
 | Weighted round robin between traffic classes | NDP (headers 10:1), UE traffic classes | queue discipline | strict priority only |
-| A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | not written |
-| PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | not written |
+| A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | written |
+| PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | written |
 | Credit-based flow control per virtual channel, link layer retry | UE 1.1 §5.2, §5.1 | the same with credits, and a link that retransmits | not written |
 | Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
 | Credit packets that switches rate-limit, and data that returns on the path its credit took | ExpressPass | a rate limit on a queue, and ECMP that picks one path for both directions | not written |
 | ECMP on a flow hash, packet spraying by entropy value | UET, MRC, NDP | switch | written |
 | Static source routes, one segment per switch (SRv6 uSID) | MRC | switch | written, as digits of the entropy value |
-| Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | not written |
-| Routes that change: failures, circuits | Opera, Jupiter | routes by message | not written |
+| Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | written |
+| Routes that change: failures, circuits | Opera, Jupiter | tables by time, or messages between switches | written for circuits, over a schedule or by demand. Not for failures |
 | A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | written. Ultra Ethernet's transport uses every plane and leaves one when its port or the peer's fails |
 | Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | written |
-| Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | one event type holds timers and packets |
-| Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | not written |
-| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | NDP's written |
+| Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | written |
+| Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | a constant latency is part of the delay of the link to the host. A service time is not written |
+| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | written for NDP and RCCC |
 | Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce. The ASTRA-sim binding is not |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
 | Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
@@ -145,14 +145,14 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 
 Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames, credits and the ordered sets of link layer retry are messages on the reverse edge, and they wait for the packet on the wire as they do in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
 
-The model interfaces did not hold. Six change before 0.1.0, the ones that touch most code first. The first two are written, and [Hosts](#hosts) describes them.
+The model interfaces that carried the first transports did not hold for all of these. Six change before 0.1.0, and the first five are written.
 
-1. Host and address: written. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
-2. Application: written. A host is a transport and an application above it. The transport tells the application what arrived and what it is done with, and the application starts flows and sets timers. Input events go to the application. A collective is one application, and the ASTRA-sim binding will be another.
-3. Queue and buffer. A port is a transmitter and a queue discipline, and a switch has a buffer policy across its ports and the state of flow control per link. The trait is settled once PFC with a shared buffer, pFabric's queue and weighted round robin are written against it, because they are unlike each other.
-4. Header. A transport's header takes part in what switches do: it is offered each hop's signals at dequeue, gives a rank to a queue that asks, and makes a reply for a switch that sends one back. Each has a default that does nothing, so a transport that uses none pays nothing.
-5. Forwarding. The choice among next hops is a policy with state, where it is an enum of two today.
-6. Scenario. Topology, workload and faults are data that the packet-level build reads, so that a model at another fidelity reads the same.
+1. Host and address. A host has an id and one port per plane. An `Address` stays what it is, a switch and its port, so route tables stay one entry per switch. A flow names a destination host, and the transport picks the plane with the port it sends on.
+2. Application. A host is a transport and an application above it. The transport tells the application what arrived and what it is done with, and the application starts flows and sets timers. Input events go to the application. A collective is one application, and the ASTRA-sim binding will be another. [Hosts](#hosts) describes both.
+3. Queue and buffer. A port has a queue per traffic class, each in order of arrival or by rank. A switch may have a buffer that all its queues share, with dynamic thresholds, and PFC accounts in it for what came in at each port. Weighted round robin is not written.
+4. Header. What a switch does with a packet goes through its program. `departs` is offered the queue length, the bytes sent and the speed of the port as a packet leaves, and writes into the header of a transport that has room for them, or into a part of its own that hosts do not see. A program that uses none of this costs nothing.
+5. Forwarding. A program sees every packet and the state of all ports, keeps state of its own, and sends the packet where it wants. It can hold packets back, set timers and exchange messages with the switch at the far end of a port. [Switch programs](#switch-programs) describes it.
+6. Scenario. Topology, workload and faults are data that the packet-level build reads, so that a model at another fidelity reads the same. This one is not written.
 
 ### Hosts
 
@@ -174,9 +174,17 @@ What this simplifies. An application cannot cancel a flow. The open-loop transpo
 
 ### Congestion control
 
-TCP's congestion control is a trait, `CongestionControl`, with two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. The sender keeps what every algorithm shares: the RTO, fast retransmit and fast recovery, the ACK clock, delayed ACKs and the ECN echo. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written, Reno and CUBIC. It is told how many bytes an ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+TCP's congestion control is a trait, `CongestionControl`. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written: Reno, CUBIC, and BBR in versions 1 and 3. The sender keeps what every algorithm shares: how losses are found and repaired, the ACK clock, delayed ACKs, pacing and the ECN echo.
 
-The trait has what Reno and CUBIC need and no more. An algorithm that sets a pacing rate, or reads a rate sample or the queue length a switch reports, needs calls that are added with the first algorithm that uses them.
+An algorithm that goes by losses has two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. It is told how many bytes an ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. An algorithm that models the path has `on_delivery` instead, with a sample of the delivery rate for every ACK, and `on_loss` for every segment lost. It sets cwnd and the pace itself. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+
+RoCEv2 has a trait of its own, `RateControl`: a NIC sends at a rate, and what an ACK brings back, telemetry included, is of the algorithm's own type. Ultra Ethernet's NSCC and RCCC are its profile's and have no trait.
+
+### Switch programs
+
+A program is to a switch what a transport is to a host. Every switch of a network runs a clone of it, and it is told of packets to forward, messages from other switches, its timers, a link that goes down or comes up, and a port that has run empty. There are three ways to pass on what a switch knows: a field that travels with a packet from switch to switch and that hosts do not see, as CONGA has it, a message to the far end of a link, and the header the receiving host reads, as in HPCC.
+
+A switch without a program that forwards runs its ports as nodes of their own, which is faster. LetFlow, CONGA, DRILL, the telemetry of HPCC and the tables of a rotor network are programs.
 
 ### Events per packet-hop
 
@@ -208,7 +216,7 @@ An optical circuit switch steers light. It reads no header and stores nothing. T
 
 - The state of the switch is its matching. A packet that comes in on a port goes out on that port's peer at once. The switch has no queue, so every queue is at an end.
 - A new circuit is dark for the reconfiguration delay and then the lock time. A packet is lost if any part of it crosses the switch while its circuit is dark, and the time that counts is the packet's time at the switch.
-- Nothing knows the demand elsewhere without a message. A controller is a node with cables of its own.
+- Nothing knows the demand elsewhere without a message. A controller is a switch without hosts, whose program has cables to the racks and to the circuit switch.
 
 In the kernel the switch is a node and its fibers are edges. The matching is state of the node, and a reconfiguration is an event the node handles. Edges stay as they were made, so the lookahead stays too. The packet switches of such a network are one node each.
 
@@ -218,31 +226,31 @@ What a reconfiguration costs is not one number. Published values differ by many 
 
 | Step | What spends the time | In the model |
 | --- | --- | --- |
-| Deciding | a controller | nothing: reconfigurations are a schedule given before the run |
-| The command | the cable from the controller | nothing, for the same reason |
+| Deciding | a controller | the time from the reports to the decision, in the program `Demand`. Nothing for a schedule given before the run |
+| The command | the cable from the controller | a frame on a cable from `Network::manage`, with all connections at once |
 | Reconfiguring | the switch | the reconfiguration delay |
 | Locking | the receiver at each end | the lock time of each fiber |
-| Bringing the link up | the interface at each end | a port told that its link is down until a time |
-| Draining, and restoring routes | switches and the controller | nothing: routes follow the circuits connected before the run |
+| Bringing the link up | the interface at each end | after `Network::see_light` a port is down from when its light goes until a new circuit is lit and both receivers have locked. Without it, until a time given before the run |
+| Draining, and restoring routes | switches and the controller | with `Demand` racks are told to stop, and the command follows after a drain time. Over a schedule, routes leave a circuit a guard time before it ends |
+
+There are two ways to use circuits. Over a schedule given before the run, `Network::timetable` works out the tables of every switch for each part of it, and the program `Scheduled` goes by them, which carries Opera and RotorNet. By demand, the program `Demand` has racks hold their packets apart for each other rack and report how much they hold. A controller chooses the circuits from that, with a rule that is a parameter, and packets without a circuit go over packet switches if there are any. Helios and c-Through work this way.
 
 The limits, the one that rules out most first. All are limits of what is written.
 
-1. Routes do not change during a run. This rules out every design whose paths follow its circuits, Opera and RotorNet among them. Switches will take routes by message, which failures and the paths of MRC need as well.
-2. No node is a controller, so a schedule cannot depend on what the run does. A controller gets a trait of its own, as a transport has.
-3. A port does not see its light go. Whoever writes the schedule of the circuits writes the schedule of the links.
-4. A host cannot attach to a circuit switch.
-5. A packet through a circuit switch is acted on at its last bit, so a cut-through switch behind it sees the packet one serialization delay late.
-6. A circuit switch is one node, which adds an event to every packet through it.
+1. `Demand` has one circuit switch with one fiber to each rack, and a circuit carries packets between its two racks alone.
+2. Routes do not go around a failure.
+3. A host cannot attach to a circuit switch.
+4. A packet through a circuit switch is acted on at its last bit, so a cut-through switch behind it sees the packet one serialization delay late.
+5. A circuit switch is one node, which adds an event to every packet through it.
 
-Five tests hold against arithmetic, in `tests/circuit.rs`, on every executor.
+Six tests hold against arithmetic, in `tests/circuit.rs` and `tests/demand.rs`, on every executor.
 
 - A circuit lit for T and dark for d in turn, offered more than it carries, passes T/(T + d) of the packets when T and d are whole numbers of packet times and packets begin as the circuit is lit: 9,000 of 10,000 at 900 and 100. In general a lit time passes the packets that fit in it whole: a lit time of one and a half packets in every two passes one packet in two.
 - A transfer that is k times as slow on the fixed network ends at the same time with one reconfiguration whose gap is (k - 1) times its duration on the circuit, once the fixed delays of the two paths are taken off, and one packet time later with a gap one packet time longer.
 - With no reconfiguration, a run gives the trace of the same network with fixed cables.
 - Once a reconfiguration that outlasts the run has begun, no packet crosses on that circuit. Packets that crossed before still arrive.
 - The packets hosts sent are those delivered, dropped at a port and lost at the circuit switch.
-
-The sixth does not hold yet: with no gap and no control delay, a run gives what a switch with queues at its inputs gives under the same matchings. It needs hosts that keep a queue for each destination.
+- Racks that circuits connect by demand are an input-queued switch: in 20 random scenarios each of 36 flows ends at the picosecond that a separate model of such a switch gives, with the same matchings and the same gaps.
 
 ### Presets
 
@@ -301,7 +309,7 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 76 to 118 ns per packet-hop on one thread and 53 to 86 on two, more as the network grows. A program written by hand for one of those networks takes 13 to 28 ns ([performance.md](performance.md#the-floor)). Beside other simulators on the same traffic it takes a fifth to a seventh of the time of uet-htsim, a 16th to a 24th of that of the HPCC authors' ns-3, and a 45th to a 56th of that of ns-3.49 for TCP through one link ([reproductions](../reproductions/README.md)).
+Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 76 to 118 ns per packet-hop on one thread and 53 to 86 on two, more as the network grows. A program written by hand for one of those networks takes 13 to 28 ns ([performance.md](performance.md#the-floor)). Beside other simulators on the same traffic it takes a sixth to a quarter of the time of uet-htsim, a 16th to a 24th of that of the HPCC authors' ns-3, and TIMEDCTCP of that of ns-3.49 for TCP through one link ([reproductions](../reproductions/README.md)).
 
 ## Not decided
 

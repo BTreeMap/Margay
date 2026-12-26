@@ -50,7 +50,7 @@ The authors sum up their result as completion times up to 95% shorter than with 
 
 ## Where ACKs wait
 
-`run.py` sets `ACK_HIGH_PRIO` for DCQCN and TIMELY, to put ACKs ahead of data. In the program that reads it the setting reaches the hosts and not the switches, so an ACK waits behind data at every switch. That matters for these two, because the rate of TIMELY follows the RTT and the flows of both are timed by their ACKs. Both sides of the tables have ACKs behind data at switches, `ack=1` in margay's example. With ACKs first at switches too, which `ACKS_FIRST=1` does in ns-3 and is margay's default, flows up to 10 kB at 50% load have a mean slowdown of about 1.42 with DCQCN where the tables have 1.57 to 1.66.
+`run.py` sets `ACK_HIGH_PRIO` for DCQCN and TIMELY, to put ACKs ahead of data. In the program that reads it the setting reaches the hosts and not the switches, so an ACK waits behind data at every switch. That matters for these two, because the rate of TIMELY follows the RTT and the flows of both are timed by their ACKs. Both sides of the tables have ACKs behind data at switches, `ack=1` in margay's example. With ACKs first at switches too, which `ACKS_FIRST=1` does in ns-3 and is margay's default, flows up to 10 kB at 50% load have a mean slowdown with DCQCN of 1.33 in ns-3 and 1.35 to 1.36 in margay, where the tables have 1.57 and 1.63 to 1.66.
 
 ## Differences
 

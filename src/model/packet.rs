@@ -1,5 +1,9 @@
 //! what crosses a link: a packet's description, not its bytes
 
+use super::port::WhileDown;
+use crate::kernel::Time;
+use std::sync::Arc;
+
 /// a host, by the switch port it attaches to
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Address {
@@ -149,16 +153,30 @@ pub enum Frame<P> {
         class: u8,
         paused: bool,
     },
+    /// a command to an optical circuit switch, at any port of it
+    Connect(Connections),
+    /// from an optical circuit switch: light is gone from this link, and is back at `until`.
+    /// what a port does with its packets meanwhile goes with it
+    Dark {
+        until: Time,
+        packets: WhileDown,
+    },
 }
 
-/// bytes of a pause frame
-pub(super) const PAUSE: u32 = 64;
+/// ports of an optical circuit switch, each with the one to connect it to, or nothing. all
+/// at once
+pub type Connections = Arc<[(u32, Option<u32>)]>;
+
+/// bytes of a pause frame, and of a command without its connections
+pub(super) const CONTROL: u32 = 64;
 
 impl<P> Frame<P> {
     pub fn bytes(&self) -> u32 {
         match self {
             Frame::Packet(packet) => packet.bytes,
-            Frame::Pause { .. } => PAUSE,
+            Frame::Pause { .. } => CONTROL,
+            Frame::Connect(connections) => CONTROL + 8 * connections.len() as u32,
+            Frame::Dark { .. } => 0,
         }
     }
 }
@@ -179,6 +197,8 @@ impl<P: std::hash::Hash> std::hash::Hash for Frame<P> {
         match self {
             Frame::Packet(packet) => packet.hash(state),
             Frame::Pause { class, paused } => (u64::MAX, class, paused).hash(state),
+            Frame::Connect(connections) => (u64::MAX - 1, connections).hash(state),
+            Frame::Dark { until, packets } => (u64::MAX - 2, until, packets).hash(state),
         }
     }
 }
