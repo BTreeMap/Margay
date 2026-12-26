@@ -4,7 +4,7 @@
 use super::app::Application;
 use super::directory::HostId;
 use super::host::Transport;
-use super::network::{Network, NetworkError};
+use super::network::{Network, NetworkError, SwitchId};
 use super::port::{Link, Queue};
 use super::program::Program;
 use crate::kernel::Duration;
@@ -12,6 +12,9 @@ use crate::kernel::Duration;
 pub struct FatTree {
     /// edge switch by edge switch, pod by pod
     pub hosts: Vec<HostId>,
+    /// port `p` of a core switch leads to pod `p`: to the first aggregation switch there
+    /// from the first `k / 2` core switches, to the second from the next
+    pub cores: Vec<SwitchId>,
 }
 
 impl FatTree {
@@ -48,6 +51,6 @@ impl FatTree {
                 }
             }
         }
-        Ok(FatTree { hosts })
+        Ok(FatTree { hosts, cores })
     }
 }

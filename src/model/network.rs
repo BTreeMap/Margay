@@ -372,12 +372,26 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// the link `port` sends on, for one that is not like the others
     pub fn link_from(&mut self, port: impl Into<PortOf>) -> Result<&mut Link, NetworkError> {
-        let (end, port) = self.end(port.into())?;
-        let sides =
-            (self.cables.iter_mut()).flat_map(|cable| cable.ends.iter().zip(&mut cable.links));
+        Ok(self.side(port.into())?.0)
+    }
+
+    /// the queues of `port`
+    pub fn queues_from(
+        &mut self,
+        port: impl Into<PortOf>,
+    ) -> Result<&mut Vec<Queue>, NetworkError> {
+        Ok(self.side(port.into())?.1)
+    }
+
+    fn side(&mut self, port: PortOf) -> Result<(&mut Link, &mut Vec<Queue>), NetworkError> {
+        let (end, port) = self.end(port)?;
+        let sides = (self.cables.iter_mut()).flat_map(|cable| {
+            let sides = cable.links.iter_mut().zip(&mut cable.queues);
+            cable.ends.iter().zip(sides)
+        });
         let mut from_here = sides.filter(|(near, _)| **near == end);
-        let (_, link) = from_here.nth(port as usize).expect("each port has a cable");
-        Ok(link)
+        let (_, side) = from_here.nth(port as usize).expect("each port has a cable");
+        Ok(side)
     }
 
     /// at `time` the cable at `port` is cut, and what waits at its ends is lost. it is

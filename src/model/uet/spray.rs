@@ -1,7 +1,8 @@
 //! the entropy values (EVs) one sender uses on one plane, and which of them its next
 //! packet takes (UE 1.1, 3.6.16). the standard leaves the scheme to the implementation:
-//! `Oblivious`, `Bitmap` and `Recycle` are uet-htsim's, and `Retire` is MRC's
+//! `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is MRC's
 
+use crate::kernel::{Duration, Time};
 use crate::model::{Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -12,8 +13,12 @@ pub enum Spraying {
     /// 3.6.16.4: as `Oblivious`, but an EV is passed over once after its packet was
     /// marked, 4 times after it was trimmed, 15 times after it was lost
     Bitmap,
-    /// as REPS: the EV of an ACK without ECN-CE goes first. with none at hand, `Bitmap`
+    /// the EV of an ACK without ECN-CE goes first. with none at hand, `Bitmap`
     Recycle,
+    /// REPS (Bonato et al., arXiv 2407.21625): keeps the last `kept` EVs of ACKs without
+    /// ECN-CE and uses each once. with none at hand, a random one. once a packet is lost it
+    /// goes round those it has for `freeze`, and then starts over with 16 random ones
+    Reps { kept: u16, freeze: Duration },
     /// an EV is passed over once after its packet was marked or trimmed. one that lost a
     /// packet is replaced by a spare, and is used again only after probes have come back.
     /// a sender has as many spares as it uses. without a spare it has one EV less, and
@@ -48,9 +53,26 @@ pub struct Paths {
     skip: Box<[u8]>,
     /// to use again first, oldest first. `Recycle` only
     good: VecDeque<u16>,
+    /// `Reps` only
+    ring: Ring,
     /// `Retire` only
     spare: VecDeque<u16>,
     bad: Vec<Bad>,
+}
+
+/// the EVs that REPS keeps
+#[derive(Clone, Default, Debug)]
+struct Ring {
+    /// the oldest makes room for the next
+    evs: Vec<u16>,
+    /// where the next goes
+    head: usize,
+    /// how many of the latest were not used yet
+    fresh: usize,
+    /// frozen until then, and which is next
+    frozen: Option<(Time, usize)>,
+    /// packets still to go on random EVs
+    explore: u32,
 }
 
 /// the entropy value of an index
@@ -106,6 +128,7 @@ impl Paths {
             xor: random.below(u64::from(wanted).next_power_of_two()) as usize,
             skip: vec![0; count.into()].into(),
             good: VecDeque::new(),
+            ring: Ring::default(),
             spare: (wanted..count).collect(),
             bad: Vec::new(),
         }
@@ -113,7 +136,12 @@ impl Paths {
 
     /// the EV of the next packet: its index and its value. only while `usable`
     pub fn next(&mut self, random: &mut Random) -> (u16, u32) {
-        let index = (self.good.pop_front()).unwrap_or_else(|| self.in_turn(random));
+        let index = match self.spraying {
+            Spraying::Reps { .. } => {
+                (self.ring.next()).unwrap_or_else(|| random.below(self.in_use.len() as u64) as u16)
+            }
+            _ => (self.good.pop_front()).unwrap_or_else(|| self.in_turn(random)),
+        };
         (index, self.value(index))
     }
 
@@ -154,7 +182,11 @@ impl Paths {
     }
 
     /// what became of a packet on EV `index`. true if the EV has just been given up
-    pub fn feedback(&mut self, index: u16, feedback: Feedback) -> bool {
+    pub fn feedback(&mut self, now: Time, index: u16, feedback: Feedback) -> bool {
+        if let Spraying::Reps { kept, freeze } = self.spraying {
+            self.ring.feedback(now, (index, feedback), kept, freeze);
+            return false;
+        }
         let retire = matches!(self.spraying, Spraying::Retire { .. });
         let times = match (feedback, self.spraying) {
             (Feedback::Good, Spraying::Recycle) => {
@@ -238,6 +270,54 @@ impl Paths {
     }
 }
 
+impl Ring {
+    /// none: take a random one
+    fn next(&mut self) -> Option<u16> {
+        if self.explore > 0 {
+            self.explore -= 1;
+            return None;
+        }
+        let count = self.evs.len();
+        if let Some((_, at)) = &mut self.frozen {
+            let ev = self.evs.get(*at).copied()?;
+            *at = (*at + 1) % count;
+            self.fresh = self.fresh.saturating_sub(1);
+            return Some(ev);
+        }
+        let back = self.fresh.checked_sub(1)?;
+        // the oldest of the fresh ones
+        let ev = self.evs[(self.head + count - self.fresh) % count];
+        self.fresh = back;
+        Some(ev)
+    }
+
+    fn feedback(
+        &mut self,
+        now: Time,
+        (ev, feedback): (u16, Feedback),
+        kept: u16,
+        freeze: Duration,
+    ) {
+        if feedback == Feedback::Lost && self.frozen.is_none() && self.explore == 0 {
+            self.frozen = Some((now + freeze, 0));
+        }
+        if self.frozen.is_some_and(|(until, _)| now > until) {
+            *self = Ring {
+                explore: 16,
+                ..Ring::default()
+            };
+        }
+        if feedback == Feedback::Good {
+            match self.evs.get_mut(self.head) {
+                Some(oldest) => *oldest = ev,
+                None => self.evs.push(ev),
+            }
+            self.head = (self.head + 1) % usize::from(kept);
+            self.fresh = (self.fresh + 1).min(self.evs.len());
+        }
+    }
+}
+
 /// `count` different numbers below `below`, or all if there are fewer, in random order:
 /// Floyd's algorithm, then a shuffle
 fn sample(count: u32, below: u32, random: &mut Random) -> Vec<u32> {
@@ -314,7 +394,7 @@ mod tests {
         for (seed, (feedback, rounds)) in (0..50).flat_map(|seed| sits_out.map(|out| (seed, out))) {
             let mut random = Random::new(seed, 0, 0);
             let mut paths = Paths::new(Spraying::Bitmap, 8, HASHED, &mut random);
-            assert!(!paths.feedback(5, feedback));
+            assert!(!paths.feedback(Time::ZERO, 5, feedback));
             let out = take(&mut paths, 7 * rounds, &mut random);
             assert!(!out.contains(&5), "{feedback:?}: {out:?}");
             let back = take(&mut paths, 8, &mut random);
@@ -322,13 +402,38 @@ mod tests {
         }
     }
 
+    /// REPS with room for 3: the oldest that was not used yet goes first and goes once. after
+    /// a loss it goes round what it has, and 10 us later over 16 random ones to new ones
+    #[test]
+    fn a_ring_keeps_the_latest() {
+        let us = |us| Time::ZERO + Duration::from_us(us);
+        let mut ring = Ring::default();
+        let good = |ring: &mut Ring, now, ev| {
+            ring.feedback(us(now), (ev, Feedback::Good), 3, Duration::from_us(10));
+        };
+        assert_eq!(ring.next(), None);
+        for ev in [5, 6, 7, 8] {
+            good(&mut ring, 0, ev);
+        }
+        assert_eq!([(); 2].map(|_| ring.next()), [Some(6), Some(7)]);
+        good(&mut ring, 1, 9);
+        assert_eq!([(); 3].map(|_| ring.next()), [Some(8), Some(9), None]);
+        ring.feedback(us(2), (1, Feedback::Lost), 3, Duration::from_us(10));
+        // places 0 to 2 hold 8, 9 and 7
+        let round = [(); 4].map(|_| ring.next());
+        assert_eq!(round, [Some(8), Some(9), Some(7), Some(8)]);
+        good(&mut ring, 13, 4);
+        assert_eq!([(); 16].map(|_| ring.next()), [None; 16]);
+        assert_eq!([(); 2].map(|_| ring.next()), [Some(4), None]);
+    }
+
     #[test]
     fn a_good_ev_goes_first() {
         let mut random = Random::new(1, 0, 0);
         let mut paths = Paths::new(Spraying::Recycle, 16, HASHED, &mut random);
-        paths.feedback(9, Feedback::Good);
-        paths.feedback(3, Feedback::Good);
-        paths.feedback(4, Feedback::Marked);
+        paths.feedback(Time::ZERO, 9, Feedback::Good);
+        paths.feedback(Time::ZERO, 3, Feedback::Good);
+        paths.feedback(Time::ZERO, 4, Feedback::Marked);
         assert_eq!(take(&mut paths, 2, &mut random), [9, 3]);
         let rest = take(&mut paths, 15, &mut random);
         assert!(!rest.contains(&4), "{rest:?}");
@@ -341,7 +446,7 @@ mod tests {
         let mut random = Random::new(1, 0, 0);
         let mut paths = Paths::new(Spraying::Bitmap, 8, HASHED, &mut random);
         for index in 0..8 {
-            paths.feedback(index, Feedback::Marked);
+            paths.feedback(Time::ZERO, index, Feedback::Marked);
         }
         let last = take(&mut paths, 1, &mut random)[0];
         let left = (0..8).filter(|index| paths.skip[*index] > 0);
@@ -357,8 +462,11 @@ mod tests {
         let mut paths = Paths::new(RETIRE, 8, routed, &mut random);
         let evs: BTreeSet<u32> = (0..8).map(|_| paths.next(&mut random).1).collect();
         assert!(evs.len() == 8 && evs.iter().all(|ev| *ev < 100));
-        assert!(paths.feedback(2, Feedback::Lost));
-        assert!(!paths.feedback(2, Feedback::Lost), "known already");
+        assert!(paths.feedback(Time::ZERO, 2, Feedback::Lost));
+        assert!(
+            !paths.feedback(Time::ZERO, 2, Feedback::Lost),
+            "known already"
+        );
         let now = sorted(take(&mut paths, 8, &mut random));
         assert_eq!(now, [0, 1, 3, 4, 5, 6, 7, 8]);
         // two come back, one does not, and the count starts again
@@ -376,7 +484,7 @@ mod tests {
         assert_eq!(sorted(take(&mut paths, 8, &mut random)), now);
         // the last of eight spares: seven others go first
         for index in now {
-            assert!(paths.feedback(index, Feedback::Lost));
+            assert!(paths.feedback(Time::ZERO, index, Feedback::Lost));
         }
         let now = sorted(take(&mut paths, 8, &mut random));
         assert_eq!(now, [2, 9, 10, 11, 12, 13, 14, 15]);
@@ -389,7 +497,7 @@ mod tests {
     fn without_a_spare_the_others_go_on() {
         let mut random = Random::new(3, 0, 0);
         let mut paths = Paths::new(RETIRE, 4, (Multipath::SourceRouting, 4), &mut random);
-        assert!((0..5).all(|index| paths.feedback(index, Feedback::Lost)));
+        assert!((0..5).all(|index| paths.feedback(Time::ZERO, index, Feedback::Lost)));
         for _ in 0..3 {
             assert_eq!(sorted(take(&mut paths, 3, &mut random)), [5, 6, 7]);
             assert_eq!(paths.probe().len(), 5);
@@ -400,7 +508,7 @@ mod tests {
         seen.dedup();
         assert_eq!(seen, [1, 5, 6, 7]);
         for index in seen {
-            assert!(paths.usable() && paths.feedback(index, Feedback::Lost));
+            assert!(paths.usable() && paths.feedback(Time::ZERO, index, Feedback::Lost));
         }
         assert!(!paths.usable());
     }

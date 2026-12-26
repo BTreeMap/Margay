@@ -1,9 +1,11 @@
 //! the Ultra Ethernet transport on a fat tree, with uet-htsim's numbers and its
 //! connection matrices:
-//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [trim=1] [reordering=0] [threads=1]
+//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] [reordering=0] [threads=1]
 //! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does. `cc` is
 //! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is oblivious, bitmap or recycle, which is that
-//! simulator's `mixed`. `trim=0`: switches drop, and queues hold 5 BDP. `reordering`: the
+//! simulator's `mixed`, or reps. `evs`: how many entropy values a flow has. `ack`: bytes of
+//! payload after which a receiver ACKs. `slow`: that many core switches send to the first pod
+//! at a quarter of the speed. `trim=0`: switches drop, and queues hold 5 BDP. `reordering`: the
 //! reordering window in microseconds, and 0 for none.
 //! any number of threads gives the same lines
 
@@ -43,7 +45,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
             "usage: ue_1_1 <k> <connection matrix> [seed=1] [gbps=100] [cc=nscc] \
-                    [spraying=recycle] [trim=1] [reordering=0] [threads=1]"
+                    [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] \
+                    [reordering=0] [threads=1]"
                 .into(),
         );
     };
@@ -100,7 +103,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         None | Some("recycle") => Spraying::Recycle,
         Some("bitmap") => Spraying::Bitmap,
         Some("oblivious") => Spraying::Oblivious,
-        Some(other) => return Err(format!("spraying={other}: oblivious, bitmap or recycle").into()),
+        Some("reps") => uet_htsim_65ea315::REPS,
+        Some(other) => {
+            return Err(format!("spraying={other}: oblivious, bitmap, recycle or reps").into());
+        }
     };
     let reordering = Duration::from_us(option("reordering", 0)?);
     let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trimming);
@@ -108,6 +114,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         nscc: base.nscc.filter(|_| nscc),
         rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
         spraying,
+        evs: option("evs", base.evs.into())? as u16,
+        ack_gen_trigger: option("ack", base.ack_gen_trigger.into())? as u32,
         early_loss: (reordering > Duration::ZERO).then_some(EarlyLoss {
             reordering_window: reordering,
             tail_loss_time: reordering,
@@ -116,13 +124,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let mut network = Network::new(seed);
     let host = |number| (Uet::new(config, Random::new(seed, number, 0)), Arrivals);
+    let k: u32 = k.parse()?;
     let tree = FatTree::new(
         &mut network,
-        k.parse()?,
+        k,
         (Duration::ZERO, link),
         (&queues, &HOST),
         host,
     )?;
+    // from the first core switches down to the first pod
+    for core in tree.cores.iter().take(option("slow", 0)? as usize) {
+        network.link_from((*core, 0))?.speed = Speed::per_byte(speed.byte() * 4);
+        for queue in network.queues_from((*core, 0))? {
+            queue.size /= 4;
+            if let Some(marking) = &mut queue.marking {
+                (marking.kmin, marking.kmax) = (marking.kmin / 4, marking.kmax / 4);
+            }
+        }
+    }
 
     // lines of htsim's format: "7->5 id 1 start 0 size 2000000", start in microseconds
     let mut flows = Vec::new();

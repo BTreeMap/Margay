@@ -50,6 +50,12 @@ pub const fn nscc(speed: Speed, base_rtt: Duration, trimming: bool) -> nscc::Con
     }
 }
 
+/// `UecMpReps`, for an ACK per packet
+pub const REPS: Spraying = Spraying::Reps {
+    kept: 8,
+    freeze: Duration::from_ms(10),
+};
+
 /// RCCC as it is there: a pull is for four packets of 4,096 bytes, whatever the size of one
 pub const fn rccc(speed: Speed, base_rtt: Duration) -> rccc::Config {
     let unit = speed.time(256).as_ps() * 100 / ue_1_1::CREDIT_RATE;

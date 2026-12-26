@@ -14,6 +14,7 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 | `nscc(..).fi`, `eta`, `alpha` | the standard's, with the payload of 4,086 bytes for the MTU | `initNsccParams` in `uec.cpp` uses `_mss` |
 | `nscc(..).qa_threshold` | 4 times the target | `initNsccParams`, with trimming and without |
 | `nscc(..).average_for_invalid` | true | `processAck`: an ACK without a valid RTT is taken to have the average delay |
+| `REPS` | 8 values, frozen for 10 ms | `repsBufferSize` and `exit_freeze_after` in `buffer_reps.cpp` |
 | `rccc(..).grant` | 16,384 bytes | `UecSink::_credit_per_pull`: four packets of 4,096 bytes, whatever their size is set to |
 | `rccc(..).interval` | their time at 99% of the link | `main_uec.cpp` makes each `UecPullPacer` with a rate of 0.99 |
 | `rccc(..).share` | true | `computePullTarget` in `uec.cpp` divides what it asks for by `activeSources()` |

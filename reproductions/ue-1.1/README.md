@@ -1,6 +1,6 @@
 # Ultra Ethernet
 
-[Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and limits all of them together: by a window at the sender that follows ECN marks and delay (NSCC), by credit from the receiver (RCCC), or by both. The reference is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the consortium. On the same flows the median and the last flow completion time (FCT) under NSCC have ranges over four seeds that overlap in all twelve cases below. Under RCCC, alone or with NSCC, they are within 1% in nine cases, except one median. margay takes a ninth to two fifths of the time.
+[Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and limits all of them together: by a window at the sender that follows ECN marks and delay (NSCC), by credit from the receiver (RCCC), or by both. The reference is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the consortium. On the same flows the median and the last flow completion time (FCT) under NSCC have ranges over four seeds that overlap in all twelve cases below, and in four more with slow links that compare schemes of packet spraying, [REPS](https://doi.org/10.1145/3767295.3769320) (Bonato et al., EuroSys 2026) among them. Under RCCC, alone or with NSCC, they are within 1% in nine cases, except one median. margay takes a ninth to two fifths of the time.
 
 ## What was run
 
@@ -40,6 +40,25 @@ The table gives FCT in microseconds and the number of packets sent again, each a
 | | margay | 1,954 to 2,184 | 2,468 to 2,477 | 424 to 435 |
 
 In the last row uet-htsim runs with `-sleek`, which counts the packets that arrived out of order, and margay with a reordering window of 18 µs, one and a half base RTTs.
+
+## Packet spraying around slow links
+
+A sender picks an entropy value for each packet, and the standard leaves the choice to it. The table compares four schemes in a permutation of 1,024 hosts in which eight core switches send to the first pod at a quarter of the speed, uet-htsim's `-failed 8`. The receiver ACKs every packet, and a flow has 128 entropy values. FCT is in microseconds, each a range over four seeds.
+
+| Scheme | Simulator | Median FCT | 99th | Last FCT | Sent again |
+| --- | --- | --- | --- | --- | --- |
+| oblivious | uet-htsim | 200.8 to 201.5 | 253.0 to 259.8 | 265.6 to 298.3 | 3,434 to 3,826 |
+| | margay | 200.5 to 202.0 | 248.6 to 264.1 | 273.5 to 283.0 | 3,150 to 3,682 |
+| bitmap | uet-htsim | 194.5 to 194.7 | 212.0 to 215.9 | 220.0 to 223.5 | 640 to 724 |
+| | margay | 194.5 to 194.8 | 210.8 to 213.5 | 217.6 to 227.3 | 650 to 715 |
+| recycle | uet-htsim | 188.6 to 188.9 | 202.4 to 203.8 | 203.6 to 207.8 | 212 to 257 |
+| | margay | 188.9 to 189.1 | 202.8 to 203.4 | 205.2 to 207.7 | 228 to 291 |
+| REPS | uet-htsim | 190.2 to 190.7 | 203.8 to 204.8 | 207.0 to 211.4 | 225 to 281 |
+| | margay | 190.4 to 190.5 | 203.3 to 204.3 | 208.8 to 214.2 | 262 to 322 |
+
+Oblivious goes round all entropy values whatever happens to them. Bitmap leaves out those that came back with ECN marks or losses. Recycle takes those whose packets came back clean first, and with none at hand does as bitmap. REPS keeps the last eight clean ones, uses each once, and holds on to them after a loss that a timeout found.
+
+The medians agree within 0.3% and the order of the schemes is the same. What a scheme learns from feedback makes the 99th percentile 16% to 21% shorter than without. uet-htsim calls recycle `mixed`.
 
 ## RCCC
 
@@ -99,6 +118,7 @@ $ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1
 $ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
 $ cargo run --release --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
 $ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
+$ cargo run --release --example ue_1_1 -- 16 perm_1024n_1024c_0u_2000000b.cm seed=1 spraying=reps evs=128 ack=4000 slow=8
 ```
 
 The first argument is the number of ports of a switch: 4, 8 and 16 give 16, 128 and 1,024 hosts.

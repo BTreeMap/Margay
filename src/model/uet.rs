@@ -554,12 +554,12 @@ impl Sender {
     }
 
     /// takes `psn`, which is in flight, for lost. returns its flow
-    fn lose(&mut self, psn: u32, config: &Config, down: u16) -> &mut Sending {
+    fn lose(&mut self, now: Time, psn: u32, config: &Config, down: u16) -> &mut Sending {
         let sent = *self.slot(psn).expect("it is in flight");
         self.ccc.on_inferred_loss(config, sent.bytes.into());
         // a link that is down at one end says nothing of the paths between
         if (down | self.peer_down) & bit(sent.path.port.into()) == 0 {
-            self.feedback(sent.path, Feedback::Lost);
+            self.feedback(now, sent.path, Feedback::Lost);
         }
         self.repeat(psn)
     }
@@ -568,13 +568,13 @@ impl Sender {
         &mut self.planes[usize::from(path.port)].paths
     }
 
-    fn feedback(&mut self, path: Path, feedback: Feedback) {
-        self.paths(path).feedback(path.ev, feedback);
+    fn feedback(&mut self, now: Time, path: Path, feedback: Feedback) {
+        self.paths(path).feedback(now, path.ev, feedback);
     }
 
     /// takes for lost what the SACK lacks and left a reordering window before `cause`, when
     /// the packet left that caused it
-    fn infer_lost(&mut self, ack: &Ack, cause: Time, config: &Config, down: u16) {
+    fn infer_lost(&mut self, now: Time, ack: &Ack, cause: Time, config: &Config, down: u16) {
         let Some(EarlyLoss {
             reordering_window, ..
         }) = config.early_loss
@@ -587,7 +587,7 @@ impl Sender {
             lacks &= lacks - 1;
             match self.in_flight(psn) {
                 Some(sent) if sent.at + reordering_window <= cause => {
-                    self.lose(psn, config, down).missed += 1;
+                    self.lose(now, psn, config, down).missed += 1;
                 }
                 // those that follow left later still
                 Some(sent) if sent.again == 0 => return,
@@ -902,14 +902,14 @@ impl Uet {
         }
         match (p, m) {
             (true, _) => sender.paths(path).passed(path.ev),
-            (false, true) => sender.feedback(path, Feedback::Marked),
-            (false, false) => sender.feedback(path, Feedback::Good),
+            (false, true) => sender.feedback(now, path, Feedback::Marked),
+            (false, false) => sender.feedback(now, path, Feedback::Good),
         }
         let rtt = sent_at.filter(|_| !p).map(|at| now - at);
         (sender.ccc).on_ack(config, now, newly_rcvd_bytes, m, rtt);
         // a packet sent again says nothing of the others: in a class of its own it overtakes
         if let Some(at) = sent_at.filter(|_| !ack.cause.retx) {
-            sender.infer_lost(&ack, at, config, self.down);
+            sender.infer_lost(now, &ack, at, config, self.down);
         }
         if newly_rcvd_bytes > 0 {
             sender.backoff = 0;
@@ -952,7 +952,7 @@ impl Uet {
             (true, true) => Feedback::Marked,
             (true, false) => Feedback::Good,
         };
-        sender.feedback(path, feedback);
+        sender.feedback(now, path, feedback);
         self.wake(nack.src, nic);
     }
 
@@ -972,7 +972,7 @@ impl Uet {
         while let Some((at, psn)) = sender.oldest()
             && at + rto <= now
         {
-            sender.lose(psn, config, self.down).timeouts += 1;
+            sender.lose(now, psn, config, self.down).timeouts += 1;
             expired = true;
         }
         if expired {
