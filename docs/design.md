@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer and PFC, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP and PowerTCP, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP and PowerTCP, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 
@@ -111,7 +111,7 @@ Everything a network engineer would name is a model: a port, a queue, a switch, 
 
 Switch latency is added to the minimum delay of every edge into the switch, so it costs no event and lengthens the lookahead. Broadcom gives 250 ns for [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), where 2 m of cable take 10 ns. What this simplifies: a switch's queues see a packet only at the end of that time.
 
-Credit-based flow control shows why the kernel has no notion of a packet. Its credits, like the acknowledgements of link layer retry, are 8-byte control ordered sets sent between frames (UE 1.1 §6.2), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would need a change for each. Here credits are messages on an edge, and link layer retry is time that a port adds to a packet and to all behind it.
+Credit-based flow control shows why the kernel has no notion of a packet. Its credits, like the acknowledgements of link layer retry, are 8-byte control ordered sets that may go into the middle of a frame (UE 1.1 §5.2.11), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would need a change for each. Here credits are messages on an edge of their own, and link layer retry is time that a port adds to a packet and to all behind it.
 
 ### What the models must carry
 
@@ -129,7 +129,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Weighted round robin between traffic classes | NDP (headers 10:1), UE traffic classes | queue discipline | strict priority only |
 | A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | written |
 | PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | written |
-| Credit-based flow control per virtual channel | UE 1.1 §5.2 | the same with credits | not written |
+| Credit-based flow control per virtual channel | UE 1.1 §5.2 | the same with credits | written, but not through an optical circuit switch |
 | Link layer retry | UE 1.1 §5.1 | a link that sends a lost packet again, and all after it | written, as the time it takes |
 | Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
 | Credit packets that switches rate-limit, and data that returns on the path its credit took | ExpressPass | a rate limit on a queue, and ECMP that picks one path for both directions | not written |

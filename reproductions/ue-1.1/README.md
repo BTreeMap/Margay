@@ -87,6 +87,21 @@ The table gives the same for RCCC alone. In the last case two flows of 250 kB jo
 
 In the incast of 127, RCCC sends a twelfth of the packets again that NSCC does, because after its first window a sender sends nothing that the receiver did not ask for. Inside the fabric it is the other way round. In the permutation of 1,024 every receiver asks for 99% of its link, nothing slows a sender down when queues build on the way, and RCCC alone sends more than a thousand packets again where NSCC sends 0 to 13. With both, the standard's recommendation, the permutation sends 0 to 11 again in uet-htsim and 3 to 11 in margay. The last flow of the incast then ends at 20,889 to 20,893 µs and at 21,072 to 21,097.
 
+## Flow control on long cables
+
+The standard has credit-based flow control (CBFC) beside PFC, and says what a cable longer than expected does to each (Section 5.2.2): with PFC buffers overflow, and with CBFC the link is underused. `examples/ue_1_1_cbfc.rs` shows both. Eight hosts are on one switch at 800 Gb/s, whose shared buffer has 256 kB for each port. With PFC 144 kB of them are for what still arrives after a pause, enough for 100 m of cable. With CBFC all of them are credits.
+
+The table shows the share of the link that one sender gets, and the packets dropped in 5 ms when seven hosts send to one.
+
+| Cable | One sender, PFC | One sender, CBFC | Dropped of seven, PFC | Dropped of seven, CBFC |
+| --- | --- | --- | --- | --- |
+| 2 to 150 m | 100% | 100% | 0 | 0 |
+| 200 m | 100% | 100% | 22 | 0 |
+| 300 m | 100% | 73.7% | 113,593 | 0 |
+| 500 m | 100% | 45.8% | 174,204 | 0 |
+
+The shares are what the credits last for. At 500 m a packet of 4,160 bytes is at the switch after 2,792 ns, and its credits are back 2,500 ns later. The credits are enough for 58 packets, which take 2,424 ns on the wire, 45.8% of that loop. `tests/cbfc.rs` holds margay to such arithmetic to the picosecond, and to a second model of one link for packets of random size.
+
 ## Differences
 
 - With RCCC the standard has no rule for when a sender asks for an ACK. In the incast of 127 a sender has its turn every 168 µs, and its last packets wait for an ACK until more bytes have arrived, which is after the RTO of 101 µs. By the text alone margay had 30,921 timeouts of packets that had arrived, and the last flow ended at 31.3 ms. uet-htsim asks for an ACK with the packet that spends the last credit, and margay does so too.
@@ -122,3 +137,7 @@ $ cargo run --release --example ue_1_1 -- 16 perm_1024n_1024c_0u_2000000b.cm see
 ```
 
 The first argument is the number of ports of a switch: 4, 8 and 16 give 16, 128 and 1,024 hosts.
+
+```console
+$ cargo run --release --example ue_1_1_cbfc
+```

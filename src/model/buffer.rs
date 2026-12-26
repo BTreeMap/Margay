@@ -94,6 +94,12 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
+        if let (Some(pfc), Some(cbfc)) = (buffer.pfc, buffer.cbfc) {
+            assert!(
+                pfc.classes & cbfc.classes == 0,
+                "a class is lossless by PFC or by credits"
+            );
+        }
         let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
         Shared {
             buffer,
