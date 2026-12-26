@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. It can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-five papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, which CI checks on x86-64 and on ARM64. One part of that is [proved](https://github.com/BTreeMap/Margay/blob/main/docs/design.md#proofs), of the code that runs: with several threads or one, no message comes late for its node. A run can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-five papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 
@@ -136,7 +136,7 @@ The table shows how many times as long other simulators take for the same flows,
 ## Not there yet
 
 - Receiver-driven transports with priorities, such as Homa.
-- Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
+- Proofs of the rest of the kernel. That every event is delivered once and in order is tested.
 
 [design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) defines the terms and says what is built and why. [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) says what 0.1.0 means.
 

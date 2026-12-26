@@ -385,7 +385,7 @@ impl<M, T> Cells<M, T> {
     /// goes on to `pass`. there is nothing to do in the passes before it
     pub(super) fn turn(&mut self, pass: u64) {
         self.calendar.turn(pass);
-        self.horizon = self.calendar.horizon(pass);
+        self.horizon = self.calendar.bounds.horizon(pass);
         // before this pass sends anything: of two messages that arrive over one edge at one
         // time, the one sent first is in the cell first
         while let Some((time, _)) = self.far.peek()
@@ -407,7 +407,7 @@ impl<M, T> Cells<M, T> {
     /// the first pass from `pass` on that has something to do
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
         let far = self.far.peek();
-        let far = far.map(|(time, _)| self.calendar.sees(time).max(pass));
+        let far = far.map(|(time, _)| self.calendar.bounds.sees(time).max(pass));
         self.calendar.soonest(pass).into_iter().chain(far).min()
     }
 

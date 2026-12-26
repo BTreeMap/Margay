@@ -1,5 +1,6 @@
 //! orders and delivers events. knows no protocol: see docs/design.md
 
+mod bounds;
 mod calendar;
 mod checksum;
 mod error;

@@ -8,6 +8,7 @@
 //! hears from: for the switch of some hosts, what comes down to it, the hosts, and what
 //! leaves for elsewhere. so the packets that come down are a step behind in each pass
 
+use super::bounds::{self, Visit};
 use super::inputs::{Edge, Sealed};
 use super::node::Node;
 use std::cmp::Reverse;
@@ -24,13 +25,22 @@ pub(super) struct Plan {
     pub(super) home: Vec<(u32, u32)>,
 }
 
-/// when in a pass a node is visited, and how far it runs
-#[derive(Clone, Copy)]
-pub(super) struct Visit {
-    pub(super) phase: u32,
-    /// it is a step behind the nodes that begin
-    pub(super) late: bool,
-    pub(super) reach: u64,
+impl Plan {
+    /// whether no message can come late for its node, over any edge
+    pub(super) fn is_safe<N: Node>(&self, sealed: &Sealed<N>) -> bool {
+        let is_safe = |from: usize, to: usize, delay| {
+            let (visit, next) = (self.visits[from], self.visits[to]);
+            let ((thread, place), (other, later)) = (self.home[from], self.home[to]);
+            // threads hand over what they send at the end of a phase
+            let after = visit.phase < next.phase
+                || visit.phase == next.phase && thread == other && place < later;
+            bounds::is_safe(self.step, visit, next, delay, after)
+        };
+        (0..sealed.nodes.len()).all(|from| {
+            let mut edges = sealed.from(from as u32).iter();
+            edges.all(|edge| to(edge).all(|to| is_safe(from, to, edge.minimum)))
+        })
+    }
 }
 
 pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
@@ -285,5 +295,49 @@ impl<'a, N: Node> Graph<'a, N> {
             *before += weight(node);
         }
         thread
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::Duration;
+    use crate::model::presets::ieee_802_3dj_2026::ethernet;
+    use crate::model::{Network, OpenLoop, Queue, cable};
+
+    /// two leaves of three hosts, two spines
+    #[test]
+    fn a_plan_goes_as_far_as_is_safe() {
+        let mut network = Network::new(1);
+        let queues = [Queue::new(1 << 20)];
+        let spines = [(); 2].map(|()| network.switch(Duration::from_ns(250)));
+        for _ in 0..2 {
+            let leaf = network.switch(Duration::from_ns(250));
+            for spine in spines {
+                let link = ethernet(800, cable(50));
+                network.link(leaf, spine, link, &queues).unwrap();
+            }
+            for _ in 0..3 {
+                let nic = OpenLoop::new(4_096, 100, 0, false);
+                let link = ethernet(800, cable(2));
+                let host = network.host(leaf, link, (&queues, &queues), nic, ());
+                host.unwrap();
+            }
+        }
+        let sealed = network.build().unwrap().0.seal();
+        for threads in 1..4 {
+            let mut plan = plan(&sealed, threads);
+            assert!(plan.is_safe(&sealed));
+            plan.step += 1;
+            assert!(!plan.is_safe(&sealed));
+            plan.step -= 1;
+            let visits = plan.visits.clone();
+            // a late node may be visited after all it hears from, a step sooner than it must be
+            for node in (0..plan.visits.len()).filter(|node| !visits[*node].late) {
+                plan.visits[node].reach += 1;
+                assert!(!plan.is_safe(&sealed), "node {node} on {threads} threads");
+                plan.visits[node].reach -= 1;
+            }
+        }
     }
 }

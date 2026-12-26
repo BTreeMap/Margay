@@ -44,6 +44,16 @@ jobs:
       # what crates.io gets, built from the packed files alone
       - run: cargo package --locked
 
+  # what Verus proves of the code that runs
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Verus runs on the compiler margay is pinned to
+      - run: rustup toolchain install
+      - run: proofs/verify.sh
+
   # no part of the crate, so nothing below waits for it
   astra-sim:
     runs-on: ubuntu-24.04
@@ -58,7 +68,7 @@ jobs:
   # to crates.io, if it lacks the version in Cargo.toml
   publish:
     if: github.repository == 'BTreeMap/Margay' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, proofs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

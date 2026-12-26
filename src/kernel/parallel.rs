@@ -79,12 +79,17 @@ impl<N: Node> Parallel<N> {
     fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
         let sealed = inputs.seal();
         let threads = threads.clamp(1, sealed.nodes.len().max(1));
+        let plan = plan(&sealed, threads);
+        assert!(
+            plan.is_safe(&sealed),
+            "with this plan a message can come late"
+        );
         let Plan {
             visits,
             phases,
             step,
             home,
-        } = plan(&sealed, threads);
+        } = plan;
         let home: Arc<[(u32, u32)]> = home.into();
         let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new(home.clone())).collect();
         let mut orders = vec![Vec::new(); threads];
@@ -476,7 +481,7 @@ impl<N: Node> Crew<N> {
     /// adds what this thread found in the pass
     fn report(&mut self, turn: Turn, report: &mut Report<N>) {
         let cells = cells(&mut self.out);
-        let covered = cells.calendar.covered(turn.pass);
+        let covered = cells.calendar.bounds.covered(turn.pass);
         let soonest = cells.soonest(turn.pass + 1);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
         report.violation = first(report.violation, self.violation);
@@ -488,13 +493,12 @@ impl<N: Node> Crew<N> {
 
     /// what follows the pass, from the reports of all threads
     fn next(&mut self, turn: Turn, report: &mut Report<N>) -> Turn {
-        let calendar = &cells(&mut self.out).calendar;
-        let covered = |pass| calendar.covered(pass);
+        let bounds = cells(&mut self.out).calendar.bounds;
         let until = (report.violation).map_or(turn.until, |violation| {
             turn.until.min(violation.time.as_ps())
         });
         let soonest = report.soonest.take();
-        let next = soonest.filter(|pass| covered(pass - 1) < Some(until));
+        let next = soonest.filter(|pass| bounds.covered(pass - 1) < Some(until));
         Turn {
             pass: next.unwrap_or(turn.pass),
             until,

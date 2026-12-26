@@ -44,7 +44,7 @@ The results:
 
 The proofs:
 
-17. The engine rests on two statements: a pass gives a node no event past its bound, and no event is sent to a node before a bound it has reached. Both are proved in Verus and checked in CI, and [design.md](design.md#proofs) says for every other step of the argument which test stands in for a proof. We have not yet run Verus on this code.
+17. Done: in `Parallel` no message comes late for its node. Verus proves it of the code that runs and CI checks the proof. [design.md](design.md#proofs) says for every other step of the argument what stands in for a proof.
 
 30 to 50 reproductions remain the bar for calling margay reliable. That is 1.0.
 
@@ -55,4 +55,4 @@ The proofs:
 3. More published results: Homa ([reproductions](../reproductions/README.md#next)).
 4. The engine, line 3, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few, and Vegas uses 28 points less of a circuit than there.
-6. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.
+6. More proofs, in the order given under [Proofs](design.md#proofs): every event is delivered once and in order, and every packet a port accepts is accounted for.

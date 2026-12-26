@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP, PowerTCP and Swift, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP, PowerTCP and Swift, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. [Bindings](../bindings/README.md) let programs in C and C++ use it, ASTRA-sim among them. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 
@@ -93,7 +93,7 @@ Between two calls of `run` a run is data: its nodes, their pending events and it
 
 `Sequential` keeps all pending events in one binary heap and delivers the least. It is the reference of principle 2, short enough to check by reading, and it is slow.
 
-`Parallel` is the one to use, on one thread as on many. It has no queue of all events. The messages and timers that are pending for a node are kept with that node, and the executor goes over the nodes in passes. Messages more than 16 passes ahead, which only a long link has, wait in a heap for each thread. A pass gives each node every event up to a bound, in the order of `Sequential`. The bound is safe if no event before it can still be sent to the node, which is the rule of Chandy and Misra ([Misra's 1986 survey](https://doi.org/10.1145/6462.6485) has the proof on paper).
+`Parallel` is the one to use, on one thread as on many. It has no queue of all events. The messages and timers that are pending for a node are kept with that node, and the executor goes over the nodes in passes. Messages more than 16 passes ahead, which only a long link has, wait in a heap for each thread. A pass gives each node every event up to a bound, in the order of `Sequential`. The bound is safe if no event before it can still be sent to the node, which is the rule of Chandy and Misra ([Misra's 1986 survey](https://doi.org/10.1145/6462.6485) has the proof on paper, and [Proofs](#proofs) has one for these passes that a machine checks).
 
 The bound comes from distances in the graph. Some nodes are chosen to begin, enough of them that every cycle of edges goes through one. In a network those are the hosts. The reach of a node is the minimum delay on a path to it from a node that begins, and the lookahead is the minimum delay on a path from one that begins to another or back to itself. Once all that begin have run to time t, every other node can run to t plus its reach, if those on the way to it have. Then all that begin can run to t plus the lookahead, and the next pass follows. [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) bounds a node by its distance to others in the same way, and so does Ayani, *A parallel simulation scheme based on the distance between objects* (1989).
 
@@ -281,8 +281,9 @@ Proved means a machine-checked proof about the Rust code that runs. Checked mean
 | --- | --- |
 | A send respects its edge's minimum delay and order, and time does not overflow | checked on every send |
 | Input is well formed | checked before the first event |
-| `Sequential` delivers each node's events once, in order | assumed until proved |
-| `Parallel` delivers the same sequences and the same trace | assumed until proved. The tests compare checksums and traces of both executors on every scenario |
+| `Sequential` delivers each node's events once, in order | assumed. It is short enough to check by reading |
+| In `Parallel` no message comes late for its node | [proved](#proofs) |
+| `Parallel` delivers the same sequences and the same trace | tested. Checksums and traces of both executors are compared on every scenario |
 | Ports that run on their own fare as in a whole switch | tested on three networks, with every flow, loss and counter compared |
 | Handlers are pure | assumed. The lints and the checksum are evidence |
 | A model follows its specification | measured against the specification's text and a second implementation |
@@ -290,9 +291,23 @@ Proved means a machine-checked proof about the Rust code that runs. Checked mean
 
 ### Proofs
 
-Proofs will be written in [Verus](https://github.com/verus-lang/verus), at a pinned version, on the Rust code that runs. Nothing is proved today. Proofs start when the kernel's interface has stopped changing, because proof is the expensive part: the case studies in the [Verus paper](https://doi.org/10.1145/3694715.3695952) have 31,000 lines of proof for 6,100 lines of code. Principle 4 bounds that cost: the kernel's proof mentions no protocol, so no model can break it.
+One statement is proved: in `Parallel` no message comes late, that is, at a time its node has already passed. [Verus](https://github.com/verus-lang/verus) proves it of the functions that run, in `src/kernel/bounds.rs`, for every value of 64 bits. `proofs/verify.sh` checks the proof at a pinned release of Verus, and CI runs it. Other compilers skip what is written for Verus, so margay does not depend on it.
 
-The proofs planned, in order: a pass gives a node no event past its bound, and no event is sent to a node before a bound it has reached. Every event is delivered once, in the order of `Sequential`. Every packet a port accepts is transmitted, dropped with a record, or still queued. We found no machine-checked proof of a parallel simulation kernel in two searches, so the second may not succeed. If it does not, its basis stays checked.
+The argument goes over passes. A node that has had p passes has got its events before a time run(p) and none from there on. For a node that begins, run(p) is p − 1 times the lookahead. For any other its reach comes on top, and a late node, in the first part of a cluster, is one pass behind. In the pass after those a node gets events from run(p) on, so what it sends over an edge of delay d arrives at run(p) + d or later. By then the receiver has had p passes, or p + 1 if a pass visits it before the sender. So the edge is safe if run(p) + d of the sender is no less than the receiver's run after that many passes. From the third pass on both grow by one lookahead a pass, so three passes decide for all of them.
+
+`Parallel` computes those three for every edge before a run and refuses a plan that fails. The code that makes the plan is long and full of choices, and need not be trusted: a mistake in it stops the run or makes it slower, and does not make it wrong. The table says what each step of the argument rests on.
+
+| Step | Basis |
+| --- | --- |
+| Every edge of a plan is safe | checked before a run |
+| Over a safe edge no message comes late, in any pass | proved |
+| A pass covers the time that a message is put down for, a visit ends at the last time its pass covers, and no message is left waiting in the heap for a pass that needs it | proved of the times. The tests check the loops that use them |
+| A pass visits nodes in the order of its plan, and threads exchange messages between its parts | tested: every test runs on `Sequential` and on `Parallel` with one, two and three threads, and compares events, trace and checksum |
+| A visit gives a node its events in the order of `Sequential` | tested in the same way |
+
+The proof rests on Verus and on Z3 beneath it. Verus is young, and its tracker has open reports of unsoundness, for instance in its evaluation of terms ([3088](https://github.com/verus-lang/verus/issues/3088)), in blocks that change a variable ([3035](https://github.com/verus-lang/verus/issues/3035)) and in what it assumes of maps ([3029](https://github.com/verus-lang/verus/issues/3029)). The proof uses none of that: it is arithmetic on integers, without recursion, collections or traits. The pinned release has the fix of a flaw around `Ord::max` by which a program could prove `false` ([3766](https://github.com/verus-lang/verus/issues/3766)). Two things guard against a prover that proves too much. The script also runs the theorem with `false` for its claim, and wants it refused. And unit tests try the same statements on small numbers one by one, without Verus.
+
+What is planned next: every event is delivered once, in the order of `Sequential`, and every packet that a port accepts is transmitted, dropped with a record, or still queued. Principle 4 bounds the cost of the first, as the kernel's proof mentions no protocol and no model can break it. We found no machine-checked proof of a parallel simulation kernel in two searches.
 
 ### The checksum
 
