@@ -1,7 +1,7 @@
 //! all a run starts from: nodes, edges, input events. checked as given
 
 use super::error::InputError;
-use super::node::{Incoming, Node, NodeId, Outgoing, Source};
+use super::node::{Incoming, Node, NodeId, Outgoing, rank};
 use super::time::{Duration, Time};
 
 /// a copy runs the same
@@ -10,7 +10,7 @@ pub struct Inputs<N: Node> {
     edges: Vec<(u32, Edge)>,
     fan_out: Vec<u32>,
     fan_in: Vec<u32>,
-    events: Vec<(u64, u32, N::Message)>,
+    events: Vec<(u64, u32, N::Input)>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,12 +26,12 @@ pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
     pub(super) first: Vec<u32>,
     pub(super) edges: Vec<Edge>,
-    pub(super) events: Vec<(u64, u32, N::Message)>,
+    pub(super) events: Vec<(u64, u32, N::Input)>,
 }
 
 impl<N: Node + Clone> Clone for Inputs<N>
 where
-    N::Message: Clone,
+    N::Input: Clone,
 {
     fn clone(&self) -> Inputs<N> {
         Inputs {
@@ -82,9 +82,7 @@ impl<N: Node> Inputs<N> {
             return Err(InputError::ZeroDelay { from, to });
         }
         let (out, into) = (self.fan_out[from.0 as usize], self.fan_in[to.0 as usize]);
-        let rank = into
-            .checked_add(Source::EDGES)
-            .ok_or(InputError::TooLarge)?;
+        let rank = into.checked_add(rank::EDGES).ok_or(InputError::TooLarge)?;
         if self.edges.len() >= u32::MAX as usize || out == u32::MAX {
             return Err(InputError::TooLarge);
         }
@@ -99,15 +97,10 @@ impl<N: Node> Inputs<N> {
         Ok((Outgoing(out), Incoming(into)))
     }
 
-    /// same-time events of a node keep the order given
-    pub fn event(
-        &mut self,
-        time: Time,
-        node: NodeId,
-        message: N::Message,
-    ) -> Result<(), InputError> {
+    /// simultaneous input events of a node keep the order given
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         self.known(node)?;
-        self.events.push((time.as_ps(), node.0, message));
+        self.events.push((time.as_ps(), node.0, input));
         Ok(())
     }
 

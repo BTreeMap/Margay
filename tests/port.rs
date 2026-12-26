@@ -3,12 +3,10 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, Inputs, Node, NodeId, Outbox, Source, Time};
+use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Event, Link, Loss, Packet, Port, Queue, Random, Record, Speed, WhileDown,
+    Address, Ecn, Fault, Link, Loss, Packet, Port, Queue, Random, Record, Speed, Timer, WhileDown,
 };
-
-type PortEvent = Event<(), (), ()>;
 
 /// 800 Gb/s
 const LINK: Link = Link {
@@ -31,29 +29,40 @@ enum End {
     Far,
 }
 
+type Out = Outbox<Packet<()>, Timer<()>, Record<u32>>;
+
+/// given to the near end
+#[derive(Clone, Hash)]
+enum Told {
+    Send(Packet<()>),
+    Down(Time, WhileDown),
+}
+
 impl Node for End {
-    type Message = PortEvent;
+    type Message = Packet<()>;
+    type Timer = Timer<()>;
+    type Input = Told;
     type Record = Record<u32>;
 
-    fn handle(
-        &mut self,
-        now: Time,
-        _: Source,
-        event: PortEvent,
-        out: &mut Outbox<PortEvent, Record<u32>>,
-    ) {
-        match (self, event) {
-            (End::Near(port), Event::Packet(packet)) => {
+    fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out) {
+        out.record(|| Record::Transport(packet.src.port));
+    }
+
+    fn timer(&mut self, now: Time, _: Timer<()>, out: &mut Out) {
+        if let End::Near(port) = self {
+            port.tx_done(now, out);
+        }
+    }
+
+    fn input(&mut self, now: Time, told: Told, out: &mut Out) {
+        match (self, told) {
+            (End::Near(port), Told::Send(packet)) => {
                 port.enqueue(now, packet, out);
             }
-            (End::Near(port), Event::TxDone(_)) => {
-                port.tx_done(now, out);
-            }
-            (End::Near(port), Event::LinkDown { until, packets, .. }) => {
+            (End::Near(port), Told::Down(until, packets)) => {
                 port.link_down(now, (until, packets), out);
             }
-            (End::Far, Event::Packet(packet)) => out.record(|| Record::Transport(packet.src.port)),
-            _ => {}
+            (End::Far, _) => {}
         }
     }
 }
@@ -165,14 +174,10 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             header: (),
         };
         let at = Time::from_ps(given[number as usize].at);
-        inputs.event(at, near, Event::Packet(packet)).unwrap();
+        inputs.event(at, near, Told::Send(packet)).unwrap();
     }
     for word in words {
-        let down = Event::LinkDown {
-            port: 0,
-            until: Time::from_ps(word.until),
-            packets: word.packets,
-        };
+        let down = Told::Down(Time::from_ps(word.until), word.packets);
         inputs.event(Time::from_ps(word.at), near, down).unwrap();
     }
     let mut trace: Vec<(Time, NodeId, Record<u32>)> = Vec::new();
@@ -183,7 +188,9 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     for (time, _, record) in trace {
         match record {
             Record::Transport(number) => arrived.push((time.as_ps(), number)),
-            Record::Dropped { src: from, .. } => dropped.push((time.as_ps(), from.port)),
+            Record::Fault(Fault::Dropped { src: from, .. }) => {
+                dropped.push((time.as_ps(), from.port))
+            }
             other => panic!("{other:?}"),
         }
     }

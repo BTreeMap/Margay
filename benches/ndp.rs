@@ -9,7 +9,8 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed, Trim, ndp,
+    Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Speed,
+    Trim,
 };
 use std::time::Instant;
 
@@ -49,17 +50,16 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let mut network = Network::new(1);
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
-    let host = |number| Ndp::new(config, Random::new(1, number, 0));
+    let host = |number| (Ndp::new(config, Random::new(1, number, 0)), Arrivals);
     let tiers = (Duration::ZERO, LINK);
     let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;
-        let flow = ndp::Flow {
+        let flow = Flow {
             dst: tree.hosts[to as usize],
             id: from,
             size: bytes,
-            paths: tree.paths(from, to),
         };
         let from = tree.hosts[from as usize];
         network.start(Time::ZERO, from, flow).unwrap();

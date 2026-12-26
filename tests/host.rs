@@ -1,0 +1,347 @@
+//! hosts: ports on several planes, and applications above the transport
+
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
+use margay::model::app::{Ring, RingDone, Start};
+use margay::model::presets::csg_htsim_841d9e7;
+use margay::model::tcp::{self, Tcp};
+use margay::model::{
+    Application, Arrivals, Device, FatTree, Fault, Flow, HostId, LeafSpine, Link, Loss, Ndp,
+    Network, NetworkError, OpenLoop, Queue, Random, Record, Speed, SwitchId, Transport, Trim,
+    WhileDown, ndp, open_loop,
+};
+
+/// 800 Gb/s
+const BYTE: Duration = Duration::from_ps(10);
+/// 2 m
+const CABLE: Duration = Duration::from_ns(10);
+const LATENCY: Duration = Duration::from_ns(250);
+const LINK: Link = Link {
+    speed: Speed::per_byte(BYTE),
+    preamble: 8,
+    ifg: 12,
+    delay: CABLE,
+    loss: Loss::None,
+};
+/// a full packet of `OpenLoop`: 64 bytes of headers, 936 of payload
+const PACKET: u32 = 1_000;
+const PAYLOAD: u64 = 936;
+/// serialization delay of a full packet
+const SERIALIZATION: Duration = Duration::from_ps(10 * (8 + 1_000));
+/// from one packet's first bit to the next packet's
+const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
+const ROOMY: [Queue; 2] = [Queue {
+    size: 1 << 30,
+    marking: None,
+    trim: None,
+}; 2];
+
+type Run<T, A> = (
+    Both<Device<T, A>>,
+    Vec<NodeId>,
+    Vec<(
+        Time,
+        NodeId,
+        Record<<T as Transport>::Record, <A as Application>::Record>,
+    )>,
+);
+
+fn run<T, A>(network: Network<T, A>) -> Run<T, A>
+where
+    T: Transport + Clone + Send,
+    A: Application + Clone + Send,
+    T::Header: Send,
+    T::Timer: Send,
+    A::Timer: Send,
+    A::Input: Send,
+    T::Record: Clone + Send + PartialEq + std::fmt::Debug,
+    A::Record: Clone + Send + PartialEq + std::fmt::Debug,
+{
+    let built = network.build().unwrap();
+    let mut run = Both::with_checksum(built.inputs);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    (run, built.hosts, trace)
+}
+
+/// two leaves, two spines and two hosts a leaf on each of `planes` planes. host 0 sends
+/// `packets` packets to host 2, each with its own entropy value
+fn sprayed(planes: u32, packets: u64) -> (Run<OpenLoop, Arrivals>, Vec<HostId>) {
+    let mut network = Network::new(1);
+    let stack = |_| (OpenLoop::new(PACKET, 64, 1, true), Arrivals);
+    let links = (LATENCY, LINK, LINK);
+    let fabric = LeafSpine::planes(
+        &mut network,
+        planes,
+        (2, 2, 2),
+        links,
+        (&ROOMY, &ROOMY),
+        stack,
+    )
+    .unwrap();
+    let flow = Flow {
+        dst: fabric.hosts[2],
+        id: 0,
+        size: packets * PAYLOAD,
+    };
+    network.start(Time::ZERO, fabric.hosts[0], flow).unwrap();
+    (run(network), fabric.hosts)
+}
+
+fn done<A>(trace: &[(Time, NodeId, Record<open_loop::Done, A>)]) -> Vec<open_loop::Done> {
+    let done = trace.iter().filter_map(|(.., record)| match record {
+        Record::Transport(done) => Some(*done),
+        _ => None,
+    });
+    done.collect()
+}
+
+/// a flow of eight packets takes seven slots at one port, and three when two ports send
+/// four each. then four links and three switches for the last packet
+#[test]
+fn a_host_sends_on_every_plane_at_once() {
+    let across = SERIALIZATION * 4 + CABLE * 4 + LATENCY * 3;
+    for (planes, slots) in [(1, 7), (2, 3)] {
+        let ((run, nodes, trace), hosts) = sprayed(planes, 8);
+        let [done] = done(&trace)[..] else {
+            panic!("one flow, done once");
+        };
+        assert_eq!((done.src, done.flow), (hosts[0], 0));
+        assert_eq!((done.arrived.packets, done.arrived.bytes), (8, 8 * PAYLOAD));
+        assert_eq!(done.fct, SLOT * slots + across, "{planes} planes");
+        let sender = run.node(nodes[0]).host().unwrap();
+        let sent: Vec<u64> = (0..planes)
+            .map(|port| sender.port(port).counters().packets)
+            .collect();
+        assert_eq!(sent.iter().sum::<u64>(), 8);
+        assert!(sent.iter().all(|sent| *sent == 8 / u64::from(planes)));
+        assert_eq!(trace.len(), 1, "no packet dropped or without a route");
+    }
+}
+
+/// planes meet at hosts alone: a host has an address on each, and no path leads from
+/// one plane to another
+#[test]
+fn the_directory_knows_each_plane() {
+    let mut network = Network::<OpenLoop>::new(1);
+    let stack = |_| (OpenLoop::new(PACKET, 64, 1, true), Arrivals);
+    let links = (LATENCY, LINK, LINK);
+    let fabric =
+        LeafSpine::planes(&mut network, 3, (2, 4, 2), links, (&ROOMY, &ROOMY), stack).unwrap();
+    let directory = network.build().unwrap().directory;
+    let at = |host: u32, port| {
+        directory
+            .address(fabric.hosts[host as usize], port)
+            .unwrap()
+    };
+    for port in 0..3 {
+        // 4 spines and 2 leaves a plane, spines first: the leaves are switches 4 and 5,
+        // 10 and 11, 16 and 17. a leaf's ports 0 to 3 go up
+        let leaves = (6 * port + 4, 6 * port + 5);
+        assert_eq!((at(0, port).switch, at(3, port).switch), leaves);
+        assert_eq!((at(0, port).port, at(1, port).port), (4, 5));
+        assert_eq!(directory.host(at(3, port)), Some(fabric.hosts[3]));
+        assert_eq!(directory.paths(at(0, port), at(1, port)), 1);
+        assert_eq!(directory.paths(at(0, port), at(2, port)), 4);
+        assert_eq!(directory.paths(at(0, port), at(2, (port + 1) % 3)), 0);
+    }
+    assert_eq!(directory.addresses(fabric.hosts[3]).len(), 3);
+    assert_eq!(directory.address(fabric.hosts[0], 3), None);
+}
+
+/// Al-Fares et al.: with k = 4, one path under an edge switch, two within a pod, four
+/// between pods
+#[test]
+fn the_directory_counts_the_paths_of_a_fat_tree() {
+    let mut network = Network::<OpenLoop>::new(1);
+    let stack = |_| (OpenLoop::new(PACKET, 64, 1, true), Arrivals);
+    let tree = FatTree::new(&mut network, 4, (LATENCY, LINK), (&ROOMY, &ROOMY), stack).unwrap();
+    let directory = network.build().unwrap().directory;
+    let paths = |from: usize, to: usize| {
+        let at = |host| directory.address(tree.hosts[host], 0).unwrap();
+        directory.paths(at(from), at(to))
+    };
+    assert_eq!(tree.hosts.len(), 16);
+    assert_eq!(
+        (paths(0, 1), paths(0, 2), paths(0, 4), paths(15, 0)),
+        (1, 2, 4, 4)
+    );
+}
+
+#[test]
+fn a_description_of_hosts_is_checked() {
+    let mut network = Network::<OpenLoop>::new(1);
+    let switch = network.switch(LATENCY);
+    let transport = || OpenLoop::new(PACKET, 64, 1, false);
+    let host = (network.host(switch, LINK, (&ROOMY, &ROOMY), transport(), Arrivals)).unwrap();
+    let (nobody, nowhere) = (HostId(1), SwitchId(1));
+    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+    assert_eq!(
+        network.attach(nobody, switch, LINK, queues).unwrap_err(),
+        NetworkError::NoSuchHost(nobody)
+    );
+    assert_eq!(
+        network.attach(host, nowhere, LINK, queues).unwrap_err(),
+        NetworkError::NoSuchSwitch(nowhere)
+    );
+    let second = network.attach(host, switch, LINK, queues).unwrap();
+    assert_eq!((second.switch, second.port), (0, 1));
+    assert_eq!(network.address(host, 1), Some(second));
+    assert_eq!(
+        (network.address(host, 2), network.address(nobody, 0)),
+        (None, None)
+    );
+    let down = |network: &mut Network<OpenLoop>, port| {
+        network.link_down(Time::ZERO, port, Time::MAX, WhileDown::Hold)
+    };
+    assert_eq!(down(&mut network, (host, 1)), Ok(()));
+    assert_eq!(
+        down(&mut network, (host, 2)),
+        Err(NetworkError::NoSuchPort(2))
+    );
+    assert_eq!(
+        down(&mut network, (nobody, 0)),
+        Err(NetworkError::NoSuchHost(nobody))
+    );
+}
+
+/// a flow to a host with no port on the sender's plane cannot be sent
+#[test]
+#[should_panic(expected = "a flow to host 1, which has no port 1")]
+fn a_flow_needs_a_port_on_its_plane() {
+    let mut network = Network::new(1);
+    let (first, second) = (network.switch(LATENCY), network.switch(LATENCY));
+    let transport = || OpenLoop::new(PACKET, 64, 1, false);
+    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+    let both = (network.host(first, LINK, queues, transport(), Arrivals)).unwrap();
+    network.attach(both, second, LINK, queues).unwrap();
+    let one = (network.host(first, LINK, queues, transport(), Arrivals)).unwrap();
+    // flow 1 goes by port 1
+    let flow = Flow {
+        dst: one,
+        id: 1,
+        size: 1,
+    };
+    network.start(Time::ZERO, both, flow).unwrap();
+    let mut run = margay::kernel::Sequential::new(network.build().unwrap().inputs);
+    let _ = run.run(Time::MAX, &mut ());
+}
+
+fn ring_done<R>(trace: &[(Time, NodeId, Record<R, RingDone>)]) -> Vec<RingDone> {
+    let done = trace.iter().filter_map(|(.., record)| match record {
+        Record::App(done) => Some(*done),
+        _ => None,
+    });
+    done.collect()
+}
+
+/// `members` hosts on one switch in a ring, every one started at time zero
+fn ring<T>(
+    members: u32,
+    (chunk, steps, compute): (u64, u32, Duration),
+    transport: impl Fn(u32) -> T,
+) -> Run<T, Ring>
+where
+    T: Transport + Clone + Send,
+    T::Header: Send,
+    T::Timer: Send,
+    T::Record: Clone + Send + PartialEq + std::fmt::Debug,
+{
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    for member in 0..members {
+        let app = Ring::new(HostId((member + 1) % members), chunk, steps, compute);
+        let stack = (transport(member), app);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), stack.0, stack.1);
+        network.start(Time::ZERO, host.unwrap(), Start).unwrap();
+    }
+    run(network)
+}
+
+/// three members, a chunk of one packet. the open-loop transport is done with a chunk as
+/// it leaves, so a step lasts until the chunk from the member before has crossed the
+/// switch: two links and one switch. then 1 us of compute
+#[test]
+fn a_ring_waits_for_each_chunk_before_the_next_step() {
+    let compute = Duration::from_us(1);
+    let transport = |_| OpenLoop::new(PACKET, 64, 1, false);
+    let (run, hosts, trace) = ring(3, (PAYLOAD, 4, compute), transport);
+    let across = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
+    let want = RingDone {
+        steps: 4,
+        took: across * 4 + compute * 3,
+    };
+    assert_eq!(ring_done(&trace), [want; 3]);
+    assert_eq!(done(&trace).len(), 3 * 4);
+    for host in hosts {
+        let host = run.node(host).host().unwrap();
+        assert_eq!((host.app().step(), host.port(0).counters().packets), (4, 4));
+    }
+}
+
+/// two members, a chunk of one segment, no compute. TCP is done with a chunk when its
+/// ACK is back, after the chunk has arrived: a step is one segment and one ACK, each over
+/// two links and a switch
+#[test]
+fn a_ring_over_tcp_waits_for_the_acknowledgement() {
+    let config = tcp::Config::new(Duration::from_ms(10), None);
+    let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO), |_| Tcp::new(config));
+    let (data, ack) = (8 + 1_500, 8 + 40);
+    let trip = BYTE * (2 * data + 2 * ack) + CABLE * 4 + LATENCY * 2;
+    let want = RingDone {
+        steps: 3,
+        took: trip * 3,
+    };
+    assert_eq!(ring_done(&trace), [want; 2]);
+    let flows = trace.iter().filter(|(.., record)| {
+        matches!(
+            record,
+            Record::Transport(tcp::Record::Done { timeouts: 0, .. })
+        )
+    });
+    assert_eq!(flows.count(), 2 * 3);
+}
+
+/// an all-reduce over four members is six steps. over NDP every member ends, and every
+/// chunk is acknowledged
+#[test]
+fn a_ring_over_ndp_ends() {
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
+    let data = Queue {
+        size: 8 * 9_064,
+        marking: None,
+        trim: Some(Trim {
+            bytes: 64,
+            class: 0,
+            newest: true,
+        }),
+    };
+    let queues = [ROOMY[0], data];
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    let (members, steps) = (4, 6);
+    for member in 0..members {
+        let next = HostId((member + 1) % members);
+        let app = Ring::new(next, 300_000, steps, Duration::from_us(5));
+        let transport = Ndp::new(config, Random::new(1, member, 0));
+        let host = network.host(switch, LINK, (&queues, &queues), transport, app);
+        network.start(Time::ZERO, host.unwrap(), Start).unwrap();
+    }
+    let (_, _, trace) = run(network);
+    let rings = ring_done(&trace);
+    assert_eq!(rings.len(), members as usize);
+    assert!(rings.iter().all(|ring| ring.steps == steps));
+    let flows = trace
+        .iter()
+        .filter(|(.., record)| matches!(record, Record::Transport(ndp::Done { .. })));
+    assert_eq!(flows.count(), (members * steps) as usize);
+    let faults = trace.iter().filter(|(.., record)| {
+        matches!(
+            record,
+            Record::Fault(Fault::Dropped { .. } | Fault::Unroutable { .. })
+        )
+    });
+    assert_eq!(faults.count(), 0);
+}

@@ -5,8 +5,11 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
-use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Reduction, Tcp};
-use margay::model::{Address, Device, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Reduction, Tcp};
+use margay::model::{
+    Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
+    SwitchId, WhileDown,
+};
 use std::num::NonZeroU64;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
@@ -49,6 +52,7 @@ fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
     let mark = mark_above.map(|packets| Marking {
         kmin: packets * PACKET,
         kmax: packets * PACKET,
+        pmax: Marking::ALWAYS,
         at: MarkAt::Enqueue,
     });
     [Queue {
@@ -70,17 +74,23 @@ type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 /// receiver, whose link is 10 Gb/s behind the queue `bottleneck`
 struct Dumbbell {
     network: Network<Tcp>,
-    receiver: Address,
-    senders: Vec<Address>,
+    receiver: HostId,
+    senders: Vec<HostId>,
 }
 
 fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -> Dumbbell {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let slow = link(BYTE, delay);
-    let receiver = network.host(switch, slow, (bottleneck, &ROOMY), Tcp::new(config));
+    let receiver = network.host(
+        switch,
+        slow,
+        (bottleneck, &ROOMY),
+        Tcp::new(config),
+        Arrivals,
+    );
     let senders = (0..40).map(|_| {
-        let host = network.host(switch, fast, (&ROOMY, &ROOMY), Tcp::new(config));
+        let host = network.host(switch, fast, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
         host.unwrap()
     });
     Dumbbell {
@@ -96,7 +106,6 @@ impl Dumbbell {
             dst: self.receiver,
             id: sender,
             size: bytes,
-            entropy: sender,
         };
         let from = self.senders[sender as usize];
         self.network.start(Time::ZERO + at, from, flow).unwrap();
@@ -498,9 +507,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "d526c4fe63d77ee6");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "e0cca51923b70cfd");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "058324cf71c163c4");
+    assert_eq!(checksum, "00a0d9d19adcdbc9");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "fd7561fefbb6d086");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "f13a74fd68d6a7f0");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -608,9 +617,9 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     network
         .link(first, second, link(BYTE, delay), &fast)
         .unwrap();
-    let mut hosts = |switch, count: u32| -> Vec<Address> {
+    let mut hosts = |switch, count: u32| -> Vec<HostId> {
         let link = link(BYTE * 10, delay);
-        let host = |_| network.host(switch, link, (&slow, &ROOMY), Tcp::new(config));
+        let host = |_| network.host(switch, link, (&slow, &ROOMY), Tcp::new(config), Arrivals);
         (0..count).map(host).collect::<Result<_, _>>().unwrap()
     };
     let (s1, s2) = (hosts(first, 10), hosts(first, 20));
@@ -621,7 +630,6 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
             dst: *to,
             id: 0,
             size: 1 << 50,
-            entropy: 0,
         };
         let at = Time::ZERO + Duration::from_ms(5 * number);
         network.start(at, *from, flow).unwrap();
@@ -630,7 +638,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     let mut run = Sequential::new(built.inputs);
     // hosts are numbered as they were made: S1, S2, S3, then the receivers
     let sent = |run: &Sequential<Device<Tcp>>| -> Vec<u64> {
-        let host = |host: &NodeId| run.node(*host).host().unwrap().port().counters().bytes;
+        let host = |host: &NodeId| run.node(*host).host().unwrap().port(0).counters().bytes;
         built.hosts[..40].iter().map(host).collect()
     };
     run.run(Time::ZERO + Duration::from_s(1), &mut ()).unwrap();
@@ -831,20 +839,12 @@ fn a_wait_sends_again_only_what_is_missing() {
 fn patience_doubles_while_nothing_answers() {
     let delay = Duration::from_us(5);
     let mut network = dumbbell(Config::new(MIN_RTO, None), link(BYTE, delay), &ROOMY, delay);
-    let nowhere = Address {
-        switch: 0,
-        port: 99,
-    };
-    let flow = Flow {
-        dst: nowhere,
-        id: 0,
-        size: 1_460,
-        entropy: 0,
-    };
-    network
-        .network
-        .start(Time::ZERO, network.senders[0], flow)
+    // the switch drops what it has for the receiver
+    let to_receiver = (SwitchId(0), 0);
+    (network.network)
+        .link_down(Time::ZERO, to_receiver, Time::MAX, WhileDown::Drop)
         .unwrap();
+    network.flow(0, Duration::ZERO, 1_460);
     let mut run = Both::new(network.network.build().unwrap().inputs);
     let mut trace = Trace::new();
     run.run(Time::ZERO + Duration::from_ms(100), &mut trace)
@@ -884,14 +884,13 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
     let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), Tcp::new(config));
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
     let links = [way, Link { loss, ..way }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config));
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals);
     let flow = Flow {
         dst: receiver.unwrap(),
         id: 0,
         size: 1 << 50,
-        entropy: 0,
     };
     network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
     let mut run = Sequential::new(network.build().unwrap().inputs);
@@ -980,17 +979,28 @@ fn used(flows: u32, buffer: u64) -> f64 {
         network.switch(Duration::ZERO),
     );
     network.link(near, far, link(BYTE, short), &queue).unwrap();
-    let receiver = network.host(far, link(fast, short), (&ROOMY, &ROOMY), Tcp::new(config));
+    let receiver = network.host(
+        far,
+        link(fast, short),
+        (&ROOMY, &ROOMY),
+        Tcp::new(config),
+        Arrivals,
+    );
     let mut random = Random::new(1, u32::MAX, 0);
     for id in 0..flows {
         let trip = Duration::from_ms(80) + Duration::from_us(random.below(40_001));
         let cable = Duration::from_ps(trip.as_ps() / 2) - short - short;
-        let sender = network.host(near, link(fast, cable), (&ROOMY, &ROOMY), Tcp::new(config));
+        let sender = network.host(
+            near,
+            link(fast, cable),
+            (&ROOMY, &ROOMY),
+            Tcp::new(config),
+            Arrivals,
+        );
         let flow = Flow {
             dst: receiver.unwrap(),
             id,
             size: 1 << 50,
-            entropy: id,
         };
         let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
         network.start(start, sender.unwrap(), flow).unwrap();

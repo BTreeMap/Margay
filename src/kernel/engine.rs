@@ -4,9 +4,10 @@
 use super::checksum::Checksums;
 use super::error::{Rule, Violation};
 use super::inputs::Sealed;
-use super::node::{Node, NodeId, Outbox, Outgoing, Source};
+use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, Outgoing, rank};
 use super::queue::{Key, Queue};
 use super::time::{Duration, Time};
+use std::hash::{Hash, Hasher};
 
 /// the nodes of one partition of a run. places in its keys are places in `nodes`
 pub(super) struct Engine<N: Node> {
@@ -14,15 +15,33 @@ pub(super) struct Engine<N: Node> {
     pub(super) nodes: Vec<N>,
     pub(super) ids: Vec<u32>,
     wires: Wires,
-    queue: Queue<N::Message>,
+    queue: Queue<Payload<N>>,
     /// events of the time being delivered
-    batch: Vec<(Key, N::Message)>,
-    outbox: Outbox<N::Message, N::Record>,
+    batch: Vec<(Key, Payload<N>)>,
+    outbox: OutboxOf<N>,
     pub(super) checksums: Option<Checksums>,
     /// sent to nodes of other partitions and not yet handed over: partition, key, message
     pub(super) away: Vec<(u32, Key, N::Message)>,
     pub(super) now: u64,
     pub(super) delivered: u64,
+}
+
+/// what an event carries. the rank in its key says which
+pub(super) enum Payload<N: Node> {
+    Message(N::Message),
+    Timer(N::Timer),
+    Input(N::Input),
+}
+
+/// hashes as what it carries: the rank is hashed beside it
+impl<N: Node> Hash for Payload<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Payload::Message(message) => message.hash(state),
+            Payload::Timer(timer) => timer.hash(state),
+            Payload::Input(input) => input.hash(state),
+        }
+    }
 }
 
 struct Wires {
@@ -100,15 +119,15 @@ impl<N: Node> Engine<N> {
                 }));
             engine.wires.first.push(engine.wires.edges.len() as u32);
         }
-        for ((time, node, message), seq) in sealed.events.into_iter().zip(0..) {
+        for ((time, node, input), seq) in sealed.events.into_iter().zip(0..) {
             let key = Key {
                 time,
-                place: spot(place[node as usize], Source::INPUT),
+                place: spot(place[node as usize], rank::INPUT),
                 seq,
             };
             engines[partition_of[node as usize] as usize]
                 .queue
-                .push(key, message);
+                .push(key, Payload::Input(input));
         }
         for engine in &mut engines {
             engine.checksums = checksum.then(|| Checksums::new(engine.nodes.len()));
@@ -129,30 +148,38 @@ impl<N: Node> Engine<N> {
             if self.batch.is_empty() {
                 return Ok(());
             }
-            for (key, message) in self.batch.drain(..) {
-                let (node, rank) = ((key.place >> 32) as u32, key.place as u32);
+            for (key, payload) in self.batch.drain(..) {
+                let (node, source) = ((key.place >> 32) as u32, key.place as u32);
                 self.now = key.time;
                 self.delivered += 1;
-                if let Some(checksums) = &mut self.checksums {
-                    checksums.event(node as usize, key.time, rank, &message);
-                }
                 let now = Time::from_ps(key.time);
-                self.nodes[node as usize].handle(now, Source::of(rank), message, &mut self.outbox);
-                for (edge, delay, message) in self.outbox.sent.drain(..) {
-                    match self.wires.key(node, key.time, edge, delay) {
-                        Ok((partition, key)) if partition == self.wires.partition => {
-                            self.queue.push(key, message)
-                        }
-                        Ok((partition, key)) => self.away.push((partition, key, message)),
-                        Err(rule) => {
-                            let node = NodeId(self.ids[node as usize]);
-                            return Err(Violation {
-                                time: now,
-                                node,
-                                rule,
-                            });
-                        }
+                if let Some(checksums) = &mut self.checksums {
+                    checksums.event(node as usize, key.time, source, &payload);
+                }
+                let (state, out) = (&mut self.nodes[node as usize], &mut self.outbox);
+                match payload {
+                    Payload::Message(message) => {
+                        state.message(now, Incoming(source - rank::EDGES), message, out)
                     }
+                    Payload::Timer(timer) => state.timer(now, timer, out),
+                    Payload::Input(input) => state.input(now, input, out),
+                }
+                let broken = |rule| Violation {
+                    time: now,
+                    node: NodeId(self.ids[node as usize]),
+                    rule,
+                };
+                for (edge, delay, message) in self.outbox.sent.drain(..) {
+                    let (partition, key) =
+                        (self.wires.send(node, key.time, edge, delay)).map_err(broken)?;
+                    match partition == self.wires.partition {
+                        true => self.queue.push(key, Payload::Message(message)),
+                        false => self.away.push((partition, key, message)),
+                    }
+                }
+                for (delay, timer) in self.outbox.timers.drain(..) {
+                    let key = (self.wires.timer(node, key.time, delay)).map_err(broken)?;
+                    self.queue.push(key, Payload::Timer(timer));
                 }
                 for entry in self.outbox.records.drain(..) {
                     record(key, NodeId(self.ids[node as usize]), entry);
@@ -163,7 +190,7 @@ impl<N: Node> Engine<N> {
 
     /// takes an event sent from another partition
     pub(super) fn accept(&mut self, key: Key, message: N::Message) {
-        self.queue.push(key, message);
+        self.queue.push(key, Payload::Message(message));
     }
 
     pub(super) fn next(&self) -> Option<u64> {
@@ -172,28 +199,30 @@ impl<N: Node> Engine<N> {
 }
 
 impl Wires {
-    /// checks one send or timer of `node`, and gives its place in the order and the partition it goes to
-    fn key(
+    /// checks a timer of `node` and gives its place in the order
+    fn timer(&mut self, node: u32, now: u64, delay: Duration) -> Result<Key, Rule> {
+        let time = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
+        if delay == Duration::ZERO {
+            return Err(Rule::ZeroTimer);
+        }
+        let seq = &mut self.timers[node as usize];
+        *seq += 1;
+        Ok(Key {
+            time,
+            place: spot(node, rank::TIMER),
+            seq: *seq,
+        })
+    }
+
+    /// checks a send of `node`, and gives the partition it goes to and its place in the order
+    fn send(
         &mut self,
         node: u32,
         now: u64,
-        edge: Option<Outgoing>,
+        number: Outgoing,
         delay: Duration,
     ) -> Result<(u32, Key), Rule> {
         let arrival = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
-        let Some(number) = edge else {
-            if delay == Duration::ZERO {
-                return Err(Rule::ZeroTimer);
-            }
-            let seq = &mut self.timers[node as usize];
-            *seq += 1;
-            let key = Key {
-                time: arrival,
-                place: spot(node, Source::TIMER),
-                seq: *seq,
-            };
-            return Ok((self.partition, key));
-        };
         let (first, end) = (self.first[node as usize], self.first[node as usize + 1]);
         if number.0 >= end - first {
             return Err(Rule::NoSuchEdge(number));

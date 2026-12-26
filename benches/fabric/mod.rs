@@ -3,7 +3,7 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Built, Link, Loss, Network, Queue, Speed, Udp, udp};
+use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
 use std::time::Instant;
 
 pub const HOST: Link = Link {
@@ -37,7 +37,7 @@ pub const SEED: u64 = 1;
 
 /// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
-pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
+pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
     let mut network = Network::new(SEED);
     let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
@@ -47,13 +47,13 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<Udp> {
             network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = Udp::new(PAYLOAD + HEADER, HEADER, 1, true);
-            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst);
+            let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
+            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals);
             hosts.push(host.unwrap());
         }
     }
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
-        let message = udp::Flow {
+        let message = Flow {
             dst: *to,
             id: 0,
             size: packets * u64::from(PAYLOAD),

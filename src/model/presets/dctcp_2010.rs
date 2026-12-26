@@ -34,6 +34,7 @@ const fn mark(packets: u64) -> Marking {
     Marking {
         kmin: packets * 1_500,
         kmax: packets * 1_500,
+        pmax: Marking::ALWAYS,
         at: MarkAt::Enqueue,
     }
 }

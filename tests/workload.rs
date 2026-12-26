@@ -6,9 +6,13 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{self, Config, Flow, Tcp};
+use margay::model::tcp::{self, Config, Tcp};
 use margay::model::workload::{self, Arrival};
-use margay::model::{LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
+use margay::model::{
+    Arrivals, Directory, Flow, HostId, LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue,
+    Record, Speed,
+};
+use std::sync::Arc;
 
 /// the network of pFabric: 144 hosts on links of 10 Gb/s
 const HOSTS: u32 = 144;
@@ -109,11 +113,11 @@ const TRUNK: Link = Link {
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
-fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpine) {
+fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Directory>) {
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
-    let host = |_| Tcp::new(config);
+    let host = |_| (Tcp::new(config), Arrivals);
     let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
@@ -121,15 +125,15 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, LeafSpin
             dst: fabric.hosts[arrival.dst as usize],
             id,
             size: arrival.size,
-            entropy: id,
         };
         let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }
-    let mut run = Both::new(network.build().unwrap().inputs);
+    let built = network.build().unwrap();
+    let mut run = Both::new(built.inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    (trace, fabric)
+    (trace, built.directory)
 }
 
 fn took(trace: &Trace) -> Vec<Duration> {
@@ -155,14 +159,26 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
         size: 1_460,
     };
     let (data, ack) = (1_500, 40);
-    let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(1)]);
+    let (trace, directory) = leaves_and_spines(&ROOMY, &[one(1)]);
     let near = ACCESS.speed.byte() * (2 * data + 2 * ack) + ACCESS.delay * 4;
     assert_eq!(took(&trace), [near]);
-    assert_eq!((fabric.hosts.len(), fabric.paths(0, 1)), (144, 1));
-    let (trace, fabric) = leaves_and_spines(&ROOMY, &[one(16)]);
+    let (trace, _) = leaves_and_spines(&ROOMY, &[one(16)]);
     let far = near + TRUNK.speed.byte() * (2 * data + 2 * ack) + TRUNK.delay * 4;
     assert_eq!(took(&trace), [far]);
-    assert_eq!((fabric.paths(0, 16), fabric.paths(15, 16)), (4, 4));
+    // 144 hosts. one path within a leaf, one through each of the four spines to another
+    let at = |host| directory.address(HostId(host), 0).unwrap();
+    let paths = |from, to| directory.paths(at(from), at(to));
+    assert_eq!(
+        (
+            directory.address(HostId(143), 1),
+            directory.address(HostId(144), 0)
+        ),
+        (None, None)
+    );
+    assert_eq!(
+        (paths(0, 1), paths(0, 16), paths(15, 16), paths(143, 0)),
+        (1, 4, 4, 4)
+    );
 }
 
 /// 2 ms of Hadoop flows at 30% load through queues that mark and do not drop: every flow
@@ -174,6 +190,7 @@ fn a_workload_runs_to_its_end() {
         marking: Some(Marking {
             kmin: 65 * 1_500,
             kmax: 65 * 1_500,
+            pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
         }),
         trim: None,

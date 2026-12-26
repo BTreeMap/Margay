@@ -2,10 +2,18 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Duration, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Sink, Source,
-    Time, Violation,
+    Checksum, Duration, Incoming, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential,
+    Sink, Time, Violation,
 };
 use std::fmt::Debug;
+
+/// where an event came from. simultaneous events of a node arrive in this order
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Source {
+    Input,
+    Timer,
+    Edge(Incoming),
+}
 
 /// one run on every executor. `Sequential` answers; the others must agree
 pub struct Both<N: Node> {
@@ -16,7 +24,9 @@ pub struct Both<N: Node> {
 impl<N> Both<N>
 where
     N: Node + Clone + Send,
-    N::Message: Clone + Send,
+    N::Message: Send,
+    N::Timer: Send,
+    N::Input: Clone + Send,
     N::Record: Clone + Send + PartialEq + Debug,
 {
     pub fn new(inputs: Inputs<N>) -> Both<N> {
@@ -145,7 +155,7 @@ impl Chatty {
         (x ^ (x >> 31)) % below
     }
 
-    fn misbehave(&mut self, now: Time, rule: Break, out: &mut Outbox<Word, Source>) {
+    fn misbehave(&mut self, now: Time, rule: Break, out: &mut Outbox<Word, Word, Source>) {
         let word = |delay| Word {
             sent: now,
             delay,
@@ -170,9 +180,27 @@ impl Chatty {
 
 impl Node for Chatty {
     type Message = Word;
+    type Timer = Word;
+    type Input = Word;
     type Record = Source;
 
-    fn handle(&mut self, now: Time, from: Source, word: Word, out: &mut Outbox<Word, Source>) {
+    fn message(&mut self, now: Time, from: Incoming, word: Word, out: &mut Out) {
+        self.heard(now, Source::Edge(from), word, out)
+    }
+
+    fn timer(&mut self, now: Time, word: Word, out: &mut Out) {
+        self.heard(now, Source::Timer, word, out)
+    }
+
+    fn input(&mut self, now: Time, word: Word, out: &mut Out) {
+        self.heard(now, Source::Input, word, out)
+    }
+}
+
+type Out = Outbox<Word, Word, Source>;
+
+impl Chatty {
+    fn heard(&mut self, now: Time, from: Source, word: Word, out: &mut Out) {
         assert_eq!(now, word.sent + word.delay, "arrived when promised");
         if let Source::Edge(edge) = from {
             let seen = &mut self.seen[edge.0 as usize];

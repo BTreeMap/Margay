@@ -43,7 +43,7 @@ The delays of this graph are spread evenly, so no edge is much shorter than most
 
 ## A fabric
 
-`cargo bench --bench clos` runs `benches/clos.rs`: a leaf-spine fabric at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, and a switch latency of 250 ns. Every host sends one flow to the host half the fabric away, in packets of 4 KiB of payload, with a new entropy value for each packet. The transport is `Udp`, which sends at link speed without feedback. A packet-hop takes 1.7 events: the arrival, a timer at the sender for one packet in four links, and a timer for about half the packets because they wait behind another at a port.
+`cargo bench --bench clos` runs `benches/clos.rs`: a leaf-spine fabric at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, and a switch latency of 250 ns. Every host sends one flow to the host half the fabric away, in packets of 4 KiB of payload, with a new entropy value for each packet. The transport is `OpenLoop`, which sends at link speed without feedback. A packet-hop takes 1.7 events: the arrival, a timer at the sender for one packet in four links, and a timer for about half the packets because they wait behind another at a port.
 
 The table shows the cost per packet-hop for three sizes, about 20 million packet-hops each. The partitions are the leaf switches with their hosts and the spine switches, and the lookahead is 500 ns.
 

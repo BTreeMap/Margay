@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::{Both, chatter};
+use common::{Both, Source, chatter};
 use margay::kernel::{
     Checksum, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule, Sink,
-    Source, Time, Violation,
+    Time, Violation,
 };
 
 const NS: Duration = Duration::from_ns(1);
@@ -24,18 +24,30 @@ enum Told {
     Tag(u32),
 }
 
+type Out = Outbox<Told, Told, (Source, u32)>;
+
 impl Node for Scripted {
     type Message = Told;
+    type Timer = Told;
+    type Input = Told;
     type Record = (Source, u32);
 
-    fn handle(
-        &mut self,
-        _: Time,
-        from: Source,
-        message: Told,
-        out: &mut Outbox<Told, (Source, u32)>,
-    ) {
-        match message {
+    fn message(&mut self, _: Time, from: Incoming, told: Told, out: &mut Out) {
+        self.told(Source::Edge(from), told, out)
+    }
+
+    fn timer(&mut self, _: Time, told: Told, out: &mut Out) {
+        self.told(Source::Timer, told, out)
+    }
+
+    fn input(&mut self, _: Time, told: Told, out: &mut Out) {
+        self.told(Source::Input, told, out)
+    }
+}
+
+impl Scripted {
+    fn told(&mut self, from: Source, told: Told, out: &mut Out) {
+        match told {
             Told::Do(steps) => {
                 for (edge, delay, tag) in steps {
                     match edge {
@@ -184,8 +196,12 @@ fn no_trace_no_records() {
     struct Loud;
     impl Node for Loud {
         type Message = ();
+        type Timer = ();
+        type Input = ();
         type Record = ();
-        fn handle(&mut self, _: Time, _: Source, _: (), out: &mut Outbox<(), ()>) {
+        fn message(&mut self, _: Time, _: Incoming, _: (), _: &mut Outbox<(), (), ()>) {}
+        fn timer(&mut self, _: Time, _: (), _: &mut Outbox<(), (), ()>) {}
+        fn input(&mut self, _: Time, _: (), out: &mut Outbox<(), (), ()>) {
             out.record(|| panic!("built a record nobody keeps"));
         }
     }

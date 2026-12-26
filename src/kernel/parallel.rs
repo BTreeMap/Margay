@@ -82,6 +82,8 @@ impl<N: Node> Parallel<N>
 where
     N: Send,
     N::Message: Send,
+    N::Timer: Send,
+    N::Input: Send,
     N::Record: Send,
 {
     /// a run at time zero, on at most `threads` threads

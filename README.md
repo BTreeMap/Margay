@@ -14,8 +14,8 @@ Four DCTCP flows of 10 MB cross a leaf-spine fabric at 10 Gb/s, with the marking
 use margay::kernel::{Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Config, Flow, Tcp};
-use margay::model::{LeafSpine, Network, Queue, Record, cable};
+use margay::model::tcp::{self, Config, Tcp};
+use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -36,15 +36,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| Tcp::new(dctcp),
+        |_| (Tcp::new(dctcp), Arrivals),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
+        // the id of a TCP flow is its entropy value: what the leaf hashes to pick a spine
         let flow = Flow {
             dst: fabric.hosts[4 + host],
-            id: 0,
+            id: host as u32,
             size: 10_000_000,
-            entropy: host as u32,
         };
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
@@ -56,10 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match record {
             Record::Transport(tcp::Record::Done { dst, fct, .. }) => {
                 let ms = fct.as_ps() as f64 / 1e9;
-                println!(
-                    "flow to switch {} port {}: FCT {ms:.3} ms",
-                    dst.switch, dst.port
-                );
+                println!("flow to host {}: FCT {ms:.3} ms", dst.0);
             }
             Record::Transport(tcp::Record::CwndReduced { .. }) => {}
             other => println!("{other:?}"),
@@ -72,10 +69,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ```console
 $ cargo run --release --example dctcp_leaf_spine
-flow to switch 3 port 2: FCT 16.452 ms
-flow to switch 3 port 3: FCT 16.452 ms
-flow to switch 3 port 4: FCT 16.667 ms
-flow to switch 3 port 5: FCT 16.667 ms
+flow to host 4: FCT 16.452 ms
+flow to host 5: FCT 16.452 ms
+flow to host 6: FCT 16.667 ms
+flow to host 7: FCT 16.667 ms
 253546 events
 ```
 
@@ -96,11 +93,13 @@ The table gives each published result, what margay gets, and what it was compare
 ## What it models
 
 - Links with a speed, a propagation delay, Ethernet preamble and IFG, and loss. A link can go down and come back at set times.
-- Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin and Kmax at enqueue or at dequeue, tail drop, and packet trimming.
+- Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin, Kmax and Pmax at enqueue or at dequeue, tail drop, and packet trimming.
 - Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
-- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. A UDP-like sender without feedback.
-- Topologies and workloads: leaf-spine, fat tree, Poisson flow arrivals from published flow size distributions.
+- Hosts with one port on each of several planes, as in the multi-plane networks of the MRC paper.
+- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
+- Applications above any transport: open-loop flow arrivals, and a ring all-reduce whose steps wait for each other.
+- Topologies and workloads: leaf-spine in one plane or several, fat tree, Poisson flow arrivals from published flow size distributions.
 - Presets: every value taken from a paper, a kernel, a standard or a chip is named for its source, such as `dctcp_2010` or `linux_6_18`, with a note that says where it was read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
 
 ## Speed

@@ -4,8 +4,8 @@
 
 use super::packet::{Ecn, Packet};
 use super::random::Random;
-use super::{Event, Record};
-use crate::kernel::{Duration, Outbox, Outgoing, Time};
+use super::{Fault, Wire};
+use crate::kernel::{Duration, Outgoing, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 
@@ -91,13 +91,20 @@ pub struct Queue {
     pub trim: Option<Trim>,
 }
 
-/// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet
-/// above `kmax`, in proportion between
+/// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet above
+/// `kmax`, and between them with a probability that rises from 0 to `pmax`
 #[derive(Clone, Copy, Debug)]
 pub struct Marking {
     pub kmin: u64,
     pub kmax: u64,
+    /// in parts per million
+    pub pmax: u32,
     pub at: MarkAt,
+}
+
+impl Marking {
+    /// `pmax` of 1: with `kmin == kmax`, the step of DCTCP
+    pub const ALWAYS: u32 = 1_000_000;
 }
 
 /// which queue length decides a mark
@@ -168,7 +175,7 @@ pub struct Port<H> {
     /// the packet on the wire: when its last bit leaves, its class, its bytes.
     /// it holds its place in the class until then
     leaving: (Time, u8, u32),
-    /// an `Event::TxDone` timer is pending
+    /// a `Timer::TxDone` is pending
     armed: bool,
     /// the link is down until then, and what is offered meanwhile is dropped
     drops: Time,
@@ -204,11 +211,12 @@ impl<H> Port<H> {
     }
 
     /// transmits `packet` now if the port is idle, else queues, trims or drops it
-    pub fn enqueue<W, S, R>(
+    #[inline(always)]
+    pub fn enqueue(
         &mut self,
         now: Time,
         mut packet: Packet<H>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
+        out: &mut impl Wire<H>,
     ) -> Admission {
         if now >= self.free_at && !self.armed {
             self.transmit(now, packet, out);
@@ -250,7 +258,7 @@ impl<H> Port<H> {
             }
             self.counters.trimmed += 1;
             let (to, from) = (packet.dst, packet.src);
-            out.record(|| Record::Trimmed { dst: to, src: from });
+            out.fault(|| Fault::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
         self.mark(MarkAt::Enqueue, found, &mut packet);
@@ -261,13 +269,10 @@ impl<H> Port<H> {
         offer
     }
 
-    /// on `Event::TxDone`: transmits the next packet. false if the port may not send yet:
+    /// on `Timer::TxDone`: transmits the next packet. false if the port may not send yet:
     /// `link_down` has moved that time since the timer was set
-    pub fn tx_done<W, S, R>(
-        &mut self,
-        now: Time,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) -> bool {
+    #[inline(always)]
+    pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<H>) -> bool {
         if now < self.free_at {
             return false;
         }
@@ -287,22 +292,22 @@ impl<H> Port<H> {
         true
     }
 
-    /// asks for `Event::TxDone` when the port may next send
-    pub fn arm<W, S, R>(&mut self, now: Time, out: &mut Outbox<Event<H, W, S>, Record<R>>) {
+    /// asks for `Timer::TxDone` when the port may next send
+    pub fn arm(&mut self, now: Time, out: &mut impl Wire<H>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
-            out.timer(self.free_at - now, Event::TxDone(self.number));
+            out.tx_done(self.free_at - now, self.number);
         }
     }
 
     /// the link is down until `until`, or up if that is not after `now`. the packet on
     /// the wire goes on, and what is queued waits. true if the port sends from now, as
-    /// on `Event::TxDone`
-    pub fn link_down<W, S, R>(
+    /// on `Timer::TxDone`
+    pub fn link_down(
         &mut self,
         now: Time,
         (until, packets): (Time, WhileDown),
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
+        out: &mut impl Wire<H>,
     ) -> bool {
         let Link { speed, ifg, .. } = self.link;
         let wire = match self.counters.packets {
@@ -319,7 +324,7 @@ impl<H> Port<H> {
         }
         if self.free_at > now {
             // the timer set for `was` is still to come. `tx_done` ignores it if it comes first
-            out.timer(self.free_at - now, Event::TxDone(self.number));
+            out.tx_done(self.free_at - now, self.number);
             return false;
         }
         self.tx_done(now, out)
@@ -334,12 +339,8 @@ impl<H> Port<H> {
         self.counters
     }
 
-    fn transmit<W, S, R>(
-        &mut self,
-        now: Time,
-        packet: Packet<H>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) {
+    #[inline(always)]
+    fn transmit(&mut self, now: Time, packet: Packet<H>, out: &mut impl Wire<H>) {
         let Link {
             speed,
             preamble,
@@ -360,14 +361,14 @@ impl<H> Port<H> {
         };
         if lost {
             self.counters.lost += 1;
-            return out.record(|| Record::Lost {
+            return out.fault(|| Fault::Lost {
                 dst: packet.dst,
                 src: packet.src,
                 bytes: packet.bytes,
             });
         }
         let heard = speed.time((preamble + packet.bytes.min(self.head)).into());
-        out.send(Outgoing(self.number), heard + delay, Event::Packet(packet));
+        out.send(Outgoing(self.number), heard + delay, packet);
     }
 
     fn fits(&self, now: Time, packet: &Packet<H>) -> bool {
@@ -390,25 +391,30 @@ impl<H> Port<H> {
     /// marks `packet` if its class marks at this moment and `bytes` are enough
     fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<H>) {
         let class = self.queues.get(usize::from(packet.class));
-        let Some(Marking { kmin, kmax, .. }) = class
+        let Some(Marking {
+            kmin, kmax, pmax, ..
+        }) = class
             .and_then(|(class, ..)| class.marking)
             .filter(|marking| marking.at == at && packet.ecn == Ecn::Ect)
         else {
             return;
         };
-        if bytes > kmin && (bytes > kmax || self.random.below(kmax - kmin) < bytes - kmin) {
+        // the second number is drawn only below `ALWAYS`: a profile without `pmax` draws
+        // what it drew before there was one
+        let mut ramp = || {
+            self.random.below(kmax - kmin) < bytes - kmin
+                && (pmax >= Marking::ALWAYS
+                    || self.random.below(Marking::ALWAYS.into()) < u64::from(pmax))
+        };
+        if bytes > kmin && (bytes > kmax || ramp()) {
             packet.ecn = Ecn::Ce;
             self.counters.marked += 1;
         }
     }
 
-    fn lose<W, S, R>(
-        &mut self,
-        packet: Packet<H>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) -> Admission {
+    fn lose(&mut self, packet: Packet<H>, out: &mut impl Wire<H>) -> Admission {
         self.counters.dropped += 1;
-        out.record(|| Record::Dropped {
+        out.fault(|| Fault::Dropped {
             dst: packet.dst,
             src: packet.src,
             bytes: packet.bytes,

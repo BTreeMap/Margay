@@ -17,41 +17,45 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 The kernel:
 
 1. No event queue inside a partition. Messages on an edge arrive in the order sent, so each edge is a FIFO queue, and a node runs as far as the clocks of its neighbours allow. This is written, on the branch `node-major` of the development repository, and passes every test on one, two and three threads. It is not merged: against the event queue it takes 11% to 23% less time on NDP and 5% to 23% more on the fabric of `benches/clos`. There it misses the first-level cache a third to a half less often, runs as many instructions, and mispredicts 2.5 branches per packet-hop where the queue mispredicts 1.4. Lines 2 to 5 are what the counts say it lacks.
-2. A node's timers and its input events have types of their own, apart from what crosses an edge. Today one type holds all three, so a timer that names a port is as large as a packet and is copied as one, and a handler must ignore a timer that arrives on an edge. With three types that case cannot be written.
+2. A node's messages, timers and input events have types of their own and a handler each: done in the interface, and every pinned checksum held across the change when the new types were hashed as the old one was. The event queue still stores all three as one type, so a timer that names a port is as large as a packet and is copied as one. Line 1 ends that.
 3. What a handler sends goes straight to the FIFO queue of its edge. Today it is copied through a buffer first.
 4. What one partition sends another is handed over by exchanging buffers. Today each message is copied once more.
 5. Fewer events per packet-hop, where there are 1.7 and [the floor](performance.md#the-floor) takes 1.25 steps. A port whose order of departure is known at arrival, with one traffic class and ECN marking at enqueue, needs no timer: it sends the packet with the delay of its wait. The kernel allows that today. A port with several traffic classes or marking at dequeue keeps its timer, which line 2 makes cheap.
 6. One engine on one thread and on many. `Sequential` stays as the reference the engine is tested against, and nothing else.
-7. Then `Node`, `Outbox`, `Inputs` and the executors are frozen.
+7. A run can be checkpointed: its nodes and pending events are data that can be copied and resumed. Skipping a steady state and comparing a state with an earlier one build on that, outside the kernel.
+8. Then `Node`, `Outbox`, `Inputs` and the executors are frozen.
 
 The cost:
 
-8. A floor: done. The fabric of `benches/clos` written by hand takes 13, 19 and 29 ns per packet-hop at 256, 2,048 and 8,192 hosts, where margay's sequential executor takes 126, 243 and 422 ns in the same session ([performance.md](performance.md#the-floor)).
-9. One thread of margay within three times that floor at each of the three sizes: 39, 56 and 88 ns. What remains is traced to its cause. Three is a first figure.
+9. A floor: done. The fabric of `benches/clos` written by hand takes 13, 19 and 29 ns per packet-hop at 256, 2,048 and 8,192 hosts, where margay's sequential executor takes 126, 243 and 422 ns in the same session ([performance.md](performance.md#the-floor)).
+10. One thread of margay within three times that floor at each of the three sizes: 39, 56 and 88 ns. What remains is traced to its cause. Three is a first figure.
 
-The models, so that each interface has carried two unlike things before it is frozen:
+The models. [design.md](design.md#what-the-models-must-carry) lists the mechanisms a study of 2026 expects and the six interfaces that change for them. Each interface carries two unlike things before it is frozen:
 
-10. Port: a buffer shared between the ports of a switch, PFC, and credit-based flow control as UE 1.1 has it. ECN marking, packet trimming, loss and link state are written.
-11. Switch: routes that change during a run, and a controller as a trait. With them the sixth test of the optical circuit switch.
-12. Transport: UET with NSCC, beside TCP and NDP.
-13. Host: host latency.
+11. Host and address: done. A host has an id and one port per plane, and a directory gives every host the addresses and the path counts. It carries a single-plane fabric and a fabric of several planes, where the open-loop sender uses all of them. A transport that drops a plane when its port fails, as MRC does, is not written.
+12. Application above the transport: done. It carries open-loop flow arrivals and a ring all-reduce whose steps wait for each other, over the open-loop sender, TCP and NDP alike. The ASTRA-sim binding is not written.
+13. Queue, buffer and link-level flow control. It carries strict priority with packet trimming, PFC with a shared buffer, pFabric's queue, and credit-based flow control as UE 1.1 has it.
+14. Header: per-hop signals, rank and replies. It carries HPCC's telemetry and NDP's return-to-sender.
+15. Forwarding policy, and routes that change during a run. It carries ECMP, source routing and flowlets, and with a controller trait the sixth test of the optical circuit switch.
+16. Scenario as data: topology, workload and faults apart from the packet-level build.
+17. Transports: UET with NSCC, and DCQCN, beside TCP and NDP. Host latency.
 
 The results:
 
-14. Ten reproductions, four of them done. Among the six to come: HPCC on a fat tree against the ns-3 code of its authors, UET against uet-htsim, and Opera against the htsim code of its authors.
-15. Every test runs on every executor and compares events, trace and checksum, as today.
+18. Ten reproductions, four of them done, chosen so that each interface above is exercised against a simulator we can run. htsim has HPCC, DCQCN with PFC, Swift and EQDS beside NDP. uet-htsim has NSCC. The ns-3 code of the HPCC authors has HPCC, DCQCN, TIMELY and DCTCP on one fat tree. The htsim code of the Opera authors has Opera.
+19. Every test runs on every executor and compares events, trace and checksum, as today.
 
 The proofs:
 
-16. The engine of line 1 rests on two statements: messages on an edge arrive in the order sent, and a node that runs up to its bound has every event below that bound. Both are proved in Verus and checked in CI, and [design.md](design.md#proofs) says for every other step of the argument which test stands in for a proof. We have not yet run Verus on this code.
+20. The engine of line 1 rests on two statements: messages on an edge arrive in the order sent, and a node that runs up to its bound has every event below that bound. Both are proved in Verus and checked in CI, and [design.md](design.md#proofs) says for every other step of the argument which test stands in for a proof. We have not yet run Verus on this code.
 
 30 to 50 reproductions remain the bar for calling margay reliable. That is 1.0.
 
-The order: lines 2 to 6 first, because they change the interface every model is written against. Then 11 and 14 for Opera, 12, 10 and 13, and 16 once line 7 holds.
+The order: lines 2 to 6 and 11 to 12 first, because they change the interfaces every model is written against. Then 13 with DCQCN and PFC, 17 with NSCC, 14 with HPCC, 15 with Opera, and 20 once line 8 holds.
 
 ## Order of work
 
-1. The kernel, lines 1 to 9 above. Also: partitions dealt to threads by which exchange the most events, and threads that stay between calls of `run`.
+1. The kernel, lines 1 to 10 above, and the host with several ports and the application, lines 11 and 12. Also: partitions dealt to threads by which exchange the most events, and threads that stay between calls of `run`.
 2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
 3. Optical circuit switches, with the same priority as UET. The switch, link state, and five of its six tests are written ([design.md](design.md#optical-circuit-switches)). Next: routes that change during a run, then a controller node. Then the sixth test, Opera against the htsim code of its authors, and results over reconfiguration delays from nanoseconds to seconds.
 4. The classic results, in the order [reproductions.md](reproductions.md#next) gives: incast, then pFabric, Homa, HPCC and PowerTCP. The leaf-spine fabric of pFabric and Poisson flow arrivals from published flow size distributions are written ([workloads.md](workloads.md)). Its queue, its sender and FCT by flow size are not. A first run of web search flows on that fabric showed two things to settle first: DCTCP's initial alpha, and host latency, without which an RTT holds only a few packets.

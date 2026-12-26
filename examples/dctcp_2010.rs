@@ -11,8 +11,10 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
-use margay::model::tcp::{self, Cause, Config, Dctcp, Flow, Reduction, Tcp};
-use margay::model::{Built, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed};
+use margay::model::tcp::{self, Cause, Config, Dctcp, Reduction, Tcp};
+use margay::model::{
+    Arrivals, Built, Flow, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
+};
 use std::error::Error;
 use std::time::Instant;
 
@@ -63,20 +65,20 @@ fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
         marking: Some(Marking {
             kmin: MARK_ABOVE * PACKET,
             kmax: MARK_ABOVE * PACKET,
+            pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
         }),
         trim: None,
     }];
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINK, (&marking, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, LINK, (&marking, &ROOMY), Tcp::new(config), Arrivals)?;
     for id in 0..flows {
-        let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config))?;
+        let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals)?;
         let flow = Flow {
             dst: receiver,
             id,
             size: 1 << 50,
-            entropy: id,
         };
         // not all in the same picosecond
         let start = Time::ZERO + Duration::from_us(u64::from(id) * 7);

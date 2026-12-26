@@ -3,9 +3,9 @@
 //! is enqueued the instant it arrives here
 
 use super::packet::{Address, Packet};
-use super::port::Port;
-use super::{Event, Record};
-use crate::kernel::{Outbox, Time};
+use super::port::{Port, WhileDown};
+use super::{Fault, Wire};
+use crate::kernel::Time;
 use crate::rapid;
 
 #[derive(Clone)]
@@ -53,30 +53,7 @@ impl<H> Switch<H> {
         &self.ports
     }
 
-    pub(super) fn handle<W, S, R>(
-        &mut self,
-        now: Time,
-        event: Event<H, W, S>,
-        out: &mut Outbox<Event<H, W, S>, Record<R>>,
-    ) {
-        let mut packet = match event {
-            Event::Packet(packet) => packet,
-            Event::TxDone(port) => {
-                self.ports[port as usize].tx_done(now, out);
-                return;
-            }
-            Event::LinkDown {
-                port,
-                until,
-                packets,
-            } => {
-                if let Some(port) = self.ports.get_mut(port as usize) {
-                    port.link_down(now, (until, packets), out);
-                }
-                return;
-            }
-            Event::Timer(_) | Event::Start(_) | Event::Reconfigure { .. } => return,
-        };
+    pub(super) fn forward(&mut self, now: Time, mut packet: Packet<H>, out: &mut impl Wire<H>) {
         match self
             .toward(&mut packet)
             .and_then(|port| self.ports.get_mut(port as usize))
@@ -84,7 +61,23 @@ impl<H> Switch<H> {
             Some(port) => {
                 port.enqueue(now, packet, out);
             }
-            None => out.record(|| Record::Unroutable { dst: packet.dst }),
+            None => out.fault(|| Fault::Unroutable { dst: packet.dst }),
+        }
+    }
+
+    pub(super) fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Wire<H>) {
+        self.ports[port as usize].tx_done(now, out);
+    }
+
+    pub(super) fn link_down(
+        &mut self,
+        now: Time,
+        port: u32,
+        down: (Time, WhileDown),
+        out: &mut impl Wire<H>,
+    ) {
+        if let Some(port) = self.ports.get_mut(port as usize) {
+            port.link_down(now, down, out);
         }
     }
 

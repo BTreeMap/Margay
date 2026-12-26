@@ -11,8 +11,8 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
-use margay::model::tcp::{Config, Flow, Tcp};
-use margay::model::{Built, Link, Loss, Network, Queue, Speed};
+use margay::model::tcp::{Config, Tcp};
+use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
@@ -74,15 +74,14 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals)?;
     // the way from the sender to the switch loses
     let links = [link, Link { loss: lost, ..link }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config))?;
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals)?;
     let flow = Flow {
         dst: receiver,
         id: 0,
         size: 1 << 50,
-        entropy: 0,
     };
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
@@ -98,7 +97,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
             let host = run.node(hosts[1]).host().ok_or("a host")?;
             let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
-                return Ok((run.now(), done, host.port().counters()));
+                return Ok((run.now(), done, host.port(0).counters()));
             }
             run.run(run.now() + trip * 100, trace)?;
         }

@@ -6,8 +6,9 @@
 #![allow(clippy::disallowed_methods)]
 
 use margay::kernel::{
-    Duration, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Source, Time,
+    Duration, Incoming, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Time,
 };
+use std::convert::Infallible;
 use std::time::Instant;
 
 struct Relay {
@@ -28,13 +29,25 @@ fn random(state: &mut u64, below: u64) -> u64 {
     (x ^ (x >> 31)) % below
 }
 
+type Out = Outbox<Token, Infallible, ()>;
+
 impl Node for Relay {
     type Message = Token;
+    type Timer = Infallible;
+    type Input = Token;
     type Record = ();
 
-    fn handle(&mut self, _: Time, _: Source, token: Token, out: &mut Outbox<Token, ()>) {
+    fn message(&mut self, _: Time, _: Incoming, token: Token, out: &mut Out) {
         let edge = random(&mut self.random, self.out.len() as u64) as usize;
         out.send(Outgoing(edge as u32), self.out[edge], token);
+    }
+
+    fn timer(&mut self, _: Time, timer: Infallible, _: &mut Out) {
+        match timer {}
+    }
+
+    fn input(&mut self, now: Time, token: Token, out: &mut Out) {
+        self.message(now, Incoming(0), token, out)
     }
 }
 

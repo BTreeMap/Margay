@@ -4,9 +4,10 @@ mod common;
 
 use common::{Both, Break, Chatty, chatter_with};
 use margay::kernel::{
-    Duration, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Source, Time,
+    Duration, Incoming, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
 };
-use margay::model::{Link, Loss, Network, Queue, Speed, Udp, udp};
+use margay::model::{Arrivals, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::thread;
@@ -107,9 +108,25 @@ struct Ring(bool);
 
 impl Node for Ring {
     type Message = u32;
+    type Timer = Infallible;
+    type Input = u32;
     type Record = u32;
 
-    fn handle(&mut self, _: Time, _: Source, laps: u32, out: &mut Outbox<u32, u32>) {
+    fn message(
+        &mut self,
+        now: Time,
+        _: Incoming,
+        laps: u32,
+        out: &mut Outbox<u32, Infallible, u32>,
+    ) {
+        self.input(now, laps, out)
+    }
+
+    fn timer(&mut self, _: Time, timer: Infallible, _: &mut Outbox<u32, Infallible, u32>) {
+        match timer {}
+    }
+
+    fn input(&mut self, _: Time, laps: u32, out: &mut Outbox<u32, Infallible, u32>) {
         assert!(!self.0, "told to");
         out.record(|| laps);
         if laps > 0 {
@@ -182,10 +199,26 @@ fn few_nodes_or_none() {
 struct Alone;
 
 impl Node for Alone {
-    type Message = u64;
+    type Message = Infallible;
+    type Timer = u64;
+    type Input = u64;
     type Record = u64;
 
-    fn handle(&mut self, _: Time, _: Source, left: u64, out: &mut Outbox<u64, u64>) {
+    fn message(
+        &mut self,
+        _: Time,
+        _: Incoming,
+        message: Infallible,
+        _: &mut Outbox<Infallible, u64, u64>,
+    ) {
+        match message {}
+    }
+
+    fn timer(&mut self, now: Time, left: u64, out: &mut Outbox<Infallible, u64, u64>) {
+        self.input(now, left, out)
+    }
+
+    fn input(&mut self, _: Time, left: u64, out: &mut Outbox<Infallible, u64, u64>) {
         out.record(|| left);
         if left > 0 {
             out.timer(Duration::from_ps(left), left - 1);
@@ -230,7 +263,7 @@ fn two_tier(
     leaves: u32,
     each: u32,
     trunk: Duration,
-) -> Both<margay::model::Device<Udp>> {
+) -> Both<margay::model::Device<OpenLoop>> {
     let inside = Duration::from_ns(250);
     let mut network = Network::new(1);
     let spines: Vec<_> = (0..spines).map(|_| network.switch(inside)).collect();
@@ -245,15 +278,19 @@ fn two_tier(
             network.link(leaf, *spine, link, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = Udp::new(1_000, 64, 0, true);
-            hosts.push(network.host(leaf, HOST, (&QUEUES, &QUEUES), burst).unwrap());
+            let burst = OpenLoop::new(1_000, 64, 0, true);
+            hosts.push(
+                network
+                    .host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals)
+                    .unwrap(),
+            );
         }
     }
     for (from, to) in hosts
         .iter()
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
-        let message = udp::Flow {
+        let message = Flow {
             dst: *to,
             id: 0,
             size: 20_000,
