@@ -11,7 +11,7 @@
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcqcn_2015::{BUFFER, DCQCN, MARKING, ROCE, SPEED};
-use margay::model::roce::control::{Fixed, RateControl};
+use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
     Flow, HostId, Link, LossModel, Network, NetworkError, Queue, Rate, Roce, SwitchId,
@@ -86,13 +86,13 @@ where
             };
             network.start(Time::ZERO, hosts[*from], flow)?;
         }
-        let built = network.build()?;
-        let mut run = Parallel::new(built.inputs, threads);
+        let (inputs, nodes) = network.build()?;
+        let mut run = Parallel::new(inputs, threads);
         let mut before = vec![0; flows.len()];
         for end in [WARM, WARM * 2] {
             run.run(Time::ZERO + end, &mut ())?;
             for (id, (from, _)) in flows.iter().enumerate() {
-                let host = run.node(built.hosts[*from]).host().ok_or("a host")?;
+                let host = run.node(nodes.hosts[*from]).host().ok_or("a host")?;
                 let done = host.transport().snd_una(id as u32).ok_or("a flow")?;
                 if end > WARM {
                     let bits = (done - before[id]) as f64 * 8.0;
@@ -113,7 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let ways = arguments.next().map_or(Ok(20), |count| count.parse())?;
     let threads = arguments.next().map_or(Ok(1), |count| count.parse())?;
     let both = |flows: &[(usize, usize)]| -> Result<_, Box<dyn Error>> {
-        let pfc = run(&Fixed(Rate::of(SPEED)), flows, (ways, threads))?;
+        let pfc = run(&FixedRate(Rate::of(SPEED)), flows, (ways, threads))?;
         Ok((pfc, run(&Dcqcn::new(DCQCN), flows, (ways, threads))?))
     };
     let three = |rates: &[f64]| {

@@ -29,103 +29,104 @@ pub const TELEMETRY_ACK: u32 = 88;
 
 /// longest round trip of the 256 hosts of `topology-256.txt`, for a packet of `MSS` one way
 pub const BASE_RTT: Duration = Duration::from_ns(28_960);
-pub const LEAST: Rate = Rate::mbps(100);
+pub const MIN_RATE: Rate = Rate::mbps(100);
 
-/// data and ACKs in one class, an ACK for every packet. `repace` for HPCC and PowerTCP
-pub const fn roce(header: u32, ack: u32, repace: bool) -> Config {
+/// data and ACKs in one class, an ACK for every packet. `reschedule` for HPCC and
+/// PowerTCP
+pub const fn roce(header: u32, ack_size: u32, reschedule: bool) -> Config {
     Config {
         mss: MSS,
         header,
-        ack,
+        ack_size,
         class: 1,
         ack_class: 1,
         ack_every: 1,
         nack_interval: Duration::from_us(500),
         rto: None,
-        repace,
+        reschedule,
     }
 }
 
 /// `hpcc`
-pub const fn hpcc(line: Rate) -> hpcc::Config {
+pub const fn hpcc(line_rate: Rate) -> hpcc::Config {
     hpcc::Config {
-        line,
-        least: LEAST,
+        line_rate,
+        min_rate: MIN_RATE,
         base_rtt: BASE_RTT,
-        utilization: 0.95,
-        stages: 5,
-        additive: Rate::mbps(50),
+        target_utilization: 0.95,
+        max_stage: 5,
+        additive_increase: Rate::mbps(50),
     }
 }
 
 /// `powerInt`
-pub const fn powertcp(line: Rate) -> powertcp::Config {
+pub const fn powertcp(line_rate: Rate) -> powertcp::Config {
     powertcp::Config {
-        line,
-        least: LEAST,
+        line_rate,
+        min_rate: MIN_RATE,
         base_rtt: BASE_RTT,
-        signal: powertcp::Signal::Telemetry,
+        variant: powertcp::Variant::Telemetry,
         gain: 0.9,
-        additive: Rate::mbps(150),
-        utilization: 0.95,
-        least_current: 0.5,
+        additive_increase: Rate::mbps(150),
+        target_utilization: 0.95,
+        min_current: 0.5,
     }
 }
 
 /// `powerDelay`
-pub const fn theta_powertcp(line: Rate) -> powertcp::Config {
+pub const fn theta_powertcp(line_rate: Rate) -> powertcp::Config {
     powertcp::Config {
-        signal: powertcp::Signal::Rtt,
+        variant: powertcp::Variant::Delay,
         gain: 0.7,
-        utilization: 1.05,
-        ..powertcp(line)
+        target_utilization: 1.05,
+        ..powertcp(line_rate)
     }
 }
 
 /// `timely`
-pub const fn timely(line: Rate) -> timely::Config {
+pub const fn timely(line_rate: Rate) -> timely::Config {
     timely::Config {
-        line,
-        least: LEAST,
+        line_rate,
+        min_rate: MIN_RATE,
         gain: 0.875,
-        decrease: 0.8,
-        low: Duration::from_us(50),
-        high: Duration::from_us(500),
+        decrease_factor: 0.8,
+        t_low: Duration::from_us(50),
+        t_high: Duration::from_us(500),
         min_rtt: Duration::from_us(20),
-        additive: Rate::mbps(50),
-        hyper: Rate::mbps(100),
-        hyperactive: 5,
-        window: Some(BASE_RTT),
+        additive_increase: Rate::mbps(50),
+        hyper_increase: Rate::mbps(100),
+        hyper_after: 5,
+        window_rtt: Some(BASE_RTT),
     }
 }
 
 /// `dcqcn`
-pub const fn dcqcn(line: Rate) -> dcqcn::Config {
+pub const fn dcqcn(line_rate: Rate) -> dcqcn::Config {
     dcqcn::Config {
-        line,
-        least: LEAST,
+        line_rate,
+        min_rate: MIN_RATE,
         gain: 0.003_906_25,
         alpha_interval: Duration::from_us(1),
         cut: dcqcn::Cut::Every(Duration::from_us(4)),
-        clamp: false,
+        clamp_target: false,
         increase_timer: Duration::from_us(900),
-        increase_bytes: None,
+        byte_counter: None,
         fast_recovery: 1,
-        additive: Rate::mbps(50),
-        hyper: Rate::mbps(100),
-        window: Some(BASE_RTT),
+        additive_increase: Rate::mbps(50),
+        hyper_increase: Rate::mbps(100),
+        window_rtt: Some(BASE_RTT),
     }
 }
 
 /// `dctcp`
-pub const fn dctcp(line: Rate) -> dctcp::Config {
+pub const fn dctcp(line_rate: Rate) -> dctcp::Config {
     dctcp::Config {
-        line,
-        least: LEAST,
+        line_rate,
+        min_rate: MIN_RATE,
         mss: MSS,
         gain: 0.003_906_25,
-        additive: Rate::mbps(1_000),
-        window: Some(BASE_RTT),
+        additive_increase: Rate::mbps(1_000),
+        window_rtt: Some(BASE_RTT),
     }
 }
 

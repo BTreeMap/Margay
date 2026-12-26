@@ -2,18 +2,18 @@
 //! nothing: no buffer, and no program that forwards. whoever sends to the switch looks up
 //! the port. a packet is queued where and when it would be in a `Switch`
 
-use super::packet::{Frame, Packet, Payload};
+use super::packet::{Frame, Packet};
 use super::port::{Port, WhileDown};
-use super::program::{Hop, PayloadOf, Program};
+use super::program::{HeadersOf, Hop, Program};
 use super::routes::{Far, Onward};
 use super::{Loss, Record, Timer, Wire};
-use crate::kernel::{Duration, Outbox, Outgoing, Time};
+use crate::kernel::{Duration, OutEdge, Outbox, Time};
 
 #[derive(Clone)]
 pub struct SwitchPort<H, S: Program<H> = ()> {
     /// at its switch. at this node it is port 0
     number: u32,
-    port: Port<PayloadOf<H, S>>,
+    port: Port<HeadersOf<H, S>>,
     state: S::Egress,
     far: Far,
 }
@@ -25,12 +25,12 @@ struct Egress<'a, H, S: Program<H>, O> {
     onward: Onward<'a, O>,
 }
 
-impl<H, S: Program<H>, O> Wire<PayloadOf<H, S>> for Egress<'_, H, S, O>
+impl<H, S: Program<H>, O> Wire<HeadersOf<H, S>> for Egress<'_, H, S, O>
 where
-    for<'a> Onward<'a, O>: Wire<PayloadOf<H, S>>,
+    for<'a> Onward<'a, O>: Wire<HeadersOf<H, S>>,
 {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<PayloadOf<H, S>>) {
+    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<HeadersOf<H, S>>) {
         self.onward.send(edge, delay, frame);
     }
 
@@ -45,21 +45,21 @@ where
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<PayloadOf<H, S>>) {
-        if let Payload::Transport(carried) = &mut packet.header {
+    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<HeadersOf<H, S>>) {
+        if let Some((header, shim)) = packet.header.transport() {
             let hop = Hop {
                 port: self.number,
                 ..hop()
             };
-            S::departs(self.state, &hop, carried);
+            S::departs(self.state, &hop, header, shim);
         }
     }
 }
 
-type Wired<'a, H, S, O> = (&'a mut Port<PayloadOf<H, S>>, Egress<'a, H, S, O>);
+type Wired<'a, H, S, O> = (&'a mut Port<HeadersOf<H, S>>, Egress<'a, H, S, O>);
 
 type Out<H, S, T, A, R, B> = Outbox<
-    Frame<PayloadOf<H, S>>,
+    Frame<HeadersOf<H, S>>,
     Timer<T, A, <S as Program<H>>::Timer>,
     Record<R, B, <S as Program<H>>::Record>,
 >;
@@ -68,7 +68,7 @@ impl<H, S: Program<H>> SwitchPort<H, S> {
     pub(super) fn new(
         program: &S,
         (switch, number): (u32, u32),
-        port: Port<PayloadOf<H, S>>,
+        port: Port<HeadersOf<H, S>>,
         far: Far,
     ) -> SwitchPort<H, S> {
         SwitchPort {
@@ -84,7 +84,7 @@ impl<H, S: Program<H>> SwitchPort<H, S> {
         self.number
     }
 
-    pub fn port(&self) -> &Port<PayloadOf<H, S>> {
+    pub fn port(&self) -> &Port<HeadersOf<H, S>> {
         &self.port
     }
 
@@ -105,7 +105,7 @@ impl<H, S: Program<H>> SwitchPort<H, S> {
     pub(super) fn receive<T, A, R, B>(
         &mut self,
         now: Time,
-        frame: Frame<PayloadOf<H, S>>,
+        frame: Frame<HeadersOf<H, S>>,
         out: &mut Out<H, S, T, A, R, B>,
     ) {
         let (port, mut wire) = self.parts(out);

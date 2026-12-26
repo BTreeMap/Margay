@@ -7,7 +7,7 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::Program;
 use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
-use margay::model::program::flowlet::{Flowlets, LetFlow};
+use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::{
     Device, Flow, LeafSpine, Link, LossModel, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
@@ -58,12 +58,12 @@ where
         let from = made.hosts[*from as usize];
         network.start(Time::ZERO + *at, from, flow).unwrap();
     }
-    let built = network.build().unwrap();
+    let (inputs, nodes) = network.build().unwrap();
     // spines come first
-    let leaves = built.switches[2..].iter().map(|ports| ports[0]);
+    let leaves = nodes.switches[2..].iter().map(|ports| ports[0]);
     Fabric {
         leaves: leaves.collect(),
-        run: Both::with_checksum(built.inputs),
+        run: Both::with_checksum(inputs),
         trace: Vec::new(),
     }
 }
@@ -116,7 +116,7 @@ fn a_leaf_hears_of_a_load_it_cannot_see() {
         bits: 3,
         age: Duration::from_ms(10),
     };
-    let flowlets = Flowlets::new(us(500), 4_096);
+    let flowlets = FlowletTable::new(us(500), 4_096);
     let mut conga = fabric(Conga::new(config, flowlets.clone()), 3, &flows);
     let first = conga.sent(0, us(240));
     let last = conga.sent(0, us(1_100));
@@ -154,7 +154,7 @@ fn packets_take_the_shorter_queue() {
 fn a_flow_alone_is_not_held_up() {
     let flows = [(Duration::ZERO, 0, 2, 1_000)];
     let alone = Time::ZERO + SLOT * 1_003 + LINK.delay * 4;
-    let flowlets = Flowlets::new(Duration::from_us(1), 16);
+    let flowlets = FlowletTable::new(Duration::from_us(1), 16);
     let ran = |sent: [u64; 2], arrived: Vec<Time>| {
         assert_eq!((sent[0] + sent[1], arrived), (1_000, vec![alone]));
         sent[0].max(sent[1])

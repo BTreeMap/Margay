@@ -23,7 +23,7 @@ A count of instructions is not a time. In the table below the instructions per p
 
 `cargo bench --bench clos` runs `benches/clos.rs`: a leaf-spine fabric at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, a switch latency of 250 ns, and hosts that act on a packet 500 ns after its last bit. The last number is an assumption for a NIC and the bus behind it. Every host sends one flow to the host half the fabric away, in packets of 4 KiB of payload, with a new entropy value for each packet. The transport is `OpenLoop`, which sends at link speed without feedback. A packet-hop takes 1.7 events: the arrival, a timer at the sender for one packet in four links, and a timer for about half the packets because they wait behind another at a port.
 
-The table shows the cost per packet-hop for three sizes, about 20 million packet-hops each. The lookahead is 770 ns, the least delay from one host to another.
+The table shows the cost per packet-hop for three sizes, about 20 million packet-hops each. The lookahead is 770 ns, the minimum delay from one host to another.
 
 | Hosts | Switches | Nodes | One thread, ns | Two threads, ns | `Sequential`, ns |
 | --- | --- | --- | --- | --- | --- |

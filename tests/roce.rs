@@ -8,7 +8,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::{Feedback, Fixed, RateControl};
+use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
     self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
@@ -74,8 +74,8 @@ where
             .start(Time::ZERO + *start, HostId(host), flow)
             .unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(until, &mut trace).unwrap();
     let transport = |(time, _, record): (Time, _, model::Record<Record, _, _>)| match record {
@@ -84,7 +84,7 @@ where
     };
     Ran {
         run,
-        hosts: built.hosts,
+        hosts: nodes.hosts,
         trace: trace.into_iter().filter_map(transport).collect(),
     }
 }
@@ -127,7 +127,7 @@ const ROOMY: (Queue, Option<Buffer>, LossModel) = (Queue::new(1 << 40), None, Lo
 fn a_flow_is_paced_at_its_rate() {
     for (rate, gap) in [(LINE, 1), (Rate::gbps(25), 4)] {
         let ran = run(
-            (CONFIG, Fixed(rate)),
+            (CONFIG, FixedRate(rate)),
             &[(Duration::ZERO, 100_000)],
             ROOMY,
             Time::MAX,
@@ -144,7 +144,7 @@ fn a_loss_sends_a_flow_back() {
     let every = LossModel::Every(NonZeroU64::new(50).unwrap());
     let link = (Queue::new(1 << 40), None, every);
     let ran = run(
-        (CONFIG, Fixed(LINE)),
+        (CONFIG, FixedRate(LINE)),
         &[(Duration::ZERO, 60_000)],
         link,
         Time::MAX,
@@ -171,7 +171,7 @@ fn a_loss_at_the_end_waits_for_the_timeout() {
         ..CONFIG
     };
     let ran = run(
-        (config, Fixed(LINE)),
+        (config, FixedRate(LINE)),
         &[(Duration::ZERO, 20_000)],
         link,
         Time::MAX,
@@ -196,7 +196,7 @@ fn a_lossless_class_loses_nothing() {
         resume: 0,
     };
     let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LossModel::None);
-    let ran = run((CONFIG, Fixed(LINE)), &flows, lossless, Time::MAX);
+    let ran = run((CONFIG, FixedRate(LINE)), &flows, lossless, Time::MAX);
     assert_eq!((ran.went_back(), ran.done().len()), (0, 8));
     assert_eq!(ran.receiver().0, 8_000);
     let last = ran.done().into_iter().max().unwrap();
@@ -207,7 +207,7 @@ fn a_lossless_class_loses_nothing() {
     );
     let lossy = (ROOMY.0, Some(buffer(None)), LossModel::None);
     let ran = run(
-        (CONFIG, Fixed(LINE)),
+        (CONFIG, FixedRate(LINE)),
         &flows,
         lossy,
         Time::ZERO + Duration::from_ms(1),
@@ -253,7 +253,7 @@ fn dcqcn_of_the_paper_cuts_as_a_cnp_comes() {
         gain: 1.0 / 16.0,
         alpha_interval: Duration::from_us(55),
         cut: dcqcn::Cut::OnCnp(Duration::from_us(50)),
-        clamp: true,
+        clamp_target: true,
         increase_timer: Duration::from_us(55),
         fast_recovery: 5,
         ..preset::dcqcn(LINE)
@@ -338,7 +338,7 @@ fn powertcp_settles_near_full_with_a_short_queue() {
 #[test]
 fn dctcp_keeps_its_queue_at_the_threshold() {
     let config = dctcp::Config {
-        window: Some(RTT),
+        window_rtt: Some(RTT),
         ..preset::dctcp(LINE)
     };
     let transport = (CONFIG, dctcp::Dctcp::new(config));

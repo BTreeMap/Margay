@@ -15,7 +15,7 @@ mod trace;
 pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};
 pub use inputs::{Inputs, Nodes};
-pub use node::{Incoming, Node, NodeId, Outbox, OutboxOf, Outgoing};
+pub use node::{InEdge, Node, NodeId, OutEdge, Outbox, OutboxOf};
 pub use parallel::Parallel;
 pub use sequential::Sequential;
 pub use time::{Duration, Time};

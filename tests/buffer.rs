@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::{
-    Alpha, Buffer, Built, Counters, Device, Flow, HostId, Link, LossModel, Network, OpenLoop, Pfc,
-    Queue, Record, Speed, Xoff,
+    Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, NodeMap, OpenLoop, Pfc,
+    PortCounters, Queue, Record, Speed, Xoff,
 };
 
 /// 800 Gb/s, 2 m
@@ -29,7 +29,7 @@ const QUEUES: [Queue; 2] = [Queue::new(1 << 40); 2];
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    built: Built<OpenLoop>,
+    nodes: NodeMap,
     /// when each flow had arrived in full
     done: Vec<Time>,
 }
@@ -52,8 +52,7 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
         };
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
-    let mut built = network.build().unwrap();
-    let inputs = std::mem::take(&mut built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(until, &mut trace).unwrap();
@@ -62,22 +61,22 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
         _ => None,
     };
     let done = trace.iter().filter_map(ended).collect();
-    Ran { run, built, done }
+    Ran { run, nodes, done }
 }
 
 impl Ran {
-    fn port(&self, port: u32) -> (Counters, u64) {
-        let port = self.run.node(self.built.switches[0][0]).port(port);
+    fn port(&self, port: u32) -> (PortCounters, u64) {
+        let port = self.run.node(self.nodes.switches[0][0]).port(port);
         (port.counters(), port.queue_length())
     }
 
     fn peak(&self) -> u64 {
-        let switch = self.run.node(self.built.switches[0][0]);
+        let switch = self.run.node(self.nodes.switches[0][0]);
         switch.switch().unwrap().buffer_peak().unwrap()
     }
 
     fn pauses(&self, host: usize) -> u64 {
-        let host = self.run.node(self.built.hosts[host]).host().unwrap();
+        let host = self.run.node(self.nodes.hosts[host]).host().unwrap();
         host.port(0).counters().pauses
     }
 }

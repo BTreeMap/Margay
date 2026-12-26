@@ -8,9 +8,9 @@ use margay::model::app::Done;
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Device, FatTree, Flow, HostId, LeafSpine, Link, Loss, LossModel, Ndp, Netstack,
+    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
     Network, NetworkError, OpenLoop, Queue, Random, Record, RingAllReduce, Speed, SwitchId,
-    Transport, Trim, WhileDown, ndp, open_loop,
+    Transport, Trimming, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -57,11 +57,11 @@ where
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
     A::Record: Clone + Send + PartialEq + std::fmt::Debug,
 {
-    let built = network.build().unwrap();
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    (run, built.hosts, trace)
+    (run, nodes.hosts, trace)
 }
 
 /// two leaves, two spines and two hosts a leaf on each of `planes` planes. host 0 sends
@@ -70,7 +70,7 @@ fn sprayed(planes: u32, packets: u64) -> (Run<OpenLoop, ()>, Vec<HostId>) {
     let mut network = Network::new(1);
     let host = |_| (OpenLoop::new(PACKET, 64, 1, true), ());
     let links = (LATENCY, LINK, LINK);
-    let fabric = LeafSpine::planes(
+    let fabric = LeafSpine::multi_plane(
         &mut network,
         planes,
         (2, 2, 2),
@@ -108,7 +108,7 @@ fn a_host_sends_on_every_plane_at_once() {
         };
         assert_eq!((done.src, done.flow), (hosts[0], 0));
         let receiver = run.node(nodes[2]).host().unwrap().transport();
-        let arrived = receiver.arrived(hosts[0], 0);
+        let arrived = receiver.received(hosts[0], 0);
         assert_eq!((arrived.packets, arrived.bytes), (8, 8 * PAYLOAD));
         assert_eq!(done.fct, SLOT * slots + across, "{planes} planes");
         let sender = run.node(nodes[0]).host().unwrap();
@@ -129,8 +129,9 @@ fn the_directory_knows_each_plane() {
     let host = |_| (OpenLoop::new(PACKET, 64, 1, true), ());
     let links = (LATENCY, LINK, LINK);
     let fabric =
-        LeafSpine::planes(&mut network, 3, (2, 4, 2), links, (&ROOMY, &ROOMY), host).unwrap();
-    let directory = network.build().unwrap().directory;
+        LeafSpine::multi_plane(&mut network, 3, (2, 4, 2), links, (&ROOMY, &ROOMY), host).unwrap();
+    let (_, nodes) = network.build().unwrap();
+    let directory = nodes.directory;
     let at = |host: u32, port| {
         directory
             .address(fabric.hosts[host as usize], port)
@@ -158,7 +159,8 @@ fn the_directory_counts_the_paths_of_a_fat_tree() {
     let mut network = Network::<OpenLoop>::new(1);
     let host = |_| (OpenLoop::new(PACKET, 64, 1, true), ());
     let tree = FatTree::new(&mut network, 4, (LATENCY, LINK), (&ROOMY, &ROOMY), host).unwrap();
-    let directory = network.build().unwrap().directory;
+    let (_, nodes) = network.build().unwrap();
+    let directory = nodes.directory;
     let paths = |from: usize, to: usize| {
         let at = |host| directory.address(tree.hosts[host], 0).unwrap();
         directory.paths(at(from), at(to))
@@ -225,7 +227,8 @@ fn a_flow_needs_a_port_on_its_plane() {
         size: 1,
     };
     network.start(Time::ZERO, both, flow).unwrap();
-    let mut run = Sequential::new(network.build().unwrap().inputs);
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let _ = run.run(Time::MAX, &mut ());
 }
 
@@ -244,20 +247,20 @@ impl Application for Listener {
     type Input = Flow;
     type Record = Heard;
 
-    fn input<S: Netstack<Listener>>(&mut self, flow: Flow, netstack: &mut S) {
-        netstack.start(flow);
+    fn input<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
     }
 
-    fn timer<S: Netstack<Listener>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<H: Host<Listener>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 
-    fn sent<S: Netstack<Listener>>(&mut self, flow: Flow, netstack: &mut S) {
-        netstack.record(|| Heard::Sent(flow.id));
+    fn sent<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+        host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<S: Netstack<Listener>>(&mut self, src: HostId, id: u32, netstack: &mut S) {
-        netstack.record(|| Heard::Received(src, id));
+    fn received<H: Host<Listener>>(&mut self, src: HostId, id: u32, host: &mut H) {
+        host.record(|| Heard::Received(src, id));
     }
 }
 
@@ -300,7 +303,8 @@ fn tcp() -> Tcp {
 #[should_panic(expected = "host 0 starts a second flow 7")]
 fn a_flow_id_is_used_once() {
     let flows = [(Duration::ZERO, 7, 1_000), (Duration::from_ms(5), 7, 2_000)];
-    let mut run = Sequential::new(pair(|_| tcp(), LINK, &flows).build().unwrap().inputs);
+    let (inputs, _) = pair(|_| tcp(), LINK, &flows).build().unwrap();
+    let mut run = Sequential::new(inputs);
     let _ = run.run(Time::MAX, &mut ());
 }
 
@@ -308,7 +312,8 @@ fn a_flow_id_is_used_once() {
 #[should_panic(expected = "host 0 starts flow 3, which has no bytes")]
 fn a_flow_has_a_byte_at_least() {
     let flows = [(Duration::ZERO, 3, 0)];
-    let mut run = Sequential::new(pair(|_| tcp(), LINK, &flows).build().unwrap().inputs);
+    let (inputs, _) = pair(|_| tcp(), LINK, &flows).build().unwrap();
+    let mut run = Sequential::new(inputs);
     let _ = run.run(Time::MAX, &mut ());
 }
 
@@ -340,7 +345,7 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
     assert_eq!(done, Some((1, 1)));
     let sender = run.node(hosts[0]).host().unwrap();
     assert_eq!(
-        (sender.unfinished(), sender.port(0).counters().packets),
+        (sender.unfinished_flows(), sender.port(0).counters().packets),
         (0, 11)
     );
 }
@@ -445,7 +450,7 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement() {
 fn a_ring_over_ndp_ends() {
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let data = Queue {
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: 64,
             class: 0,
             newest: true,
@@ -529,7 +534,7 @@ fn a_ring_waits_for_ever_for_a_lost_packet() {
     assert_eq!((ring_done(&trace), done(&trace)), (vec![], vec![]));
     for (host, from) in hosts.iter().zip([1, 0]) {
         let host = run.node(*host).host().unwrap();
-        let arrived = host.transport().arrived(HostId(from), 0);
+        let arrived = host.transport().received(HostId(from), 0);
         assert_eq!((host.app().step(), arrived.packets), (0, 2));
     }
 }

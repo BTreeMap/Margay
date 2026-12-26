@@ -14,4 +14,4 @@
 | `bbr3.min_rtt_window` | 10 s | `MinRTTFilterLen` |
 | `bbr3.probe_rtt` | 200 ms | `ProbeRTTDuration` |
 
-The gains of each state are in `tcp/bbr3.rs`: of the pace 2.77, 0.5, 0.9, 1, 1, 1.25 and 1, and of cwnd 2, 2.25 in ProbeBW_UP, and 0.5 in ProbeRTT. TCP itself is `bbr_2016::TCP`.
+The gains of each state are in `tcp/bbr3.rs`: of the pacing rate 2.77, 0.5, 0.9, 1, 1, 1.25 and 1, and of cwnd 2, 2.25 in ProbeBW_UP, and 0.5 in ProbeRTT. TCP itself is `bbr_2016::TCP`.

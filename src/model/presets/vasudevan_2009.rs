@@ -23,10 +23,10 @@ pub const BLOCK: u64 = 1_000_000;
 /// a server answers after up to this
 pub const JITTER: Duration = Duration::from_us(20);
 
-/// NewReno with a least RTO of `min_rto`, over connections that stay
+/// NewReno with a minimum RTO of `min_rto`, over connections that stay
 pub const fn tcp(min_rto: Duration) -> Config {
     Config {
-        persistent: true,
+        persistent_connections: true,
         ..Config::new(min_rto, None)
     }
 }

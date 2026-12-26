@@ -6,8 +6,8 @@ use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Counters, FatTree, Flow, Hears, HostId, LeafSpine, Link, LossModel, Multipath, Ndp, Network,
-    Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport, Trim, Uet,
+    FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp, Network,
+    PortCounters, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport, Trimming, Uet,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -33,14 +33,14 @@ const LINK: Link = Link {
 };
 
 const fn trimming(packets: u64) -> [Queue; 2] {
-    let trim = Some(Trim {
+    let trimming = Some(Trimming {
         bytes: 64,
         class: 0,
         newest: true,
         last_hop: true,
     });
     let data = Queue {
-        trim,
+        trimming,
         ..Queue::new(packets * 9_000)
     };
     [Queue::new(packets * 18_000), data]
@@ -54,23 +54,23 @@ const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 struct Outcome<R> {
     done: Vec<(Time, usize, R)>,
     losses: Vec<(Time, String)>,
-    ports: Vec<Vec<Counters>>,
+    ports: Vec<Vec<PortCounters>>,
 }
 
 fn run<T, S>(network: Network<T, (), S>) -> (usize, Outcome<T::Record>)
 where
-    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     S: Program<T::Header>,
 {
-    let built = network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let (mut done, mut losses) = (Vec::new(), Vec::new());
     for (time, node, record) in trace {
         match record {
             Record::Transport(record) => {
-                let host = built.hosts.iter().position(|host| *host == node);
+                let host = nodes.hosts.iter().position(|host| *host == node);
                 done.push((time, host.unwrap(), record));
             }
             Record::Loss(loss) => losses.push((time, format!("{loss:?}"))),
@@ -78,7 +78,7 @@ where
         }
     }
     losses.sort();
-    let ports = built.switches.iter().map(|ports| {
+    let ports = nodes.switches.iter().map(|ports| {
         let ports = (0..).zip(ports);
         let counters = ports.map(|(port, node)| run.node(*node).port(port).counters());
         counters.collect()
@@ -123,7 +123,9 @@ fn ndp_on_a_fat_tree() {
             }
         }
         let us = |us| Time::ZERO + Duration::from_us(us);
-        network.cut(us(40), (SwitchId(5), 1), us(90)).unwrap();
+        network
+            .cable_down(us(40), (SwitchId(5), 1), us(90))
+            .unwrap();
         network
     }
     alike(run(network(())), run(network(Whole)));
@@ -177,7 +179,7 @@ fn uet_on_two_planes() {
         let links = (Duration::from_ns(500), LINK, LINK);
         let queues = (&trimming(20)[..], &ROOMY[..]);
         let shape = (3, 2, 3);
-        let made = LeafSpine::planes(&mut network, 2, shape, links, queues, host).unwrap();
+        let made = LeafSpine::multi_plane(&mut network, 2, shape, links, queues, host).unwrap();
         for from in &made.hosts {
             for HostId(id) in made.hosts.iter().filter(|to| *to != from) {
                 let flow = Flow {

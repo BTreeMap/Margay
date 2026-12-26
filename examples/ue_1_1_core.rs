@@ -10,7 +10,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    FatTree, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Speed, Trim, Uet,
+    FatTree, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Speed, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -34,7 +34,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     let hop = HOP + SPEED.time(PACKET);
     let base_rtt = (hop + HOP + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
-    let trim = Trim {
+    let trimming = Trimming {
         bytes: HEADER,
         class: 0,
         newest: true,
@@ -42,7 +42,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     };
     let data = Queue {
         marking: Some(ue_1_1::marking(bdp)),
-        trim: Some(trim),
+        trimming: Some(trimming),
         ..Queue::new(bdp)
     };
     let queues = [Queue::new(2 * bdp), data];
@@ -85,7 +85,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
         };
         network.start(at, HostId(src), flow)?;
     }
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let (mut run, mut trace) = (Parallel::new(inputs, threads), Vec::new());
     run.run(Time::MAX, &mut trace)?;
     let mut took = vec![0; flows.len()];
@@ -94,7 +94,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
             took[done.flow as usize] = done.fct.as_ps();
         }
     }
-    Ok((took, run.delivered()))
+    Ok((took, run.events()))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

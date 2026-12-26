@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
-use margay::model::{Built, Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Record, Speed};
+use margay::model::{Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
 
@@ -56,7 +56,7 @@ const fn sender(preset: Config) -> Config {
 /// a sender: its timers and its DCTCP, and how its window grows
 type Sender = (Config, Algorithm);
 
-fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn Error>> {
+fn network(flows: u32, (config, growth): Sender) -> Result<Network<Tcp>, Box<dyn Error>> {
     let marking = [Queue {
         marking: Some(Marking {
             kmin: MARK_ABOVE * PACKET,
@@ -87,12 +87,12 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn E
         let start = Time::ZERO + Duration::from_us(u64::from(id) * 7);
         network.start(start, sender, flow)?;
     }
-    Ok(network.build()?)
+    Ok(network)
 }
 
 fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
-    let built = network(flows, sender)?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network(flows, sender)?.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::ZERO + from, &mut ())?;
     let (mut samples, mut now) = (Vec::new(), Time::ZERO + from);
@@ -100,7 +100,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
     while now < Time::ZERO + to {
         now = now + BYTE * PACKET;
         run.run(now, &mut trace)?;
-        let port = run.node(built.switches[0][0]).port(0);
+        let port = run.node(nodes.switches[0][0]).port(0);
         samples.push(port.queue_length() / PACKET);
     }
     samples.sort_unstable();
@@ -109,7 +109,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
         matches!(record, Record::Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
-    let counters = run.node(built.switches[0][0]).port(0).counters();
+    let counters = run.node(nodes.switches[0][0]).port(0).counters();
     Ok(Seen {
         most: samples[samples.len() - 1],
         low: samples[samples.len() / 100],
@@ -127,16 +127,16 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
 )]
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let paper = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
-    let built = network(flows, (paper, Algorithm::RENO))?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network(flows, (paper, Algorithm::RENO))?.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
     let wall = start.elapsed();
-    let counters = run.node(built.switches[0][0]).port(0).counters();
+    let counters = run.node(nodes.switches[0][0]).port(0).counters();
     println!(
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),
-        run.delivered(),
+        run.events(),
         counters.packets,
         counters.dropped,
     );

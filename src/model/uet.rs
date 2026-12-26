@@ -20,7 +20,7 @@ pub use spray::Spraying;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
@@ -339,7 +339,7 @@ fn control(
         rank: 0,
         class: 0,
         ecn: Ecn::NotEct,
-        trim: Trimming::Never,
+        trim: Trim::Never,
         header,
     }
 }
@@ -470,7 +470,7 @@ impl Sender {
         };
         self.log.push_back((now, psn));
         self.last = now;
-        let due = now + self.patience(config);
+        let due = now + self.timeout(config);
         if self.timer.is_none_or(|timer| due < timer) {
             self.watch(config, nic);
         }
@@ -497,7 +497,7 @@ impl Sender {
             rank: 0,
             class: if retx { config.rtx_class } else { config.class },
             ecn: Ecn::Ect,
-            trim: Trimming::Trimmable,
+            trim: Trim::Trimmable,
             header: Pds::Request(request),
         };
         nic.send(port, packet);
@@ -601,7 +601,7 @@ impl Sender {
     }
 
     /// from a packet that leaves now to the first `Timer::Loss` it needs
-    fn patience(&self, config: &Config) -> Duration {
+    fn timeout(&self, config: &Config) -> Duration {
         let rto = self.rto(config);
         (config.early_loss).map_or(rto, |early| rto.min(early.tail_loss_time))
     }
@@ -704,8 +704,8 @@ impl Sender {
             return;
         }
         let was_dry = self.ccc.dry().is_some();
-        let patience = self.rto(config);
-        if let Some(credit_target) = self.ccc.ask(config, nic.now(), patience, busy)
+        let rto = self.rto(config);
+        if let Some(credit_target) = self.ccc.ask(config, nic.now(), rto, busy)
             && let Some(port) = (0..self.planes.len() as u32).find(|port| self.uses(*port, down))
         {
             let Plane { to, paths } = &mut self.planes[port as usize];
@@ -863,7 +863,7 @@ impl Uet {
         let first = receiver.rcvd_bytes == 0;
         let duplicate = receiver.arrived.has(request.psn);
         if packet.trim.trimmed() && !duplicate {
-            let last_hop = packet.trim == Trimming::TrimmedLastHop;
+            let last_hop = packet.trim == Trim::TrimmedLastHop;
             let nack = Nack {
                 src,
                 cause,

@@ -1,7 +1,7 @@
 //! how `Parallel` goes through the nodes. some nodes are chosen to begin, enough of them
 //! that every cycle goes through one: in a network, the hosts. once those have run to some
-//! time, any other node can run further by its reach, the least delay on a path to it from
-//! them, and they can then run further by the step, the least delay on a path back to one
+//! time, any other node can run further by its reach, the minimum delay on a path to it from
+//! them, and they can then run further by the step, the minimum delay on a path back to one
 //! of them. (Lubachevsky's bounded lag, 1989, and Ayani's distance between objects, 1989,
 //! bound a node by such distances too.)
 //! a pass takes every node one step further, in an order that keeps a node close to what it

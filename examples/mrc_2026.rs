@@ -23,7 +23,7 @@ use margay::model::presets::mrc_2026::{self, FABRIC_LINK, HEADER, MSS, NIC_LINK,
 use margay::model::uet;
 use margay::model::{
     Application, Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue,
-    Random, Record, RingAllReduce, Speed, Trim, Uet,
+    Random, Record, RingAllReduce, Speed, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -61,7 +61,7 @@ fn fabric<A: Application>(
     let control = Queue::new(u64::MAX);
     let data = Queue {
         marking: Some(mrc_2026::marking(bdp)),
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: HEADER,
             class: 0,
             newest: false,
@@ -71,7 +71,7 @@ fn fabric<A: Application>(
     };
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
-    let made = LeafSpine::planes(
+    let made = LeafSpine::multi_plane(
         &mut network,
         planes,
         shape,
@@ -93,9 +93,9 @@ fn watch(
     steps: u64,
     flows: &[(HostId, HostId)],
 ) -> Result<(), Box<dyn Error>> {
-    let built = network.build()?;
-    let nodes = built.hosts;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network.build()?;
+    let nodes = nodes.hosts;
+    let mut run = Parallel::new(inputs, 1);
     let mut before = vec![0; flows.len()];
     for step in 1..=steps {
         run.run(Time::ZERO + STEP * step, &mut ())?;
@@ -160,15 +160,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (mut network, fabric, flows) = pair(None, None, seed)?;
             let host = fabric.hosts[0];
             for port in 0..4 {
-                network.cut(at(2 + 2 * u64::from(port)), (host, port), at(12))?;
-                network.cut(at(16), (host, port), at(22))?;
+                network.cable_down(at(2 + 2 * u64::from(port)), (host, port), at(12))?;
+                network.cable_down(at(16), (host, port), at(22))?;
             }
             watch(network, 26, &flows)
         }
         "cables" => {
             let (mut network, fabric, flows) = pair(Some(16), None, seed)?;
             for (number, leaf) in (0..20).zip(fabric.leaves.iter().cycle()) {
-                network.cut(at(2 + u64::from(number)), (*leaf, number % 16), Time::MAX)?;
+                network.cable_down(at(2 + u64::from(number)), (*leaf, number % 16), Time::MAX)?;
             }
             watch(network, 26, &flows)
         }
@@ -235,7 +235,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             for host in &fabric.hosts {
                 network.start(Time::ZERO, *host, ())?;
             }
-            let mut run = Parallel::new(network.build()?.inputs, 1);
+            let (inputs, _) = network.build()?;
+            let mut run = Parallel::new(inputs, 1);
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace)?;
             let took = trace.iter().filter_map(|(_, _, record)| match record {
@@ -249,7 +250,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 bytes >> 20,
                 sent as f64 * 8_000.0 / took.as_ps() as f64,
                 took.as_ps() as f64 / 1e9,
-                run.delivered()
+                run.events()
             );
             Ok(())
         }

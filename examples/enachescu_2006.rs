@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::enachescu_2006::{PACED, PACKET, RENO};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Built, Flow, Link, LossModel, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, LossModel, Network, Queue, Random, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -68,13 +68,11 @@ impl Scenario {
             let start = Duration::from_us(random.below(STARTS * 1_000_000));
             network.start(Time::ZERO + start, sender, Flow { dst, id, size })?;
         }
-        let Built {
-            inputs, switches, ..
-        } = network.build()?;
+        let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, 1);
         let mut carried = |until: u64| -> Result<u64, Fail> {
             run.run(Time::ZERO + Duration::from_s(until), &mut ())?;
-            Ok(run.node(switches[0][0]).port(0).counters().bytes)
+            Ok(run.node(nodes.switches[0][0]).port(0).counters().bytes)
         };
         let (before, after) = (carried(self.from)?, carried(self.to)?);
         let most = self.link * 1_000 / 8 * (self.to - self.from);

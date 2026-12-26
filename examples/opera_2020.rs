@@ -11,10 +11,10 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::opera_sim_c098613 as preset;
 use margay::model::program::PacketOf;
-use margay::model::program::scheduled::Timetable;
+use margay::model::program::scheduled::RoutingSchedule;
 use margay::model::{
     Asic, Flow, HostId, Link, Loss, LossModel, Ndp, Network, Program, Queue, Random, Record,
-    Rotation, SwitchId, ndp,
+    RotorSchedule, SwitchId, ndp,
 };
 use std::convert::Infallible;
 use std::error::Error;
@@ -71,15 +71,15 @@ struct Labels {
 /// the program of every rack switch
 #[derive(Clone, Default)]
 struct Routing {
-    timetable: Arc<Timetable>,
-    /// in place of the timetable
+    schedule: Arc<RoutingSchedule>,
+    /// in place of the schedule
     labels: Option<Labels>,
 }
 
 /// written by the first switch, which counts as hop 0
 #[derive(Clone, Hash)]
 struct Way {
-    /// part of the timetable, or place in `Labels::ports`
+    /// time slice, or place in `Labels::ports`
     route: u32,
     hop: u8,
 }
@@ -93,25 +93,25 @@ impl<H> Program<H> for Routing {
     type Egress = ();
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let (here, now, dst) = (asic.number(), asic.now(), packet.dst);
+        let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
         if dst.switch == here {
             return asic.send(dst.port, packet);
         }
-        let Some(carried) = packet.header.carried() else {
+        let Some((_, shim)) = packet.header.transport() else {
             return;
         };
         let Some(labels) = &self.labels else {
             let first = || Way {
-                route: self.timetable.part(now),
+                route: self.schedule.slice(now),
                 hop: 0,
             };
-            let part = carried.shim.get_or_insert_with(first).route;
-            return match self.timetable.port(part, here, &mut packet) {
+            let slice = shim.get_or_insert_with(first).route;
+            return match self.schedule.port(slice, here, &mut packet) {
                 Some(port) => asic.send(port, packet),
                 None => asic.unroutable(packet),
             };
         };
-        let way = carried.shim.get_or_insert_with(|| {
+        let way = shim.get_or_insert_with(|| {
             let periods = labels.ports.len() as u64 / u64::from(labels.racks).pow(2);
             let period = now.as_ps() / labels.period.as_ps() % periods;
             Way {
@@ -177,7 +177,7 @@ fn topology(path: &str) -> Result<Topology, Fail> {
 impl Topology {
     /// the matchings of one rotor. it reconfigures at the end of every period in which the
     /// third slice has no circuit for it
-    fn rotation(&self, rotor: usize) -> Result<Rotation, Fail> {
+    fn rotation(&self, rotor: usize) -> Result<RotorSchedule, Fail> {
         let periods = self.circuits.len() / 3;
         let row = |slice: usize| (0..self.racks).map(move |rack| (slice, rack));
         let at = |(slice, rack): (usize, usize)| self.circuits[slice][rack * self.rotors + rotor];
@@ -202,7 +202,7 @@ impl Topology {
             });
             peers.collect()
         };
-        Ok(Rotation {
+        Ok(RotorSchedule {
             first: Time::ZERO + self.period.times(first as u64) + preset::GUARD,
             slot: self.period.times(every as u64),
             matchings: (0..ends.len()).map(matching).collect(),
@@ -243,7 +243,7 @@ struct How {
 
 fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Result<(), Fail> {
     let mut network = Network::with_program(how.seed, Routing::default());
-    network.least_packet(preset::ndp(0).header);
+    network.min_packet(preset::ndp(0).header);
     let racks: Vec<SwitchId> = (0..topology.racks)
         .map(|_| network.switch(Duration::ZERO))
         .collect();
@@ -261,8 +261,8 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
         }
         network.rotate(ocs, topology.rotation(rotor)?)?;
     }
-    let timetable = Arc::new(network.timetable(preset::GUARD)?);
-    network.program(Routing { timetable, labels });
+    let schedule = Arc::new(network.routing_schedule(preset::GUARD)?);
+    network.program(Routing { schedule, labels });
 
     let mut started = Vec::new();
     for line in std::fs::read_to_string(flows)?.lines() {
@@ -281,7 +281,8 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
         network.start(at, hosts[from as usize], flow)?;
         started.push((from, to, size, at));
     }
-    let mut run = Parallel::new(network.build()?.inputs, how.threads);
+    let (inputs, _) = network.build()?;
+    let mut run = Parallel::new(inputs, how.threads);
     let mut trace = Vec::new();
     run.run(how.until, &mut trace)?;
     let (mut ended, mut lost) = (0, 0);
@@ -299,7 +300,7 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
             _ => {}
         }
     }
-    let (flows, events) = (started.len(), run.delivered());
+    let (flows, events) = (started.len(), run.events());
     eprintln!("{ended} of {flows} flows ended, {lost} packets lost, {events} events");
     Ok(())
 }

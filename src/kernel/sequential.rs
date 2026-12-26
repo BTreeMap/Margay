@@ -3,9 +3,9 @@
 
 use super::checksum::{Checksum, Checksums};
 use super::error::Violation;
-use super::events::{Edges, Events, Payload, Queue};
+use super::events::{Edges, Events, Queue, Source};
 use super::inputs::Inputs;
-use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
+use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::time::Time;
 use super::trace::Sink;
 use std::vec::IntoIter;
@@ -18,7 +18,7 @@ pub struct Sequential<N: Node> {
     inputs: IntoIter<(u64, u32, N::Input)>,
     checksums: Option<Checksums>,
     now: u64,
-    delivered: u64,
+    events: u64,
     stopped: Option<Violation>,
 }
 
@@ -44,7 +44,7 @@ impl<N: Node> Sequential<N> {
             out: Outbox::new(edges, Events::Queue(Queue::new())),
             inputs: sealed.events.into_iter(),
             now: 0,
-            delivered: 0,
+            events: 0,
             stopped: None,
         }
     }
@@ -80,7 +80,7 @@ impl<N: Node> Sequential<N> {
     fn deliver(&mut self, time: u64, node: u32, input: bool) {
         let now = Time::from_ps(time);
         self.now = time;
-        self.delivered += 1;
+        self.events += 1;
         self.out.begin(time, NodeId(node), node);
         let (state, out) = (&mut self.nodes[node as usize], &mut self.out);
         let mut hash = |rank, event: &dyn Fn(&mut Checksums, u32)| {
@@ -100,14 +100,14 @@ impl<N: Node> Sequential<N> {
                 unreachable!("made with a queue");
             };
             let event = queue.pop().expect("peeked");
-            match event.payload {
-                Payload::Message(message) => {
+            match event.source {
+                Source::Message(message) => {
                     hash(event.rank, &|sums, rank| {
                         sums.event(at, time, rank, &message)
                     });
-                    state.message(now, Incoming(event.rank - rank::EDGES), message, out);
+                    state.message(now, InEdge(event.rank - rank::EDGES), message, out);
                 }
-                Payload::Timer(timer) => {
+                Source::Timer(timer) => {
                     hash(event.rank, &|sums, rank| sums.event(at, time, rank, &timer));
                     state.timer(now, timer, out);
                 }
@@ -130,12 +130,12 @@ impl<N: Node> Sequential<N> {
     }
 
     /// time of the next event
-    pub fn next(&self) -> Option<Time> {
+    pub fn next_event(&self) -> Option<Time> {
         self.least().map(|(time, ..)| Time::from_ps(time))
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.delivered
+    pub fn events(&self) -> u64 {
+        self.events
     }
 
     pub fn node(&self, id: NodeId) -> &N {

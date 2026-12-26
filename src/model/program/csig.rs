@@ -1,30 +1,29 @@
-//! Congestion Signaling (CSIG) of UE 1.1, section 4.2: a packet carries the worst value of one
-//! measure among the ports on its way, and which port it was. the receiver's answer takes
-//! both back to the sender. simplified: every packet has a tag, a tag takes no bytes on the
-//! wire, and values are not quantized. not written: the measure of delay, and that of queue
-//! depth, which the standard leaves optional
+//! Congestion Signaling (CSIG) of UE 1.1, section 4.2: the tag of a packet has the signal of
+//! the bottleneck on its path, and which port that is. the receiver's answer reflects both
+//! to the sender. simplified: every packet has a tag, a tag takes no bytes on the wire, and
+//! values are not quantized. not written: max(Delay), and queue depth, which the standard
+//! leaves optional
 
 use super::{Hop, Program, Signal};
 use crate::kernel::Duration;
-use crate::model::packet::Carried;
 use std::convert::Infallible;
 
 /// every switch of a network is to have the same
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Csig {
-    pub measure: Measure,
+    pub signal: SignalType,
     /// over which a port takes its rate: `presets::ue_1_1::CSIG_INTERVAL`
     pub interval: Duration,
 }
 
-/// what a port says of itself. the least is the worst
+/// what a port writes into a tag that has a higher value
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum Measure {
-    /// min(ABW): bytes a second that the link could have carried on top
+pub enum SignalType {
+    /// min(ABW), available bandwidth: bytes a second that the link could have carried on top
     #[default]
-    Available,
+    MinAbw,
     /// min(ABW/C): the same in percent of the link
-    AvailableShare,
+    MinRelativeAbw,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -37,7 +36,7 @@ pub struct Tag {
 /// the traffic of a port, by intervals counted from the start of the run
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Meter {
-    measure: Measure,
+    signal: SignalType,
     interval: Duration,
     at: (u32, u32),
     /// the interval of the last packet, and what the port had sent before its first one
@@ -54,16 +53,16 @@ impl Meter {
         let number = hop.now.as_ps() / interval;
         if number != self.number {
             let next = number == self.number + 1;
-            self.last = if next { hop.sent - self.sent } else { 0 };
-            (self.number, self.sent) = (number, hop.sent);
+            self.last = if next { hop.tx_bytes - self.sent } else { 0 };
+            (self.number, self.sent) = (number, hop.tx_bytes);
         }
         let capacity = interval / hop.speed.byte().as_ps();
         let left = capacity.saturating_sub(self.last);
-        match self.measure {
-            Measure::Available => {
+        match self.signal {
+            SignalType::MinAbw => {
                 (u128::from(left) * 1_000_000_000_000 / u128::from(interval)) as u64
             }
-            Measure::AvailableShare => left * 100 / capacity.max(1),
+            SignalType::MinRelativeAbw => left * 100 / capacity.max(1),
         }
     }
 }
@@ -81,7 +80,7 @@ impl<H> Program<H> for Csig {
     fn egress(&self, switch: u32, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");
         Meter {
-            measure: self.measure,
+            signal: self.signal,
             interval: self.interval,
             at: (switch, port),
             ..Meter::default()
@@ -89,10 +88,10 @@ impl<H> Program<H> for Csig {
     }
 
     #[inline(always)]
-    fn departs(meter: &mut Meter, hop: &Hop, packet: &mut Carried<H, Tag>) {
+    fn departs(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
         // an answer and a trimmed packet count as traffic, and their tags stay
         let value = meter.value(hop);
-        let Tag { worst, back } = &mut packet.shim;
+        let Tag { worst, back } = tag;
         let open = !*back && !hop.trimmed;
         if open && worst.is_none_or(|worst| value < worst.value) {
             let (switch, port) = meter.at;
@@ -129,7 +128,7 @@ mod tests {
     #[test]
     fn a_port_says_what_its_last_whole_interval_left() {
         let csig = Csig {
-            measure: Measure::AvailableShare,
+            signal: SignalType::MinRelativeAbw,
             interval: Duration::from_us(1),
         };
         let mut meter = Program::<()>::egress(&csig, 3, 4);
@@ -140,12 +139,12 @@ mod tests {
                 speed: Speed::gbps(8),
                 bytes: 300,
                 trimmed,
-                queue: 0,
-                sent,
+                queue_length: 0,
+                tx_bytes: sent,
             };
-            let mut packet = Carried { header: (), shim };
-            Csig::departs(&mut meter, &hop, &mut packet);
-            packet.shim
+            let mut tag = shim;
+            Csig::departs(&mut meter, &hop, &mut (), &mut tag);
+            tag
         };
         let tag = |value| {
             let (switch, port) = (3, 4);

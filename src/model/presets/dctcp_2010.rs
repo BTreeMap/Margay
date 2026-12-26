@@ -27,7 +27,7 @@ pub const MARKING_1G: Marking = mark(20);
 /// a queue of a port of 10 Gb/s: more than 65
 pub const MARKING_10G: Marking = mark(65);
 
-/// the least patience of a sender in the paper's experiments
+/// in the paper's experiments
 pub const MIN_RTO: Duration = Duration::from_ms(10);
 
 const fn mark(packets: u64) -> Marking {

@@ -46,12 +46,12 @@ type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
 fn run(
     (preset, growth): (Config, Algorithm),
-    (delayed, patience): (Option<Duration>, Duration),
+    (delayed_ack, min_rto): (Option<Duration>, Duration),
 ) -> Rates {
     // the timers are the scenario's
     let config = Config {
-        delayed_ack: delayed,
-        min_rto: patience,
+        delayed_ack,
+        min_rto,
         ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
@@ -86,14 +86,14 @@ fn run(
     for (from, to) in s2.iter().zip(&r2) {
         start(from, to)?;
     }
-    let built = network.build()?;
+    let (inputs, nodes) = network.build()?;
     // hosts are numbered as they were made
     let groups: [&[NodeId]; 3] = [
-        &built.hosts[..10],
-        &built.hosts[10..30],
-        &built.hosts[30..40],
+        &nodes.hosts[..10],
+        &nodes.hosts[10..30],
+        &nodes.hosts[30..40],
     ];
-    let mut run = Parallel::new(built.inputs, 1);
+    let mut run = Parallel::new(inputs, 1);
     let sent = |run: &Parallel<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
         Ok::<u64, Box<dyn Error>>(host.port(0).counters().bytes)
@@ -122,11 +122,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let timers = match &args[1..] {
         [] => (None, dctcp_2010::MIN_RTO),
-        [wait, patience] => (
-            Some(Duration::from_ms(wait.parse()?)),
-            Duration::from_ms(patience.parse()?),
+        [delayed_ack, min_rto] => (
+            Some(Duration::from_ms(delayed_ack.parse()?)),
+            Duration::from_ms(min_rto.parse()?),
         ),
-        _ => return Err("usage: dctcp_2010_bottlenecks [wait_ms patience_ms]".into()),
+        _ => return Err("usage: dctcp_2010_bottlenecks [delayed_ack_ms min_rto_ms]".into()),
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
     let pairs = Algorithm::Reno(Reno::new(Increase::PerAck, 2));

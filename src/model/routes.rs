@@ -3,7 +3,7 @@
 
 use super::packet::{Address, Frame, Packet};
 use super::{Loss, Record, Timer, Wire};
-use crate::kernel::{Duration, Outbox, Outgoing};
+use crate::kernel::{Duration, OutEdge, Outbox};
 use crate::rapid;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -211,7 +211,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
     for Onward<'_, Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>>>
 {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, mut frame: Frame<P>) {
+    fn send(&mut self, edge: OutEdge, delay: Duration, mut frame: Frame<P>) {
         let Far::Ports {
             routes,
             first,

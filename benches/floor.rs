@@ -271,12 +271,12 @@ fn once(leaves: u32, each: u32, packets: u64) -> Ran {
 
 /// `Ran::done` and `Ran::end` of the same network on margay
 fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<u64>, u64) {
-    let built = network(leaves, each, packets);
-    let first = built.hosts[0].0;
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network(leaves, each, packets).build().unwrap();
+    let first = nodes.hosts[0].0;
+    let mut run = Sequential::new(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    let mut done = vec![None; built.hosts.len()];
+    let mut done = vec![None; nodes.hosts.len()];
     for (time, node, record) in trace {
         let Record::Transport(_) = record else {
             panic!("a packet went astray");

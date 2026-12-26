@@ -12,7 +12,7 @@ The ns-3 in which the authors of "Resilient Datacenter Load Balancing in the Wil
 | `TCP.max_burst` | 2 | `SendPendingData` in `tcp-socket-base.cc` leaves its loop after two segments, so the first window is 2 in effect |
 | `TCP.min_rto` | 5 ms | `MinRto` |
 | `TCP.limited_transmit` | true | `LimitedTransmit` |
-| `TCP.ack_again` | false | `DoForwardUp`: the ACK for a segment that arrived before is commented out |
+| `TCP.ack_duplicates` | false | `DoForwardUp`: the ACK for a segment that arrived before is commented out |
 | `TCP.dctcp` | g 1/16, α 1 at first, one cut a window and no growth until it is acknowledged | `tcp-dctcp.cc`, and `CA_CWR` in `tcp-socket-base.cc` |
 | `CONGA` | Tdre 30 µs, α 0.2, 3 bits, 10 ms | the example, and the constructor of `Ipv4CongaRouting`. margay stops at 7, the most that 3 bits say, where this goes on |
 | `FLOWLETS` | 65,536 | margay's. This simulator has an entry for every flow |

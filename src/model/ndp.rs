@@ -6,7 +6,7 @@
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -184,7 +184,7 @@ impl Ndp {
             rank: 0,
             class: 0,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header,
         };
         nic.reply(0, packet);
@@ -267,7 +267,7 @@ impl Sender {
             rank: 0,
             class: config.class,
             ecn: Ecn::NotEct,
-            trim: Trimming::Trimmable,
+            trim: Trim::Trimmable,
             header: Segment::Data {
                 flow,
                 seq,

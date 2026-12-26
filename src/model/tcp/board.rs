@@ -2,7 +2,7 @@
 //! lost as RACK has it (RFC 8985), which goes next, and how fast the path delivers
 //! (draft-ietf-ccwg-bbr, section 4.1)
 
-use super::congestion::{Lost, RateSample};
+use super::congestion::{LostSegment, RateSample};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use std::collections::VecDeque;
@@ -35,7 +35,7 @@ pub(super) struct Board {
     /// when the segment left that the last rate sample was for
     first_sent: Time,
     /// until `delivered` has reached this, samples say less than the path could do
-    limited_until: u64,
+    app_limited_until: u64,
     min_rtt: Duration,
     /// of what has arrived, the segment that left last, and its RTT
     rack: (Time, u64),
@@ -52,7 +52,7 @@ struct Sent {
     fate: Fate,
     /// it left more than once
     again: bool,
-    limited: bool,
+    app_limited: bool,
     /// what the board had when it left. it counts in `in_flight` itself
     delivered: u64,
     delivered_at: Time,
@@ -94,7 +94,7 @@ impl Board {
             delivered: 0,
             delivered_at: now,
             first_sent: now,
-            limited_until: 0,
+            app_limited_until: 0,
             min_rtt: Duration::MAX,
             rack: (Time::ZERO, 0),
             rack_rtt: Duration::ZERO,
@@ -162,7 +162,7 @@ impl Board {
             at: now,
             fate: Fate::InFlight,
             again,
-            limited: self.delivered < self.limited_until,
+            app_limited: self.delivered < self.app_limited_until,
             delivered: self.delivered,
             delivered_at: self.delivered_at,
             first_sent: self.first_sent,
@@ -180,8 +180,8 @@ impl Board {
     }
 
     /// what is in flight now will say nothing of what the path could do
-    pub fn limited(&mut self) {
-        self.limited_until = self.delivered + self.in_flight.max(1);
+    pub fn mark_app_limited(&mut self) {
+        self.app_limited_until = self.delivered + self.in_flight.max(1);
     }
 
     /// an ACK up to byte `ack` and for the bytes of `sack`, brought about by a segment that
@@ -262,7 +262,7 @@ impl Board {
             delivered,
             in_flight: sent.in_flight,
             lost: self.lost_bytes - sent.lost_bytes,
-            limited: sent.limited,
+            app_limited: sent.app_limited,
         })
     }
 
@@ -281,7 +281,7 @@ impl Board {
         &mut self,
         now: Time,
         window: Duration,
-        mut tell: impl FnMut(&Lost),
+        mut tell: impl FnMut(&LostSegment),
     ) -> (u64, Option<Time>) {
         let limit = |board: &Board, at: Time| at + board.rack_rtt + window;
         let (mut lost, mut due) = (0, None);
@@ -324,18 +324,18 @@ impl Board {
         }
     }
 
-    fn lose(&mut self, number: u64, now: Time, tell: &mut impl FnMut(&Lost)) -> u64 {
+    fn lose(&mut self, number: u64, now: Time, tell: &mut impl FnMut(&LostSegment)) -> u64 {
         let (bytes, sent) = (self.bytes(number), *self.sent(number));
         self.sent(number).fate = Fate::Lost;
         self.lost.push_back(number);
         self.in_flight -= bytes;
         self.lost_bytes += bytes;
-        tell(&Lost {
+        tell(&LostSegment {
             now,
             bytes,
             in_flight: sent.in_flight,
             lost: self.lost_bytes - sent.lost_bytes,
-            limited: sent.limited,
+            app_limited: sent.app_limited,
             delivered: self.delivered,
         });
         bytes
@@ -343,7 +343,12 @@ impl Board {
 
     /// the RTO has expired: the first segment is lost, and what left more than an RTT and
     /// `window` ago. without a window all are
-    pub fn expire(&mut self, now: Time, window: Option<Duration>, mut tell: impl FnMut(&Lost)) {
+    pub fn expire(
+        &mut self,
+        now: Time,
+        window: Option<Duration>,
+        mut tell: impl FnMut(&LostSegment),
+    ) {
         self.lost.clear();
         for number in self.una..self.end() {
             let sent = *self.sent(number);

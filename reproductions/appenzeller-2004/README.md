@@ -6,7 +6,7 @@
 
 margay is `examples/appenzeller_2004.rs`, and ns-2 is `reproductions/appenzeller-2004/ns-2.tcl`, on ns-2.35 as Ubuntu 24.04 packages it. Senders at one switch send to a receiver at another over a link of 155 Mb/s with packets of 1,500 bytes, as in the paper's Section 5.2. The buffer is the paper's, in packets, and drops an arrival when it is full. The paper's RTT × C of 1,291 packets is a round trip of 100 ms at that speed.
 
-The paper gives nothing else about the runs behind its table, so the rest is our choice, the same in both simulators. Round trips are uniform from 80 to 120 ms. Flows start over the first 20 s, and the link is watched from 100 s to 400 s. The sender is NewReno with no limit on its window and a least timeout of 1 s, which ns-2 took as its default in 2001. ns-2.35 has 200 ms. ns-2's sender is `Agent/TCP/Newreno` without limited transmit, which margay does not have. The paper used TCP Reno.
+The paper gives nothing else about the runs behind its table, so the rest is our choice, the same in both simulators. Round trips are uniform from 80 to 120 ms. Flows start over the first 20 s, and the link is watched from 100 s to 400 s. The sender is NewReno with no limit on its window and a minimum RTO of 1 s, which ns-2 took as its default in 2001. ns-2.35 has 200 ms. ns-2's sender is `Agent/TCP/Newreno` without limited transmit, which margay does not have. The paper used TCP Reno.
 
 ## Results
 
@@ -59,7 +59,7 @@ The sender matters as much. ns-2.35 was also run with the senders the paper may 
 | Reno | 81.1 | 94.5 | 89.5 | 98.3 |
 | Reno with limited transmit | 80.8 | 94.0 | 90.2 | 98.2 |
 | Reno, limited transmit, a window of 20 packets at most | 81.1 | 96.7 | 90.2 | 97.9 |
-| Reno, all of that, and a least timeout of 200 ms | 85.6 | 96.5 | 97.1 | 99.9 |
+| Reno, all of that, and a minimum RTO of 200 ms | 85.6 | 96.5 | 97.1 | 99.9 |
 | The paper's ns-2 column | 94.7 | 99.3 | 99.2 | 99.8 |
 
 Reno, which the paper names, uses 5 to 10 points less of the link than NewReno behind half the rule's buffer. No row reaches the paper's column in all four places. With round trips from 90 to 110 ms NewReno gives 95.3, 98.3, 96.4 and 99.9. We cannot say what the paper ran, and its conclusion does not depend on it: with the rule's buffer every sender but Reno uses 98% or more.
@@ -85,4 +85,4 @@ $ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1
 $ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1 Reno 0.2 1 20
 ```
 
-The first prints the paper's table with margay's column and takes under a minute. The second is one run: 100 flows, 64 packets, round trips from 80 to 120 ms, seed 1. The fourth is the same run in ns-2, and the fifth takes the sender, the least timeout in seconds, limited transmit and the most a window may hold. A test in `tests/tcp.rs` holds three rows of margay within one point of ns-2.35's numbers in release builds.
+The first prints the paper's table with margay's column and takes under a minute. The second is one run: 100 flows, 64 packets, round trips from 80 to 120 ms, seed 1. The fourth is the same run in ns-2, and the fifth takes the sender, the minimum RTO in seconds, limited transmit and the most a window may hold. A test in `tests/tcp.rs` holds three rows of margay within one point of ns-2.35's numbers in release builds.

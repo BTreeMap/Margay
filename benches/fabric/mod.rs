@@ -3,7 +3,7 @@
 //! its own path
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Built, Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
+use margay::model::{Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
 use std::time::Instant;
 
 pub const HOST: Link = Link {
@@ -31,7 +31,7 @@ pub const SEED: u64 = 1;
 
 /// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
-pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
+pub fn network(leaves: u32, each: u32, packets: u64) -> Network<OpenLoop> {
     let mut network = Network::new(SEED);
     let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
@@ -54,7 +54,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }
-    network.build().unwrap()
+    network
 }
 
 /// nanoseconds

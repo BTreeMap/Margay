@@ -43,7 +43,7 @@ pub const TCP: Config = Config {
     initial_window: 10,
     max_burst: Some(2),
     limited_transmit: true,
-    ack_again: false,
+    ack_duplicates: false,
     ..Config::new(
         Duration::from_ms(5),
         Some(Dctcp {

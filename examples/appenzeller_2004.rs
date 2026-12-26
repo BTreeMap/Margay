@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Built, Flow, Link, LossModel, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, LossModel, Network, Queue, Random, Speed};
 use std::error::Error;
 
 /// 1 Gb/s: the links to hosts are not the limit
@@ -75,13 +75,11 @@ fn run(
         let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));
         network.start(Time::ZERO + start, sender, flow)?;
     }
-    let Built {
-        inputs, switches, ..
-    } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
-        Ok(run.node(switches[0][0]).port(0).counters())
+        Ok(run.node(nodes.switches[0][0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;

@@ -4,7 +4,7 @@
 //! simplified: no estimate for policers, and no allowance for ACKs that come in bunches
 
 use super::Cause;
-use super::congestion::{Ack, CongestionControl, Control, Delivery, Repair, Window};
+use super::congestion::{Ack, CaState, CongestionControl, Control, Delivery, Window};
 use super::filter::Highest;
 use crate::kernel::{Duration, Time};
 use crate::model::{Random, Rate};
@@ -65,8 +65,8 @@ pub struct Bbr {
     filled: bool,
     phase: usize,
     phase_at: Time,
-    pace: Rate,
-    repair: Repair,
+    pacing_rate: Rate,
+    ca_state: CaState,
     /// first round of a recovery: a segment out for a segment in
     conserving: bool,
     /// cwnd before the recovery or ProbeRTT
@@ -93,8 +93,8 @@ impl Bbr {
             filled: false,
             phase: 0,
             phase_at: Time::ZERO,
-            pace: Rate(0),
-            repair: Repair::None,
+            pacing_rate: Rate(0),
+            ca_state: CaState::Open,
             conserving: false,
             prior_cwnd: 0,
             probe_ends: None,
@@ -212,7 +212,7 @@ impl Bbr {
     }
 
     fn save(&mut self, cwnd: u64) {
-        let kept = self.repair != Repair::None || self.mode == Mode::ProbeRtt;
+        let kept = self.ca_state != CaState::Open || self.mode == Mode::ProbeRtt;
         self.prior_cwnd = if kept {
             self.prior_cwnd.max(cwnd)
         } else {
@@ -223,11 +223,11 @@ impl Bbr {
     fn update_pace(&mut self, delivery: &Delivery, cwnd: u64) {
         if !self.seen_rtt {
             self.seen_rtt = true;
-            self.pace = self.paced(Rate::per(cwnd, delivery.rtt), self.config.high_gain);
+            self.pacing_rate = self.paced(Rate::per(cwnd, delivery.rtt), self.config.high_gain);
         }
         let pace = self.paced(self.bw(), self.gains().0);
-        if self.filled || pace > self.pace {
-            self.pace = pace;
+        if self.filled || pace > self.pacing_rate {
+            self.pacing_rate = pace;
         }
     }
 
@@ -245,18 +245,18 @@ impl Bbr {
             ..
         } = *delivery;
         let mut cwnd = cwnd.saturating_sub(delivery.lost).max(mss);
-        match (self.repair, delivery.repair) {
-            (Repair::None | Repair::Timeout, Repair::Fast) => {
+        match (self.ca_state, delivery.ca_state) {
+            (CaState::Open | CaState::Loss, CaState::Recovery) => {
                 (self.conserving, self.round_ends) = (true, delivery.delivered);
                 cwnd = in_flight + acked;
             }
-            (Repair::Fast | Repair::Timeout, Repair::None) => {
+            (CaState::Recovery | CaState::Loss, CaState::Open) => {
                 self.conserving = false;
                 cwnd = cwnd.max(self.prior_cwnd);
             }
             _ => {}
         }
-        self.repair = delivery.repair;
+        self.ca_state = delivery.ca_state;
         if self.conserving {
             return cwnd.max(in_flight + acked);
         }
@@ -274,8 +274,8 @@ impl CongestionControl for Bbr {
     fn start(&mut self, now: Time, flow: u32, window: &Window) -> Option<Rate> {
         self.random = Random::new(self.config.seed, flow, 0).next();
         self.min_rtt_at = now;
-        self.pace = self.paced(Rate::per(window.cwnd, NOMINAL_RTT), self.config.high_gain);
-        Some(self.pace)
+        self.pacing_rate = self.paced(Rate::per(window.cwnd, NOMINAL_RTT), self.config.high_gain);
+        Some(self.pacing_rate)
     }
 
     fn on_delivery(&mut self, window: &Window, delivery: &Delivery) -> Option<Control> {
@@ -286,7 +286,7 @@ impl CongestionControl for Bbr {
                 self.round += 1;
                 (round_began, self.conserving) = (true, false);
             }
-            if !sample.limited || sample.rate >= self.bw() {
+            if !sample.app_limited || sample.rate >= self.bw() {
                 let rounds = self.config.bw_rounds;
                 self.bw.update(self.round, sample.rate.0, rounds);
             }
@@ -294,7 +294,7 @@ impl CongestionControl for Bbr {
         self.update_phase(delivery);
         self.update_filled(
             round_began,
-            delivery.sample.is_some_and(|sample| sample.limited),
+            delivery.sample.is_some_and(|sample| sample.app_limited),
         );
         if self.mode == Mode::Startup && self.filled {
             self.mode = Mode::Drain;
@@ -303,7 +303,7 @@ impl CongestionControl for Bbr {
             self.probe_bw(delivery.now);
         }
         let was = self.mode;
-        let limited = self.update_min_rtt(delivery, round_began, window);
+        let app_limited = self.update_min_rtt(delivery, round_began, window);
         let mut cwnd = window.cwnd;
         if was == Mode::ProbeRtt && self.mode != Mode::ProbeRtt {
             cwnd = cwnd.max(self.prior_cwnd);
@@ -317,8 +317,8 @@ impl CongestionControl for Bbr {
         }
         Some(Control {
             cwnd,
-            pace: self.pace,
-            limited,
+            pacing_rate: self.pacing_rate,
+            app_limited,
         })
     }
 
@@ -328,7 +328,7 @@ impl CongestionControl for Bbr {
     fn reduce(&mut self, cause: Cause, window: &Window, _: u64, _: u64) -> u64 {
         self.save(window.cwnd);
         if cause == Cause::Timeout {
-            (self.repair, self.full) = (Repair::Timeout, Rate(0));
+            (self.ca_state, self.full) = (CaState::Loss, Rate(0));
         }
         window.ssthresh
     }

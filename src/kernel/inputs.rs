@@ -1,7 +1,7 @@
 //! all a run starts from: nodes, edges, input events. checked as given
 
 use super::error::InputError;
-use super::node::{Incoming, Node, NodeId, Outgoing, rank};
+use super::node::{InEdge, Node, NodeId, OutEdge, rank};
 use super::time::{Duration, Time};
 
 /// a copy runs the same
@@ -96,7 +96,7 @@ impl<N: Node> Inputs<N> {
         from: NodeId,
         to: impl Into<Nodes>,
         minimum: Duration,
-    ) -> Result<(Outgoing, Incoming), InputError> {
+    ) -> Result<(OutEdge, InEdge), InputError> {
         let Nodes(to, count) = to.into();
         self.known(from)?;
         self.known(to)?;
@@ -123,7 +123,7 @@ impl<N: Node> Inputs<N> {
             minimum: minimum.as_ps(),
         };
         self.edges.push((from.0, edge));
-        Ok((Outgoing(out), Incoming(number)))
+        Ok((OutEdge(out), InEdge(number)))
     }
 
     /// simultaneous input events of a node keep the order given

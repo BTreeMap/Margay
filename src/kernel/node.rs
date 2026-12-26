@@ -11,11 +11,11 @@ pub struct NodeId(pub u32);
 
 /// in the order the node's incoming edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Incoming(pub u32);
+pub struct InEdge(pub u32);
 
 /// in the order the node's outgoing edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Outgoing(pub u32);
+pub struct OutEdge(pub u32);
 
 /// rank of a source among a node's simultaneous events
 pub(super) mod rank {
@@ -41,7 +41,7 @@ pub trait Node {
     fn message(
         &mut self,
         now: Time,
-        from: Incoming,
+        from: InEdge,
         message: Self::Message,
         out: &mut OutboxOf<Self>,
     );
@@ -88,13 +88,13 @@ impl<M, T, R> Outbox<M, T, R> {
 
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     #[inline(always)]
-    pub fn send(&mut self, edge: Outgoing, delay: Duration, message: M) {
+    pub fn send(&mut self, edge: OutEdge, delay: Duration, message: M) {
         self.send_to(edge, 0, delay, message);
     }
 
     /// to node `member` of those the edge leads to
     #[inline(always)]
-    pub fn send_to(&mut self, edge: Outgoing, member: u32, delay: Duration, message: M) {
+    pub fn send_to(&mut self, edge: OutEdge, member: u32, delay: Duration, message: M) {
         match (self.edges).send((self.place, self.now), (edge, member), delay) {
             Ok(_) if self.broken.is_some() => {}
             Ok(arrival) => self.events.message(arrival, message),

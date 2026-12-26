@@ -24,20 +24,20 @@ pub mod tcp;
 pub mod uet;
 pub mod workload;
 
-pub use app::{Application, Netstack, RingAllReduce};
+pub use app::{Application, Host, RingAllReduce};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;
-pub use host::{Flow, Hears, Host, Nic, Transport};
+pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
-pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
-pub use ocs::{Fiber, Ocs, OcsCounters, Rotation};
+pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
+pub use ocs::{Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Carried, Ecn, Frame, Packet, Payload, Trimming};
+pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
 pub use port::{
-    Admission, Counters, Link, LossModel, MarkAt, Marking, Order, Port, Queue, Speed, Trim,
-    WhileDown, cable,
+    Admission, Link, LossModel, MarkAt, Marking, Port, PortCounters, Queue, QueueDiscipline, Speed,
+    Trimming, WhileDown, cable,
 };
 pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
@@ -49,8 +49,8 @@ pub use switch_port::SwitchPort;
 pub use tcp::Tcp;
 pub use uet::Uet;
 
-use crate::kernel::{Duration, Incoming, Node, Outbox, OutboxOf, Outgoing, Time};
-use program::PayloadOf;
+use crate::kernel::{Duration, InEdge, Node, OutEdge, Outbox, OutboxOf, Time};
+use program::HeadersOf;
 use std::convert::Infallible;
 
 /// `T` and `A`: the timers of the transport and of the application at a host. `S`: of the
@@ -103,7 +103,7 @@ pub enum Loss {
         bytes: u32,
     },
     /// at an optical circuit switch, with no circuit or before it is lit
-    Dark {
+    NoCircuit {
         dst: Address,
         src: Address,
         bytes: u32,
@@ -124,7 +124,7 @@ pub enum Record<R, A = Infallible, S = Infallible> {
 
 /// what a port may do during one call. `P`: what a packet carries
 pub trait Wire<P> {
-    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<P>);
+    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<P>);
     /// asks for `Timer::TxDone` of `port`
     fn tx_done(&mut self, delay: Duration, port: u32);
     /// for the records of the run
@@ -136,7 +136,7 @@ pub trait Wire<P> {
 
 impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>> {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<P>) {
+    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<P>) {
         Outbox::send(self, edge, delay, frame);
     }
 
@@ -152,7 +152,7 @@ impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R,
 }
 
 impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
-    for Outbox<Frame<PayloadOf<H, S>>, Timer<T, A, S::Timer>, Record<R, B, S::Record>>
+    for Outbox<Frame<HeadersOf<H, S>>, Timer<T, A, S::Timer>, Record<R, B, S::Record>>
 {
     fn program_timer(&mut self, delay: Duration, timer: S::Timer) {
         self.timer(delay, Timer::Program(timer));
@@ -168,14 +168,14 @@ impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
 #[derive(Clone)]
 pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     /// in a box: it is the largest, and most nodes are ports
-    Host(Box<Host<T, A, S>>),
+    Host(Box<HostNode<T, A, S>>),
     Switch(Switch<T::Header, S>),
     SwitchPort(SwitchPort<T::Header, S>),
     Ocs(Ocs),
 }
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
-    pub fn host(&self) -> Option<&Host<T, A, S>> {
+    pub fn host(&self) -> Option<&HostNode<T, A, S>> {
         match self {
             Device::Host(host) => Some(host),
             _ => None,
@@ -190,18 +190,18 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
     }
 
     /// port `number` of the host or the switch. panics if this node does not have it
-    pub fn port(&self, number: u32) -> &Port<PayloadOf<T::Header, S>> {
+    pub fn port(&self, number: u32) -> &Port<HeadersOf<T::Header, S>> {
         let first = self.switch_port().map_or(0, SwitchPort::number);
         let at = number.checked_sub(first).and_then(|at| self.nth(at));
         at.expect("a port of this node")
     }
 
     /// the ports this node has
-    pub fn ports(&self) -> impl Iterator<Item = &Port<PayloadOf<T::Header, S>>> {
+    pub fn ports(&self) -> impl Iterator<Item = &Port<HeadersOf<T::Header, S>>> {
         (0..).map_while(|at| self.nth(at))
     }
 
-    fn nth(&self, at: u32) -> Option<&Port<PayloadOf<T::Header, S>>> {
+    fn nth(&self, at: u32) -> Option<&Port<HeadersOf<T::Header, S>>> {
         match self {
             Device::Host(host) => host.ports().nth(at as usize),
             Device::Switch(switch) => switch.ports().get(at as usize),
@@ -227,20 +227,14 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Node for Device<T, A, S>
 where
-    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
 {
-    type Message = Frame<PayloadOf<T::Header, S>>;
+    type Message = Frame<HeadersOf<T::Header, S>>;
     type Timer = Timer<T::Timer, A::Timer, S::Timer>;
     type Input = Input<A::Input, S::Input>;
     type Record = Record<T::Record, A::Record, S::Record>;
 
-    fn message(
-        &mut self,
-        now: Time,
-        from: Incoming,
-        frame: Self::Message,
-        out: &mut OutboxOf<Self>,
-    ) {
+    fn message(&mut self, now: Time, from: InEdge, frame: Self::Message, out: &mut OutboxOf<Self>) {
         match self {
             Device::Host(host) => host.receive(now, from.0, frame, out),
             Device::SwitchPort(port) => port.receive(now, frame, out),

@@ -4,7 +4,7 @@
 use super::packet::Frame;
 use super::port::{Speed, WhileDown};
 use super::{Loss, Wire};
-use crate::kernel::{Duration, Outgoing, Time};
+use crate::kernel::{Duration, OutEdge, Time};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fiber {
@@ -39,23 +39,23 @@ struct Port {
 pub struct OcsCounters {
     pub packets: u64,
     /// packets that met no circuit, or one not yet lit
-    pub dark: u64,
+    pub no_circuit: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Ocs {
     reconfiguration: Duration,
     ports: Vec<Port>,
-    rotation: Option<Rotation>,
-    /// whether the ports at the far ends see their light go, and what they do then
-    seen: Option<WhileDown>,
+    rotation: Option<RotorSchedule>,
+    /// whether the far ends detect loss of signal, and what their ports do then
+    loss_of_signal: Option<WhileDown>,
     counters: OcsCounters,
 }
 
 /// matchings that a circuit switch goes through in turn, whatever the traffic, as the rotor
 /// switches of RotorNet and Opera
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Rotation {
+pub struct RotorSchedule {
     /// when the first matching gives way to the second
     pub first: Time,
     /// from one matching to the next, the reconfiguration within it
@@ -64,7 +64,7 @@ pub struct Rotation {
     pub matchings: Vec<Vec<Option<u32>>>,
 }
 
-impl Rotation {
+impl RotorSchedule {
     /// which matching holds at `time`, and since when, or `first` less one slot
     pub(super) fn at(&self, time: Time) -> (usize, Duration) {
         let (time, first, slot) = (time.as_ps(), self.first.as_ps(), self.slot.as_ps());
@@ -88,7 +88,7 @@ impl Ocs {
             reconfiguration,
             ports: fibers.into_iter().map(port).collect(),
             rotation: None,
-            seen: None,
+            loss_of_signal: None,
             counters: OcsCounters::default(),
         }
     }
@@ -107,14 +107,14 @@ impl Ocs {
         self
     }
 
-    /// the same switch, whose light the far ends see
-    pub(super) fn seen(mut self, seen: Option<WhileDown>) -> Ocs {
-        self.seen = seen;
+    /// the same switch, whose far ends detect loss of signal
+    pub(super) fn detected(mut self, packets: Option<WhileDown>) -> Ocs {
+        self.loss_of_signal = packets;
         self
     }
 
     /// the same switch, to be told once to `rotate`
-    pub(super) fn rotating(mut self, rotation: Option<Rotation>) -> Ocs {
+    pub(super) fn rotating(mut self, rotation: Option<RotorSchedule>) -> Ocs {
         self.rotation = rotation;
         self
     }
@@ -141,7 +141,7 @@ impl Ocs {
     ) {
         let circuits =
             |ocs: &Ocs| -> Vec<_> { ocs.ports.iter().map(|port| port.circuit).collect() };
-        let before = self.seen.map(|_| circuits(self));
+        let before = self.loss_of_signal.map(|_| circuits(self));
         let lit = now + self.reconfiguration;
         for (port, peer) in connections {
             match peer {
@@ -149,7 +149,7 @@ impl Ocs {
                 None => self.disconnect(now, port),
             }
         }
-        if let (Some(packets), Some(before)) = (self.seen, before) {
+        if let (Some(packets), Some(before)) = (self.loss_of_signal, before) {
             self.show(lit, packets, &before, out);
         }
     }
@@ -176,7 +176,11 @@ impl Ocs {
             let locked = |peer: u32| lock.max(self.ports[peer as usize].fiber.lock);
             let until = (port.circuit).map(|to| lit + (delay - latency) + locked(to.peer));
             let until = until.unwrap_or(Time::MAX);
-            out.send(Outgoing(number), delay, Frame::Dark { until, packets });
+            out.send(
+                OutEdge(number),
+                delay,
+                Frame::LossOfSignal { until, packets },
+            );
         }
     }
 
@@ -234,11 +238,11 @@ impl Ocs {
             (Some(to), frame) => {
                 self.counters.packets += 1;
                 let delay = self.ports[to as usize].fiber.delay;
-                out.send(Outgoing(to), delay, frame);
+                out.send(OutEdge(to), delay, frame);
             }
             (None, Frame::Packet(packet)) => {
-                self.counters.dark += 1;
-                out.lost(|| Loss::Dark {
+                self.counters.no_circuit += 1;
+                out.lost(|| Loss::NoCircuit {
                     dst: packet.dst,
                     src: packet.src,
                     bytes: packet.bytes,
@@ -267,13 +271,13 @@ mod tests {
         Time::from_ps(ps)
     }
 
-    /// port, delay in ns and `until` in ns of every `Dark`
+    /// port, delay in ns and `until` in ns of every `LossOfSignal`
     #[derive(Default)]
     struct Log(Vec<(u32, u64, u64)>);
 
     impl Wire<()> for Log {
-        fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<()>) {
-            let Frame::Dark { until, .. } = frame else {
+        fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<()>) {
+            let Frame::LossOfSignal { until, .. } = frame else {
                 panic!("{frame:?}");
             };
             let delay = delay.as_ps() / 1_000;
@@ -353,7 +357,7 @@ mod tests {
         let mut ocs = ocs.connected(0, 1).connected(2, 3);
         let mut log = Log::default();
         ocs.reconfigure(at(4_000_000), [(4, None)], &mut log);
-        ocs = ocs.seen(Some(WhileDown::Hold));
+        ocs = ocs.detected(Some(WhileDown::Hold));
         ocs.reconfigure(at(4_000_000), [(1, Some(0))], &mut log);
         assert_eq!(log.0, []);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut log);

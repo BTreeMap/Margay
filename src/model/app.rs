@@ -12,19 +12,19 @@ pub trait Application: Sized {
     type Input: Hash + Clone;
     type Record;
 
-    fn input<S: Netstack<Self>>(&mut self, input: Self::Input, netstack: &mut S);
-    fn timer<S: Netstack<Self>>(&mut self, timer: Self::Timer, netstack: &mut S);
+    fn input<H: Host<Self>>(&mut self, input: Self::Input, host: &mut H);
+    fn timer<H: Host<Self>>(&mut self, timer: Self::Timer, host: &mut H);
     /// the transport is done with `flow`, which this application started. a transport
     /// with acknowledgements says so when the last byte is acknowledged
-    fn sent<S: Netstack<Self>>(&mut self, _flow: Flow, _netstack: &mut S) {}
+    fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
     /// flow `id` from `src` has arrived in full
-    fn received<S: Netstack<Self>>(&mut self, _src: HostId, _id: u32, _netstack: &mut S) {}
+    fn received<H: Host<Self>>(&mut self, _src: HostId, _id: u32, _host: &mut H) {}
 }
 
-/// what an application may do during one call
-pub trait Netstack<A: Application> {
+/// a host as its application sees it: what the application may do during one call
+pub trait Host<A: Application> {
     fn now(&self) -> Time;
-    fn host(&self) -> HostId;
+    fn id(&self) -> HostId;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
     fn timer(&mut self, delay: Duration, timer: A::Timer);
@@ -37,11 +37,11 @@ impl Application for () {
     type Input = Flow;
     type Record = Infallible;
 
-    fn input<S: Netstack<()>>(&mut self, flow: Flow, netstack: &mut S) {
-        netstack.start(flow);
+    fn input<H: Host<()>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
     }
 
-    fn timer<S: Netstack<()>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<H: Host<()>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 }
@@ -93,8 +93,8 @@ impl RingAllReduce {
         self.step
     }
 
-    fn send<S: Netstack<RingAllReduce>>(&mut self, netstack: &mut S) {
-        netstack.start(Flow {
+    fn send<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+        host.start(Flow {
             dst: self.next,
             id: self.step,
             size: self.chunk,
@@ -102,7 +102,7 @@ impl RingAllReduce {
     }
 
     /// ends the step in progress if its chunk is sent and the chunk for it is here
-    fn advance<S: Netstack<RingAllReduce>>(&mut self, netstack: &mut S) {
+    fn advance<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
         let Some(began) = self.began.filter(|_| !self.computing) else {
             return;
         };
@@ -111,14 +111,14 @@ impl RingAllReduce {
         }
         self.step += 1;
         if self.step == self.steps {
-            let (steps, took) = (self.steps, netstack.now() - began);
-            return netstack.record(|| Done { steps, took });
+            let (steps, took) = (self.steps, host.now() - began);
+            return host.record(|| Done { steps, took });
         }
         match self.compute == Duration::ZERO {
-            true => self.send(netstack),
+            true => self.send(host),
             false => {
                 self.computing = true;
-                netstack.timer(self.compute, ());
+                host.timer(self.compute, ());
             }
         }
     }
@@ -129,25 +129,25 @@ impl Application for RingAllReduce {
     type Input = ();
     type Record = Done;
 
-    fn input<S: Netstack<RingAllReduce>>(&mut self, (): (), netstack: &mut S) {
+    fn input<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
-            self.began = Some(netstack.now());
-            self.send(netstack);
+            self.began = Some(host.now());
+            self.send(host);
         }
     }
 
-    fn timer<S: Netstack<RingAllReduce>>(&mut self, (): (), netstack: &mut S) {
+    fn timer<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
         self.computing = false;
-        self.send(netstack);
+        self.send(host);
     }
 
-    fn sent<S: Netstack<RingAllReduce>>(&mut self, _: Flow, netstack: &mut S) {
+    fn sent<H: Host<RingAllReduce>>(&mut self, _: Flow, host: &mut H) {
         self.sent += 1;
-        self.advance(netstack);
+        self.advance(host);
     }
 
-    fn received<S: Netstack<RingAllReduce>>(&mut self, _: HostId, _: u32, netstack: &mut S) {
+    fn received<H: Host<RingAllReduce>>(&mut self, _: HostId, _: u32, host: &mut H) {
         self.arrived += 1;
-        self.advance(netstack);
+        self.advance(host);
     }
 }

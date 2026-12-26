@@ -9,8 +9,8 @@ use crate::model::Rate;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    pub line: Rate,
-    pub least: Rate,
+    pub line_rate: Rate,
+    pub min_rate: Rate,
     /// g
     pub gain: f64,
     /// alpha is updated this often: up after a CNP in the interval, down without one
@@ -18,15 +18,15 @@ pub struct Config {
     pub cut: Cut,
     /// a cut makes the rate before it the target, always. without it only if the rate has
     /// grown since the cut before
-    pub clamp: bool,
+    pub clamp_target: bool,
     /// the timer that raises the rate, and the bytes that do as well
     pub increase_timer: Duration,
-    pub increase_bytes: Option<u64>,
+    pub byte_counter: Option<u64>,
     /// F: this many steps of fast recovery before the target grows
     pub fast_recovery: u32,
-    pub additive: Rate,
-    pub hyper: Rate,
-    pub window: Option<Duration>,
+    pub additive_increase: Rate,
+    pub hyper_increase: Rate,
+    pub window_rtt: Option<Duration>,
 }
 
 /// when the rate is cut
@@ -68,8 +68,8 @@ impl Dcqcn {
     pub fn new(config: Config) -> Dcqcn {
         Dcqcn {
             config,
-            rate: config.line,
-            target: config.line,
+            rate: config.line_rate,
+            target: config.line_rate,
             alpha: 1.0,
             timers: None,
             cnp: (false, false),
@@ -84,11 +84,11 @@ impl Dcqcn {
     }
 
     fn cut(&mut self, now: Time) {
-        if self.config.clamp || self.steps != (0, 0) {
+        if self.config.clamp_target || self.steps != (0, 0) {
             self.target = self.rate;
         }
         let rate = self.rate.times(1.0 - self.alpha / 2.0);
-        self.rate = rate.max(self.config.least);
+        self.rate = rate.max(self.config.min_rate);
         self.steps = (0, 0);
         if let Some(timers) = &mut self.timers {
             timers.increase = now + self.config.increase_timer;
@@ -99,29 +99,29 @@ impl Dcqcn {
     fn increase(&mut self) {
         let Config {
             fast_recovery,
-            additive,
-            hyper,
-            line,
-            increase_bytes,
+            additive_increase,
+            hyper_increase,
+            line_rate,
+            byte_counter,
             ..
         } = self.config;
         let (by_timer, by_bytes) = self.steps;
         let (most, least) = (by_timer.max(by_bytes), by_timer.min(by_bytes));
-        // with a timer alone the target grows by `hyper` after one step of `additive`
-        let hyperactive = match increase_bytes {
+        // with a timer alone hyper increase follows one step of additive increase
+        let hyper = match byte_counter {
             Some(_) => least > fast_recovery,
             None => most > fast_recovery + 1,
         };
-        if hyperactive {
-            let steps = if increase_bytes.is_some() {
+        if hyper {
+            let steps = if byte_counter.is_some() {
                 least - fast_recovery
             } else {
                 1
             };
-            let more = Rate(hyper.0 * u64::from(steps));
-            self.target = self.target.plus(more).min(line);
+            let more = Rate(hyper_increase.0 * u64::from(steps));
+            self.target = self.target.plus(more).min(line_rate);
         } else if most > fast_recovery {
-            self.target = self.target.plus(additive).min(line);
+            self.target = self.target.plus(additive_increase).min(line_rate);
         }
         self.rate = Rate(self.rate.0 / 2 + self.target.0 / 2);
     }
@@ -209,7 +209,7 @@ impl RateControl for Dcqcn {
         if ack.marked {
             self.cnp(ack.now);
         }
-        if let Some(bytes) = self.config.increase_bytes
+        if let Some(bytes) = self.config.byte_counter
             && self.timers.is_some()
         {
             while ack.acknowledged >= self.counted + bytes {
@@ -226,6 +226,6 @@ impl RateControl for Dcqcn {
     }
 
     fn window(&self) -> Option<u64> {
-        window(self.rate, self.config.window)
+        window(self.rate, self.config.window_rtt)
     }
 }

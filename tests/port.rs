@@ -3,7 +3,7 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
+use margay::kernel::{Duration, InEdge, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
     Address, Ecn, Frame, Link, Loss, LossModel, MarkAt, Marking, Packet, Port, Queue, Random,
     Record, Speed, Timer, Trim, Trimming, WhileDown,
@@ -46,14 +46,14 @@ impl Node for End {
     type Input = Told;
     type Record = Record<u32>;
 
-    fn message(&mut self, _: Time, _: Incoming, frame: Frame<()>, out: &mut Out) {
+    fn message(&mut self, _: Time, _: InEdge, frame: Frame<()>, out: &mut Out) {
         let Frame::Packet(packet) = frame else {
             return;
         };
         let trimmed = match packet.trim {
-            Trimming::Never | Trimming::Trimmable => 0,
-            Trimming::Trimmed => TRIMMED,
-            Trimming::TrimmedLastHop => TRIMMED_LAST_HOP,
+            Trim::Never | Trim::Trimmable => 0,
+            Trim::Trimmed => TRIMMED,
+            Trim::TrimmedLastHop => TRIMMED_LAST_HOP,
         };
         let marked = if packet.ecn == Ecn::Ce { MARKED } else { 0 };
         out.record(|| Record::Transport(packet.src.port + trimmed + marked));
@@ -187,7 +187,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             rank: 0,
             class: 0,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: (),
         };
         let at = Time::from_ps(given[number as usize].at);
@@ -256,7 +256,7 @@ fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
             rank: 0,
             class: 1,
             ecn: Ecn::Ect,
-            trim: Trimming::Trimmable,
+            trim: Trim::Trimmable,
             header: (),
         };
         inputs.event(Time::ZERO, near, Told::Send(packet)).unwrap();
@@ -278,7 +278,7 @@ fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
 fn a_trim_at_the_last_hop_is_told_apart() {
     // room for one: the second is cut to 64 bytes and follows in class 0
     let trimming = |last_hop| Queue {
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: 64,
             class: 0,
             newest: false,

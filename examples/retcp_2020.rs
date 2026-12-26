@@ -16,7 +16,7 @@ use margay::model::presets::retcp_2020::{
 use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{Ack, Algorithm, Cause, Config, CongestionControl, Segment, Tcp, Window};
-use margay::model::{Ecn, Flow, HostId, Link, LossModel, Network, Queue, Rotation, Speed};
+use margay::model::{Ecn, Flow, HostId, Link, LossModel, Network, Queue, RotorSchedule, Speed};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
@@ -127,13 +127,13 @@ impl Program<Segment> for Tor {
         asic: &mut X,
     ) {
         let now = asic.now();
-        let (Some(week), Some(carried)) = (self.week, packet.header.carried()) else {
+        let (Some(week), Some((header, shim))) = (self.week, packet.header.transport()) else {
             return asic.forward(packet);
         };
         if from <= BACK {
-            match &mut carried.header {
+            match header {
                 Segment::Data { .. } => {
-                    let delay = (now - carried.shim).as_ps() / 1_000;
+                    let delay = (now - *shim).as_ps() / 1_000;
                     self.delays.push(delay as u32);
                 }
                 Segment::Ack { ece, .. } if week.echo => *ece = week.ready(now),
@@ -141,7 +141,7 @@ impl Program<Segment> for Tor {
             }
             return asic.forward(packet);
         }
-        carried.shim = now;
+        *shim = now;
         let (room, mark) = week.room[usize::from(week.ready(now))];
         if self.queue.len() >= room {
             return asic.drop(packet);
@@ -227,15 +227,15 @@ where
     // as in the paper's testbed
     let mut matchings = vec![vec![None, Some(2), Some(1), None]; SLOTS as usize];
     matchings[SLOTS as usize - 1] = vec![Some(3), None, None, Some(0)];
-    let rotation = Rotation {
+    let rotation = RotorSchedule {
         first: Time::from_ps(SLOT),
         slot: Duration::from_ps(SLOT),
         matchings,
     };
     network.rotate(ocs, rotation)?;
-    network.tell(Time::ZERO, racks[0], week)?;
+    network.program_input(Time::ZERO, racks[0], week)?;
     let days = (0, SLOTS - 2);
-    network.tell(Time::ZERO, racks[1], Week { days, ..week })?;
+    network.program_input(Time::ZERO, racks[1], Week { days, ..week })?;
     for host in 0..HOSTS_PER_RACK {
         let flow = Flow {
             dst: HostId(HOSTS_PER_RACK + host),
@@ -246,24 +246,24 @@ where
         let at = Time::ZERO + Duration::from_ns(1_237).times(host.into());
         network.start(at, HostId(host), flow)?;
     }
-    let built = network.build()?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     run.run(Time::from_ps(weeks * SLOTS * SLOT), &mut ())?;
 
-    let [from, to] = [1, 2].map(|at| run.node(built.switches[at][0]).switch().ok_or("a switch"));
+    let [from, to] = [1, 2].map(|at| run.node(nodes.switches[at][0]).switch().ok_or("a switch"));
     let (from, to) = (from?, to?);
     let bytes = from.ports()[OUT as usize].counters().bytes;
     let used = CIRCUIT.time(bytes).as_ps() as f64 / (weeks * DAY.as_ps()) as f64;
     let mut delays = to.program().delays.clone();
     delays.sort_unstable();
     let quantile = |percent| f64::from(delays[delays.len() * percent / 100]) / 1e3;
-    let ocs = run.node(built.ocs[0]).ocs().ok_or("a circuit switch")?;
+    let ocs = run.node(nodes.ocs[0]).ocs().ok_or("a circuit switch")?;
     println!(
-        "{:.1}% of the circuit, {:.0} us, {:.0} us, {} lost in the dark",
+        "{:.1}% of the circuit, {:.0} us, {:.0} us, {} met no circuit",
         used * 100.0,
         quantile(50),
         quantile(99),
-        ocs.counters().dark
+        ocs.counters().no_circuit
     );
     Ok(())
 }

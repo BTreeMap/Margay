@@ -11,7 +11,7 @@ use std::convert::Infallible;
 /// the port that each flow left a switch by. as in hardware the table has a fixed size, and
 /// flows whose hash is the same share an entry
 #[derive(Clone, Debug)]
-pub struct Flowlets {
+pub struct FlowletTable {
     /// a pause longer than this ends a flowlet
     gap: Duration,
     size: usize,
@@ -19,10 +19,10 @@ pub struct Flowlets {
     table: Vec<Option<(Time, u32)>>,
 }
 
-impl Flowlets {
+impl FlowletTable {
     /// `size` entries, rounded up to a power of two
-    pub fn new(gap: Duration, size: usize) -> Flowlets {
-        Flowlets {
+    pub fn new(gap: Duration, size: usize) -> FlowletTable {
+        FlowletTable {
             gap,
             size: size.next_power_of_two(),
             table: Vec::new(),
@@ -55,7 +55,7 @@ impl Flowlets {
 }
 
 #[derive(Clone, Debug)]
-pub struct LetFlow(pub Flowlets);
+pub struct LetFlow(pub FlowletTable);
 
 impl<H> Program<H> for LetFlow {
     type Shim = ();
@@ -81,7 +81,7 @@ impl<H> Program<H> for LetFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::packet::{Ecn, Trimming};
+    use crate::model::packet::{Ecn, Trim};
 
     #[test]
     fn a_flow_moves_only_after_a_pause() {
@@ -93,11 +93,11 @@ mod tests {
             rank: 0,
             class: 0,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: (),
         };
         let us = |us| Time::ZERO + Duration::from_us(us);
-        let mut flowlets = Flowlets::new(Duration::from_us(100), 1_000);
+        let mut flowlets = FlowletTable::new(Duration::from_us(100), 1_000);
         let first = flowlets.port(us(0), &packet(1), |before| {
             assert_eq!(before, None);
             3

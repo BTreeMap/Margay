@@ -61,13 +61,13 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
         size: 1,
     };
     network.start(Time::ZERO, hosts[0], flow).unwrap();
-    let built = network.build().unwrap();
-    let ends = [hosts[0], hosts[1]].map(|host| built.directory.address(host, 0).unwrap());
-    let paths = built.directory.paths(ends[0], ends[1]);
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let ends = [hosts[0], hosts[1]].map(|host| nodes.directory.address(host, 0).unwrap());
+    let paths = nodes.directory.paths(ends[0], ends[1]);
+    let mut run = Both::with_checksum(inputs);
     run.run(Time::MAX, &mut ()).unwrap();
     let carried = |switch: &u32| {
-        let mut ports = (0..).zip(&built.switches[*switch as usize]);
+        let mut ports = (0..).zip(&nodes.switches[*switch as usize]);
         ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
     };
     // links lead from lower switches to higher ones
@@ -166,7 +166,7 @@ fn a_cut_cable_is_cut_both_ways() {
         let hosts = [left.unwrap(), right.unwrap()];
         if let Some((switch, port)) = cut {
             let port = (switches[switch as usize], port);
-            network.cut(Time::ZERO, port, Time::MAX).unwrap();
+            network.cable_down(Time::ZERO, port, Time::MAX).unwrap();
         }
         for (from, to) in [(0, 1), (1, 0)] {
             for id in 0..3 {
@@ -176,8 +176,8 @@ fn a_cut_cable_is_cut_both_ways() {
                     .unwrap();
             }
         }
-        let built = network.build().unwrap();
-        let mut run = Both::with_checksum(built.inputs);
+        let (inputs, _) = network.build().unwrap();
+        let mut run = Both::with_checksum(inputs);
         let mut trace: Vec<(Time, NodeId, Record<open_loop::Done>)> = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
         let mut done: Vec<(u32, u32)> = (trace.iter())
@@ -233,11 +233,11 @@ fn packets_take_the_next_hops_in_turn() {
             size: 400 * (1_000 - 64),
         };
         network.start(Time::ZERO, hosts[0], flow).unwrap();
-        let built = network.build().unwrap();
-        let mut run = Both::new(built.inputs);
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Both::new(inputs);
         run.run(Time::MAX, &mut ()).unwrap();
         let carried = |port: u32| {
-            let nodes = &built.switches[0];
+            let nodes = &nodes.switches[0];
             let node = nodes[(port as usize).min(nodes.len() - 1)];
             run.node(node).port(port).counters().packets
         };

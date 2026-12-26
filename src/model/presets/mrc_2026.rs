@@ -72,16 +72,16 @@ pub mod roce {
     pub const ROCE: Config = Config {
         mss: super::MSS,
         header: 98,
-        ack: 86,
+        ack_size: 86,
         ..dcqcn_2015::ROCE
     };
 
     /// the timers of the DCQCN paper, and its additive increase at ten times its speed
     pub const DCQCN: dcqcn::Config = dcqcn::Config {
-        line: Rate::gbps(400),
-        least: Rate::mbps(100),
-        additive: Rate::mbps(400),
-        hyper: Rate::mbps(4_000),
+        line_rate: Rate::gbps(400),
+        min_rate: Rate::mbps(100),
+        additive_increase: Rate::mbps(400),
+        hyper_increase: Rate::mbps(4_000),
         ..dcqcn_2015::DCQCN
     };
 

@@ -9,7 +9,7 @@ use margay::model::presets::{ue_1_1, uet_htsim_65ea315};
 use margay::model::uet::{self, Done, EarlyLoss, Spraying, rccc};
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
-    Speed, Trim, Uet,
+    Speed, Trimming, Uet,
 };
 use std::num::NonZeroU64;
 
@@ -54,11 +54,11 @@ fn uet(config: uet::Config, host: u32) -> Uet {
 }
 
 fn run(network: Network<Uet>) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
-    let built = network.build().unwrap();
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    (run, built.hosts, trace)
+    (run, nodes.hosts, trace)
 }
 
 fn done(trace: &Trace) -> Vec<(u64, Done)> {
@@ -150,7 +150,7 @@ fn the_last_packet_is_as_long_as_what_is_left() {
 /// BDP, and marked from 0.2 to 0.8 of it as it leaves
 fn trimming(last_hop: bool) -> [Queue; 2] {
     let bdp = ue_1_1::bdp(SPEED, BASE_RTT);
-    let trim = Trim {
+    let trimming = Trimming {
         bytes: 64,
         class: 0,
         newest: false,
@@ -158,7 +158,7 @@ fn trimming(last_hop: bool) -> [Queue; 2] {
     };
     let data = Queue {
         marking: Some(ue_1_1::marking(bdp)),
-        trim: Some(trim),
+        trimming: Some(trimming),
         ..Queue::new(bdp)
     };
     [ROOMY[0], data]
@@ -264,7 +264,7 @@ fn a_lost_packet_is_missed_when_later_ones_arrive() {
     assert_eq!((done.missed, done.timeouts), (111, 0));
 }
 
-fn host(run: &Both<Device<Uet>>, node: NodeId) -> &margay::model::Host<Uet> {
+fn host(run: &Both<Device<Uet>>, node: NodeId) -> &margay::model::HostNode<Uet> {
     run.node(node).host().unwrap()
 }
 
@@ -285,7 +285,7 @@ fn planes(
     let (shape, links) = ((1, 0, 2), (Duration::ZERO, LINK, LINK));
     let host = |number| (uet(config, number), ());
     let queues = (&ROOMY[..], &ROOMY[..]);
-    let hosts = LeafSpine::planes(&mut network, planes, shape, links, queues, host)
+    let hosts = LeafSpine::multi_plane(&mut network, planes, shape, links, queues, host)
         .unwrap()
         .hosts;
     let flow = Flow {
@@ -327,7 +327,9 @@ fn a_host_sends_on_the_ports_that_are_up() {
     let (run, nodes, at, done) = planes(4, packets, |network, hosts| {
         for port in [2, 3] {
             let port = (hosts[0], port);
-            network.cut(half_past(100), port, half_past(300)).unwrap();
+            network
+                .cable_down(half_past(100), port, half_past(300))
+                .unwrap();
         }
     });
     assert_eq!(at, 400 * SLOT + BASE_RTT.as_ps());
@@ -344,7 +346,9 @@ fn a_sender_leaves_the_ports_its_receiver_has_lost() {
     let (run, nodes, at, done) = planes(4, 4 * 101 + 2 * 200 + 4 * 100, |network, hosts| {
         for port in [2, 3] {
             let port = (hosts[1], port);
-            network.cut(half_past(100), port, half_past(300)).unwrap();
+            network
+                .cable_down(half_past(100), port, half_past(300))
+                .unwrap();
         }
     });
     let sender = host(&run, nodes[0]);

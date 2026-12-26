@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::{MarkAt, Marking, Order, Queue};
+use crate::model::port::{MarkAt, Marking, Queue, QueueDiscipline};
 use crate::model::tcp::{Config, Dctcp, Recovery, Reduction};
 use crate::model::workload::FlowSizeCdf;
 
@@ -25,7 +25,7 @@ pub const DELAYS: (Duration, Duration) = (Duration::from_ns(200), Duration::from
 
 /// least remaining flow size first
 pub const QUEUE: Queue = Queue {
-    order: Order::Rank,
+    discipline: QueueDiscipline::Pfabric,
     ..Queue::new(36_000)
 };
 
@@ -35,7 +35,7 @@ pub const PFABRIC: Config = Config {
     receive_window: Some(15),
     max_rto: RTO,
     recovery: Recovery::Timeout,
-    ranked: true,
+    srpt: true,
     ..Config::new(RTO, None)
 };
 const RTO: Duration = Duration::from_us(45);

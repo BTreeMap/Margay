@@ -7,14 +7,14 @@ use crate::model::Rate;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    pub line: Rate,
-    pub least: Rate,
+    pub line_rate: Rate,
+    pub min_rate: Rate,
     pub mss: u32,
     /// g
     pub gain: f64,
     /// each round trip without a mark
-    pub additive: Rate,
-    pub window: Option<Duration>,
+    pub additive_increase: Rate,
+    pub window_rtt: Option<Duration>,
 }
 
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ impl Dctcp {
     pub fn new(config: Config) -> Dctcp {
         Dctcp {
             config,
-            rate: config.line,
+            rate: config.line_rate,
             alpha: 1.0,
             marked: 0,
             sent: 0,
@@ -68,11 +68,14 @@ impl RateControl for Dctcp {
         }
         if ack.marked && self.reduced.is_none() {
             let rate = self.rate.times(1.0 - self.alpha / 2.0);
-            self.rate = rate.max(self.config.least);
+            self.rate = rate.max(self.config.min_rate);
             self.reduced = Some(ack.next);
         }
         if ends_round && self.reduced.is_none() {
-            self.rate = self.rate.plus(self.config.additive).min(self.config.line);
+            self.rate = self
+                .rate
+                .plus(self.config.additive_increase)
+                .min(self.config.line_rate);
         }
     }
 
@@ -81,6 +84,6 @@ impl RateControl for Dctcp {
     }
 
     fn window(&self) -> Option<u64> {
-        window(self.rate, self.config.window)
+        window(self.rate, self.config.window_rtt)
     }
 }

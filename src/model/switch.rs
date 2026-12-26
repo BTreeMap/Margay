@@ -3,13 +3,13 @@
 //! is enqueued the instant it arrives here
 
 use super::buffer::Shared;
-use super::packet::{Address, Connections, Ecn, Frame, Packet, Payload, Trimming};
+use super::packet::{Address, Connections, Ecn, Frame, Headers, Packet, Trim};
 use super::port::{Admission, Port, WhileDown};
-use super::program::{Asic, Hop, PacketOf, PayloadOf, Program};
+use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
 use super::{Loss, Wire};
-use crate::kernel::{Duration, Outgoing, Time};
+use crate::kernel::{Duration, OutEdge, Time};
 
 /// a switch and the program it runs
 #[derive(Clone)]
@@ -21,7 +21,7 @@ pub struct Switch<H, S: Program<H> = ()> {
 #[derive(Clone)]
 struct Chassis<H, S: Program<H>> {
     number: u32,
-    ports: Vec<Port<PayloadOf<H, S>>>,
+    ports: Vec<Port<HeadersOf<H, S>>>,
     egress: Vec<S::Egress>,
     routes: Routes,
     /// ports of this switch by number, for a packet whose destination attaches here
@@ -33,7 +33,7 @@ struct Chassis<H, S: Program<H>> {
 }
 
 /// what a switch needs of the node it is part of
-pub(super) trait Out<H, S: Program<H>>: Wire<PayloadOf<H, S>> {
+pub(super) trait Out<H, S: Program<H>>: Wire<HeadersOf<H, S>> {
     fn program_timer(&mut self, delay: Duration, timer: S::Timer);
     fn program_record(&mut self, record: impl Fn() -> S::Record);
 }
@@ -41,7 +41,7 @@ pub(super) trait Out<H, S: Program<H>>: Wire<PayloadOf<H, S>> {
 /// what a switch is made of, with its number
 pub(super) struct Made<H, S: Program<H>> {
     pub number: u32,
-    pub ports: Vec<Port<PayloadOf<H, S>>>,
+    pub ports: Vec<Port<HeadersOf<H, S>>>,
     pub routes: Routes,
     pub buffer: Option<Box<Shared>>,
     pub random: Random,
@@ -92,7 +92,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
         }
     }
 
-    pub fn ports(&self) -> &[Port<PayloadOf<H, S>>] {
+    pub fn ports(&self) -> &[Port<HeadersOf<H, S>>] {
         &self.chassis.ports
     }
 
@@ -128,7 +128,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         &mut self,
         now: Time,
         from: u32,
-        frame: Frame<PayloadOf<H, S>>,
+        frame: Frame<HeadersOf<H, S>>,
         out: &mut impl Out<H, S>,
     ) {
         let packet = match frame {
@@ -136,15 +136,15 @@ impl<H, S: Program<H>> Switch<H, S> {
             Frame::Pause { class, paused } => {
                 return self.chassis.pause(now, from, (class, paused), out);
             }
-            Frame::Dark { until, packets } => {
+            Frame::LossOfSignal { until, packets } => {
                 return self.link_down(now, from, (until, packets), out);
             }
             Frame::Connect(_) => return,
         };
         let (program, mut asic) = self.parts(now, from, out);
-        if let Payload::Transport(_) = packet.header {
+        if let Headers::Transport { .. } = packet.header {
             program.packet(from, packet, &mut asic);
-        } else if let Payload::Message(message) = packet.header {
+        } else if let Headers::Message(message) = packet.header {
             asic.from = NONE;
             program.message(from, message, &mut asic);
         }
@@ -202,8 +202,8 @@ impl<H, S: Program<H>> Chassis<H, S> {
         &mut self,
         now: Time,
         (from, to): (u32, u32),
-        packet: Packet<PayloadOf<H, S>>,
-        out: &mut impl Wire<PayloadOf<H, S>>,
+        packet: Packet<HeadersOf<H, S>>,
+        out: &mut impl Wire<HeadersOf<H, S>>,
     ) {
         let port = &mut self.ports[to as usize];
         let wire = &mut Egress::<H, S, _> {
@@ -228,7 +228,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
     }
 
     #[inline(always)]
-    fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Wire<PayloadOf<H, S>>) -> bool {
+    fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Wire<HeadersOf<H, S>>) -> bool {
         self.dequeue(now, port, out, |port, wire| port.tx_done(now, wire))
     }
 
@@ -237,7 +237,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         now: Time,
         port: u32,
         (class, paused): (u8, bool),
-        out: &mut impl Wire<PayloadOf<H, S>>,
+        out: &mut impl Wire<HeadersOf<H, S>>,
     ) {
         self.dequeue(now, port, out, |port, wire| {
             port.pause(now, class, paused, wire)
@@ -249,12 +249,12 @@ impl<H, S: Program<H>> Chassis<H, S> {
 
     /// `next` may send one packet of `port`: what it held of the shared buffer is free
     #[inline(always)]
-    fn dequeue<O: Wire<PayloadOf<H, S>>, R>(
+    fn dequeue<O: Wire<HeadersOf<H, S>>, R>(
         &mut self,
         now: Time,
         port: u32,
         out: &mut O,
-        next: impl FnOnce(&mut Port<PayloadOf<H, S>>, &mut Egress<H, S, O>) -> R,
+        next: impl FnOnce(&mut Port<HeadersOf<H, S>>, &mut Egress<H, S, O>) -> R,
     ) -> R {
         let at = &mut self.ports[port as usize];
         let wire = &mut Egress::<H, S, _> {
@@ -281,7 +281,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         now: Time,
         port: u32,
         down: (Time, WhileDown),
-        out: &mut impl Wire<PayloadOf<H, S>>,
+        out: &mut impl Wire<HeadersOf<H, S>>,
     ) -> bool {
         let (until, packets) = down;
         if until <= now || packets == WhileDown::Hold {
@@ -304,9 +304,9 @@ impl<H, S: Program<H>> Chassis<H, S> {
     }
 }
 
-impl<H, S: Program<H>, O: Wire<PayloadOf<H, S>>> Wire<PayloadOf<H, S>> for Egress<'_, H, S, O> {
+impl<H, S: Program<H>, O: Wire<HeadersOf<H, S>>> Wire<HeadersOf<H, S>> for Egress<'_, H, S, O> {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<PayloadOf<H, S>>) {
+    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<HeadersOf<H, S>>) {
         self.out.send(edge, delay, frame);
     }
 
@@ -321,10 +321,10 @@ impl<H, S: Program<H>, O: Wire<PayloadOf<H, S>>> Wire<PayloadOf<H, S>> for Egres
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<PayloadOf<H, S>>) {
-        if let Payload::Transport(carried) = &mut packet.header {
+    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<HeadersOf<H, S>>) {
+        if let Some((header, shim)) = packet.header.transport() {
             let hop = hop();
-            S::departs(&mut self.state[hop.port as usize], &hop, carried);
+            S::departs(&mut self.state[hop.port as usize], &hop, header, shim);
         }
     }
 }
@@ -334,7 +334,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         self.now
     }
 
-    fn number(&self) -> u32 {
+    fn switch(&self) -> u32 {
         self.chassis.number
     }
 
@@ -347,7 +347,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         chassis.here.get(port..=port).unwrap_or(&[])
     }
 
-    fn ports(&self) -> &[Port<PayloadOf<H, S>>] {
+    fn ports(&self) -> &[Port<HeadersOf<H, S>>] {
         &self.chassis.ports
     }
 
@@ -381,7 +381,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         (self.chassis).enqueue(self.now, (self.from, port), packet, self.out);
     }
 
-    fn tell(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
+    fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
         let here = Address {
             switch: self.chassis.number,
             port,
@@ -394,8 +394,8 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
             rank: 0,
             class,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
-            header: Payload::Message(message),
+            trim: Trim::Never,
+            header: Headers::Message(message),
         };
         (self.chassis).enqueue(self.now, (NONE, port), packet, self.out);
     }

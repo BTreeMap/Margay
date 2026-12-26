@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Duration, Incoming, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential,
-    Sink, Time, Violation,
+    Checksum, Duration, InEdge, Inputs, Node, NodeId, OutEdge, Outbox, Parallel, Sequential, Sink,
+    Time, Violation,
 };
 use std::fmt::Debug;
 
@@ -12,7 +12,7 @@ use std::fmt::Debug;
 pub enum Source {
     Input,
     Timer,
-    Edge(Incoming),
+    Edge(InEdge),
 }
 
 /// one run on every executor. `Sequential` answers; the others must agree
@@ -70,8 +70,8 @@ where
             // a broken run answers for nothing but its violation and its trace
             if outcome.is_ok() {
                 assert_eq!(
-                    (other.now(), other.next(), other.delivered()),
-                    (self.one.now(), self.one.next(), self.one.delivered()),
+                    (other.now(), other.next_event(), other.events()),
+                    (self.one.now(), self.one.next_event(), self.one.events()),
                     "on {threads} threads"
                 );
                 assert_eq!(
@@ -91,12 +91,12 @@ where
         self.one.now()
     }
 
-    pub fn next(&self) -> Option<Time> {
-        self.one.next()
+    pub fn next_event(&self) -> Option<Time> {
+        self.one.next_event()
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.one.delivered()
+    pub fn events(&self) -> u64 {
+        self.one.events()
     }
 
     pub fn checksum(&self) -> Option<Checksum> {
@@ -169,11 +169,11 @@ impl Chatty {
         let late = (now + minimum + Duration::from_ps(700)).max(last) - now;
         let ps = Duration::from_ps;
         match rule {
-            Break::NoSuchEdge => out.send(Outgoing(self.out.len() as u32), minimum, word(minimum)),
-            Break::ShortDelay => out.send(Outgoing(0), minimum - ps(1), word(minimum)),
+            Break::NoSuchEdge => out.send(OutEdge(self.out.len() as u32), minimum, word(minimum)),
+            Break::ShortDelay => out.send(OutEdge(0), minimum - ps(1), word(minimum)),
             Break::OutOfOrder => {
-                out.send(Outgoing(0), late, word(late));
-                out.send(Outgoing(0), late - ps(1), word(late));
+                out.send(OutEdge(0), late, word(late));
+                out.send(OutEdge(0), late - ps(1), word(late));
             }
             Break::ZeroTimer => out.timer(Duration::ZERO, word(minimum)),
             Break::TimeOverflow => out.timer(ps(u64::MAX), word(minimum)),
@@ -187,7 +187,7 @@ impl Node for Chatty {
     type Input = Word;
     type Record = Source;
 
-    fn message(&mut self, now: Time, from: Incoming, word: Word, out: &mut Out) {
+    fn message(&mut self, now: Time, from: InEdge, word: Word, out: &mut Out) {
         self.heard(now, Source::Edge(from), word, out)
     }
 
@@ -240,7 +240,7 @@ impl Chatty {
             (*last, *count) = (arrival, *count + 1);
             let (delay, count) = (arrival - now, *count);
             out.send(
-                Outgoing(choice as u32),
+                OutEdge(choice as u32),
                 delay,
                 Word {
                     sent: now,

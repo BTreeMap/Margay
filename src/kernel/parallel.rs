@@ -8,7 +8,7 @@ use super::checksum::{Checksum, Checksums};
 use super::error::Violation;
 use super::events::{Arrival, Cells, Edges, Events, Key};
 use super::inputs::Inputs;
-use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
+use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
 use super::trace::Sink;
@@ -40,7 +40,7 @@ struct Crew<N: Node> {
     /// empty between visits
     batch: Vec<Key>,
     now: u64,
-    delivered: u64,
+    events: u64,
     /// the first here
     violation: Option<Violation>,
 }
@@ -108,7 +108,7 @@ impl<N: Node> Parallel<N> {
                 out: Outbox::new(edges, Events::Cells(cells)),
                 batch: Vec::new(),
                 now: 0,
-                delivered: 0,
+                events: 0,
                 violation: None,
             }
         };
@@ -145,13 +145,13 @@ impl<N: Node> Parallel<N> {
     }
 
     /// time of the next event
-    pub fn next(&self) -> Option<Time> {
+    pub fn next_event(&self) -> Option<Time> {
         let least = self.crews.iter().filter_map(Crew::least).min();
         least.map(Time::from_ps)
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.crews.iter().map(|crew| crew.delivered).sum()
+    pub fn events(&self) -> u64 {
+        self.crews.iter().map(|crew| crew.events).sum()
     }
 
     pub fn node(&self, id: NodeId) -> &N {
@@ -203,7 +203,7 @@ where
         if let Some(violation) = self.stopped {
             return Err(violation);
         }
-        let Some(first) = self.next().filter(|first| *first <= until) else {
+        let Some(first) = self.next_event().filter(|first| *first <= until) else {
             return Ok(());
         };
         for crew in &mut self.crews {
@@ -376,11 +376,11 @@ impl<N: Node> Crew<N> {
                     let key = messages.next().expect("it is the least");
                     let (rank, message) = cells(out).take(place, key).expect("one for each key");
                     note(checksums, at, (time, rank), &message);
-                    node.message(now, Incoming(rank - rank::EDGES), message, out);
+                    node.message(now, InEdge(rank - rank::EDGES), message, out);
                 }
             }
             self.now = self.now.max(time);
-            self.delivered += 1;
+            self.events += 1;
             if let Some(rule) = out.broken.take() {
                 // Sequential stops here: what this event wrote is no part of the trace
                 out.records.truncate(written);

@@ -33,7 +33,7 @@ Both simulators rank the schemes alike. CONGA has the lowest mean in every case,
 
 ## What the reference does not do
 
-- An ACK for a segment that arrived before is commented out in its receiver, with the note "TODO Check". RFC 9293 asks for one. Where packets arrive out of order this matters: with that ACK each needless retransmission brings one more duplicate ACK, and three of them bring the next one. margay leaves the ACK out too, `ack_again: false`. With it, DRILL's mean at 40% load is 8.0 to 8.4 ms in place of 5.8.
+- An ACK for a segment that arrived before is commented out in its receiver, with the note "TODO Check". RFC 9293 asks for one. Where packets arrive out of order this matters: with that ACK each needless retransmission brings one more duplicate ACK, and three of them bring the next one. margay leaves the ACK out too, `ack_duplicates: false`. With it, DRILL's mean at 40% load is 8.0 to 8.4 ms in place of 5.8.
 - A sender leaves its loop after two segments, so a first window of 10 is 2 in effect. margay has the same limit, `max_burst: 2`.
 - CONGA erases entries of a map while it goes over them, and reads one that may be missing. Built with GCC 13 it crashes. The patch corrects both.
 

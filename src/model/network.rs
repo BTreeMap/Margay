@@ -4,12 +4,12 @@
 use super::app::Application;
 use super::buffer::{Buffer, Shared};
 use super::directory::{Directory, HostId};
-use super::host::{Hears, Host, PortIn, Transport};
-use super::ocs::{Fiber, Ocs, Rotation};
+use super::host::{HostNode, MessageHandler, PortIn, Transport};
+use super::ocs::{Fiber, Ocs, RotorSchedule};
 use super::packet::{Address, CONTROL};
 use super::port::{Link, Port, Queue, WhileDown};
 use super::program::Program;
-use super::program::scheduled::Timetable;
+use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
 use super::routes::{Draft, Far, Multipath, Routes, Table};
 use super::switch::{Made, Switch};
@@ -29,20 +29,20 @@ pub struct OcsId(pub u32);
 
 /// the sending end of one direction of a link
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PortOf {
+pub enum PortId {
     Switch(SwitchId, u32),
     Host(HostId, u32),
 }
 
-impl From<(SwitchId, u32)> for PortOf {
-    fn from((switch, port): (SwitchId, u32)) -> PortOf {
-        PortOf::Switch(switch, port)
+impl From<(SwitchId, u32)> for PortId {
+    fn from((switch, port): (SwitchId, u32)) -> PortId {
+        PortId::Switch(switch, port)
     }
 }
 
-impl From<(HostId, u32)> for PortOf {
-    fn from((host, port): (HostId, u32)) -> PortOf {
-        PortOf::Host(host, port)
+impl From<(HostId, u32)> for PortId {
+    fn from((host, port): (HostId, u32)) -> PortId {
+        PortId::Host(host, port)
     }
 }
 
@@ -83,9 +83,9 @@ enum End {
 struct Optical {
     reconfiguration: Duration,
     ports: Vec<Lightpath>,
-    rotation: Option<Rotation>,
-    /// whether switches see their light go, and what their ports do then
-    seen: Option<WhileDown>,
+    rotation: Option<RotorSchedule>,
+    /// whether switches detect loss of signal, and what their ports do then
+    loss_of_signal: Option<WhileDown>,
 }
 
 /// per optical circuit switch and port: the port it is connected to
@@ -118,12 +118,11 @@ impl Cable {
     }
 }
 
+pub type NetworkInputs<T, A = (), S = ()> = Inputs<Device<T, A, S>>;
+
+/// which node is which device
 #[non_exhaustive]
-pub struct Built<T: Transport, A: Application = (), S: Program<T::Header> = ()>
-where
-    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
-{
-    pub inputs: Inputs<Device<T, A, S>>,
+pub struct NodeMap {
     /// by switch number and port: the node that has the port. one for all ports of a switch
     /// where they share a buffer or a program
     pub switches: Vec<Vec<NodeId>>,
@@ -144,8 +143,8 @@ pub enum NetworkError {
     /// a fat tree of switches of this many ports: half go up and half down
     FatTree(u32),
     /// no matching, one that is not mutual, or a first change later than one slot. of
-    /// `timetable`: no rotation, or rotations that never start over together
-    Rotation,
+    /// `routing_schedule`: no rotation, or rotations that never start over together
+    RotorSchedule,
     Input(InputError),
 }
 
@@ -170,7 +169,7 @@ impl std::fmt::Display for NetworkError {
                     "a fat tree of switches of {ports} ports, not an even number"
                 )
             }
-            NetworkError::Rotation => write!(f, "a rotation that cannot be"),
+            NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -239,7 +238,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     /// no packet will be shorter than `bytes`. the time these take on a link is then part of
     /// its lookahead, which matters where links are slow and short. a run that sends a
     /// shorter packet ends with `Rule::ShortDelay`
-    pub fn least_packet(&mut self, bytes: u32) {
+    pub fn min_packet(&mut self, bytes: u32) {
         self.least = bytes.min(CONTROL);
     }
 
@@ -315,17 +314,21 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             reconfiguration,
             ports: Vec::new(),
             rotation: None,
-            seen: None,
+            loss_of_signal: None,
         });
         OcsId(self.optical.len() as u32 - 1)
     }
 
-    /// a switch sees the light from `ocs` go and come back: its port there is down until a
-    /// new circuit is lit and both receivers have locked, and `packets` says what it does
-    /// with its packets meanwhile. it sees so after its latency, like all that comes in.
-    /// without this a port sends into the dark
-    pub fn see_light(&mut self, ocs: OcsId, packets: WhileDown) -> Result<(), NetworkError> {
-        self.optical(ocs)?.seen = Some(packets);
+    /// switches detect loss of signal at `ocs`: a port there is down until a new circuit is
+    /// lit and both receivers have locked, and does with its packets meanwhile what `packets`
+    /// says. detection takes the latency of the switch, like all that comes in. without this
+    /// a port sends on without a circuit
+    pub fn detect_loss_of_signal(
+        &mut self,
+        ocs: OcsId,
+        packets: WhileDown,
+    ) -> Result<(), NetworkError> {
+        self.optical(ocs)?.loss_of_signal = Some(packets);
         Ok(())
     }
 
@@ -351,7 +354,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// a cable from the next port of `switch` to `ocs`, over which the program of the switch
     /// tells it what to connect: `Asic::connect`
-    pub fn manage(&mut self, switch: SwitchId, ocs: OcsId, link: Link) -> Result<(), NetworkError> {
+    pub fn management_link(
+        &mut self,
+        switch: SwitchId,
+        ocs: OcsId,
+        link: Link,
+    ) -> Result<(), NetworkError> {
         let path = Lightpath {
             switch: switch.0,
             lock: Duration::ZERO,
@@ -420,19 +428,19 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// the link `port` sends on, for one that is not like the others
-    pub fn link_from(&mut self, port: impl Into<PortOf>) -> Result<&mut Link, NetworkError> {
+    pub fn link_from(&mut self, port: impl Into<PortId>) -> Result<&mut Link, NetworkError> {
         Ok(self.side(port.into())?.0)
     }
 
     /// the queues of `port`
     pub fn queues_from(
         &mut self,
-        port: impl Into<PortOf>,
+        port: impl Into<PortId>,
     ) -> Result<&mut Vec<Queue>, NetworkError> {
         Ok(self.side(port.into())?.1)
     }
 
-    fn side(&mut self, port: PortOf) -> Result<(&mut Link, &mut Vec<Queue>), NetworkError> {
+    fn side(&mut self, port: PortId) -> Result<(&mut Link, &mut Vec<Queue>), NetworkError> {
         let (end, port) = self.end(port)?;
         let sides = (self.cables.iter_mut()).flat_map(|cable| {
             let sides = cable.links.iter_mut().zip(&mut cable.queues);
@@ -445,10 +453,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// at `time` the cable at `port` is cut, and what waits at its ends is lost. it is
     /// whole again at `until`
-    pub fn cut(
+    pub fn cable_down(
         &mut self,
         time: Time,
-        port: impl Into<PortOf>,
+        port: impl Into<PortId>,
         until: Time,
     ) -> Result<(), NetworkError> {
         let port = port.into();
@@ -467,18 +475,18 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         switch: SwitchId,
         until: Time,
     ) -> Result<(), NetworkError> {
-        (0..self.ports(switch)?).try_for_each(|port| self.cut(time, (switch, port), until))
+        (0..self.ports(switch)?).try_for_each(|port| self.cable_down(time, (switch, port), until))
     }
 
     /// the port at the other end of the cable. none at an optical circuit switch, which
     /// sends nothing of its own
-    fn far(&self, port: PortOf) -> Option<PortOf> {
+    fn far(&self, port: PortId) -> Option<PortId> {
         let (near, port) = match port {
-            PortOf::Host(host, port) => {
+            PortId::Host(host, port) => {
                 let address = self.address(host, port)?;
-                return Some(PortOf::Switch(SwitchId(address.switch), address.port));
+                return Some(PortId::Switch(SwitchId(address.switch), address.port));
             }
-            PortOf::Switch(switch, port) => (switch.0, port as usize),
+            PortId::Switch(switch, port) => (switch.0, port as usize),
         };
         let (_, ports) = self.switches.get(near as usize)?;
         match *ports.get(port)? {
@@ -489,7 +497,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 };
                 let (addresses, ..) = &self.hosts[host];
                 let port = addresses.iter().position(|address| *address == here)?;
-                Some(PortOf::Host(HostId(host as u32), port as u32))
+                Some(PortId::Host(HostId(host as u32), port as u32))
             }
             End::Switch(far) => {
                 // cables between the same two switches are in one order at both
@@ -497,7 +505,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 let back = (0..).zip(&self.switches[far as usize].1);
                 let mut back = back.filter(|(_, end)| **end == End::Switch(near));
                 let (port, _) = back.nth(earlier.count())?;
-                Some(PortOf::Switch(SwitchId(far), port))
+                Some(PortId::Switch(SwitchId(far), port))
             }
             End::Ocs(..) => None,
         }
@@ -507,7 +515,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     pub fn link_down(
         &mut self,
         time: Time,
-        port: impl Into<PortOf>,
+        port: impl Into<PortId>,
         until: Time,
         packets: WhileDown,
     ) -> Result<(), NetworkError> {
@@ -516,10 +524,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         Ok(())
     }
 
-    fn end(&self, port: PortOf) -> Result<(End, u32), NetworkError> {
+    fn end(&self, port: PortId) -> Result<(End, u32), NetworkError> {
         let (end, port, ports) = match port {
-            PortOf::Switch(switch, port) => (End::Switch(switch.0), port, self.ports(switch)?),
-            PortOf::Host(host, port) => {
+            PortId::Switch(switch, port) => (End::Switch(switch.0), port, self.ports(switch)?),
+            PortId::Host(host, port) => {
                 let host = self.index(host)?;
                 (End::Host(host), port, self.hosts[host].0.len() as u32)
             }
@@ -538,7 +546,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// input event for the program of `switch`
-    pub fn tell(
+    pub fn program_input(
         &mut self,
         time: Time,
         switch: SwitchId,
@@ -711,11 +719,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         (routes, directory, leaves)
     }
 
-    /// `ocs` goes through matchings in turn. before `Rotation::first` it has the first of them
-    pub fn rotate(&mut self, ocs: OcsId, rotation: Rotation) -> Result<(), NetworkError> {
+    /// `ocs` goes through matchings in turn. before `RotorSchedule::first` it has the first of them
+    pub fn rotate(&mut self, ocs: OcsId, rotation: RotorSchedule) -> Result<(), NetworkError> {
         let optical = self.optical(ocs)?;
         let ports = optical.ports.len();
-        let Rotation {
+        let RotorSchedule {
             first,
             slot,
             matchings,
@@ -730,7 +738,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         };
         let starts = first.as_ps() <= slot.as_ps() && *slot > Duration::ZERO;
         if matchings.is_empty() || !starts || !matchings.iter().all(well_made) {
-            return Err(NetworkError::Rotation);
+            return Err(NetworkError::RotorSchedule);
         }
         for (port, peer) in optical.ports.iter_mut().zip(&matchings[0]) {
             port.peer = *peer;
@@ -740,21 +748,21 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// the routes of every switch over the schedule given by `rotate`, for the program
-    /// `Scheduled`. a packet that comes into the network is sent over circuits that are lit
-    /// and will last for `guard` at least
-    pub fn timetable(&self, guard: Duration) -> Result<Timetable, NetworkError> {
+    /// `ScheduledRouting`. a packet that comes into the network is sent over circuits that
+    /// are lit and will last for `guard` at least
+    pub fn routing_schedule(&self, guard: Duration) -> Result<RoutingSchedule, NetworkError> {
         let rotations = (self.optical.iter()).filter_map(|optical| {
             let lock = optical.ports.iter().map(|port| port.lock).max()?;
             Some((optical.rotation.as_ref()?, optical.reconfiguration + lock))
         });
-        let rotations: Vec<(&Rotation, Duration)> = rotations.collect();
+        let rotations: Vec<(&RotorSchedule, Duration)> = rotations.collect();
         // all start over together after this
         let cycle = rotations.iter().try_fold(1u64, |cycle, (rotation, _)| {
             let own = (rotation.slot.as_ps()).checked_mul(rotation.matchings.len() as u64)?;
             (cycle / gcd(cycle, own)).checked_mul(own)
         });
         let cycle = cycle.filter(|_| !rotations.is_empty());
-        let cycle = cycle.ok_or(NetworkError::Rotation)?;
+        let cycle = cycle.ok_or(NetworkError::RotorSchedule)?;
         let mut starts = BTreeSet::new();
         for (rotation, dark) in &rotations {
             for slot in 0..cycle / rotation.slot.as_ps() {
@@ -797,7 +805,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             }
             routes.push(self.finish(drafts, &mut tables));
         }
-        Ok(Timetable {
+        Ok(RoutingSchedule {
             cycle: Duration::from_ps(cycle),
             starts: starts.into_iter().map(Duration::from_ps).collect(),
             routes,
@@ -807,9 +815,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number. a switch is one node, or one for each of its ports where they share
     /// nothing
-    pub fn build(self) -> Result<Built<T, A, S>, NetworkError>
+    pub fn build(self) -> Result<(NetworkInputs<T, A, S>, NodeMap), NetworkError>
     where
-        T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
         let (routes, directory, leaves) = self.routes();
@@ -867,7 +875,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 if let End::Ocs(ocs, port) = far
                     && let optical = &self.optical[ocs as usize]
                     && let path = &optical.ports[port as usize]
-                    && let (Some(packets), None, false) = (optical.seen, path.peer, path.management)
+                    && let (Some(packets), None, false) =
+                        (optical.loss_of_signal, path.peer, path.management)
                 {
                     dark.push((node(near, number), number, packets));
                 }
@@ -936,15 +945,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             let switch = Switch::new(self.program.clone(), made);
             inputs.node(Device::Switch(switch))?;
         }
-        let mut built = Vec::new();
+        let mut hosts = Vec::new();
         for (id, ((addresses, transport, app), ports)) in
             (0..).zip(self.hosts.into_iter().zip(ports))
         {
             let ports = addresses.into_iter().zip(ports);
             let ports = ports.map(|(address, (port, far))| (address, port, far));
             let layers = (transport, app);
-            let host = Host::new(HostId(id), ports.collect(), layers, directory.clone());
-            built.push(inputs.node(Device::Host(Box::new(host)))?);
+            let host = HostNode::new(HostId(id), ports.collect(), layers, directory.clone());
+            hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
         for (optical, fibers) in self.optical.iter().zip(fibers) {
@@ -956,7 +965,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 .fold(Ocs::new(optical.reconfiguration, fibers), |ocs, (a, b)| {
                     ocs.connected(a, b)
                 });
-            let made = made.rotating(optical.rotation.clone()).seen(optical.seen);
+            let made = made
+                .rotating(optical.rotation.clone())
+                .detected(optical.loss_of_signal);
             ocs.push(inputs.node(Device::Ocs(made))?);
         }
         // an edge each way per link, in the order the ports were numbered
@@ -997,15 +1008,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {
-            inputs.event(time, built[host], Input::App(start))?;
+            inputs.event(time, hosts[host], Input::App(start))?;
         }
-        Ok(Built {
-            inputs,
+        let nodes = NodeMap {
             switches,
-            hosts: built,
+            hosts,
             ocs,
             directory,
-        })
+        };
+        Ok((inputs, nodes))
     }
 }
 

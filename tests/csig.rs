@@ -4,11 +4,10 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::program::csig::{Csig, Measure};
+use margay::model::program::csig::{Csig, SignalType};
 use margay::model::tcp::{Ack, Cause, Config, CongestionControl, Tcp, Window};
 use margay::model::{
-    Ecn, Flow, HostId, Link, LossModel, Network, Nic, Packet, Queue, Signal, Speed, Transport,
-    Trimming,
+    Ecn, Flow, HostId, Link, LossModel, Network, Nic, Packet, Queue, Signal, Speed, Transport, Trim,
 };
 use std::convert::Infallible;
 
@@ -49,7 +48,7 @@ fn packet(nic: &impl Nic<Paced>, to: HostId, header: Header) -> Packet<Header> {
         rank: 0,
         class: 0,
         ecn: Ecn::NotEct,
-        trim: Trimming::Never,
+        trim: Trim::Never,
         header,
     }
 }
@@ -84,9 +83,9 @@ impl Transport for Paced {
 
 /// three switches in a row. host 0 sends to host 1 over both links between them, and hosts 2
 /// and 3 cross one each. what hosts 0 to 3 hear once whole intervals have passed
-fn heard(measure: Measure) -> Vec<Vec<Option<Signal>>> {
+fn heard(signal: SignalType) -> Vec<Vec<Option<Signal>>> {
     let interval = INTERVAL;
-    let mut network = Network::with_program(1, Csig { measure, interval });
+    let mut network = Network::with_program(1, Csig { signal, interval });
     let switches = [(); 3].map(|()| network.switch(Duration::ZERO));
     network.link(switches[0], switches[1], LINK, &ROOM).unwrap();
     network.link(switches[1], switches[2], LINK, &ROOM).unwrap();
@@ -111,8 +110,8 @@ fn heard(measure: Measure) -> Vec<Vec<Option<Signal>>> {
         let start = Time::ZERO + Duration::from_ns(start);
         network.start(start, HostId(from), flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
     run.run(Time::ZERO + Duration::from_ms(1), &mut ()).unwrap();
     let from = Time::ZERO + INTERVAL * 3;
     let of = |host: &_| {
@@ -123,7 +122,7 @@ fn heard(measure: Measure) -> Vec<Vec<Option<Signal>>> {
             .map(|(_, said)| *said)
             .collect()
     };
-    built.hosts[..4].iter().map(of).collect()
+    nodes.hosts[..4].iter().map(of).collect()
 }
 
 /// of 125,000 bytes the first link carries 10,000 and 25,000 in an interval, and the second
@@ -131,11 +130,11 @@ fn heard(measure: Measure) -> Vec<Vec<Option<Signal>>> {
 /// first. switch 1 has its port to switch 0 first
 #[test]
 fn both_ends_hear_the_worst_port_of_a_way() {
-    for (measure, first, second) in [
-        (Measure::Available, 900_000_000, 650_000_000),
-        (Measure::AvailableShare, 72, 52),
+    for (signal, first, second) in [
+        (SignalType::MinAbw, 900_000_000, 650_000_000),
+        (SignalType::MinRelativeAbw, 72, 52),
     ] {
-        let heard = heard(measure);
+        let heard = heard(signal);
         let said = |value, switch, port| {
             Some(Signal {
                 value,
@@ -174,7 +173,7 @@ impl CongestionControl for Told {
 #[test]
 fn a_congestion_control_hears_where_its_way_is_full() {
     let program = Csig {
-        measure: Measure::AvailableShare,
+        signal: SignalType::MinRelativeAbw,
         interval: INTERVAL,
     };
     let mut network = Network::with_program(1, program);
@@ -198,10 +197,10 @@ fn a_congestion_control_hears_where_its_way_is_full() {
         size: 1 << 30,
     };
     network.start(Time::ZERO, HostId(0), flow).unwrap();
-    let built = network.build().unwrap();
-    let mut run = Both::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
     run.run(Time::ZERO + Duration::from_ms(5), &mut ()).unwrap();
-    let sender = run.node(built.hosts[0]).host().unwrap().transport();
+    let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
     let Some(Signal {
         value,
         switch: 0,

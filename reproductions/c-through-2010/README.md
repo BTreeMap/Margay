@@ -4,7 +4,7 @@
 
 ## What was run
 
-margay is `examples/c_through_2010.rs` with the preset `c-through-2010` and the program `Demand`: racks hold their packets apart for each other rack, a controller chooses the circuits, and the packets of a rack without one go over the packet switches. One CUBIC flow runs between two hosts at 1 Gb/s in different racks. The packet switches have 100 Mb/s between the racks, the paper's 40:1. The circuit has 1 Gb/s after 10 ms without light. As in the paper it is set up and torn down in turn, here every second. The RTT is 0.2 ms without queues.
+margay is `examples/c_through_2010.rs` with the preset `c-through-2010` and the program `DemandAware`: each ToR has a virtual output queue for every other rack, a controller chooses the circuits, and the packets of a rack without one go over the packet switches. One CUBIC flow runs between two hosts at 1 Gb/s in different racks. The packet switches have 100 Mb/s between the racks, the paper's 40:1. The circuit has 1 Gb/s after 10 ms without light. As in the paper it is set up and torn down in turn, here every second. The RTT is 0.2 ms without queues.
 
 The paper does not give the buffers of its switches or the window of its receiver, and the result depends on both.
 

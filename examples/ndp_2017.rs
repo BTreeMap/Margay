@@ -7,7 +7,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
     Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
-    Trim, ndp,
+    Trimming, ndp,
 };
 use std::error::Error;
 
@@ -24,7 +24,7 @@ fn link(gbps: u64) -> Link {
 
 /// `packets` of data that may be trimmed, twice that of headers
 fn switch(packets: u64) -> [Queue; 2] {
-    let trim = Some(Trim {
+    let trimming = Some(Trimming {
         bytes: 64,
         class: 0,
         newest: true,
@@ -33,7 +33,7 @@ fn switch(packets: u64) -> [Queue; 2] {
     [
         Queue::new(2 * packets * 9_000),
         Queue {
-            trim,
+            trimming,
             ..Queue::new(packets * 9_000)
         },
     ]
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         flows.push((from, to));
     }
 
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
     let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("ndp::Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
         }
     }
-    let (events, checksum) = (run.delivered(), run.checksum().ok_or("no checksum")?);
+    let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!(
         "flows {} trimmed {trimmed} dropped {dropped} events {events} checksum {checksum}",
         flows.len()

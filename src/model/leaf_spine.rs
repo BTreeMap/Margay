@@ -32,12 +32,12 @@ impl LeafSpine {
         queues: (&[Queue], &[Queue]),
         host: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
-        LeafSpine::planes(network, 1, shape, links, queues, host)
+        LeafSpine::multi_plane(network, 1, shape, links, queues, host)
     }
 
     /// `planes` fabrics of the same shape. port `p` of a host is on plane `p`, at the
     /// leaf of its number there
-    pub fn planes<T: Transport, A: Application, S: Program<T::Header>>(
+    pub fn multi_plane<T: Transport, A: Application, S: Program<T::Header>>(
         network: &mut Network<T, A, S>,
         planes: u32,
         (leaves, spines, per_leaf): (u32, u32, u32),

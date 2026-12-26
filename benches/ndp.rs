@@ -9,7 +9,7 @@
 use margay::kernel::{Duration, Inputs, Parallel, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
-    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Speed, Trim,
+    Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Speed, Trimming,
 };
 use std::time::Instant;
 
@@ -25,7 +25,7 @@ const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 const SWITCH: [Queue; 2] = [
     Queue::new(2 * 15 * 9_000),
     Queue {
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: 64,
             class: 0,
             newest: true,
@@ -55,7 +55,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
         let from = tree.hosts[from as usize];
         network.start(Time::ZERO, from, flow).unwrap();
     }
-    network.build().unwrap().inputs
+    network.build().unwrap().0
 }
 
 /// nanoseconds, partitions, events, last time. `threads` of none: the sequential executor
@@ -69,7 +69,7 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
             run.run(Time::MAX, &mut ()).unwrap();
             let took = took(start);
             all_ended(run.nodes());
-            (took, 1, run.delivered(), run.now())
+            (took, 1, run.events(), run.now())
         }
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
@@ -77,14 +77,16 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
             run.run(Time::MAX, &mut ()).unwrap();
             let took = took(start);
             all_ended(run.nodes());
-            (took, run.threads(), run.delivered(), run.now())
+            (took, run.threads(), run.events(), run.now())
         }
     }
 }
 
 /// a run whose flows did not all end did less work than it says
 fn all_ended<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) {
-    let unfinished = nodes.filter_map(Device::host).map(|host| host.unfinished());
+    let unfinished = nodes
+        .filter_map(Device::host)
+        .map(|host| host.unfinished_flows());
     assert_eq!(unfinished.sum::<usize>(), 0, "flows left unfinished");
 }
 

@@ -6,7 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use margay::kernel::{
-    Duration, Incoming, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential, Time,
+    Duration, InEdge, Inputs, Node, NodeId, OutEdge, Outbox, Parallel, Sequential, Time,
 };
 use std::convert::Infallible;
 use std::time::Instant;
@@ -37,9 +37,9 @@ impl Node for Relay {
     type Input = Token;
     type Record = ();
 
-    fn message(&mut self, _: Time, _: Incoming, token: Token, out: &mut Out) {
+    fn message(&mut self, _: Time, _: InEdge, token: Token, out: &mut Out) {
         let edge = random(&mut self.random, self.out.len() as u64) as usize;
-        out.send(Outgoing(edge as u32), self.out[edge], token);
+        out.send(OutEdge(edge as u32), self.out[edge], token);
     }
 
     fn timer(&mut self, _: Time, timer: Infallible, _: &mut Out) {
@@ -47,7 +47,7 @@ impl Node for Relay {
     }
 
     fn input(&mut self, now: Time, token: Token, out: &mut Out) {
-        self.message(now, Incoming(0), token, out)
+        self.message(now, InEdge(0), token, out)
     }
 }
 
@@ -106,10 +106,10 @@ fn once(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) ->
                 false => Sequential::new(inputs),
             };
             run.run(warm, &mut ()).unwrap();
-            let (start, before) = (Instant::now(), run.delivered());
+            let (start, before) = (Instant::now(), run.events());
             run.run(end, &mut ()).unwrap();
             let took = start.elapsed().as_nanos() as f64;
-            (1, run.delivered() - before, took)
+            (1, run.events() - before, took)
         }
         Some(threads) => {
             let mut run = match checksum {
@@ -117,10 +117,10 @@ fn once(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) ->
                 false => Parallel::new(inputs, threads),
             };
             run.run(warm, &mut ()).unwrap();
-            let (start, before) = (Instant::now(), run.delivered());
+            let (start, before) = (Instant::now(), run.events());
             run.run(end, &mut ()).unwrap();
             let took = start.elapsed().as_nanos() as f64;
-            (run.threads(), run.delivered() - before, took)
+            (run.threads(), run.events() - before, took)
         }
     }
 }

@@ -14,7 +14,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::{
     Device, FatTree, Flow, Link, LossModel, MarkAt, Marking, Network, Queue, Random, Record, Speed,
-    Trim, Uet,
+    Trimming, Uet,
 };
 use std::error::Error;
 
@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
     };
     let option = |name: &str, default: u64| word(name).map_or(Ok(default), str::parse);
-    let (seed, trimming) = (option("seed", 1)?, option("trim", 1)? != 0);
+    let (seed, trim) = (option("seed", 1)?, option("trim", 1)? != 0);
     let speed = Speed::gbps(option("gbps", 100)?);
     let (nscc, rccc) = match word("cc") {
         None | Some("nscc") => (true, false),
@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // in whole packets: the BDP, a queue of 1 BDP with trimming and 5 without, and
     // marking from 0.2 to 0.8 BDP
     let bdp = (base_rtt.as_ps() / speed.byte().as_ps()).div_ceil(PACKET);
-    let queue = bdp * if trimming { 1 } else { 5 } * PACKET;
+    let queue = bdp * if trim { 1 } else { 5 } * PACKET;
     let marking = Marking {
         kmin: (bdp * 2).div_ceil(10) * PACKET,
         kmax: (bdp * 8).div_ceil(10) * PACKET,
@@ -85,7 +85,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         at: MarkAt::Dequeue,
         last_hop: !rccc,
     };
-    let trim = trimming.then_some(Trim {
+    let trimming = trim.then_some(Trimming {
         bytes: HEADER,
         class: 0,
         newest: true,
@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Queue::new(2 * queue),
         Queue {
             marking: Some(marking),
-            trim,
+            trimming,
             ..Queue::new(queue)
         },
     ];
@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let reordering = Duration::from_us(option("reordering", 0)?);
-    let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trimming);
+    let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trim);
     let config = uet::Config {
         nscc: base.nscc.filter(|_| nscc),
         rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         flows.push((from, to));
     }
 
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
     let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    let (events, checksum) = (run.delivered(), run.checksum().ok_or("no checksum")?);
+    let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!(
         "flows {} trimmed {trimmed} dropped {dropped} marked {marked} events {events} checksum {checksum}",
         flows.len()

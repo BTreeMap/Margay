@@ -12,7 +12,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
 use margay::model::tcp::{Algorithm, Config, Increase, Reno, Tcp};
-use margay::model::{Built, Flow, Link, LossModel, Network, Queue, Speed};
+use margay::model::{Flow, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
@@ -86,7 +86,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         size: 1 << 50,
     };
     network.start(Time::ZERO, sender, flow)?;
-    let Built { inputs, hosts, .. } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     let packet = u64::from(case.segment + HEADER);
     let trip = case.one_way * 2 + BYTE * (2 * packet + 2 * u64::from(HEADER));
@@ -96,7 +96,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     let enough = warm + cycles * case.one_in * segment;
     let mut step = |until: u64, trace: &mut Vec<_>| -> Result<_, Box<dyn Error>> {
         loop {
-            let host = run.node(hosts[1]).host().ok_or("a host")?;
+            let host = run.node(nodes.hosts[1]).host().ok_or("a host")?;
             let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
                 return Ok((run.now(), done, host.port(0).counters()));

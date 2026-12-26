@@ -7,7 +7,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Asic, Carried, Flow, Hears, Hop, HostId, LeafSpine, Link, LossModel, Network, Nic,
+    Address, Asic, Flow, Hop, HostId, LeafSpine, Link, LossModel, MessageHandler, Network, Nic,
     OpenLoop, Program, Queue, Record, Speed, SwitchId, open_loop,
 };
 
@@ -75,14 +75,14 @@ impl Program<open_loop::Segment> for Watch {
         mut packet: PacketOf<open_loop::Segment, Watch>,
         asic: &mut X,
     ) {
-        if packet.dst.switch == asic.number() {
-            let trail = packet.header.carried().unwrap().shim;
+        if packet.dst.switch == asic.switch() {
+            let (_, &mut trail) = packet.header.transport().unwrap();
             asic.record(|| Seen::Trail(trail));
         }
         // the first packet of the host at port 3 waits here for 5 us
         if packet.src
             == (Address {
-                switch: asic.number(),
+                switch: asic.switch(),
                 port: 3,
             })
             && self.held.is_none()
@@ -104,23 +104,23 @@ impl Program<open_loop::Segment> for Watch {
 
     fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
         let Order::Tell(port) = order;
-        let (number, sent) = (Said(asic.number()), *asic.egress(port));
-        asic.tell(port, 0, 64, number);
+        let (number, sent) = (Said(asic.switch()), *asic.egress(port));
+        asic.send_message(port, 0, 64, number);
         asic.record(|| Seen::Sent(sent));
     }
 
-    fn departs(egress: &mut u32, hop: &Hop, carried: &mut Carried<open_loop::Segment, Trail>) {
-        let Trail { hops, queue } = carried.shim;
-        carried.shim = Trail {
+    fn departs(egress: &mut u32, hop: &Hop, _: &mut open_loop::Segment, trail: &mut Trail) {
+        let Trail { hops, queue } = *trail;
+        *trail = Trail {
             hops: hops + 1,
-            queue: queue.max(hop.queue),
+            queue: queue.max(hop.queue_length),
         };
         *egress += 1;
-        assert_eq!(hop.sent, u64::from(*egress - 1) * u64::from(hop.bytes));
+        assert_eq!(hop.tx_bytes, u64::from(*egress - 1) * u64::from(hop.bytes));
     }
 }
 
-impl Hears<Said> for OpenLoop {
+impl MessageHandler<Said> for OpenLoop {
     /// writes it down as the id of a flow
     fn message<N: Nic<OpenLoop>>(&mut self, _: u32, said: Said, nic: &mut N) {
         let (src, flow) = (nic.host(), said.0);
@@ -154,15 +154,15 @@ fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>
     }
     for (time, switch, port) in told {
         network
-            .tell(*time, SwitchId(*switch), Order::Tell(*port))
+            .program_input(*time, SwitchId(*switch), Order::Tell(*port))
             .unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let spines = fabric.spines.iter().map(|spine| {
-        let ports = run.node(built.switches[spine.0 as usize][0]).ports();
+        let ports = run.node(nodes.switches[spine.0 as usize][0]).ports();
         ports.map(|port| port.counters().packets).sum()
     });
     let spines = spines.collect();

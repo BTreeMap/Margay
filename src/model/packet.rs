@@ -2,6 +2,7 @@
 
 use super::port::WhileDown;
 use crate::kernel::Time;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// a host, by the switch port it attaches to
@@ -24,7 +25,7 @@ pub enum Ecn {
 /// as one byte it costs 6 instructions more per packet-hop
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u16)]
-pub enum Trimming {
+pub enum Trim {
     Never,
     Trimmable,
     Trimmed,
@@ -32,9 +33,9 @@ pub enum Trimming {
     TrimmedLastHop,
 }
 
-impl Trimming {
+impl Trim {
     pub fn trimmed(self) -> bool {
-        matches!(self, Trimming::Trimmed | Trimming::TrimmedLastHop)
+        matches!(self, Trim::Trimmed | Trim::TrimmedLastHop)
     }
 }
 
@@ -46,43 +47,36 @@ pub struct Packet<H> {
     pub bytes: u32,
     /// entropy value: what switches hash for ECMP
     pub entropy: u32,
-    /// place among the packets of a queue in `Order::Rank`, least first
+    /// place among the packets of a queue in `QueueDiscipline::Pfabric`, least first
     pub rank: u32,
     /// traffic class. class 0 is served first
     pub class: u8,
     pub ecn: Ecn,
-    pub trim: Trimming,
+    pub trim: Trim,
     pub header: H,
 }
 
-/// a packet of a transport as switches see it: `shim` is for the programs of switches,
-/// which put into it what one tells the next. a transport sees of it what `Program::signal`
-/// makes of it
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Carried<H, G> {
-    pub header: H,
-    pub shim: G,
-}
-
-/// what a packet on a link is
+/// the headers of a packet on a link
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Payload<C, M> {
-    Transport(C),
-    /// from the program at one end of the link to what is at the other
+pub enum Headers<H, G, M> {
+    /// `shim`: of the switches' program, which writes there what one switch tells the next. a
+    /// transport sees what `Program::signal` makes of it
+    Transport { header: H, shim: G },
+    /// of a message from the program at one end of the link to what is at the other
     Message(M),
 }
 
-impl<H, G, M> Payload<Carried<H, G>, M> {
-    /// none for a message
-    pub fn carried(&mut self) -> Option<&mut Carried<H, G>> {
+impl<H, G, M> Headers<H, G, M> {
+    /// the transport's header, and the shim. none for a message
+    pub fn transport(&mut self) -> Option<(&mut H, &mut G)> {
         match self {
-            Payload::Transport(carried) => Some(carried),
-            Payload::Message(_) => None,
+            Headers::Transport { header, shim } => Some((header, shim)),
+            Headers::Message(_) => None,
         }
     }
 }
 
-impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
+impl<H, G, M> Packet<Headers<H, G, M>> {
     /// what the transport at a host sent and the shim it came with, or a message
     #[inline(always)]
     pub(super) fn open(self) -> Result<(Packet<H>, G), M> {
@@ -98,7 +92,7 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
             header,
         } = self;
         match header {
-            Payload::Transport(Carried { header, shim }) => {
+            Headers::Transport { header, shim } => {
                 let packet = Packet {
                     dst,
                     src,
@@ -112,7 +106,7 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
                 };
                 Ok((packet, shim))
             }
-            Payload::Message(message) => Err(message),
+            Headers::Message(message) => Err(message),
         }
     }
 }
@@ -120,7 +114,7 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
 impl<H> Packet<H> {
     /// the packet as switches see it, before any has
     #[inline(always)]
-    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Payload<Carried<H, G>, M>> {
+    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {
         let Packet {
             dst,
             src,
@@ -141,7 +135,7 @@ impl<H> Packet<H> {
             class,
             ecn,
             trim,
-            header: Payload::Transport(Carried { header, shim }),
+            header: Headers::Transport { header, shim },
         }
     }
 }
@@ -160,7 +154,7 @@ pub enum Frame<P> {
     Connect(Connections),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    Dark {
+    LossOfSignal {
         until: Time,
         packets: WhileDown,
     },
@@ -179,29 +173,29 @@ impl<P> Frame<P> {
             Frame::Packet(packet) => packet.bytes,
             Frame::Pause { .. } => CONTROL,
             Frame::Connect(connections) => CONTROL + 8 * connections.len() as u32,
-            Frame::Dark { .. } => 0,
+            Frame::LossOfSignal { .. } => 0,
         }
     }
 }
 
 // a packet of a transport hashes as its header does: a network without programs and
 // without pauses has the checksum it had before there were any
-impl<C: std::hash::Hash, M: std::hash::Hash> std::hash::Hash for Payload<C, M> {
-    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+impl<H: Hash, G: Hash, M: Hash> Hash for Headers<H, G, M> {
+    fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
-            Payload::Transport(carried) => carried.hash(state),
-            Payload::Message(message) => (u64::MAX, message).hash(state),
+            Headers::Transport { header, shim } => (header, shim).hash(state),
+            Headers::Message(message) => (u64::MAX, message).hash(state),
         }
     }
 }
 
-impl<P: std::hash::Hash> std::hash::Hash for Frame<P> {
-    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+impl<P: Hash> Hash for Frame<P> {
+    fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
             Frame::Packet(packet) => packet.hash(state),
             Frame::Pause { class, paused } => (u64::MAX, class, paused).hash(state),
             Frame::Connect(connections) => (u64::MAX - 1, connections).hash(state),
-            Frame::Dark { until, packets } => (u64::MAX - 2, until, packets).hash(state),
+            Frame::LossOfSignal { until, packets } => (u64::MAX - 2, until, packets).hash(state),
         }
     }
 }

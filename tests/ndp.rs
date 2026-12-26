@@ -7,7 +7,7 @@ use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
     Device, FatTree, Flow, Link, LossModel, Multipath, Ndp, Network, Queue, Random, Record, Speed,
-    Trim, ndp,
+    Trimming, ndp,
 };
 use std::num::NonZeroU64;
 
@@ -25,7 +25,7 @@ const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
 
 fn switch(packets: u64) -> [Queue; 2] {
-    let trim = Some(Trim {
+    let trimming = Some(Trimming {
         bytes: 64,
         class: 0,
         newest: true,
@@ -34,7 +34,7 @@ fn switch(packets: u64) -> [Queue; 2] {
     [
         Queue::new(2 * packets * 9_000),
         Queue {
-            trim,
+            trimming,
             ..Queue::new(packets * 9_000)
         },
     ]
@@ -71,7 +71,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
             .start(Time::ZERO, tree.hosts[*from as usize], flow)
             .unwrap();
     }
-    let mut run = Both::with_checksum(network.build().unwrap().inputs);
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run
@@ -242,12 +243,16 @@ fn two_hosts(size: u64, loss: LossModel) -> Network<Ndp> {
 fn a_flow_that_lost_a_packet_is_left_unfinished() {
     for (nth, unfinished) in [(5, 1), (21, 0)] {
         let loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
-        let built = two_hosts(20 * 9_000, loss).build().unwrap();
-        let mut run = Both::with_checksum(built.inputs);
+        let (inputs, nodes) = two_hosts(20 * 9_000, loss).build().unwrap();
+        let mut run = Both::with_checksum(inputs);
         let mut trace = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        let sender = run.node(built.hosts[0]).host().unwrap();
-        assert_eq!(sender.unfinished(), unfinished, "every {nth}th packet lost");
+        let sender = run.node(nodes.hosts[0]).host().unwrap();
+        assert_eq!(
+            sender.unfinished_flows(),
+            unfinished,
+            "every {nth}th packet lost"
+        );
         let done =
             |(.., record): &&(_, _, Record<ndp::Done>)| matches!(record, Record::Transport(_));
         assert_eq!(trace.iter().filter(done).count(), 1 - unfinished);
@@ -258,9 +263,6 @@ fn a_flow_that_lost_a_packet_is_left_unfinished() {
 #[test]
 #[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
 fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
-    let inputs = two_hosts(9_000 << 32, LossModel::None)
-        .build()
-        .unwrap()
-        .inputs;
+    let (inputs, _) = (two_hosts(9_000 << 32, LossModel::None).build()).unwrap();
     let _ = Sequential::new(inputs).run(Time::MAX, &mut ());
 }

@@ -33,12 +33,12 @@ struct Ran {
 /// `threads` of none: the sequential executor
 fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
     let hosts = u64::from(leaves) * u64::from(each);
-    let inputs = network(leaves, each, packets).inputs;
+    let (inputs, _) = network(leaves, each, packets).build().unwrap();
     let ran = match threads {
         None => {
             let mut run = Sequential::new(inputs);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
-            let (hops, events, end) = (hops(run.nodes()), run.delivered(), run.now());
+            let (hops, events, end) = (hops(run.nodes()), run.events(), run.now());
             Ran {
                 took,
                 parts: 1,
@@ -50,7 +50,7 @@ fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
-            let (hops, events, end) = (hops(run.nodes()), run.delivered(), run.now());
+            let (hops, events, end) = (hops(run.nodes()), run.events(), run.now());
             Ran {
                 took,
                 parts: run.threads(),

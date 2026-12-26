@@ -125,11 +125,11 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
         let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    (trace, built.directory)
+    (trace, nodes.directory)
 }
 
 fn took(trace: &Trace) -> Vec<Duration> {

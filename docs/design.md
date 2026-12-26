@@ -19,7 +19,7 @@ The first table defines the simulation terms.
 | Simultaneous events | Events with one timestamp at one node. The tie-breaking rule orders them by source: inputs, then timers, then edges by number, then by the order sent. |
 | Executor | The program that delivers events to nodes. `Sequential` is the reference. `Parallel` is the fast one, on one thread or several. It is conservative: it never delivers an event that a later arrival could precede. |
 | Pass | One round of `Parallel` over the nodes that have events. |
-| Lookahead | The simulated time that a pass takes every node further. In a network whose switches run port by port, the least delay from one host to another. |
+| Lookahead | The simulated time that a pass takes every node further. In a network whose switches run port by port, the minimum delay from one host to another. |
 | Trace | The records handlers emit, in order of time and node. Every statistic is computed from it. |
 | Checksum | 64 bits over the events each node received, to compare two runs. It detects accidents and is no proof of identity. |
 | Packet-hop | One packet transmitted on one link: the unit in which margay reports its cost. |
@@ -41,10 +41,13 @@ The second table defines the network terms.
 | Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
 | Plane | One of several fabrics side by side that meet at hosts alone. A host has one port on each, as in the multi-plane networks of the MRC paper. |
 | Flow | Payload bytes, one at least, that the application at one host sends to another host. Its size is that payload. Its id names it at its sender for the whole run. |
-| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the open-loop sender, to the moment its last missing packet arrives. |
-| Application | What runs above the transport at a host. It starts flows, and the transport tells it when a flow it started is done with and when a flow for it has arrived in full. Open-loop: flows start at given times. Closed-loop: a flow starts when another has ended. |
+| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the open-loop transport, to the moment its last missing packet arrives. |
+| Application | What runs above the transport at a host. It starts flows, and the transport tells it when a flow it started is done with and when a flow for it has arrived in full. A workload is open-loop if its flows start at given times, and closed-loop if a flow starts when another has ended. |
+| Open-loop transport | It sends each flow at link speed and gets no feedback: no ACK, no retransmission, no congestion control. |
 | Load | Offered traffic of a host as a fraction of its link speed. |
+| Shim, signal | A shim is what the program of a switch writes into a packet for the switches after it. A signal is what a host may read of it: the bottleneck on the path, its value and its port. |
 | Circuit, matching | An optical circuit switch connects each port to at most one peer: a circuit. The set of its circuits is its matching. |
+| Time slice | A part of a schedule of circuits in which all of them stay as they are. Each has routes of its own. |
 | Reconfiguration delay, lock time | A new circuit carries nothing while the switch reconfigures and then while the receiver at its far end locks. |
 
 TCP terms are those of RFC 5681, RFC 6298 and RFC 6582 (cwnd, ssthresh, MSS, RTO, duplicate ACK, fast recovery), and NDP terms those of its paper (PULL, NACK, initial window).
@@ -88,7 +91,7 @@ For example, hosts A and B each connect to switch S by 2 m of cable, and each se
 
 `Parallel` is the one to use, on one thread as on many. It has no queue of all events. The messages and timers that are pending for a node are kept with that node, and the executor goes over the nodes in passes. A pass gives each node every event up to a bound, in the order of `Sequential`. The bound is safe if no event before it can still be sent to the node, which is the rule of Chandy and Misra ([Misra's 1986 survey](https://doi.org/10.1145/6462.6485) has the proof on paper).
 
-The bound comes from distances in the graph. Some nodes are chosen to begin, enough of them that every cycle of edges goes through one. In a network those are the hosts. The reach of a node is the least delay on a path to it from a node that begins, and the lookahead is the least delay on a path from one that begins to another or back to itself. Once all that begin have run to time t, every other node can run to t plus its reach, if those on the way to it have. Then all that begin can run to t plus the lookahead, and the next pass follows. [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) bounds a node by its distance to others in the same way, and so does Ayani, *A parallel simulation scheme based on the distance between objects* (1989).
+The bound comes from distances in the graph. Some nodes are chosen to begin, enough of them that every cycle of edges goes through one. In a network those are the hosts. The reach of a node is the minimum delay on a path to it from a node that begins, and the lookahead is the minimum delay on a path from one that begins to another or back to itself. Once all that begin have run to time t, every other node can run to t plus its reach, if those on the way to it have. Then all that begin can run to t plus the lookahead, and the next pass follows. [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) bounds a node by its distance to others in the same way, and so does Ayani, *A parallel simulation scheme based on the distance between objects* (1989).
 
 For example, two hosts hang on one switch with 2 m of cable each. The switch latency is 250 ns, and a host acts on a packet 500 ns after its last bit. The reach of a port of the switch is 260 ns and the lookahead is 770 ns. At 800 Gb/s that is 18 packets of 4 KiB for each port in each pass, whatever the length of the other cables in the network.
 
@@ -157,7 +160,7 @@ The model interfaces that carried the first transports did not hold for all of t
 
 ### Hosts
 
-A host is one node with three layers: an application, a transport, and one port per plane. Each layer sees what it runs on through one interface. The application sees the `Netstack` of its host: it starts a flow of some bytes to another host, sets timers, and is told when the transport is done with a flow it started and when a flow for it has arrived in full. The transport sees the `Nic`: it sends a packet on a port, sets timers, and reads the directory. A port sees the `Wire`, and the program of a switch the `Asic`. The application and the transport do not know the type of each other, so every application runs over every transport.
+A host is one node with three layers: an application, a transport, and one port per plane. Each layer sees what it runs on through one interface. The application runs on its `Host`: it starts a flow of some bytes to another host, sets timers, and is told when the transport is done with a flow it started and when a flow for it has arrived in full. The transport runs on the `Nic`: it sends a packet on a port, sets timers, and reads the directory. A port sends on the `Wire`, and the program of a switch runs on the `Asic`. The application and the transport do not know the type of each other, so every application runs over every transport.
 
 The directory is what every host knows of the network and is made once, when the network is built: the address of each port of each host, the host at each address, and the number of shortest paths from one switch with hosts to another. NDP takes the number of paths to a receiver from it, where a test had to work it out before. The count is kept for every pair of such switches, 16 MiB at 2,048 of them.
 
@@ -167,7 +170,7 @@ A host with one port on each of two planes sends a flow of eight sprayed packets
 
 A flow id is used once. Packets and ACKs can be late, so the id of a flow that has ended still means that flow, and a second flow under it would be taken for the first. There are 2^32 ids at each sender. The host keeps the ids its application has used and panics on a second use. A receiver keeps a flow that has arrived apart from those in progress: TCP needs only its size, to acknowledge a segment that comes again, and NDP needs nothing, since every packet comes whole once. So a packet is looked up among the flows in progress, however many have ended.
 
-A flow has arrived when every byte of it has, and the application hears of it then, once. A lost packet that nobody sends again leaves its flow open for ever. `Host::unfinished` counts such flows at their sender once a run has no more events.
+A flow has arrived when every byte of it has, and the application hears of it then, once. A lost packet that nobody sends again leaves its flow open for ever. `HostNode::unfinished_flows` counts such flows at their sender once a run has no more events.
 
 A transport is told when the link of one of its ports goes down or comes up. Ultra Ethernet's stops using the port, and its ACKs carry a bit for each port of the receiver whose link is down, so the sender stops using that plane as well. TCP and NDP ignore the call.
 
@@ -177,13 +180,13 @@ What this simplifies. An application cannot cancel a flow. The open-loop transpo
 
 TCP's congestion control is a trait, `CongestionControl`. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written: Reno, CUBIC, Vegas, and BBR in versions 1 and 3. The sender keeps what every algorithm shares: how losses are found and repaired, the ACK clock, delayed ACKs, pacing and the ECN echo.
 
-An algorithm that goes by losses has two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. It is told the RTT of the segment acknowledged, whether the ACK has ECE, which a switch may have set, and how many bytes the ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. An algorithm that models the path has `on_delivery` instead, with a sample of the delivery rate for every ACK, and `on_loss` for every segment lost. It sets cwnd and the pace itself. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+An algorithm that goes by losses has two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. It is told the RTT of the segment acknowledged, whether the ACK has ECE, which a switch may have set, and how many bytes the ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. An algorithm that models the path has `on_delivery` instead, with a sample of the delivery rate for every ACK, and `on_loss` for every segment lost. It sets cwnd and the pacing rate itself. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
 
 RoCEv2 has a trait of its own, `RateControl`: a NIC sends at a rate, and what an ACK brings back, telemetry included, is of the algorithm's own type. Ultra Ethernet's NSCC and RCCC are its profile's and have no trait.
 
 ### Switch programs
 
-A program is to a switch what a transport is to a host. Every switch of a network runs a clone of it, and it is told of packets to forward, messages from other switches, its timers, a link that goes down or comes up, and a port that has run empty. There are four ways to pass on what a switch knows. A field can travel with a packet from switch to switch, as CONGA has it. The program can give hosts the gist of that field: `Nic::signal` says it to the receiver, `Nic::reply` sends it back with the answer, and the sender hears it there, whatever its transport is. CSIG works this way, and TCP hands the signal to its congestion control. A program for one kind of header can write into it, as HPCC's telemetry does. And a message goes to the far end of a link.
+A program is to a switch what a transport is to a host. Every switch of a network runs a clone of it, with a handler for packets to forward, messages from other switches, its timers, a link that goes down or comes up, and a port that has run empty. What a switch knows goes to others in four ways. A shim travels with a packet from switch to switch, as CONGA has it. A program can make a signal of that shim: `Nic::signal` gives it to the receiver, `Nic::reply` reflects it in the answer, and the sender reads it there, whatever its transport is. CSIG works this way, and TCP hands the signal to its congestion control. A program for one kind of header can write into that header, as HPCC's telemetry does. And a message goes to the far end of a link.
 
 A switch without a program that forwards runs its ports as nodes of their own, which is faster. LetFlow, CONGA, DRILL, the telemetry of HPCC and the tables of a rotor network are programs.
 
@@ -227,20 +230,20 @@ What a reconfiguration costs is not one number. Published values differ by many 
 
 | Step | What spends the time | In the model |
 | --- | --- | --- |
-| Deciding | a controller | the time from the reports to the decision, in the program `Demand`. Nothing for a schedule given before the run |
-| The command | the cable from the controller | a frame on a cable from `Network::manage`, with all connections at once |
+| Deciding | a controller | the time from the reports to the decision, in the program `DemandAware`. Nothing for a schedule given before the run |
+| The command | the cable from the controller | a frame on a cable from `Network::management_link`, with all connections at once |
 | Reconfiguring | the switch | the reconfiguration delay |
 | Locking | the receiver at each end | the lock time of each fiber |
-| Bringing the link up | the interface at each end | after `Network::see_light` a port is down from when its light goes until a new circuit is lit and both receivers have locked. Without it, until a time given before the run |
-| Draining, and restoring routes | switches and the controller | with `Demand` racks are told to stop, and the command follows after a drain time. Over a schedule, routes leave a circuit a guard time before it ends |
+| Bringing the link up | the interface at each end | after `Network::detect_loss_of_signal` a port is down from the loss of signal until a new circuit is lit and both receivers have locked. Without it, until a time given before the run |
+| Draining, and restoring routes | switches and the controller | with `DemandAware` the ToRs get a message to stop, and the command follows after a drain time. Over a schedule, routes leave a circuit a guard time before it ends |
 
-There are two ways to use circuits. Over a schedule given before the run, `Network::timetable` works out the tables of every switch for each part of it, and the program `Scheduled` goes by them, which carries Opera and RotorNet. By demand, the program `Demand` has racks hold their packets apart for each other rack and report how much they hold. A controller chooses the circuits from that, with a rule that is a parameter, and packets without a circuit go over packet switches if there are any. Helios and c-Through work this way.
+There are two ways to use circuits. Over a schedule given before the run, `Network::routing_schedule` works out the routes of every switch for each time slice, and the program `ScheduledRouting` forwards by them, which covers Opera and RotorNet. By demand, the program `DemandAware` gives each ToR a virtual output queue for every other rack, and the ToRs report the lengths. A controller computes the matching from that demand, with an algorithm that is a parameter, and packets without a circuit go over packet switches if there are any. Helios and c-Through work this way.
 
 A switch can also tell the hosts what it knows of the circuits. In `examples/retcp_2020.rs` it holds more packets some time before a circuit comes and says so with the ECE bit of the ACKs that pass, and the sender doubles its window while the bit is set, as in [reTCP](../reproductions/retcp-2020/README.md). Both sides are written outside the library, against `Program` and `CongestionControl`.
 
 The limits, the one that rules out most first. All are limits of what is written.
 
-1. `Demand` has one circuit switch with one fiber to each rack, and a circuit carries packets between its two racks alone.
+1. `DemandAware` has one circuit switch with one fiber to each rack, and a circuit carries packets between its two racks alone.
 2. Routes do not go around a failure.
 3. A host cannot attach to a circuit switch.
 4. A packet through a circuit switch is acted on at its last bit, so a cut-through switch behind it sees the packet one serialization delay late.

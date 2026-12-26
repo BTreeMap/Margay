@@ -207,7 +207,7 @@ where
         network.start(Time::ZERO + Duration::from_ns(*start), host(from)?, flow)?;
         started.push((*from, *to, *size, *start));
     }
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
     Parallel::new(inputs, threads).run(until, &mut trace)?;
     let mut reach: BTreeMap<usize, Vec<_>> = BTreeMap::new();

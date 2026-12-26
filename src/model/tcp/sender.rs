@@ -1,12 +1,12 @@
 //! the sending end of a flow
 
 use super::board::{Board, News};
-use super::congestion::{Ack, CongestionControl, Delivery, Lost, Repair, Window};
+use super::congestion::{Ack, CaState, CongestionControl, Delivery, LostSegment, Window};
 use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Timer};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
-use crate::model::packet::{Address, Ecn, Packet, Trimming};
+use crate::model::packet::{Address, Ecn, Packet, Trim};
 use crate::model::rate::Rate;
 use std::ops::Range;
 
@@ -42,7 +42,7 @@ pub(super) struct Sender<C> {
     timer: Option<Time>,
     /// with SACK
     rack: Option<Box<Rack>>,
-    pace: Option<Rate>,
+    pacing_rate: Option<Rate>,
     /// when the next segment may leave by the pace, and whether a timer is pending for it
     paced_until: Time,
     waits: bool,
@@ -163,7 +163,7 @@ impl<C: CongestionControl> Sender<C> {
                     probe: None,
                 })
             }),
-            pace: None,
+            pacing_rate: None,
             paced_until: began,
             waits: false,
             dctcp: Alpha {
@@ -175,10 +175,10 @@ impl<C: CongestionControl> Sender<C> {
             retransmits: 0,
             timeouts: 0,
         };
-        sender.pace = sender.congestion.start(began, flow.id, &window);
+        sender.pacing_rate = sender.congestion.start(began, flow.id, &window);
         assert!(
-            sender.pace.is_none() || config.recovery == Recovery::Rack,
-            "a congestion control that sets the pace needs Recovery::Rack"
+            sender.pacing_rate.is_none() || config.recovery == Recovery::Rack,
+            "a congestion control that sets the pacing rate needs Recovery::Rack"
         );
         sender
     }
@@ -198,7 +198,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     pub fn go_on(&mut self, config: &Config, kept: Kept<C>) {
-        if self.pace.is_some() {
+        if self.pacing_rate.is_some() {
             return;
         }
         let rested = self.began - kept.since > kept.rto;
@@ -250,7 +250,7 @@ impl<C: CongestionControl> Sender<C> {
             bytes: len + config.header,
             entropy: self.flow.id,
             rank: match &self.rack {
-                Some(rack) if config.ranked => {
+                Some(rack) if config.srpt => {
                     let left = self.flow.size - rack.board.delivered();
                     u32::try_from(left).unwrap_or(u32::MAX)
                 }
@@ -261,7 +261,7 @@ impl<C: CongestionControl> Sender<C> {
                 Some(_) => Ecn::Ect,
                 None => Ecn::NotEct,
             },
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: Segment::Data {
                 flow: self.flow.id,
                 seq,
@@ -331,7 +331,7 @@ impl<C: CongestionControl> Sender<C> {
         if let State::Prr(prr) | State::Fast(prr) = &mut self.state {
             prr.prr_out += end - seq;
         }
-        if let Some(pace) = self.pace {
+        if let Some(pace) = self.pacing_rate {
             self.paced_until = self.paced_until.max(nic.now()) + pace.time(end - seq);
         }
         (self.snd_nxt, self.snd_max) = (end, self.snd_max.max(end));
@@ -559,7 +559,7 @@ impl<C: CongestionControl> Sender<C> {
                 pacing.avoidance
             };
             let window = self.cwnd.min(config.room());
-            self.pace = Some(Rate::per(
+            self.pacing_rate = Some(Rate::per(
                 window * u64::from(percent) / 100,
                 Duration::from_ps(srtt),
             ));
@@ -677,17 +677,17 @@ impl<C: CongestionControl> Sender<C> {
             rtt: now - ts_echo,
             cwnd_limited: self.peak.0 + mss > self.cwnd,
             sample,
-            repair: match self.state {
-                State::Fast(_) => Repair::Fast,
-                State::Loss => Repair::Timeout,
-                _ => Repair::None,
+            ca_state: match self.state {
+                State::Fast(_) => CaState::Recovery,
+                State::Loss => CaState::Loss,
+                _ => CaState::Open,
             },
         };
         let window = self.window();
         if let Some(control) = self.congestion.on_delivery(&window, &delivery) {
-            (self.cwnd, self.pace) = (control.cwnd, Some(control.pace));
-            if let (true, Some(rack)) = (control.limited, &mut self.rack) {
-                rack.board.limited();
+            (self.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
+            if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
+                rack.board.mark_app_limited();
             }
             return;
         }
@@ -716,7 +716,7 @@ impl<C: CongestionControl> Sender<C> {
             return 0;
         };
         let window = rack.board.reordering_window(repairs, srtt);
-        let tell = |lost: &Lost| self.congestion.on_loss(&before, lost);
+        let tell = |lost: &LostSegment| self.congestion.on_loss(&before, lost);
         let (lost, due) = rack.board.detect(nic.now(), window, tell);
         rack.reorder_at = due;
         if lost > 0 && !repairs {
@@ -753,7 +753,7 @@ impl<C: CongestionControl> Sender<C> {
                 let window = rack.board.reordering_window(true, srtt);
                 // with nothing but the RTO to go by, all is lost
                 let spares = config.recovery == Recovery::Rack;
-                let tell = |lost: &Lost| self.congestion.on_loss(&before, lost);
+                let tell = |lost: &LostSegment| self.congestion.on_loss(&before, lost);
                 rack.board.expire(now, spares.then_some(window), tell);
                 (rack.reorder_at, rack.probe) = (None, None);
                 self.state = State::Loss;

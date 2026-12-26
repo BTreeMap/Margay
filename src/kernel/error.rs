@@ -1,6 +1,6 @@
 //! what the kernel refuses: bad input before a run, a broken rule during one
 
-use super::node::{NodeId, Outgoing};
+use super::node::{NodeId, OutEdge};
 use super::time::{Duration, Time};
 use std::error::Error;
 use std::fmt;
@@ -26,20 +26,20 @@ pub struct Violation {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rule {
-    NoSuchEdge(Outgoing),
+    NoSuchEdge(OutEdge),
     /// the edge leads to fewer nodes
     NoSuchMember {
-        edge: Outgoing,
+        edge: OutEdge,
         member: u32,
     },
     ShortDelay {
-        edge: Outgoing,
+        edge: OutEdge,
         delay: Duration,
         minimum: Duration,
     },
     /// send that would arrive before an earlier one on the same edge
     OutOfOrder {
-        edge: Outgoing,
+        edge: OutEdge,
         arrival: Time,
         /// arrival of the send before
         last: Time,

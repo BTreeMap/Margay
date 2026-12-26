@@ -59,7 +59,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // on one thread. more give the same run
-    let mut run = Parallel::new(network.build()?.inputs, 1);
+    let (inputs, _) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {
@@ -72,7 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             other => println!("{other:?}"),
         }
     }
-    println!("{} events", run.delivered());
+    println!("{} events", run.events());
     Ok(())
 }
 ```

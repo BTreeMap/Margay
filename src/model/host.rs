@@ -1,10 +1,10 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Netstack};
+use super::app::{Application, Host};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
-use super::program::{PayloadOf, Program, Signal};
+use super::program::{HeadersOf, Program, Signal};
 use super::routes::{Far, Onward};
 use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
@@ -53,14 +53,14 @@ pub trait Transport: Sized {
     fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
 }
 
-/// a transport that hears `M`, what the program of a switch tells the host at the far end
-/// of a port. a transport to which it means nothing writes `impl Hears<M> for T {}`
-pub trait Hears<M>: Transport {
+/// a transport that handles `M`, the messages of the switches' program to the host at the far
+/// end of a port. one that ignores them writes `impl MessageHandler<M> for T {}`
+pub trait MessageHandler<M>: Transport {
     fn message<N: Nic<Self>>(&mut self, _port: u32, _message: M, _nic: &mut N) {}
 }
 
-/// where no program tells anyone anything
-impl<T: Transport> Hears<Infallible> for T {}
+/// programs without messages
+impl<T: Transport> MessageHandler<Infallible> for T {}
 
 /// what a transport may do during one call. a port number the host does not have panics
 pub trait Nic<T: Transport> {
@@ -71,11 +71,11 @@ pub trait Nic<T: Transport> {
     fn address(&self, port: u32) -> Address;
     fn directory(&self) -> &Directory;
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
-    /// sends the answer to the packet being received: what switches said with that one goes
-    /// back with this one. in any other call it is `send`
+    /// sends the answer to the packet being received, which reflects that packet's signal. in
+    /// any other call it is `send`
     fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
-    /// what switches say with the packet being received: on its own way, or in an answer on
-    /// the way of the packet it answers. none if their program does not signal
+    /// of the packet being received: from its own path, or reflected in an answer, from the
+    /// path of the packet it answers. none if the switches' program has none
     fn signal(&self) -> Option<Signal>;
     /// queue length of `port`, in bytes
     fn queue_length(&self, port: u32) -> u64;
@@ -92,12 +92,12 @@ pub trait Nic<T: Transport> {
 }
 
 /// a port of a network whose hosts have the transport `T` and whose switches run `S`
-pub(super) type PortIn<T, S> = Port<PayloadOf<<T as Transport>::Header, S>>;
+pub(super) type PortIn<T, S> = Port<HeadersOf<<T as Transport>::Header, S>>;
 
 #[derive(Clone)]
-pub struct Host<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
+pub struct HostNode<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     id: HostId,
-    ports: Ports<PayloadOf<T::Header, S>>,
+    ports: Ports<HeadersOf<T::Header, S>>,
     transport: T,
     app: A,
     flows: Flows,
@@ -164,7 +164,7 @@ enum Notice {
 }
 
 type OutOf<T, A, S> = Outbox<
-    Frame<PayloadOf<<T as Transport>::Header, S>>,
+    Frame<HeadersOf<<T as Transport>::Header, S>>,
     Timer<
         <T as Transport>::Timer,
         <A as Application>::Timer,
@@ -181,7 +181,7 @@ type OutOf<T, A, S> = Outbox<
 struct Below<'a, T: Transport, A: Application, S: Program<T::Header>> {
     now: Time,
     id: HostId,
-    ports: &'a mut [Attached<PayloadOf<T::Header, S>>],
+    ports: &'a mut [Attached<HeadersOf<T::Header, S>>],
     directory: &'a Directory,
     /// of the packet being received
     shim: S::Shim,
@@ -199,7 +199,7 @@ struct Calls<'a, T: Transport, A: Application, S: Program<T::Header>> {
     below: Below<'a, T, A, S>,
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
+impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     /// each port with the address it attaches at and what is there. port `n` sends on
     /// outgoing edge `n` and hears incoming edge `n`
     pub(super) fn new(
@@ -207,7 +207,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
         ports: Vec<(Address, PortIn<T, S>, Far)>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
-    ) -> Host<T, A, S> {
+    ) -> HostNode<T, A, S> {
         let numbered = Port::are_numbered(ports.iter().map(|(_, port, _)| port));
         assert!(numbered, "port n of a host has number n");
         let attached = |(address, port, far)| Attached {
@@ -221,7 +221,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
             1 => Ports::One(ports.remove(0)),
             _ => Ports::Many(ports.into()),
         };
-        Host {
+        HostNode {
             id,
             ports,
             transport,
@@ -243,16 +243,16 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
     /// flows the application has started and the transport is not done with. what is left
     /// when a run has no more events never ends: its packets were lost and nothing sends
     /// them again
-    pub fn unfinished(&self) -> usize {
+    pub fn unfinished_flows(&self) -> usize {
         self.flows.started.len() - self.flows.sent
     }
 
     /// panics if the host has no such port
-    pub fn port(&self, port: u32) -> &Port<PayloadOf<T::Header, S>> {
+    pub fn port(&self, port: u32) -> &Port<HeadersOf<T::Header, S>> {
         &self.ports.all()[port as usize].port
     }
 
-    pub fn ports(&self) -> impl Iterator<Item = &Port<PayloadOf<T::Header, S>>> {
+    pub fn ports(&self) -> impl Iterator<Item = &Port<HeadersOf<T::Header, S>>> {
         self.ports.all().iter().map(|at| &at.port)
     }
 
@@ -300,10 +300,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
         &mut self,
         now: Time,
         port: u32,
-        frame: Frame<PayloadOf<T::Header, S>>,
+        frame: Frame<HeadersOf<T::Header, S>>,
         out: &mut OutOf<T, A, S>,
     ) where
-        T: Hears<S::Message>,
+        T: MessageHandler<S::Message>,
     {
         let packet = match frame {
             Frame::Packet(packet) => packet,
@@ -318,7 +318,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
                 return;
             }
             // no host has a fiber to an optical circuit switch
-            Frame::Dark { .. } | Frame::Connect(_) => return,
+            Frame::LossOfSignal { .. } | Frame::Connect(_) => return,
         };
         let dst = packet.dst;
         let (_, mut calls) = self.parts(now, out);
@@ -471,12 +471,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Netstack<A> for Calls<'_, T, A, S> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Host<A> for Calls<'_, T, A, S> {
     fn now(&self) -> Time {
         self.below.now
     }
 
-    fn host(&self) -> HostId {
+    fn id(&self) -> HostId {
         self.below.id
     }
 

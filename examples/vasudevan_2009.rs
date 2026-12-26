@@ -3,14 +3,14 @@
 //! a client asks its servers for equal parts of a block of 1 MB, and for the next block once
 //! all have arrived. all have 1 Gb/s at one switch with 32 kB of buffer a port and an RTT of
 //! 100 us, and a server answers after up to 20 us. prints the goodput in Mb/s over 200 blocks
-//! for each number of servers and each least RTO, as Figure 2 of the paper does. with
+//! for each number of servers and each minimum RTO, as Figure 2 of the paper does. with
 //! arguments it prints one of them
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{
-    Application, Flow, HostId, Link, LossModel, Netstack, Network, Queue, Random, Record,
+    Application, Flow, Host, HostId, Link, LossModel, Network, Queue, Random, Record,
 };
 use std::error::Error;
 
@@ -38,14 +38,14 @@ struct Answer(HostId, u32);
 
 impl Storage {
     /// a request to every server
-    fn ask<S: Netstack<Storage>>(&mut self, netstack: &mut S) {
+    fn ask<H: Host<Storage>>(&mut self, host: &mut H) {
         let Storage::Client { servers, done, .. } = self else {
             return;
         };
         let first = *done * servers.len() as u32;
         for (id, dst) in (first..).zip(servers.iter()) {
             let (dst, size) = (*dst, 64);
-            netstack.start(Flow { dst, id, size });
+            host.start(Flow { dst, id, size });
         }
     }
 }
@@ -56,22 +56,22 @@ impl Application for Storage {
     /// the last block has arrived
     type Record = ();
 
-    fn input<S: Netstack<Storage>>(&mut self, _: Begin, netstack: &mut S) {
-        self.ask(netstack);
+    fn input<H: Host<Storage>>(&mut self, _: Begin, host: &mut H) {
+        self.ask(host);
     }
 
-    fn timer<S: Netstack<Storage>>(&mut self, Answer(dst, id): Answer, netstack: &mut S) {
+    fn timer<H: Host<Storage>>(&mut self, Answer(dst, id): Answer, host: &mut H) {
         if let Storage::Server { part, .. } = self {
             let size = *part;
-            netstack.start(Flow { dst, id, size });
+            host.start(Flow { dst, id, size });
         }
     }
 
-    fn received<S: Netstack<Storage>>(&mut self, src: HostId, id: u32, netstack: &mut S) {
+    fn received<H: Host<Storage>>(&mut self, src: HostId, id: u32, host: &mut H) {
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());
-                netstack.timer(Duration::from_ps(wait), Answer(src, id));
+                host.timer(Duration::from_ps(wait), Answer(src, id));
             }
             Storage::Client {
                 servers,
@@ -85,8 +85,8 @@ impl Application for Storage {
                 }
                 (*parts, *done) = (0, *done + 1);
                 match done < blocks {
-                    true => self.ask(netstack),
-                    false => netstack.record(|| ()),
+                    true => self.ask(host),
+                    false => host.record(|| ()),
                 }
             }
         }
@@ -134,7 +134,8 @@ fn run(
         parts: 0,
     })?;
     network.start(Time::ZERO, client, Begin)?;
-    let mut run = Parallel::new(network.build()?.inputs, 1);
+    let (inputs, _) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     let end = trace.iter().find_map(|(at, _, record)| match record {

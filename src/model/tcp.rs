@@ -18,7 +18,7 @@ pub mod vegas;
 pub use bbr::Bbr;
 pub use bbr3::Bbr3;
 pub use congestion::{
-    Ack, Algorithm, CongestionControl, Control, Delivery, Lost, RateSample, Repair, Window,
+    Ack, Algorithm, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample, Window,
 };
 pub use cubic::Cubic;
 pub use reno::{Increase, Reno};
@@ -26,7 +26,7 @@ pub use vegas::Vegas;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use sender::{Kept, Sender};
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ pub struct Config {
     /// goes on with the window and the RTT of the one before it. after an RTO without one,
     /// cwnd is `initial_window` again (RFC 5681, 4.1). an algorithm that sets the pace
     /// itself begins anew
-    pub persistent: bool,
+    pub persistent_connections: bool,
     /// segments the receiver has room for, the most in flight whatever cwnd allows
     pub receive_window: Option<u32>,
     /// also the first RTO
@@ -69,12 +69,12 @@ pub struct Config {
     pub limited_transmit: bool,
     /// a segment that arrives again is acknowledged again (RFC 9293). such an ACK counts as
     /// a duplicate, so NewReno sends more after it sent something again in vain
-    pub ack_again: bool,
+    pub ack_duplicates: bool,
     /// traffic class of every packet
     pub class: u8,
     /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
-    /// ACK is 0: for `Order::Rank`. needs SACK. without it every rank is 0
-    pub ranked: bool,
+    /// ACK is 0: for `QueueDiscipline::Pfabric`. needs SACK. without it every rank is 0
+    pub srpt: bool,
 }
 
 /// how a sender finds losses and repairs them
@@ -206,7 +206,7 @@ pub struct Tcp<C = Algorithm> {
     congestion: C,
     /// by `Flow::id`
     senders: BTreeMap<u32, Sender<C>>,
-    /// with `Config::persistent`: what the last flow to a host has left
+    /// with `Config::persistent_connections`: what the last flow to a host has left
     idle: BTreeMap<HostId, Kept<C>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
@@ -243,7 +243,7 @@ impl Config {
             mss: 1_460,
             header: 40,
             initial_window: 2,
-            persistent: false,
+            persistent_connections: false,
             receive_window: None,
             min_rto,
             max_rto: Duration::from_s(60),
@@ -253,9 +253,9 @@ impl Config {
             delayed_ack: None,
             max_burst: None,
             limited_transmit: false,
-            ack_again: true,
+            ack_duplicates: true,
             class: 0,
-            ranked: false,
+            srpt: false,
         }
     }
 
@@ -356,7 +356,7 @@ fn send_ack<C: CongestionControl>(
         rank: 0,
         class: config.class,
         ecn: Ecn::NotEct,
-        trim: Trimming::Never,
+        trim: Trim::Never,
         header: ack,
     };
     nic.reply(0, packet);
@@ -394,7 +394,7 @@ impl<C: CongestionControl> Tcp<C> {
             },
         };
         let before = receiver.rcv_nxt;
-        if !config.ack_again && seq + u64::from(len) < before {
+        if !config.ack_duplicates && seq + u64::from(len) < before {
             return;
         }
         let known = receiver.fin == Some(before);
@@ -477,7 +477,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                     nic.record(|| done);
                     nic.sent(sender.flow);
                     if let Some(sender) = self.senders.remove(&flow)
-                        && self.config.persistent
+                        && self.config.persistent_connections
                     {
                         let kept = sender.keep(nic.now());
                         self.idle.insert(kept.dst, kept);
@@ -565,11 +565,11 @@ mod tests {
                 let at = Time::ZERO + Duration::from_us(500) * u64::from(id);
                 network.start(at, hosts[0], flow).unwrap();
             }
-            let built = network.build().unwrap();
-            let mut run = Sequential::new(built.inputs);
+            let (inputs, nodes) = network.build().unwrap();
+            let mut run = Sequential::new(inputs);
             run.run(Time::MAX, &mut ()).unwrap();
-            let [sender, receiver] = [0, 1].map(|host| run.node(built.hosts[host]).host().unwrap());
-            assert_eq!(sender.unfinished(), 0);
+            let [sender, receiver] = [0, 1].map(|host| run.node(nodes.hosts[host]).host().unwrap());
+            assert_eq!(sender.unfinished_flows(), 0);
             assert!(sender.transport().senders.is_empty());
             assert!(receiver.transport().receivers.is_empty());
             assert_eq!(receiver.transport().arrived.len(), 50);

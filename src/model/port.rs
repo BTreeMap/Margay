@@ -2,11 +2,11 @@
 //! on the wire at a time. simplified: every packet has the same preamble and IFG, where
 //! real ports align packets to 8 bytes and let the IFG vary around 12
 
-use super::packet::{Ecn, Frame, Packet, Trimming};
+use super::packet::{Ecn, Frame, Packet, Trim};
 use super::program::Hop;
 use super::random::Random;
 use super::{Loss, Wire};
-use crate::kernel::{Duration, Outgoing, Time};
+use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 
@@ -83,7 +83,7 @@ pub enum LossModel {
     /// both ways and what the two ends take.
     /// simplified: what waits has not left its queue, where a switch has sent it in vain and
     /// keeps a copy. a control ordered set takes no time, and none is lost
-    Retried { chance: u32, turnaround: Duration },
+    LinkLayerRetry { chance: u32, turnaround: Duration },
 }
 
 impl From<Link> for [Link; 2] {
@@ -99,8 +99,8 @@ pub struct Queue {
     pub size: u64,
     pub marking: Option<Marking>,
     /// without it a packet that does not fit is dropped
-    pub trim: Option<Trim>,
-    pub order: Order,
+    pub trimming: Option<Trimming>,
+    pub discipline: QueueDiscipline,
 }
 
 impl Queue {
@@ -109,20 +109,21 @@ impl Queue {
         Queue {
             size,
             marking: None,
-            trim: None,
-            order: Order::Arrival,
+            trimming: None,
+            discipline: QueueDiscipline::Fifo,
         }
     }
 }
 
 /// which packet of a queue is sent next, and which is dropped when it is full
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Order {
+pub enum QueueDiscipline {
     /// first in, first out, and the arrival is dropped
-    Arrival,
-    /// by `Packet::rank`, as pFabric: the packet of least rank names a flow, and the first
-    /// packet here of that flow is sent. the packet of greatest rank is dropped
-    Rank,
+    Fifo,
+    /// by `Packet::rank` (Alizadeh et al., SIGCOMM 2013): the packet of least rank names a
+    /// flow, and the first packet here of that flow is sent. the packet of greatest rank is
+    /// dropped
+    Pfabric,
 }
 
 /// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet above
@@ -155,7 +156,7 @@ pub enum MarkAt {
 
 /// packet trimming: a packet that does not fit is cut to its header
 #[derive(Clone, Copy, Debug)]
-pub struct Trim {
+pub struct Trimming {
     /// bytes left
     pub bytes: u32,
     /// traffic class of the trimmed packet
@@ -163,7 +164,7 @@ pub struct Trim {
     /// half the time, cut the newest packet queued and queue the arrival in its place.
     /// without it the first flows to fill a queue keep it
     pub newest: bool,
-    /// a port that faces a host says so in what it trims: `Trimming::TrimmedLastHop`
+    /// a port that faces a host says so in what it trims: `Trim::TrimmedLastHop`
     pub last_hop: bool,
 }
 
@@ -185,7 +186,7 @@ pub enum Admission {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counters {
+pub struct PortCounters {
     /// packets put on the wire
     pub packets: u64,
     pub bytes: u64,
@@ -227,15 +228,15 @@ pub struct Port<P> {
     down: Time,
     while_down: WhileDown,
     random: Random,
-    counters: Counters,
+    counters: PortCounters,
 }
 
 impl<P> Port<P> {
     /// port `number` of its node, sending on the outgoing edge of that number
     pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port<P> {
-        let mut trims = queues.iter().filter_map(|queue| queue.trim);
+        let mut trims = queues.iter().filter_map(|queue| queue.trimming);
         assert!(
-            trims.all(|trim| usize::from(trim.class) < queues.len()),
+            trims.all(|trimming| usize::from(trimming.class) < queues.len()),
             "trimmed packets need a queue of their class"
         );
         assert!(queues.len() <= 32, "a port has 32 classes at most");
@@ -255,7 +256,7 @@ impl<P> Port<P> {
             down: Time::ZERO,
             while_down: WhileDown::Hold,
             random,
-            counters: Counters::default(),
+            counters: PortCounters::default(),
         }
     }
 
@@ -313,7 +314,9 @@ impl<P> Port<P> {
             return self.lose(packet, out);
         }
         let mut offer = Admission::Accepted;
-        while self.queues[class].0.order == Order::Rank && !self.fits(now, &packet, &limit) {
+        while self.queues[class].0.discipline == QueueDiscipline::Pfabric
+            && !self.fits(now, &packet, &limit)
+        {
             let queue = &self.queues[class].1;
             let ranks = queue.iter().map(|packet| packet.rank).enumerate();
             match ranks.max_by_key(|(_, rank)| *rank) {
@@ -330,7 +333,8 @@ impl<P> Port<P> {
             let class = self.queues.get_mut(usize::from(packet.class));
             let Some((
                 Queue {
-                    trim: Some(trim), ..
+                    trimming: Some(trimming),
+                    ..
                 },
                 queue,
                 held,
@@ -338,25 +342,27 @@ impl<P> Port<P> {
             else {
                 return self.lose(packet, out);
             };
-            if packet.trim != Trimming::Trimmable {
+            if packet.trim != Trim::Trimmable {
                 return self.lose(packet, out);
             }
-            let trim = *trim;
+            let trimming = *trimming;
             offer = Admission::Trimmed;
-            let fits_in_place = |newest: &Packet<P>| {
-                newest.trim == Trimming::Trimmable && newest.bytes >= packet.bytes
-            };
-            if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
+            let fits_in_place =
+                |newest: &Packet<P>| newest.trim == Trim::Trimmable && newest.bytes >= packet.bytes;
+            if trimming.newest
+                && self.random.below(2) == 0
+                && queue.back().is_some_and(fits_in_place)
+            {
                 let newest = queue.back_mut().expect("checked");
                 *held -= u64::from(newest.bytes - packet.bytes);
                 std::mem::swap(&mut packet, newest);
                 offer = Admission::Accepted;
             }
-            packet.bytes = packet.bytes.min(trim.bytes);
-            packet.class = trim.class;
-            packet.trim = match trim.last_hop && self.faces_host {
-                true => Trimming::TrimmedLastHop,
-                false => Trimming::Trimmed,
+            packet.bytes = packet.bytes.min(trimming.bytes);
+            packet.class = trimming.class;
+            packet.trim = match trimming.last_hop && self.faces_host {
+                true => Trim::TrimmedLastHop,
+                false => Trim::Trimmed,
             };
             if !self.fits(now, &packet, &limit) {
                 return self.lose(packet, out);
@@ -392,8 +398,8 @@ impl<P> Port<P> {
         let paused = self.paused;
         let mut ready = (self.queues.iter_mut().enumerate())
             .filter(|(class, (_, queue, _))| !queue.is_empty() && paused >> class & 1 == 0);
-        if let Some((_, (Queue { order, .. }, queue, held))) = ready.next()
-            && let Some(mut packet) = order.next(queue)
+        if let Some((_, (Queue { discipline, .. }, queue, held))) = ready.next()
+            && let Some(mut packet) = discipline.next(queue)
         {
             *held -= u64::from(packet.bytes);
             let left = *held;
@@ -441,7 +447,7 @@ impl<P> Port<P> {
             // `tx_done` ignores the timer that is set, which now comes too early
             self.wake(now, out);
         }
-        out.send(Outgoing(self.number), sent - now + delay, frame);
+        out.send(OutEdge(self.number), sent - now + delay, frame);
     }
 
     /// asks for `Timer::TxDone` when the port may next send
@@ -521,22 +527,22 @@ impl<P> Port<P> {
         self.queues.iter().map(|(.., held)| held).sum()
     }
 
-    pub fn counters(&self) -> Counters {
+    pub fn counters(&self) -> PortCounters {
         self.counters
     }
 
     #[inline(always)]
     fn transmit(&mut self, now: Time, mut packet: Packet<P>, out: &mut impl Wire<P>) {
         let packet_bytes = packet.bytes;
-        let trimmed = !matches!(packet.trim, Trimming::Never | Trimming::Trimmable);
+        let trimmed = !matches!(packet.trim, Trim::Never | Trim::Trimmable);
         let hop = || Hop {
             now,
             port: self.number,
             speed: self.link.speed,
             bytes: packet_bytes,
             trimmed,
-            queue: self.queue_length(),
-            sent: self.counters.bytes,
+            queue_length: self.queue_length(),
+            tx_bytes: self.counters.bytes,
         };
         out.departs(hop, &mut packet);
         let Link {
@@ -549,7 +555,7 @@ impl<P> Port<P> {
         let preamble = u64::from(preamble);
         let sent = speed.time(preamble + u64::from(packet.bytes));
         let mut begins = now;
-        if let LossModel::Retried { chance, turnaround } = loss {
+        if let LossModel::LinkLayerRetry { chance, turnaround } = loss {
             while self.random.below(1 << 32) < u64::from(chance) {
                 begins = begins + sent + turnaround;
                 self.counters.corrupted += 1;
@@ -561,7 +567,7 @@ impl<P> Port<P> {
         self.counters.bytes += u64::from(packet.bytes);
         // a corrupted packet takes its time on the wire all the same
         let corrupted = match loss {
-            LossModel::None | LossModel::Retried { .. } => false,
+            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
             LossModel::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
             LossModel::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
@@ -578,7 +584,7 @@ impl<P> Port<P> {
             false => sent,
         };
         let arrives = begins - now + heard + delay;
-        out.send(Outgoing(self.number), arrives, Frame::Packet(packet));
+        out.send(OutEdge(self.number), arrives, Frame::Packet(packet));
     }
 
     fn fits(&self, now: Time, packet: &Packet<P>, limit: &impl Fn(u8, u64) -> u64) -> bool {
@@ -638,10 +644,10 @@ impl<P> Port<P> {
     }
 }
 
-impl Order {
+impl QueueDiscipline {
     #[inline(always)]
     fn next<P>(self, queue: &mut VecDeque<Packet<P>>) -> Option<Packet<P>> {
-        if self == Order::Arrival {
+        if self == QueueDiscipline::Fifo {
             return queue.pop_front();
         }
         let flow = |packet: &Packet<P>| (packet.src, packet.dst, packet.entropy);
@@ -665,7 +671,7 @@ mod tests {
     }
 
     impl Wire<u32> for Log {
-        fn send(&mut self, _: Outgoing, _: Duration, frame: Frame<u32>) {
+        fn send(&mut self, _: OutEdge, _: Duration, frame: Frame<u32>) {
             if let Frame::Packet(packet) = frame {
                 self.sent.push(packet.header);
             }
@@ -691,7 +697,7 @@ mod tests {
             rank,
             class: 0,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: number,
         }
     }
@@ -706,7 +712,7 @@ mod tests {
             loss: LossModel::None,
         };
         let queue = Queue {
-            order: Order::Rank,
+            discipline: QueueDiscipline::Pfabric,
             ..Queue::new(size)
         };
         Port::new(0, link, &[queue], Random::new(0, 0, 0))

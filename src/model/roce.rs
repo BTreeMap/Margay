@@ -12,9 +12,9 @@ pub mod timely;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use super::program::Hop;
-use super::program::telemetry::Stamped;
+use super::program::telemetry::TelemetryHeader;
 use crate::kernel::{Duration, Time};
 use control::{Feedback, RateControl};
 use std::collections::BTreeMap;
@@ -27,20 +27,20 @@ pub struct Config {
     /// what a data packet has besides, telemetry included
     pub header: u32,
     /// bytes of an ACK or a NACK
-    pub ack: u32,
+    pub ack_size: u32,
     pub class: u8,
     pub ack_class: u8,
     /// a receiver acknowledges once this many payload bytes have come since the last ACK,
     /// and at the end of a flow. 1 for every packet
     pub ack_every: u64,
-    /// least time between two NACKs for the same byte
+    /// minimum time between two NACKs for the same byte
     pub nack_interval: Duration,
     /// nothing newly acknowledged for this long: back to the first byte that is not.
     /// without it a flow that loses its last packet never ends
     pub rto: Option<Duration>,
     /// a new rate moves the packet that waits for its turn. without it the gap after a
     /// packet is what the rate was as it left
-    pub repace: bool,
+    pub reschedule: bool,
 }
 
 /// `C`: congestion control. each flow has a clone
@@ -78,7 +78,7 @@ struct Serving {
     busy: bool,
     /// the flow served last
     turn: u32,
-    /// the least time a pending `Timer::Pace` is for
+    /// the minimum time a pending `Timer::Pace` is for
     wake: Option<Time>,
 }
 
@@ -179,7 +179,7 @@ impl<C: RateControl> Roce<C> {
                 if id % ports != port || !sending.may_send() {
                     continue;
                 }
-                let at = sending.paced(now, self.config.repace);
+                let at = sending.paced(now, self.config.reschedule);
                 if at <= now {
                     pick = Some(*id);
                     break;
@@ -216,7 +216,7 @@ impl<C: RateControl> Roce<C> {
             rank: 0,
             class,
             ecn: Ecn::Ect,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: Header {
                 src: nic.host(),
                 flow: id,
@@ -247,12 +247,12 @@ impl<C: RateControl> Roce<C> {
         let reply = |kind, telemetry| Packet {
             dst: packet.src,
             src: packet.dst,
-            bytes: self.config.ack,
+            bytes: self.config.ack_size,
             entropy: id,
             rank: 0,
             class: self.config.ack_class,
             ecn: Ecn::NotEct,
-            trim: Trimming::Never,
+            trim: Trim::Never,
             header: Header {
                 src: nic.host(),
                 flow: id,
@@ -362,9 +362,9 @@ impl<C: RateControl> Sending<C> {
     }
 
     /// when its rate lets it send the next packet
-    fn paced(&mut self, now: Time, repace: bool) -> Time {
+    fn paced(&mut self, now: Time, reschedule: bool) -> Time {
         let (left, bytes, gap) = self.last;
-        match repace {
+        match reschedule {
             true => left + self.control.rate(now).time(bytes.into()),
             false => left + gap,
         }
@@ -451,11 +451,11 @@ impl<C: RateControl> Transport for Roce<C> {
     }
 }
 
-impl<T: Stamped> Stamped for Header<T> {
+impl<T: TelemetryHeader> TelemetryHeader for Header<T> {
     #[inline(always)]
-    fn stamp(&mut self, hop: &Hop) {
+    fn add_hop(&mut self, hop: &Hop) {
         if let Kind::Data { .. } = self.kind {
-            self.telemetry.stamp(hop);
+            self.telemetry.add_hop(hop);
         }
     }
 }

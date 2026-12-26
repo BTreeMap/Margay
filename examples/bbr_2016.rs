@@ -16,7 +16,7 @@ use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
 use margay::model::presets::ns_3_49::VEGAS;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Built, Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
+use margay::model::{Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -93,17 +93,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(at, from, flow)?;
         senders.push(from);
     }
-    let Built {
-        inputs,
-        hosts,
-        switches,
-        ..
-    } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     // bytes of each flow acknowledged, and its cwnd in segments
     let flows = |run: &Parallel<Device<Tcp>>| -> Vec<(u64, f64)> {
         let of = |(id, sender): (usize, &HostId)| {
-            let host = run.node(hosts[sender.0 as usize]).host()?;
+            let host = run.node(nodes.hosts[sender.0 as usize]).host()?;
             let tcp = host.transport();
             let cwnd = tcp.cwnd(id as u32)? as f64 / f64::from(config.mss);
             Some((tcp.snd_una(id as u32)?, cwnd))
@@ -119,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     // the first port of the first switch
     let bottleneck = |run: &Parallel<Device<Tcp>>| {
-        let node = run.node(switches[0][0]);
+        let node = run.node(nodes.switches[0][0]);
         (node.port(0).queue_length(), node.port(0).counters())
     };
     let (mut now, mut before, mut start) = (Time::ZERO, flows(&run), flows(&run));

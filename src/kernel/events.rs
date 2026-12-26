@@ -5,7 +5,7 @@
 use super::calendar::Calendar;
 use super::error::Rule;
 use super::inputs::Edge;
-use super::node::{Outgoing, rank};
+use super::node::{OutEdge, rank};
 use super::time::{Duration, Time};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -32,7 +32,7 @@ impl<M, T> Events<M, T> {
                 let Arrival {
                     place, rank, time, ..
                 } = arrival;
-                queue.push(time, place, rank, Payload::Message(message));
+                queue.push(time, place, rank, Source::Message(message));
             }
             Events::Cells(cells) if arrival.thread == cells.thread => {
                 cells.message(&arrival, message);
@@ -44,7 +44,7 @@ impl<M, T> Events<M, T> {
     #[inline(always)]
     pub(super) fn timer(&mut self, time: u64, place: u32, timer: T) {
         match self {
-            Events::Queue(queue) => queue.push(time, place, rank::TIMER, Payload::Timer(timer)),
+            Events::Queue(queue) => queue.push(time, place, rank::TIMER, Source::Timer(timer)),
             Events::Cells(cells) => cells.timer(time, place, timer),
         }
     }
@@ -95,7 +95,7 @@ impl Edges {
     pub(super) fn send(
         &mut self,
         (place, now): (u32, u64),
-        (number, member): (Outgoing, u32),
+        (number, member): (OutEdge, u32),
         delay: Duration,
     ) -> Result<Arrival, Rule> {
         let time = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
@@ -137,7 +137,7 @@ impl Edges {
     }
 }
 
-pub(super) enum Payload<M, T> {
+pub(super) enum Source<M, T> {
     Message(M),
     Timer(T),
 }
@@ -154,7 +154,7 @@ pub(super) struct Pending<M, T> {
     pub(super) rank: u32,
     /// in the order pushed, which for one source is the order sent
     order: u64,
-    pub(super) payload: Payload<M, T>,
+    pub(super) source: Source<M, T>,
 }
 
 impl<M, T> Queue<M, T> {
@@ -165,14 +165,14 @@ impl<M, T> Queue<M, T> {
         }
     }
 
-    fn push(&mut self, time: u64, place: u32, rank: u32, payload: Payload<M, T>) {
+    fn push(&mut self, time: u64, place: u32, rank: u32, source: Source<M, T>) {
         self.pushed += 1;
         self.pending.push(Pending {
             time,
             place,
             rank,
             order: self.pushed,
-            payload,
+            source,
         });
     }
 
@@ -219,7 +219,7 @@ pub(super) type Key = (u64, u64);
 
 /// what one node has to come
 struct Cell<M, T> {
-    /// least time of an event to come
+    /// minimum time of an event to come
     next: Option<u64>,
     /// the pass the calendar has the node for. an event from `from` on is in time for it
     pass: u64,

@@ -120,7 +120,8 @@ fn simulate(
         let dst = fabric.hosts[dst as usize];
         network.start(at, fabric.hosts[src as usize], Flow { dst, id, size })?;
     }
-    let mut run = Parallel::new(network.build()?.inputs, threads);
+    let (inputs, _) = network.build()?;
+    let mut run = Parallel::new(inputs, threads);
     let mut fcts = vec![Duration::ZERO; flows.len()];
     let mut trace = Vec::new();
     run.run(until, &mut trace)?;
@@ -142,7 +143,7 @@ fn simulate(
             }
         }
     }
-    eprintln!("{} events", run.delivered());
+    eprintln!("{} events", run.events());
     let share = |dropped: u64| 100.0 * dropped as f64 / sent.max(1) as f64;
     Ok((fcts, (share(dropped.0), share(dropped.1))))
 }
