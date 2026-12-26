@@ -37,6 +37,7 @@ pub struct Ack {
 
 /// where loss recovery stands, in the names of Linux's `tcp_ca_state`
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum CaState {
     Open,
     /// fast recovery
@@ -130,6 +131,7 @@ pub trait CongestionControl: Clone {
 
 /// the algorithms written here, so that hosts of one network may differ in theirs
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),

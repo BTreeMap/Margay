@@ -63,6 +63,7 @@ use std::convert::Infallible;
 /// `T` and `A`: the timers of the transport and of the application at a host. `S`: of the
 /// program at a switch
 #[derive(Clone, Hash)]
+#[non_exhaustive]
 pub enum Timer<T, A = Infallible, S = Infallible> {
     /// the port of this number may transmit its next packet
     TxDone(u32),
@@ -77,6 +78,7 @@ pub enum Timer<T, A = Infallible, S = Infallible> {
 
 /// input event
 #[derive(Clone, Hash)]
+#[non_exhaustive]
 pub enum Input<A, S = Infallible> {
     /// to a host: for its application
     App(A),
@@ -96,6 +98,7 @@ pub enum Input<A, S = Infallible> {
 
 /// a packet that did not get through whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Loss {
     /// queue full
     Dropped {
@@ -124,6 +127,7 @@ pub enum Loss {
 /// `R` and `A`: the records of the transport and of the application at a host. `S`: of the
 /// program at a switch
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Record<R, A = Infallible, S = Infallible> {
     Loss(Loss),
     Transport(R),
@@ -181,6 +185,7 @@ impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
 /// a node of a network whose hosts have the transport `T` and the application `A`, and whose
 /// switches run `S`
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
     /// in a box: it is the largest, and most nodes are ports
     Host(Box<HostNode<T, A, S>>),

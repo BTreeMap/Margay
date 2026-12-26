@@ -260,7 +260,7 @@ impl Program<Segment> for Rack {
                     self.delays.push(delay as u32);
                 }
                 Segment::Ack { ece, .. } if week.tor.echo => *ece = week.ready(now),
-                Segment::Ack { .. } => {}
+                _ => {}
             }
             return asic.forward(packet);
         }

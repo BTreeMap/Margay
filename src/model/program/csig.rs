@@ -18,6 +18,7 @@ pub struct Csig {
 
 /// what a port writes into a tag that has a higher value
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub enum SignalType {
     /// min(ABW), available bandwidth: bytes a second that the link could have carried on top
     #[default]

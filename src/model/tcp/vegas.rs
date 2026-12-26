@@ -21,6 +21,7 @@ pub struct Config {
 
 /// which RTT of a window is compared with the lowest ever
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Rtt {
     /// Linux and ns-3. it sees the queue at its shortest, so that more is queued than asked.
     /// a window with two RTTs or fewer is not compared, and the next grows as Reno's

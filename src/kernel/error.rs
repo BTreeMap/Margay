@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum InputError {
     NoSuchNode(NodeId),
     ZeroDelay {
@@ -29,6 +30,7 @@ pub struct Violation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Rule {
     NoSuchEdge(OutEdge),
     /// the edge leads to fewer nodes

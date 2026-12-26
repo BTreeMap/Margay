@@ -17,6 +17,7 @@ const LARGEST: u64 = 1 << 50;
 pub struct FlowSizeCdf<'a>(&'a [(u64, u32)]);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum CdfError {
     /// the first point is not at 0 of 10,000, or the last not at 10,000
     Ends,

@@ -98,7 +98,7 @@ where
     fn done(&self) -> Vec<Duration> {
         let done = |(_, record): &(Time, Record)| match record {
             Record::Done { fct, .. } => Some(*fct),
-            Record::WentBack { .. } => None,
+            _ => None,
         };
         self.trace.iter().filter_map(done).collect()
     }

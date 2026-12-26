@@ -25,7 +25,7 @@ pub use vegas::Vegas;
 
 use super::directory::HostId;
 use super::host::{Flow, MessageHandler, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trim};
+use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use sender::{Kept, Sender};
 use std::collections::BTreeMap;
@@ -82,6 +82,7 @@ pub struct Config {
 
 /// how a sender finds losses and repairs them
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Recovery {
     /// three duplicate ACKs, and one segment again per RTT (RFC 5681, RFC 6582)
     NewReno,
@@ -115,6 +116,7 @@ pub struct Dctcp {
 
 /// how a DCTCP sender reduces cwnd on ECN
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Reduction {
     /// at once, and cwnd grows again with the next ACK: the paper
     Immediate,
@@ -128,6 +130,7 @@ pub enum Reduction {
 /// header of a TCP packet. `flow` is `Flow::id`, which is also the entropy value of the
 /// flow's packets
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Segment {
     Data {
         flow: u32,
@@ -162,6 +165,7 @@ pub enum Segment {
 pub struct Tdn(pub u8);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Timer {
     /// also what RACK waits for
     Rto {
@@ -179,6 +183,7 @@ pub enum Timer {
 
 /// what a sender writes to the trace
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Record {
     CwndReduced {
         flow: u32,
@@ -202,6 +207,7 @@ pub enum Record {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Cause {
     /// DCTCP
     Ecn,
@@ -384,15 +390,9 @@ fn send_ack<C: CongestionControl>(
     nic: &mut impl Nic<Tcp<C>>,
 ) {
     let packet = Packet {
-        dst: src,
-        src: nic.address(0),
-        bytes: config.header,
         entropy,
-        rank: 0,
         class: config.class,
-        ecn: Ecn::NotEct,
-        trim: Trim::Never,
-        header: ack,
+        ..Packet::new(src, nic.address(0), config.header, ack)
     };
     nic.reply(0, packet);
 }

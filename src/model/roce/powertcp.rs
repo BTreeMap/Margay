@@ -24,6 +24,7 @@ pub struct Config {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Variant {
     /// from in-band telemetry
     Telemetry,

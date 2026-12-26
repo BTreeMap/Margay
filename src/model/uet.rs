@@ -75,6 +75,7 @@ pub struct EarlyLoss {
 /// header of a PDS packet. `src` is the host that sent it, and names the PDC with the host
 /// it is for. a PSN counts the packets of a PDC from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Pds {
     Request(Request),
     Ack(Ack),
@@ -179,6 +180,7 @@ pub struct CreditRequest {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Timer {
     /// of the PDC to a host: an RTO or `EarlyLoss::tail_loss_time` is over
     Loss(HostId),
@@ -332,15 +334,8 @@ fn control(
     header: Pds,
 ) -> Packet<Pds> {
     Packet {
-        dst,
-        src,
-        bytes: config.header,
         entropy,
-        rank: 0,
-        class: 0,
-        ecn: Ecn::NotEct,
-        trim: Trim::Never,
-        header,
+        ..Packet::new(dst, src, config.header, header)
     }
 }
 
@@ -490,15 +485,11 @@ impl Sender {
             retx,
         };
         let packet = Packet {
-            dst,
-            src: nic.address(port),
-            bytes,
             entropy,
-            rank: 0,
             class: if retx { config.rtx_class } else { config.class },
             ecn: Ecn::Ect,
             trim: Trim::Trimmable,
-            header: Pds::Request(request),
+            ..Packet::new(dst, nic.address(port), bytes, Pds::Request(request))
         };
         nic.send(port, packet);
     }

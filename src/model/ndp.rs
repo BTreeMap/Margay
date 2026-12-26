@@ -6,7 +6,7 @@
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trim};
+use super::packet::{Address, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -29,6 +29,7 @@ pub struct Config {
 
 /// header of an NDP packet. `flow` is `Flow::id`, `seq` counts packets from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Segment {
     Data {
         flow: u32,
@@ -176,18 +177,8 @@ impl Ndp {
     }
 
     fn control(&mut self, to: Address, entropy: u32, header: Segment, nic: &mut impl Nic<Ndp>) {
-        let packet = Packet {
-            dst: to,
-            src: nic.address(0),
-            bytes: self.config.header,
-            entropy,
-            rank: 0,
-            class: 0,
-            ecn: Ecn::NotEct,
-            trim: Trim::Never,
-            header,
-        };
-        nic.reply(0, packet);
+        let packet = Packet::new(to, nic.address(0), self.config.header, header);
+        nic.reply(0, Packet { entropy, ..packet });
     }
 
     /// sends an ACK, with the PULL if the pacer lets one go now
@@ -259,20 +250,17 @@ impl Sender {
             }
             None => return false,
         };
+        let header = Segment::Data {
+            flow,
+            seq,
+            last: seq + 1 == self.packets,
+        };
+        let bytes = config.mss + config.header;
         let packet = Packet {
-            dst: self.dst,
-            src: nic.address(0),
-            bytes: config.mss + config.header,
             entropy: self.paths.next(random),
-            rank: 0,
             class: config.class,
-            ecn: Ecn::NotEct,
             trim: Trim::Trimmable,
-            header: Segment::Data {
-                flow,
-                seq,
-                last: seq + 1 == self.packets,
-            },
+            ..Packet::new(self.dst, nic.address(0), bytes, header)
         };
         nic.send(0, packet);
         true

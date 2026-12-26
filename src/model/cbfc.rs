@@ -31,6 +31,7 @@ pub struct Cbfc {
 
 /// credits a port has at the far end of its link
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum CreditLimit {
     /// VC_CreditLimit: for each lossless class
     PerClass(u32),
@@ -71,6 +72,7 @@ impl Cbfc {
 
 /// what an update counts, from the start of the run
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum CreditUpdate {
     /// CF_Update, from the receiver of a link
     Freed,

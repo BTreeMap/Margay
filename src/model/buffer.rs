@@ -60,6 +60,7 @@ pub struct Pfc {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Xoff {
     Bytes(u64),
     /// this many times the bytes that are free

@@ -135,6 +135,7 @@ pub struct NodeMap {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum NetworkError {
     NoSuchSwitch(SwitchId),
     NoSuchHost(HostId),

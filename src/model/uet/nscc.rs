@@ -59,6 +59,7 @@ pub struct Config {
 
 /// a NACK's cause, as far as NSCC tells causes apart
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Nack {
     Trimmed,
     /// no congestion response if RCCC is on too: it handles the last hop

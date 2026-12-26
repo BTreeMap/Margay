@@ -605,7 +605,7 @@ fn marks_do_not_cut_a_window_under_repair() {
                         assert_eq!(repairing, Some(false), "{next:?} {flow}");
                         marks += 1;
                     }
-                    Cause::Timeout => {}
+                    _ => {}
                 }
             }
         }

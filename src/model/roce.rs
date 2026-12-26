@@ -126,6 +126,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Timer {
     /// a flow of this port may send now
     Pace(u32),
@@ -134,6 +135,7 @@ pub enum Timer {
 
 /// written by a sender
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Record {
     Done {
         flow: u32,
@@ -256,22 +258,19 @@ impl<C: RateControl> Roce<C> {
     ) {
         let (from, id) = (packet.header.src, packet.header.flow);
         let marked = packet.ecn == Ecn::Ce;
-        let reply = |kind, telemetry| Packet {
-            dst: packet.src,
-            src: packet.dst,
-            bytes: self.config.ack_size,
-            entropy: id,
-            rank: 0,
-            class: self.config.ack_class,
-            ecn: Ecn::NotEct,
-            trim: Trim::Never,
-            header: Header {
+        let reply = |kind, telemetry| {
+            let header = Header {
                 src: nic.host(),
                 flow: id,
                 kind,
                 left: packet.header.left,
                 telemetry,
-            },
+            };
+            Packet {
+                entropy: id,
+                class: self.config.ack_class,
+                ..Packet::new(packet.src, packet.dst, self.config.ack_size, header)
+            }
         };
         if let Some(size) = self.arrived.get(&(from, id)) {
             let kind = Kind::Ack {

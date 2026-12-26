@@ -104,6 +104,7 @@ fn with(cbfc: Cbfc, ports: u64) -> Buffer {
     let credits = match cbfc.limit {
         CreditLimit::PerClass(credits) => u64::from(credits * cbfc.classes.count_ones()),
         CreditLimit::Port(credits) => credits.into(),
+        other => panic!("{other:?}"),
     };
     Buffer {
         cbfc: Some(cbfc),

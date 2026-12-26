@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 /// how a switch picks one of its equal-cost next hops
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub enum Multipath {
     /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
     /// its entropy keeps its path, and a new entropy for each packet sprays

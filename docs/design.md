@@ -325,6 +325,18 @@ The kernel and the models are Rust only. C and C++ are allowed in bindings that 
 
 Models emit records, and the trace is those records in order of time and node. A run chooses which records to keep, and no handler can read that choice. The file format is not decided.
 
+### What stays the same
+
+From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1, if it keeps to three habits.
+
+- A configuration starts from a preset or a constructor and names what it changes, as in `Queue { marking, ..Queue::new(size) }`. A `Config`, a `Queue`, a `Buffer`, a `Link` or a `Packet` may get another field.
+- A `match` on one of margay's enums has an arm for variants to come. The compiler asks for it, except for enums that a standard has closed, such as `Ecn`.
+- A pattern for a record, or for what a handler is given, ends in `..`.
+
+A trait that a study implements, such as `Transport`, gets a new method only with a default. `Nic`, `Host`, `Asic` and `Wire` may get any, because margay alone implements them.
+
+Results can change. A model that is corrected gives other numbers and another checksum, and the release notes say so. A paper names the version it used, and `margay = "=0.1.0"` in `Cargo.toml` pins it.
+
 ## Cost
 
 The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s, with 4 KiB packets and four links per path, at three costs per packet-hop. ACKs are not counted.

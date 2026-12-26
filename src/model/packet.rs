@@ -113,6 +113,23 @@ impl<H, G, M> Packet<Headers<H, G, M>> {
 }
 
 impl<H> Packet<H> {
+    /// in class 0, not ECN-capable, never trimmed, with an entropy value and a rank of 0.
+    /// others change that: `Packet { class: 1, ..Packet::new(dst, src, bytes, header) }`
+    #[inline(always)]
+    pub const fn new(dst: Address, src: Address, bytes: u32, header: H) -> Packet<H> {
+        Packet {
+            dst,
+            src,
+            bytes,
+            entropy: 0,
+            rank: 0,
+            class: 0,
+            ecn: Ecn::NotEct,
+            trim: Trim::Never,
+            header,
+        }
+    }
+
     /// the packet as switches see it, before any has
     #[inline(always)]
     pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {
@@ -143,6 +160,7 @@ impl<H> Packet<H> {
 
 /// what a link carries
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Frame<P> {
     Packet(Packet<P>),
     /// priority flow control, IEEE 802.1Qbb: the far end stops sending `class`, or goes on.

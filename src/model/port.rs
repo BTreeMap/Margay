@@ -72,6 +72,7 @@ pub struct Link {
 /// packets a link loses. simplified: by packet, whatever its length, where bit errors
 /// lose long packets more often
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub enum LossModel {
     #[default]
     None,
@@ -123,6 +124,7 @@ impl Queue {
 
 /// which packet of a queue is sent next, and which is dropped when it is full
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum QueueDiscipline {
     /// first in, first out, and the arrival is dropped
     Fifo,
@@ -153,6 +155,7 @@ impl Marking {
 
 /// which queue length decides a mark
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum MarkAt {
     /// what the packet finds, as DCTCP
     Enqueue,
@@ -177,6 +180,7 @@ pub struct Trimming {
 /// what becomes of the packets at a port whose link is down: those queued as it goes down,
 /// and those that come meanwhile
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum WhileDown {
     Hold,
     Drop,

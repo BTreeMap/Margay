@@ -63,6 +63,7 @@ pub struct DemandAware<H> {
 pub struct Start;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Message {
     /// from a ToR: the lengths of its VOQs, by destination rack
     Demand(Arc<[u64]>),
@@ -71,6 +72,7 @@ pub enum Message {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Timer {
     Period,
     Connect(Connections),

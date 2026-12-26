@@ -31,6 +31,7 @@ pub struct Config {
 
 /// when the rate is cut
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Cut {
     /// as a CNP comes, at most one in this time: the receiver sends no more
     OnCnp(Duration),

@@ -4,7 +4,7 @@
 
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
-use super::packet::{Address, Connections, Ecn, Frame, Headers, Packet, Trim};
+use super::packet::{Address, Connections, Frame, Headers, Packet};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
@@ -515,15 +515,8 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
             port,
         };
         let packet = Packet {
-            dst: here,
-            src: here,
-            bytes,
-            entropy: 0,
-            rank: 0,
             class,
-            ecn: Ecn::NotEct,
-            trim: Trim::Never,
-            header: Headers::Message(message),
+            ..Packet::new(here, here, bytes, Headers::Message(message))
         };
         (self.chassis).enqueue(self.now, (NONE, port), packet, self.out);
     }

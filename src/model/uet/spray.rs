@@ -7,6 +7,7 @@ use crate::model::{Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Spraying {
     /// 3.6.16.3: every EV once, then all again in another order
     Oblivious,
@@ -31,6 +32,7 @@ pub enum Spraying {
 
 /// what became of a packet
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Feedback {
     Good,
     Marked,
