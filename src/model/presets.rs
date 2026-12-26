@@ -10,6 +10,7 @@ pub mod bbr_2016;
 pub mod conga_2014;
 pub mod csg_htsim_841d9e7;
 pub mod dctcp_2010;
+pub mod enachescu_2006;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod linux_6_18;
@@ -26,6 +27,7 @@ pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
 pub mod ue_1_1;
 pub mod uet_htsim_65ea315;
+pub mod vasudevan_2009;
 
 /// where the numbers of a module of presets were read. a configuration of your own can
 /// have one too
@@ -43,12 +45,13 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 21] = [
+pub const ALL: [&Source; 23] = [
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
     &conga_2014::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dctcp_2010::SOURCE,
+    &enachescu_2006::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &linux_6_18::SOURCE,
@@ -65,6 +68,7 @@ pub const ALL: [&Source; 21] = [
     &trafficgenerator_8e7c516::SOURCE,
     &ue_1_1::SOURCE,
     &uet_htsim_65ea315::SOURCE,
+    &vasudevan_2009::SOURCE,
 ];
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trimming};
 use crate::kernel::{Duration, Time};
-use sender::Sender;
+use sender::{Kept, Sender};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
@@ -35,10 +35,17 @@ pub struct Config {
     pub header: u32,
     /// in segments
     pub initial_window: u32,
+    /// one connection carries the flows from a host to another, one after another: a flow
+    /// goes on with the window and the RTT of the one before it. after an RTO without one,
+    /// cwnd is `initial_window` again (RFC 5681, 4.1). an algorithm that sets the pace
+    /// itself begins anew
+    pub persistent: bool,
     /// segments the receiver has room for, the most in flight whatever cwnd allows
     pub receive_window: Option<u32>,
     /// also the first RTO
     pub min_rto: Duration,
+    /// where the RTO stops growing. at `min_rto` it is always that
+    pub max_rto: Duration,
     pub dctcp: Option<Dctcp>,
     pub recovery: Recovery,
     /// segments leave evenly over an RTT, not in bursts. for an algorithm that sets no pace
@@ -60,6 +67,9 @@ pub struct Config {
     pub ack_again: bool,
     /// traffic class of every packet
     pub class: u8,
+    /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
+    /// ACK is 0: for `Order::Rank`. needs SACK. without it every rank is 0
+    pub ranked: bool,
 }
 
 /// how a sender finds losses and repairs them
@@ -70,6 +80,8 @@ pub enum Recovery {
     /// with SACK, by time: RACK and tail loss probes (RFC 8985), and proportional rate
     /// reduction (RFC 6937). an ACK has the first SACK block alone
     Rack,
+    /// with SACK, by the RTO alone, as pFabric
+    Timeout,
 }
 
 /// cwnd over the RTT, in percent
@@ -189,6 +201,8 @@ pub struct Tcp<C = Algorithm> {
     congestion: C,
     /// by `Flow::id`
     senders: BTreeMap<u32, Sender<C>>,
+    /// with `Config::persistent`: what the last flow to a host has left
+    idle: BTreeMap<HostId, Kept<C>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
     /// the flows that have arrived, and their size: what is left to do for one is to
@@ -224,8 +238,10 @@ impl Config {
             mss: 1_460,
             header: 40,
             initial_window: 2,
+            persistent: false,
             receive_window: None,
             min_rto,
+            max_rto: Duration::from_s(60),
             dctcp,
             recovery: Recovery::NewReno,
             pacing: None,
@@ -234,6 +250,7 @@ impl Config {
             limited_transmit: false,
             ack_again: true,
             class: 0,
+            ranked: false,
         }
     }
 
@@ -255,6 +272,7 @@ impl<C: CongestionControl> Tcp<C> {
             config,
             congestion,
             senders: BTreeMap::new(),
+            idle: BTreeMap::new(),
             receivers: BTreeMap::new(),
             arrived: BTreeMap::new(),
         }
@@ -429,6 +447,9 @@ impl<C: CongestionControl> Transport for Tcp<C> {
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
         let congestion = self.congestion.clone();
         let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
+        if let Some(kept) = self.idle.remove(&flow.dst) {
+            sender.go_on(&self.config, kept);
+        }
         sender.fill(&self.config, false, nic);
         self.senders.insert(flow.id, sender);
     }
@@ -450,7 +471,12 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                     };
                     nic.record(|| done);
                     nic.sent(sender.flow);
-                    self.senders.remove(&flow);
+                    if let Some(sender) = self.senders.remove(&flow)
+                        && self.config.persistent
+                    {
+                        let kept = sender.keep(nic.now());
+                        self.idle.insert(kept.dst, kept);
+                    }
                 }
             }
         }

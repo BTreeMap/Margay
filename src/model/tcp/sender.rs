@@ -4,6 +4,7 @@ use super::board::{Board, News};
 use super::congestion::{Ack, CongestionControl, Delivery, Repair, Window};
 use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Timer};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
 use crate::model::packet::{Address, Ecn, Packet, Trimming};
 use crate::model::rate::Rate;
@@ -23,6 +24,8 @@ pub(super) struct Sender<C> {
     snd_max: u64,
     pub cwnd: u64,
     ssthresh: u64,
+    /// the most in flight of late, and what `snd_una` has to reach for that to be long ago
+    peak: (u64, u64),
     dupacks: u32,
     state: State,
     /// everything sent when the last loss was found. until `snd_una` reaches it there is no
@@ -35,7 +38,7 @@ pub(super) struct Sender<C> {
     rto_at: Option<Time>,
     /// a timer is pending for this time
     timer: Option<Time>,
-    /// with `Recovery::Rack`
+    /// with SACK
     rack: Option<Box<Rack>>,
     pace: Option<Rate>,
     /// when the next segment may leave by the pace, and whether a timer is pending for it
@@ -44,6 +47,19 @@ pub(super) struct Sender<C> {
     pub dctcp: Alpha,
     pub retransmits: u32,
     pub timeouts: u32,
+}
+
+/// of a connection between two flows
+#[derive(Clone)]
+pub(super) struct Kept<C> {
+    pub dst: HostId,
+    since: Time,
+    congestion: C,
+    cwnd: u64,
+    ssthresh: u64,
+    srtt_rttvar: Option<(u64, u64)>,
+    rto: Duration,
+    alpha: u64,
 }
 
 /// RFC 8985
@@ -105,8 +121,6 @@ struct Prr {
 }
 
 const ONE: u64 = 1 << 20;
-/// RFC 6298 lets the RTO stop growing at a minute
-const MAX_RTO: Duration = Duration::from_s(60);
 
 impl<C: CongestionControl> Sender<C> {
     pub fn new(
@@ -130,6 +144,7 @@ impl<C: CongestionControl> Sender<C> {
             snd_max: 0,
             cwnd: window.cwnd,
             ssthresh: window.ssthresh,
+            peak: (0, 0),
             dupacks: 0,
             state: State::Open,
             recover: 0,
@@ -137,7 +152,7 @@ impl<C: CongestionControl> Sender<C> {
             rto: config.min_rto,
             rto_at: None,
             timer: None,
-            rack: (config.recovery == Recovery::Rack).then(|| {
+            rack: (config.recovery != Recovery::NewReno).then(|| {
                 Box::new(Rack {
                     board: Board::new(mss, flow.size, began),
                     reorder_at: None,
@@ -159,10 +174,40 @@ impl<C: CongestionControl> Sender<C> {
         };
         sender.pace = sender.congestion.start(began, flow.id, &window);
         assert!(
-            sender.pace.is_none() || sender.rack.is_some(),
+            sender.pace.is_none() || config.recovery == Recovery::Rack,
             "a congestion control that sets the pace needs Recovery::Rack"
         );
         sender
+    }
+
+    /// what the next flow to the same host begins with
+    pub fn keep(self, now: Time) -> Kept<C> {
+        Kept {
+            dst: self.flow.dst,
+            since: now,
+            congestion: self.congestion,
+            cwnd: self.cwnd,
+            ssthresh: self.ssthresh,
+            srtt_rttvar: self.srtt_rttvar,
+            rto: self.rto,
+            alpha: self.dctcp.value,
+        }
+    }
+
+    pub fn go_on(&mut self, config: &Config, kept: Kept<C>) {
+        if self.pace.is_some() {
+            return;
+        }
+        let rested = self.began - kept.since > kept.rto;
+        let first = u64::from(config.initial_window) * u64::from(config.mss);
+        self.cwnd = if rested {
+            kept.cwnd.min(first)
+        } else {
+            kept.cwnd
+        };
+        (self.congestion, self.ssthresh) = (kept.congestion, kept.ssthresh);
+        (self.srtt_rttvar, self.rto) = (kept.srtt_rttvar, kept.rto);
+        self.dctcp.value = kept.alpha;
     }
 
     /// in fast recovery
@@ -201,7 +246,13 @@ impl<C: CongestionControl> Sender<C> {
             src: nic.address(0),
             bytes: len + config.header,
             entropy: self.flow.id,
-            rank: 0,
+            rank: match &self.rack {
+                Some(rack) if config.ranked => {
+                    let left = self.flow.size - rack.board.delivered();
+                    u32::try_from(left).unwrap_or(u32::MAX)
+                }
+                _ => 0,
+            },
             class: config.class,
             ecn: match config.dctcp {
                 Some(_) => Ecn::Ect,
@@ -236,6 +287,10 @@ impl<C: CongestionControl> Sender<C> {
             }
             self.send(seq, config, nic);
             burst -= 1;
+        }
+        let flight = self.flight();
+        if flight > self.peak.0 || self.snd_una >= self.peak.1 {
+            self.peak = (flight, self.snd_max);
         }
         if acked || burst < most {
             self.schedule_probe(config, nic.now());
@@ -316,6 +371,7 @@ impl<C: CongestionControl> Sender<C> {
         let in_flight = rack.board.in_flight();
         rack.probe_at = None;
         if quiet
+            && config.recovery == Recovery::Rack
             && in_flight > 0
             && srtt > Duration::ZERO
             && rack.probe.is_none()
@@ -344,13 +400,14 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// RFC 6298, in picoseconds
-    fn rtt_sample(&mut self, rtt: u64, min_rto: Duration) {
+    fn rtt_sample(&mut self, rtt: u64, config: &Config) {
         let (srtt, rttvar) = match self.srtt_rttvar {
             None => (rtt, rtt / 2),
             Some((srtt, rttvar)) => ((srtt * 7 + rtt) / 8, (rttvar * 3 + srtt.abs_diff(rtt)) / 4),
         };
         self.srtt_rttvar = Some((srtt, rttvar));
-        self.rto = Duration::from_ps(srtt + rttvar * 4).max(min_rto);
+        let rto = Duration::from_ps(srtt + rttvar * 4);
+        self.rto = rto.max(config.min_rto).min(config.max_rto);
     }
 
     /// DCTCP: counts ECE over a window of data, then updates alpha. reduces cwnd on ECE,
@@ -442,7 +499,9 @@ impl<C: CongestionControl> Sender<C> {
         // Linux starts the next reduction before it would grow cwnd
         let uses_prr = |dctcp: Dctcp| dctcp.reduction == Reduction::Prr;
         let reduce_again = ece && cwr_done && config.dctcp.is_some_and(uses_prr);
-        if matches!(self.state, State::Open | State::Loss) && !reduce_again {
+        // a window that is not half used says nothing about the path (RFC 7661)
+        let used = self.peak.0 * 2 >= self.cwnd;
+        if used && matches!(self.state, State::Open | State::Loss) && !reduce_again {
             let mut window = self.window();
             let ack = Ack {
                 now,
@@ -511,7 +570,7 @@ impl<C: CongestionControl> Sender<C> {
             if !matches!(self.state, State::NewReno { partial: true }) || ack >= self.recover {
                 self.rto_at = None;
             }
-            self.rtt_sample((nic.now() - ts_echo).as_ps(), config.min_rto);
+            self.rtt_sample((nic.now() - ts_echo).as_ps(), config);
             if !self.recovers() {
                 self.dupacks = 0;
                 self.grow(config, acked, ece, nic.now());
@@ -580,13 +639,16 @@ impl<C: CongestionControl> Sender<C> {
             self.rto_at = None;
         }
         if acked > 0 {
-            self.rtt_sample((now - ts_echo).as_ps(), config.min_rto);
+            self.rtt_sample((now - ts_echo).as_ps(), config);
         }
         let was_fast = matches!(self.state, State::Fast(_));
         if self.repairs() && self.snd_una >= self.recover {
             self.state = State::Open;
         }
-        let lost = self.find_lost(mss, nic);
+        let lost = match config.recovery {
+            Recovery::Rack => self.find_lost(mss, nic),
+            _ => 0,
+        };
         let delivery = Delivery {
             now,
             mss,
@@ -670,7 +732,9 @@ impl<C: CongestionControl> Sender<C> {
             let srtt = self.srtt();
             if let Some(rack) = &mut self.rack {
                 let window = rack.board.reordering_window(true, srtt);
-                rack.board.expire(now, window);
+                // with nothing but the RTO to go by, all is lost
+                let spares = config.recovery == Recovery::Rack;
+                rack.board.expire(now, spares.then_some(window));
                 (rack.reorder_at, rack.probe) = (None, None);
                 self.state = State::Loss;
             } else {
@@ -678,7 +742,7 @@ impl<C: CongestionControl> Sender<C> {
                 self.state = State::Open;
             }
             self.cwnd = mss + self.rack.as_ref().map_or(0, |rack| rack.board.in_flight());
-            self.rto = (self.rto * 2).min(MAX_RTO);
+            self.rto = (self.rto * 2).min(config.max_rto);
             self.rto_at = None;
             self.record(Cause::Timeout, self.cwnd, nic);
         } else if let Some(rack) = &self.rack {

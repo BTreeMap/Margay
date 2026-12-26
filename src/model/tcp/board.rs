@@ -318,12 +318,13 @@ impl Board {
     }
 
     /// the RTO has expired: the first segment is lost, and what left more than an RTT and
-    /// `window` ago
-    pub fn expire(&mut self, now: Time, window: Duration) {
+    /// `window` ago. without a window all are
+    pub fn expire(&mut self, now: Time, window: Option<Duration>) {
         self.lost.clear();
         for number in self.una..self.end() {
             let sent = *self.sent(number);
-            let late = number == self.una || sent.at + self.rack_rtt + window <= now;
+            let late = window.is_none_or(|window| sent.at + self.rack_rtt + window <= now);
+            let late = late || number == self.una;
             if sent.fate == Fate::Lost {
                 self.lost.push_back(number);
             } else if sent.fate == Fate::InFlight && late {
@@ -436,7 +437,7 @@ mod tests {
         let mut board = ten();
         acknowledge(&mut board, 0, 1, (0, 0));
         board.leaves(10 * MSS, at(1_000));
-        board.expire(at(1_050), Duration::ZERO);
+        board.expire(at(1_050), Some(Duration::ZERO));
         assert_eq!(board.in_flight(), MSS);
         let again = std::iter::from_fn(|| {
             let seq = board.next().filter(|seq| *seq < 11 * MSS)?;

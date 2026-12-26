@@ -1298,3 +1298,83 @@ fn a_paced_window_does_not_queue() {
     let (bursts, paced) = (flight(None), flight(Some(even)));
     assert!(bursts >= 5 && paced <= 2, "{bursts} {paced}");
 }
+
+/// the paper's Figure 5(a): five flows to one host under pFabric. each starts at the speed
+/// of its link, the queue serves the one with the least left, and they end one after
+/// another, in steps of what one takes alone. all are repaired by the RTO alone
+#[test]
+fn flows_by_rank_end_one_after_another() {
+    use margay::model::presets::pfabric_2013::{PFABRIC, QUEUE};
+    let there = link(BYTE, Duration::from_us(3));
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let hosts: Vec<_> = (0..6)
+        .map(|_| {
+            let tcp = Tcp::new(PFABRIC, Algorithm::RENO);
+            network
+                .host(switch, there, (&[QUEUE], &[QUEUE]), tcp, Arrivals)
+                .unwrap()
+        })
+        .collect();
+    let packets = 1_000;
+    for id in 0..5u32 {
+        // a packet apart in size, so that no two are alike
+        let flow = Flow {
+            dst: hosts[5],
+            id,
+            size: (packets + u64::from(id)) * 1_460,
+        };
+        network.start(Time::ZERO, hosts[id as usize], flow).unwrap();
+    }
+    let mut run = Both::new(network.build().unwrap().inputs);
+    let mut trace = Trace::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let mut ends: Vec<_> = (trace.iter())
+        .filter_map(|(at, _, record)| match record {
+            Record::Transport(tcp::Record::Done { flow, .. }) => Some((*flow, *at)),
+            _ => None,
+        })
+        .collect();
+    ends.sort();
+    let alone = DATA * packets;
+    for (id, at) in ends {
+        let want = Time::ZERO + alone * u64::from(id + 1);
+        // an RTT, and for each flow before it the RTO that wakes the next and the few RTTs in
+        // which its window opens
+        let late = Duration::from_us(20) + Duration::from_us(150) * u64::from(id);
+        assert!(at > want && at < want + late, "{id} {at:?} {want:?}");
+    }
+    assert!(cuts(&trace, Cause::Timeout) > 0 && cuts(&trace, Cause::DupAcks) == 0);
+}
+
+/// two flows, one after another, over a connection that stays. the first ends with a window
+/// of 16 segments, and the second sends 16 at once. after an RTO of rest it begins with 2
+#[test]
+fn a_connection_keeps_its_window() {
+    let config = Config {
+        persistent: true,
+        ..Config::new(MIN_RTO, None)
+    };
+    let second = |rest: Duration| {
+        let fast = link(Duration::from_ps(80), Duration::from_us(20));
+        let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(20));
+        // 2, 4, 8 and 16 segments are one short of the ACKs that would make it 32
+        let bytes = 1_460;
+        tcp.flow(0, Duration::ZERO, 14 * bytes);
+        let (from, dst) = (tcp.senders[0], tcp.receiver);
+        let (id, size) = (1, 16 * bytes);
+        let at = Time::ZERO + rest;
+        tcp.network.start(at, from, Flow { dst, id, size }).unwrap();
+        let (trace, ..) = tcp.finish();
+        let done = trace.iter().find_map(|(at, _, record)| match record {
+            Record::Transport(tcp::Record::Done { flow: 1, .. }) => Some(*at),
+            _ => None,
+        });
+        done.unwrap() - at
+    };
+    let trip = Duration::from_us(80);
+    let (soon, late) = (second(Duration::from_us(500)), second(MIN_RTO * 2));
+    // 16 at once take an RTT and their own time. from 2 on it takes four RTTs
+    assert!(soon < trip * 2, "{soon:?}");
+    assert!(late > trip * 4, "{late:?}");
+}
