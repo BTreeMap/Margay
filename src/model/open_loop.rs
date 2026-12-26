@@ -1,6 +1,7 @@
 //! an open-loop sender: each flow goes out as full packets at link speed, one flow after
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
-//! switches, and as the least example of a `Transport`.
+//! switches, and as the least example of a `Transport`. a flow that loses a packet never
+//! completes: `OpenLoop::arrived` has what came of it.
 //! on a host with several ports, the entropy value of a packet picks its port
 
 use super::directory::HostId;
@@ -19,10 +20,12 @@ pub struct OpenLoop {
     spray: bool,
     waiting: VecDeque<Waiting>,
     sent: u32,
-    /// bit `p`: the packet given to port `p` has not left yet
+    /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
+    /// while a flow waits, the port of its next packet is one of these
     busy: u64,
-    /// by sender and `Flow::id`
-    arrived: BTreeMap<(HostId, u32), Arrived>,
+    /// by sender and `Flow::id`: what has arrived, and how many packets the flow has once
+    /// its last one says so
+    arrived: BTreeMap<(HostId, u32), (Arrived, Option<u32>)>,
 }
 
 /// a flow not yet sent in full
@@ -42,7 +45,8 @@ pub struct Segment {
     src: HostId,
     flow: u32,
     payload: u32,
-    last: bool,
+    /// on the last packet of a flow, how many it has. 0 on the others
+    packets: u32,
     /// `Transport::start` of its flow
     began: Time,
 }
@@ -55,16 +59,16 @@ pub struct Arrived {
     /// packets that came whole, and trimmed
     pub packets: u64,
     pub trimmed: u64,
+    /// when the latest of them came
+    pub latest: Time,
 }
 
-/// written by a receiver when the last packet its sender made arrives, whatever arrived
-/// before it
+/// written by a receiver when every packet of a flow has arrived whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
     pub src: HostId,
     pub flow: u32,
-    pub arrived: Arrived,
-    /// flow completion time: from `Transport::start` at the sender to this packet
+    /// flow completion time: from `Transport::start` at the sender to the last arrival
     pub fct: Duration,
 }
 
@@ -84,8 +88,9 @@ impl OpenLoop {
         }
     }
 
+    /// of flow `flow` from `src`, complete or not
     pub fn arrived(&self, src: HostId, flow: u32) -> Arrived {
-        self.arrived.get(&(src, flow)).copied().unwrap_or_default()
+        (self.arrived.get(&(src, flow))).map_or_else(Arrived::default, |(arrived, _)| *arrived)
     }
 
     /// entropy value of the next packet of `flow`, and the port it picks
@@ -112,8 +117,9 @@ impl OpenLoop {
                 0 => first,
                 port => resolve(flow.dst, port, nic),
             };
+            let mss = self.packet - self.header;
             let left = &mut self.waiting[0].left;
-            let payload = (*left).min(u64::from(self.packet - self.header)) as u32;
+            let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
             let last = *left == 0;
             let packet = Packet {
@@ -128,7 +134,7 @@ impl OpenLoop {
                     src: nic.host(),
                     flow: flow.id,
                     payload,
-                    last,
+                    packets: if last { flow.packets(mss) } else { 0 },
                     began,
                 },
             };
@@ -143,9 +149,13 @@ impl OpenLoop {
             if self.waiting.is_empty() {
                 return;
             }
-            self.busy |= 1 << port;
-            nic.notify_idle(port);
+            self.wait_for(port, nic);
         }
+    }
+
+    fn wait_for<N: Nic<OpenLoop>>(&mut self, port: u32, nic: &mut N) {
+        self.busy |= 1 << port;
+        nic.notify_idle(port);
     }
 }
 
@@ -167,10 +177,14 @@ impl Transport for OpenLoop {
             began: nic.now(),
             first: resolve(flow.dst, 0, nic),
         });
+        if self.waiting.len() > 1 {
+            return;
+        }
+        // the last packet of an earlier flow may be queued there still, and `busy` unset
         let (_, port) = self.pick(&flow, nic.ports());
-        let free = self.busy & (1 << port) == 0 && nic.queue_length(port) == 0;
-        if self.waiting.len() == 1 && free {
-            self.fill(nic);
+        match nic.queue_length(port) {
+            0 => self.fill(nic),
+            _ => self.wait_for(port, nic),
         }
     }
 
@@ -179,25 +193,23 @@ impl Transport for OpenLoop {
             src,
             flow,
             payload,
-            last,
+            packets,
             began,
         } = packet.header;
-        let arrived = self.arrived.entry((src, flow)).or_default();
-        match packet.trim.trimmed() {
-            true => arrived.trimmed += 1,
-            false => {
-                arrived.bytes += u64::from(payload);
-                arrived.packets += 1;
-            }
+        let (arrived, total) = self.arrived.entry((src, flow)).or_default();
+        arrived.latest = nic.now();
+        if packets > 0 {
+            *total = Some(packets);
         }
-        if last {
-            let (arrived, fct) = (*arrived, nic.now() - began);
-            nic.record(|| Done {
-                src,
-                flow,
-                arrived,
-                fct,
-            });
+        if packet.trim.trimmed() {
+            arrived.trimmed += 1;
+            return;
+        }
+        arrived.bytes += u64::from(payload);
+        arrived.packets += 1;
+        if total.is_some_and(|total| arrived.packets == u64::from(total)) {
+            let fct = nic.now() - began;
+            nic.record(|| Done { src, flow, fct });
             nic.received(src, flow);
         }
     }

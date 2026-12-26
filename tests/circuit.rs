@@ -132,6 +132,12 @@ impl Ran {
         self.trace.iter().filter_map(received).collect()
     }
 
+    /// what host 1 has of the flow from host 0
+    fn arrived(&self) -> open_loop::Arrived {
+        let host = self.run.node(self.hosts[1]).host().unwrap();
+        host.transport().arrived(HostId(0), 0)
+    }
+
     fn counters(&self) -> OcsCounters {
         self.run.node(self.ocs[0]).ocs().unwrap().counters()
     }
@@ -158,19 +164,24 @@ impl Ran {
     }
 }
 
-/// one flow from host 0 to host 1 as it arrives whole or in part
-fn arrived(packets: u64, took: Duration) -> Vec<(Time, open_loop::Done)> {
-    let received = open_loop::Done {
+/// a flow from host 0 that arrived whole
+fn whole(took: Duration) -> Vec<(Time, open_loop::Done)> {
+    let done = open_loop::Done {
         src: HostId(0),
         flow: 0,
-        arrived: open_loop::Arrived {
-            bytes: packets * PAYLOAD,
-            packets,
-            trimmed: 0,
-        },
         fct: took,
     };
-    vec![(Time::ZERO + took, received)]
+    vec![(Time::ZERO + took, done)]
+}
+
+/// `packets` of a flow, the latest of them after `took`
+fn arrived(packets: u64, took: Duration) -> open_loop::Arrived {
+    open_loop::Arrived {
+        bytes: packets * PAYLOAD,
+        packets,
+        trimmed: 0,
+        latest: Time::ZERO + took,
+    }
 }
 
 /// two switches connected by a circuit that is made again every `period` packet times from the
@@ -186,15 +197,17 @@ fn alternating(period: u64, dark: Duration) -> Fabric {
 
 /// dark for 100 packet times and lit for 900, in turn, with packets that begin as the circuit
 /// is lit: packets 0 to 99 of every 1,000 are lost and the other 900 pass, which is
-/// T / (T + d). the last of 10,000 arrives as if nothing had been lost
+/// T / (T + d). the last of 10,000 arrives as if nothing had been lost, and the flow never
+/// completes
 #[test]
 fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     let mut fabric = alternating(1_000, SLOT * 100);
     fabric.send(0, 1, 10_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), vec![])
     );
     let (packets, lost) = (9_000, 1_000);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
@@ -238,9 +251,10 @@ fn a_port_that_holds_while_dark_loses_nothing() {
     let mut fabric = told(WhileDown::Hold);
     fabric.send(0, 1, 9_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), whole(took))
     );
     assert_eq!(ran.counters().lost, 0);
     ran.conserves();
@@ -253,9 +267,10 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
     let mut fabric = told(WhileDown::Drop);
     fabric.send(0, 1, 10_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), vec![])
     );
     let (packets, lost) = (9_000, 0);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
@@ -296,11 +311,11 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         fabric.send(0, 2, 1_000);
         let ran = fabric.run();
         ran.conserves();
-        let [(_, received)] = ran.received()[..] else {
-            panic!("one message, arrived once");
+        assert_eq!(ran.counters().lost, 0);
+        let [(_, done)] = ran.received()[..] else {
+            panic!("one flow, done once");
         };
-        assert_eq!((received.arrived.packets, ran.counters().lost), (1_000, 0));
-        received.fct
+        done.fct
     };
     // on from the relay: the packet on the slow link, its cable, and switch 2
     let relay = WIRE * 2 + CABLE + LATENCY;
@@ -391,7 +406,7 @@ fn a_link_that_comes_up_early_sends_at_once() {
     let ran = fabric.run();
     // the first packet is on the fiber at 1 ms, and nine follow it
     let took = Duration::from_ms(1) + CABLE + SLOT * 9 + ONWARD;
-    assert_eq!(ran.received(), arrived(10, took));
+    assert_eq!(ran.received(), whole(took));
     assert_eq!(ran.run.now(), late);
     ran.conserves();
 }
@@ -412,7 +427,7 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;
-    assert_eq!(ran.received(), arrived(10, took));
+    assert_eq!(ran.received(), whole(took));
     assert_eq!(ran.run.now(), late);
     ran.conserves();
 }
@@ -431,7 +446,7 @@ fn a_change_said_from_both_ports_is_one_change() {
         }
         fabric.send(0, 1, 1);
         let ran = fabric.run();
-        assert_eq!(ran.received(), arrived(1, FIRST + ONWARD), "both: {both}");
+        assert_eq!(ran.received(), whole(FIRST + ONWARD), "both: {both}");
         let (packets, lost) = (1, 0);
         assert_eq!(
             ran.counters(),

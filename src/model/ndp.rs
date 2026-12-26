@@ -77,7 +77,7 @@ pub struct Ndp {
     random: Random,
     /// by `Flow::id`
     senders: BTreeMap<u32, Sender>,
-    /// by sender and `Flow::id`
+    /// flows that have not arrived in full, by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
     pacer: Pacer,
 }
@@ -105,8 +105,6 @@ struct Receiver {
     ooo: BTreeSet<u32>,
     pullno: u32,
     last: Option<u32>,
-    /// the application has been told
-    complete: bool,
     paths: Permutation,
 }
 
@@ -285,7 +283,7 @@ impl Transport for Ndp {
         let dst = (nic.directory().address(flow.dst, 0))
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
         let paths = nic.directory().paths(nic.address(0), dst);
-        let packets = flow.size.div_ceil(u64::from(self.config.mss)) as u32;
+        let packets = flow.packets(self.config.mss);
         let mut sender = Sender {
             flow,
             dst,
@@ -314,7 +312,6 @@ impl Transport for Ndp {
                     ooo: BTreeSet::new(),
                     pullno: 0,
                     last: None,
-                    complete: false,
                     paths: Permutation::new(
                         nic.directory().paths(nic.address(0), packet.src),
                         random,
@@ -342,11 +339,8 @@ impl Transport for Ndp {
                         receiver.cum_ack += 1;
                     }
                 }
-                let (cum_ack, complete) = (
-                    receiver.cum_ack,
-                    receiver.last.is_some_and(|last| receiver.cum_ack > last),
-                );
-                let first = complete && !std::mem::replace(&mut receiver.complete, complete);
+                let cum_ack = receiver.cum_ack;
+                let complete = receiver.last.is_some_and(|last| cum_ack > last);
                 self.answer(
                     key,
                     entropy,
@@ -360,10 +354,13 @@ impl Transport for Ndp {
                     nic,
                 );
                 if complete {
+                    // nothing more comes: a packet is sent again only once its last
+                    // transmission has come trimmed, so each comes whole once
+                    self.receivers.remove(&key);
                     self.pacer.waiting.remove(&key);
-                }
-                if first && let Some(src) = nic.directory().host(packet.src) {
-                    nic.received(src, flow);
+                    if let Some(src) = nic.directory().host(packet.src) {
+                        nic.received(src, flow);
+                    }
                 }
             }
             Segment::Ack {

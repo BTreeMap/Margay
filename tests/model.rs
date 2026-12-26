@@ -134,7 +134,6 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
     let want = open_loop::Done {
         src: hosts[0],
         flow: 7,
-        arrived: arrived(PAYLOAD, 1, 0),
         fct: ACROSS,
     };
     assert_eq!(ran.received(), [(Time::ZERO + ACROSS, want)]);
@@ -231,7 +230,6 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
     let want = open_loop::Done {
         src: hosts[0],
         flow: 0,
-        arrived: arrived(10 * PAYLOAD, 10, 0),
         fct: took,
     };
     assert_eq!(ran.received(), [(begin + took, want)]);
@@ -278,11 +276,13 @@ fn incast(packets: u64, class: Queue) -> (Ran, Vec<HostId>) {
     (run(network), hosts)
 }
 
-fn arrived(bytes: u64, packets: u64, trimmed: u64) -> open_loop::Arrived {
+/// packets that came whole and trimmed, and when the latest of them came
+fn arrived(packets: u64, trimmed: u64, latest: Duration) -> open_loop::Arrived {
     open_loop::Arrived {
-        bytes,
+        bytes: packets * PAYLOAD,
         packets,
         trimmed,
+        latest: Time::ZERO + latest,
     }
 }
 
@@ -294,11 +294,15 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     let (ran, hosts) = incast(20, data(5_000));
     let port = ran.port(SwitchId(0), 2);
     assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
-    assert_eq!(
-        ran.host(2).arrived(hosts[0], 0),
-        arrived(20 * PAYLOAD, 20, 0)
-    );
-    assert_eq!(ran.host(2).arrived(hosts[1], 0), arrived(4 * PAYLOAD, 4, 0));
+    // the port sends without pause: the two senders in turn four times, then the first
+    let first = arrived(20, 0, ACROSS + SLOT * 23);
+    assert_eq!(ran.host(2).arrived(hosts[0], 0), first);
+    let second = arrived(4, 0, ACROSS + SLOT * 7);
+    assert_eq!(ran.host(2).arrived(hosts[1], 0), second);
+    // a flow that lost packets never completes
+    let flow = |src, fct| open_loop::Done { src, flow: 0, fct };
+    let took = ACROSS + SLOT * 23;
+    assert_eq!(ran.received(), [(first.latest, flow(hosts[0], took))]);
     // the second sender, by where it attaches
     let from = Address { switch: 0, port: 1 };
     let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Fault(Fault::Dropped { src, bytes: 1_000, .. }) if *src == from));
@@ -333,16 +337,13 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     );
     // the 16 packets the test above drops are trimmed. two more of the first sender
     // are: the headers leave first, 840 ps each, and data falls behind by as much
-    assert_eq!(
-        (first, second),
-        (arrived(18 * PAYLOAD, 18, 2), arrived(4 * PAYLOAD, 4, 16))
-    );
+    let counts = |arrived: open_loop::Arrived| (arrived.packets, arrived.trimmed);
+    assert_eq!((counts(first), counts(second)), ((18, 2), (4, 16)));
+    assert_eq!(first.bytes, 18 * PAYLOAD);
     // the last packet of the second sender is trimmed, and passes the queue it did not fit in
-    let [(early, trimmed), (late, whole)] = ran.received()[..] else {
-        panic!("two messages")
-    };
-    assert_eq!((trimmed.src, whole.src), (hosts[1], hosts[0]));
-    assert!(early < late);
+    assert!(second.latest < first.latest);
+    // every packet came, but not whole: neither flow completes
+    assert_eq!(ran.received(), []);
 }
 
 #[test]
@@ -464,17 +465,13 @@ fn a_line_loses_every_third_frame_one_way() {
     // packets 3, 6 and 9 are gone. the tenth comes when it would have: a lost packet takes
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
-    let received = |from: usize, whole: u64| open_loop::Done {
-        src: hosts[from],
+    assert_eq!(ran.host(1).arrived(hosts[0], 0), arrived(7, 0, took));
+    let done = open_loop::Done {
+        src: hosts[1],
         flow: 0,
-        arrived: arrived(whole * PAYLOAD, whole, 0),
         fct: took,
     };
-    let at = Time::ZERO + took;
-    assert_eq!(
-        ran.received(),
-        [(at, received(1, 10)), (at, received(0, 7))]
-    );
+    assert_eq!(ran.received(), [(Time::ZERO + took, done)]);
     let lost: Vec<_> = (ran.trace.iter())
         .filter(|(.., record)| matches!(record, Record::Fault(Fault::Lost { .. })))
         .map(|(time, node, _)| (*time, *node))
@@ -559,29 +556,18 @@ fn clos(
 #[test]
 fn every_host_reaches_every_other() {
     let (mut network, hosts, _) = clos(1, 2, 3, 2, false);
-    for (from, flow) in hosts.iter().zip(0..) {
+    for from in &hosts {
         for to in hosts.iter().filter(|to| *to != from) {
-            network
-                .start(
-                    Time::ZERO,
-                    *from,
-                    Flow {
-                        dst: *to,
-                        id: flow,
-                        size: 3 * PAYLOAD,
-                    },
-                )
-                .unwrap();
+            let flow = Flow {
+                dst: *to,
+                id: to.0,
+                size: 3 * PAYLOAD,
+            };
+            network.start(Time::ZERO, *from, flow).unwrap();
         }
     }
     let ran = run(network);
-    let received = ran.received();
-    assert_eq!(received.len(), 6 * 5);
-    assert!(
-        received
-            .iter()
-            .all(|(_, received)| received.arrived == arrived(3 * PAYLOAD, 3, 0))
-    );
+    assert_eq!(ran.received().len(), 6 * 5);
     assert!(!ran.trace.iter().any(|(.., record)| matches!(
         record,
         Record::Fault(Fault::Unroutable { .. } | Fault::Dropped { .. })
@@ -638,7 +624,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "5c6814610bd47d5b");
+    assert_eq!(checksum(5).to_string(), "e8a8fe2ac8a84386");
 }
 
 #[test]

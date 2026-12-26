@@ -6,6 +6,7 @@ use super::packet::{Address, Packet};
 use super::port::{Admission, Port, WhileDown};
 use super::{Fault, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
+use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -13,10 +14,22 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
     pub dst: HostId,
-    /// unique at its sender while it lasts
+    /// names it at its sender for the whole run, long after it has ended: late packets
+    /// still carry the name. a host that starts a second flow with it panics
     pub id: u32,
-    /// payload bytes
+    /// payload bytes, 1 at least
     pub size: u64,
+}
+
+impl Flow {
+    /// packets it takes at `mss` payload bytes each
+    pub(super) fn packets(&self, mss: u32) -> u32 {
+        let packets = self.size.div_ceil(mss.into());
+        u32::try_from(packets).unwrap_or_else(|_| {
+            let Flow { id, size, .. } = self;
+            panic!("flow {id} of {size} bytes takes {packets} packets, and 2^32 - 1 can be counted")
+        })
+    }
 }
 
 /// the protocol at a host. a port is named by its number at the host
@@ -61,9 +74,19 @@ pub struct Host<T: Transport, A: Application = Arrivals> {
     ports: Ports<T::Header>,
     transport: T,
     app: A,
+    flows: Flows,
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
+}
+
+/// the flows the application has started
+#[derive(Clone, Default)]
+struct Flows {
+    /// their ids
+    started: BTreeSet<u32>,
+    /// how many of them the transport is done with
+    sent: usize,
 }
 
 #[derive(Clone)]
@@ -126,6 +149,7 @@ struct Below<'a, T: Transport, A: Application> {
 /// the host below its application, for one call
 struct Calls<'a, T: Transport, A: Application> {
     transport: &'a mut T,
+    flows: &'a mut Flows,
     below: Below<'a, T, A>,
 }
 
@@ -153,6 +177,7 @@ impl<T: Transport, A: Application> Host<T, A> {
             ports,
             transport,
             app,
+            flows: Flows::default(),
             directory,
             notices: Vec::new(),
         }
@@ -164,6 +189,13 @@ impl<T: Transport, A: Application> Host<T, A> {
 
     pub fn app(&self) -> &A {
         &self.app
+    }
+
+    /// flows the application has started and the transport is not done with. what is left
+    /// when a run has no more events never ends: its packets were lost and nothing sends
+    /// them again
+    pub fn unfinished(&self) -> usize {
+        self.flows.started.len() - self.flows.sent
     }
 
     /// panics if the host has no such port
@@ -187,6 +219,7 @@ impl<T: Transport, A: Application> Host<T, A> {
         };
         let calls = Calls {
             transport: &mut self.transport,
+            flows: &mut self.flows,
             below,
         };
         (&mut self.app, calls)
@@ -199,7 +232,10 @@ impl<T: Transport, A: Application> Host<T, A> {
             next += 1;
             let (app, mut calls) = self.parts(now, out);
             match notice {
-                Notice::Sent(flow) => app.sent(flow, &mut calls),
+                Notice::Sent(flow) => {
+                    calls.flows.sent += 1;
+                    app.sent(flow, &mut calls);
+                }
                 Notice::Received(src, id) => app.received(src, id, &mut calls),
             }
         }
@@ -347,6 +383,15 @@ impl<T: Transport, A: Application> Socket<A> for Calls<'_, T, A> {
     }
 
     fn start(&mut self, flow: Flow) {
+        let (host, id) = (self.below.id.0, flow.id);
+        assert!(
+            flow.size > 0,
+            "host {host} starts flow {id}, which has no bytes"
+        );
+        assert!(
+            self.flows.started.insert(id),
+            "host {host} starts a second flow {id}"
+        );
         self.transport.start(flow, &mut self.below);
     }
 

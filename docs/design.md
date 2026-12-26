@@ -40,8 +40,8 @@ The second table defines the network terms.
 | Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value names the path instead. |
 | Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
 | Plane | One of several fabrics side by side that meet at hosts alone. A host has one port on each, as in the multi-plane networks of the MRC paper. |
-| Flow | Payload bytes that the application at one host sends to another host under one id. Its size is that payload. |
-| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the open-loop sender, to the arrival of its last packet. |
+| Flow | Payload bytes, one at least, that the application at one host sends to another host. Its size is that payload. Its id names it at its sender for the whole run. |
+| Flow completion time (FCT) | From the start of a flow at its sender to the last ACK there. For the open-loop sender, to the moment its last missing packet arrives. |
 | Application | What runs above the transport at a host. It starts flows, and the transport tells it when a flow it started is done with and when a flow for it has arrived in full. Open-loop: flows start at given times. Closed-loop: a flow starts when another has ended. |
 | Load | Offered traffic of a host as a fraction of its link speed. |
 | Circuit, matching | An optical circuit switch connects each port to at most one peer: a circuit. The set of its circuits is its matching. |
@@ -162,7 +162,11 @@ Two applications are written. `Arrivals` is open-loop: it starts each flow at th
 
 A host with one port on each of two planes sends a flow of eight sprayed packets in three slots where one port takes seven: each port sends four. The entropy value of a packet picks the plane, and what is left of it picks the path within the plane.
 
-What this simplifies. A transport reports a flow as done with once, and the application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back. No transport written so far reacts to a port that fails, as MRC does with a bitmap of port states.
+A flow id is used once. Packets and ACKs can be late, so the id of a flow that has ended still means that flow, and a second flow under it would be taken for the first. There are 2^32 ids at each sender. The host keeps the ids its application has used and panics on a second use. A receiver keeps a flow that has arrived apart from those in progress: TCP needs only its size, to acknowledge a segment that comes again, and NDP needs nothing, since every packet comes whole once. So a packet is looked up among the flows in progress, however many have ended.
+
+A flow has arrived when every byte of it has, and the application hears of it then, once. A lost packet that nobody sends again leaves its flow open for ever. `Host::unfinished` counts such flows at their sender once a run has no more events.
+
+What this simplifies. An application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back, so it counts none as unfinished. No transport written so far reacts to a port that fails, as MRC does with a bitmap of port states.
 
 ### Congestion control
 

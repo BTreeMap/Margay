@@ -18,6 +18,7 @@ use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trimming};
 use crate::kernel::{Duration, Time};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -145,6 +146,10 @@ pub struct Tcp<C = Algorithm> {
     senders: BTreeMap<u32, Sender<C>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
+    /// the flows that have arrived, and their size: what is left to do for one is to
+    /// acknowledge its late segments. apart, so that a segment is looked up among the
+    /// flows in progress
+    arrived: BTreeMap<(Address, u32), u64>,
 }
 
 #[derive(Clone, Default)]
@@ -156,8 +161,6 @@ struct Receiver {
     delayed: Option<Delayed>,
     /// where the flow ends, once the segment that says so has come
     fin: Option<u64>,
-    /// the application has been told
-    complete: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +267,7 @@ impl<C: CongestionControl> Tcp<C> {
             congestion,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
+            arrived: BTreeMap::new(),
         }
     }
 
@@ -291,6 +295,110 @@ impl<C: CongestionControl> Tcp<C> {
     pub fn in_recovery(&self, flow: u32) -> Option<bool> {
         let sender = self.senders.get(&flow)?;
         Some(matches!(sender.state, State::Recovery(_)))
+    }
+}
+
+/// to the sender of the segments that came from `src` with `entropy`
+fn send_ack<C: CongestionControl>(
+    config: &Config,
+    (src, entropy): (Address, u32),
+    ack: Segment,
+    nic: &mut impl Nic<Tcp<C>>,
+) {
+    let packet = Packet {
+        dst: src,
+        src: nic.address(0),
+        bytes: config.header,
+        entropy,
+        class: config.class,
+        ecn: Ecn::NotEct,
+        trim: Trimming::Never,
+        header: ack,
+    };
+    nic.send(0, packet);
+}
+
+impl<C: CongestionControl> Tcp<C> {
+    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
+        let Segment::Data {
+            flow,
+            seq,
+            len,
+            ts,
+            fin,
+        } = packet.header
+        else {
+            return;
+        };
+        let (config, key) = (&self.config, (packet.src, flow));
+        let send_ack = |nic: &mut N, ack, ts_echo, ece| {
+            let ack = Segment::Ack {
+                flow,
+                ack,
+                ts_echo,
+                ece,
+            };
+            send_ack(config, (packet.src, packet.entropy), ack, nic);
+        };
+        let ce = packet.ecn == Ecn::Ce;
+        let receiver = match self.receivers.entry(key) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => match self.arrived.get(&key) {
+                Some(size) => return send_ack(nic, *size, ts, ce),
+                None => new.insert(Receiver::default()),
+            },
+        };
+        let before = receiver.rcv_nxt;
+        let known = receiver.fin == Some(before);
+        if fin {
+            receiver.fin = Some(seq + u64::from(len));
+        }
+        let in_order = seq == before && receiver.ooo.is_empty();
+        if seq > before {
+            receiver.ooo.insert(seq, len);
+        } else if seq + u64::from(len) > before {
+            receiver.rcv_nxt = seq + u64::from(len);
+            while let Some((first, len)) = receiver.ooo.pop_first() {
+                if first > receiver.rcv_nxt {
+                    receiver.ooo.insert(first, len);
+                    break;
+                }
+                receiver.rcv_nxt = receiver.rcv_nxt.max(first + u64::from(len));
+            }
+        }
+        let rcv_nxt = receiver.rcv_nxt;
+        // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
+        let first = match receiver.delayed.take() {
+            Some(delayed) if delayed.ce != ce => {
+                send_ack(nic, before, delayed.ts, delayed.ce);
+                None
+            }
+            delayed => delayed,
+        };
+        match (config.delayed_ack, in_order, first) {
+            // the first of a pair waits for the second
+            (Some(wait), true, None) => {
+                receiver.delayed = Some(Delayed {
+                    ts,
+                    ce,
+                    entropy: packet.entropy,
+                    due: nic.now() + wait,
+                });
+                let src = packet.src;
+                nic.timer(wait, Timer::DelayedAck { src, flow });
+            }
+            // the second acknowledges both. out of order, every segment is acknowledged at once
+            (_, _, first) => send_ack(nic, rcv_nxt, first.map_or(ts, |first| first.ts), ce),
+        }
+        if receiver.fin == Some(rcv_nxt) {
+            if receiver.delayed.is_none() {
+                self.receivers.remove(&key);
+                self.arrived.insert(key, rcv_nxt);
+            }
+            if !known && let Some(src) = nic.directory().host(packet.src) {
+                nic.received(src, flow);
+            }
+        }
     }
 }
 
@@ -585,108 +693,12 @@ impl<C: CongestionControl> Transport for Tcp<C> {
         let congestion = self.congestion.clone();
         let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
         sender.fill(&self.config, nic);
-        if flow.size == 0 {
-            nic.record(|| Record::Done {
-                dst: flow.dst,
-                flow: flow.id,
-                retransmits: 0,
-                timeouts: 0,
-                fct: Duration::ZERO,
-            });
-            return nic.sent(flow);
-        }
         self.senders.insert(flow.id, sender);
     }
 
     fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
         match packet.header {
-            Segment::Data {
-                flow,
-                seq,
-                len,
-                ts,
-                fin,
-            } => {
-                let receiver = self.receivers.entry((packet.src, flow)).or_default();
-                if fin {
-                    receiver.fin = Some(seq + u64::from(len));
-                }
-                let before = receiver.rcv_nxt;
-                let in_order = seq == before && receiver.ooo.is_empty();
-                if seq > before {
-                    receiver.ooo.insert(seq, len);
-                } else if seq + u64::from(len) > before {
-                    receiver.rcv_nxt = seq + u64::from(len);
-                    while let Some((first, len)) = receiver.ooo.pop_first() {
-                        if first > receiver.rcv_nxt {
-                            receiver.ooo.insert(first, len);
-                            break;
-                        }
-                        receiver.rcv_nxt = receiver.rcv_nxt.max(first + u64::from(len));
-                    }
-                }
-                let ce = packet.ecn == Ecn::Ce;
-                let (rcv_nxt, delayed) = (receiver.rcv_nxt, receiver.delayed.take());
-                let send_ack = |nic: &mut N, rcv_nxt, ts, ce| {
-                    nic.send(
-                        0,
-                        Packet {
-                            dst: packet.src,
-                            src: nic.address(0),
-                            bytes: self.config.header,
-                            entropy: packet.entropy,
-                            class: self.config.class,
-                            ecn: Ecn::NotEct,
-                            trim: Trimming::Never,
-                            header: Segment::Ack {
-                                flow,
-                                ack: rcv_nxt,
-                                ts_echo: ts,
-                                ece: ce,
-                            },
-                        },
-                    );
-                };
-                // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
-                let first = match delayed {
-                    Some(delayed) if delayed.ce != ce => {
-                        send_ack(nic, before, delayed.ts, delayed.ce);
-                        None
-                    }
-                    delayed => delayed,
-                };
-                match (self.config.delayed_ack, in_order, first) {
-                    // the first of a pair waits for the second
-                    (Some(wait), true, None) => {
-                        let due = nic.now() + wait;
-                        let entropy = packet.entropy;
-                        receiver.delayed = Some(Delayed {
-                            ts,
-                            ce,
-                            entropy,
-                            due,
-                        });
-                        nic.timer(
-                            wait,
-                            Timer::DelayedAck {
-                                src: packet.src,
-                                flow,
-                            },
-                        );
-                    }
-                    // the second acknowledges both. out of order, every segment is acknowledged at once
-                    (_, _, first) => {
-                        let ts = first.map_or(ts, |first| first.ts);
-                        send_ack(nic, rcv_nxt, ts, ce);
-                    }
-                }
-                if receiver.fin.is_some_and(|end| rcv_nxt >= end)
-                    && !std::mem::replace(&mut receiver.complete, true)
-                    && let Some(src) = nic.directory().host(packet.src)
-                {
-                    nic.received(src, flow);
-                }
-            }
+            Segment::Data { .. } => self.on_data(packet, nic),
             ack @ Segment::Ack { flow, .. } => {
                 let Some(sender) = self.senders.get_mut(&flow) else {
                     return;
@@ -715,30 +727,24 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                 }
             }
             Timer::DelayedAck { src, flow } => {
-                let Some(receiver) = self.receivers.get_mut(&(src, flow)) else {
+                let Entry::Occupied(mut receiver) = self.receivers.entry((src, flow)) else {
                     return;
                 };
+                let due = |delayed: &Delayed| delayed.due <= nic.now();
+                let Receiver { rcv_nxt, fin, .. } = *receiver.get();
                 // a timer for a segment acknowledged since is left to fire
-                if let Some(delayed) = receiver.delayed.filter(|delayed| delayed.due <= nic.now()) {
-                    receiver.delayed = None;
-                    nic.send(
-                        0,
-                        Packet {
-                            dst: src,
-                            src: nic.address(0),
-                            bytes: self.config.header,
-                            entropy: delayed.entropy,
-                            class: self.config.class,
-                            ecn: Ecn::NotEct,
-                            trim: Trimming::Never,
-                            header: Segment::Ack {
-                                flow,
-                                ack: receiver.rcv_nxt,
-                                ts_echo: delayed.ts,
-                                ece: delayed.ce,
-                            },
-                        },
-                    );
+                if let Some(delayed) = receiver.get_mut().delayed.take_if(|delayed| due(delayed)) {
+                    let ack = Segment::Ack {
+                        flow,
+                        ack: rcv_nxt,
+                        ts_echo: delayed.ts,
+                        ece: delayed.ce,
+                    };
+                    send_ack(&self.config, (src, delayed.entropy), ack, nic);
+                    if fin == Some(rcv_nxt) {
+                        receiver.remove();
+                        self.arrived.insert((src, flow), rcv_nxt);
+                    }
                 }
             }
         }
@@ -748,6 +754,8 @@ impl<C: CongestionControl> Transport for Tcp<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::Sequential;
+    use crate::model::{Arrivals, Link, Loss, Network, Queue, Speed};
 
     const SEGMENT: u64 = 1_460;
 
@@ -821,5 +829,53 @@ mod tests {
         }
         sender.prr(SEGMENT, SEGMENT);
         assert_eq!(sender.cwnd, 3 * SEGMENT + 2 * SEGMENT);
+    }
+    /// 50 flows one after another, and with delayed ACKs, whose last ACK comes once the
+    /// flow has arrived: no flow is left among those in progress, at either end
+    #[test]
+    fn flows_that_have_ended_are_not_in_progress() {
+        for delayed_ack in [None, Some(Duration::from_us(100))] {
+            let link = Link {
+                speed: Speed::gbps(100),
+                preamble: 8,
+                ifg: 12,
+                delay: Duration::from_ns(10),
+                loss: Loss::None,
+            };
+            let queue = [Queue {
+                size: 1 << 20,
+                marking: None,
+                trim: None,
+            }];
+            let config = Config {
+                delayed_ack,
+                ..Config::new(Duration::from_ms(1), None)
+            };
+            let mut network = Network::new(1);
+            let switch = network.switch(Duration::ZERO);
+            let hosts = [0, 1].map(|_| {
+                let tcp = Tcp::new(config, Algorithm::RENO);
+                network
+                    .host(switch, link, (&queue, &queue), tcp, Arrivals)
+                    .unwrap()
+            });
+            for id in 0..50 {
+                let flow = Flow {
+                    dst: hosts[1],
+                    id,
+                    size: 1_000 * u64::from(id + 1),
+                };
+                let at = Time::ZERO + Duration::from_us(500) * u64::from(id);
+                network.start(at, hosts[0], flow).unwrap();
+            }
+            let built = network.build().unwrap();
+            let mut run = Sequential::new(built.inputs);
+            run.run(Time::MAX, &mut ()).unwrap();
+            let [sender, receiver] = [0, 1].map(|host| run.node(built.hosts[host]).host().unwrap());
+            assert_eq!(sender.unfinished(), 0);
+            assert!(sender.transport().senders.is_empty());
+            assert!(receiver.transport().receivers.is_empty());
+            assert_eq!(receiver.transport().arrived.len(), 50);
+        }
     }
 }

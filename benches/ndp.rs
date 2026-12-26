@@ -71,20 +71,31 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
 /// nanoseconds, partitions, events, last time. `threads` of none: the sequential executor
 fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     let inputs = inputs(bytes);
-    let start = Instant::now();
-    let (parts, events, end) = match threads {
+    let took = |start: Instant| start.elapsed().as_nanos() as f64;
+    match threads {
         None => {
             let mut run = Sequential::new(inputs);
+            let start = Instant::now();
             run.run(Time::MAX, &mut ()).unwrap();
-            (1, run.delivered(), run.now())
+            let took = took(start);
+            all_ended(run.nodes());
+            (took, 1, run.delivered(), run.now())
         }
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
+            let start = Instant::now();
             run.run(Time::MAX, &mut ()).unwrap();
-            (run.partitions(), run.delivered(), run.now())
+            let took = took(start);
+            all_ended(run.nodes());
+            (took, run.partitions(), run.delivered(), run.now())
         }
-    };
-    (start.elapsed().as_nanos() as f64, parts, events, end)
+    }
+}
+
+/// a run whose flows did not all end did less work than it says
+fn all_ended<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) {
+    let unfinished = nodes.filter_map(Device::host).map(|host| host.unfinished());
+    assert_eq!(unfinished.sum::<usize>(), 0, "flows left unfinished");
 }
 
 fn refuse() -> ! {

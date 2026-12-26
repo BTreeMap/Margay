@@ -3,15 +3,17 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, NodeId, Time};
+use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::app::{Ring, RingDone, Start};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
     Application, Arrivals, Device, FatTree, Fault, Flow, HostId, LeafSpine, Link, Loss, Ndp,
-    Network, NetworkError, OpenLoop, Queue, Random, Record, Speed, SwitchId, Transport, Trim,
-    WhileDown, ndp, open_loop,
+    Network, NetworkError, OpenLoop, Queue, Random, Record, Socket, Speed, SwitchId, Transport,
+    Trim, WhileDown, ndp, open_loop,
 };
+use std::convert::Infallible;
+use std::num::NonZeroU64;
 
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
@@ -109,7 +111,9 @@ fn a_host_sends_on_every_plane_at_once() {
             panic!("one flow, done once");
         };
         assert_eq!((done.src, done.flow), (hosts[0], 0));
-        assert_eq!((done.arrived.packets, done.arrived.bytes), (8, 8 * PAYLOAD));
+        let receiver = run.node(nodes[2]).host().unwrap().transport();
+        let arrived = receiver.arrived(hosts[0], 0);
+        assert_eq!((arrived.packets, arrived.bytes), (8, 8 * PAYLOAD));
         assert_eq!(done.fct, SLOT * slots + across, "{planes} planes");
         let sender = run.node(nodes[0]).host().unwrap();
         let sent: Vec<u64> = (0..planes)
@@ -225,8 +229,142 @@ fn a_flow_needs_a_port_on_its_plane() {
         size: 1,
     };
     network.start(Time::ZERO, both, flow).unwrap();
-    let mut run = margay::kernel::Sequential::new(network.build().unwrap().inputs);
+    let mut run = Sequential::new(network.build().unwrap().inputs);
     let _ = run.run(Time::MAX, &mut ());
+}
+
+/// writes down what the transport tells it
+#[derive(Clone)]
+struct Listener;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Heard {
+    Sent(u32),
+    Received(HostId, u32),
+}
+
+impl Application for Listener {
+    type Timer = Infallible;
+    type Input = Flow;
+    type Record = Heard;
+
+    fn input<S: Socket<Listener>>(&mut self, flow: Flow, socket: &mut S) {
+        socket.start(flow);
+    }
+
+    fn timer<S: Socket<Listener>>(&mut self, timer: Infallible, _: &mut S) {
+        match timer {}
+    }
+
+    fn sent<S: Socket<Listener>>(&mut self, flow: Flow, socket: &mut S) {
+        socket.record(|| Heard::Sent(flow.id));
+    }
+
+    fn received<S: Socket<Listener>>(&mut self, src: HostId, id: u32, socket: &mut S) {
+        socket.record(|| Heard::Received(src, id));
+    }
+}
+
+/// host 0 starts `flows` for host 1, each at a time. host 1 sends on `back`
+fn pair<T: Transport>(
+    transport: impl Fn(u32) -> T,
+    back: Link,
+    flows: &[(Duration, u32, u64)],
+) -> Network<T, Listener> {
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+    let from = network.host(switch, LINK, queues, transport(0), Listener);
+    let dst = (network.host(switch, [LINK, back], queues, transport(1), Listener)).unwrap();
+    for (at, id, size) in flows.iter().copied() {
+        let flow = Flow { dst, id, size };
+        (network.start(Time::ZERO + at, from.unwrap(), flow)).unwrap();
+    }
+    network
+}
+
+/// what each host's application heard, and when
+fn heard<R: Copy>(trace: &[(Time, NodeId, Record<R, Heard>)]) -> Vec<(Duration, NodeId, Heard)> {
+    let heard = trace
+        .iter()
+        .filter_map(|(time, node, record)| match record {
+            Record::App(heard) => Some((*time - Time::ZERO, *node, *heard)),
+            _ => None,
+        });
+    heard.collect()
+}
+
+fn tcp() -> Tcp {
+    let config = tcp::Config::new(Duration::from_ms(1), None);
+    Tcp::new(config, Algorithm::RENO)
+}
+
+/// the id of a flow is not free again when the flow has ended
+#[test]
+#[should_panic(expected = "host 0 starts a second flow 7")]
+fn a_flow_id_is_used_once() {
+    let flows = [(Duration::ZERO, 7, 1_000), (Duration::from_ms(5), 7, 2_000)];
+    let mut run = Sequential::new(pair(|_| tcp(), LINK, &flows).build().unwrap().inputs);
+    let _ = run.run(Time::MAX, &mut ());
+}
+
+#[test]
+#[should_panic(expected = "host 0 starts flow 3, which has no bytes")]
+fn a_flow_has_a_byte_at_least() {
+    let flows = [(Duration::ZERO, 3, 0)];
+    let mut run = Sequential::new(pair(|_| tcp(), LINK, &flows).build().unwrap().inputs);
+    let _ = run.run(Time::MAX, &mut ());
+}
+
+/// ten segments, ten ACKs, and the tenth is lost. the flow has arrived, the sender does
+/// not know, and its RTO sends the last segment again: the receiver acknowledges it, and
+/// neither application hears twice
+#[test]
+fn a_flow_that_has_arrived_is_acknowledged_again() {
+    let back = Link {
+        loss: Loss::Every(NonZeroU64::new(10).unwrap()),
+        ..LINK
+    };
+    let network = pair(|_| tcp(), back, &[(Duration::ZERO, 4, 10 * 1_460)]);
+    let (run, hosts, trace) = run(network);
+    let [(arrived, at, first), (ended, by, second)] = heard(&trace)[..] else {
+        panic!("{:?}", heard(&trace));
+    };
+    assert_eq!((at, first), (hosts[1], Heard::Received(HostId(0), 4)));
+    assert_eq!((by, second), (hosts[0], Heard::Sent(4)));
+    assert!(arrived < Duration::from_ms(1) && ended > Duration::from_ms(1));
+    let done = trace.iter().find_map(|(.., record)| match record {
+        Record::Transport(tcp::Record::Done {
+            retransmits,
+            timeouts,
+            ..
+        }) => Some((*retransmits, *timeouts)),
+        _ => None,
+    });
+    assert_eq!(done, Some((1, 1)));
+    let sender = run.node(hosts[0]).host().unwrap();
+    assert_eq!(
+        (sender.unfinished(), sender.port(0).counters().packets),
+        (0, 11)
+    );
+}
+
+/// flows of one packet that start together leave one after another, however many
+#[test]
+fn flows_that_start_together_all_leave() {
+    let across = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
+    for count in 1..=5 {
+        let flows: Vec<_> = (0..count).map(|id| (Duration::ZERO, id, PAYLOAD)).collect();
+        let transport = |_| OpenLoop::new(PACKET, 64, 1, false);
+        let (_, hosts, trace) = run(pair(transport, LINK, &flows));
+        let heard = heard(&trace);
+        let arrived = heard.into_iter().filter(|(_, node, _)| *node == hosts[1]);
+        let want = (0..count).map(|id| {
+            let at = across + SLOT * u64::from(id);
+            (at, hosts[1], Heard::Received(HostId(0), id))
+        });
+        assert!(arrived.eq(want), "{count} flows");
+    }
 }
 
 fn ring_done<R>(trace: &[(Time, NodeId, Record<R, RingDone>)]) -> Vec<RingDone> {
@@ -347,4 +485,57 @@ fn a_ring_over_ndp_ends() {
         )
     });
     assert_eq!(faults.count(), 0);
+}
+
+/// two members on two planes, one with cables 100 times as long, and a chunk of two
+/// packets, one a plane. a step ends when both are here, and not with the packet that was
+/// sent last and comes first
+#[test]
+fn a_ring_waits_for_a_packet_that_is_overtaken() {
+    let far = Link {
+        delay: CABLE * 100,
+        ..LINK
+    };
+    let mut network = Network::new(1);
+    let (slow, fast) = (network.switch(LATENCY), network.switch(LATENCY));
+    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+    for member in 0..2 {
+        let app = Ring::new(HostId(1 - member), 2 * PAYLOAD, 3, Duration::ZERO);
+        let transport = OpenLoop::new(PACKET, 64, 1, true);
+        let host = (network.host(slow, far, queues, transport, app)).unwrap();
+        network.attach(host, fast, LINK, queues).unwrap();
+        network.start(Time::ZERO, host, Start).unwrap();
+    }
+    let (_, _, trace) = run(network);
+    let step = SERIALIZATION * 2 + CABLE * 200 + LATENCY;
+    let want = RingDone {
+        steps: 3,
+        took: step * 3,
+    };
+    assert_eq!(ring_done(&trace), [want; 2]);
+}
+
+/// nobody sends a lost packet again: a member waits for ever, and does not take the last
+/// packet of the chunk for all of it
+#[test]
+fn a_ring_waits_for_ever_for_a_lost_packet() {
+    let lossy = Link {
+        loss: Loss::Every(NonZeroU64::new(2).unwrap()),
+        ..LINK
+    };
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    for member in 0..2 {
+        let app = Ring::new(HostId(1 - member), 3 * PAYLOAD, 1, Duration::ZERO);
+        let transport = OpenLoop::new(PACKET, 64, 1, false);
+        let host = network.host(switch, [LINK, lossy], (&ROOMY, &ROOMY), transport, app);
+        network.start(Time::ZERO, host.unwrap(), Start).unwrap();
+    }
+    let (run, hosts, trace) = run(network);
+    assert_eq!((ring_done(&trace), done(&trace)), (vec![], vec![]));
+    for (host, from) in hosts.iter().zip([1, 0]) {
+        let host = run.node(*host).host().unwrap();
+        let arrived = host.transport().arrived(HostId(from), 0);
+        assert_eq!((host.app().step(), arrived.packets), (0, 2));
+    }
 }
