@@ -16,7 +16,7 @@ use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{Flowlets, LetFlow};
 use margay::model::tcp::{Segment, Tcp};
 use margay::model::{
-    Application, Flow, HostId, Link, LossModel, Network, Record, Speed, Stack, SwitchId,
+    Application, Flow, HostId, Link, LossModel, Netstack, Network, Record, Speed, SwitchId,
 };
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -34,14 +34,14 @@ impl Application for Receive {
     /// `Flow::id`
     type Record = u32;
 
-    fn input<S: Stack<Receive>>(&mut self, flow: Flow, stack: &mut S) {
-        stack.start(flow);
+    fn input<S: Netstack<Receive>>(&mut self, flow: Flow, netstack: &mut S) {
+        netstack.start(flow);
     }
-    fn timer<S: Stack<Receive>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<S: Netstack<Receive>>(&mut self, timer: Infallible, _: &mut S) {
         match timer {}
     }
-    fn received<S: Stack<Receive>>(&mut self, _: HostId, id: u32, stack: &mut S) {
-        stack.record(|| id);
+    fn received<S: Netstack<Receive>>(&mut self, _: HostId, id: u32, netstack: &mut S) {
+        netstack.record(|| id);
     }
 }
 

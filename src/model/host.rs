@@ -1,6 +1,6 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Stack};
+use super::app::{Application, Netstack};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
@@ -471,7 +471,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Stack<A> for Calls<'_, T, A, S> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Netstack<A> for Calls<'_, T, A, S> {
     fn now(&self) -> Time {
         self.below.now
     }

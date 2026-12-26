@@ -10,7 +10,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{
-    Application, Flow, HostId, Link, LossModel, Network, Queue, Random, Record, Stack,
+    Application, Flow, HostId, Link, LossModel, Netstack, Network, Queue, Random, Record,
 };
 use std::error::Error;
 
@@ -38,14 +38,14 @@ struct Answer(HostId, u32);
 
 impl Storage {
     /// a request to every server
-    fn ask<S: Stack<Storage>>(&mut self, stack: &mut S) {
+    fn ask<S: Netstack<Storage>>(&mut self, netstack: &mut S) {
         let Storage::Client { servers, done, .. } = self else {
             return;
         };
         let first = *done * servers.len() as u32;
         for (id, dst) in (first..).zip(servers.iter()) {
             let (dst, size) = (*dst, 64);
-            stack.start(Flow { dst, id, size });
+            netstack.start(Flow { dst, id, size });
         }
     }
 }
@@ -56,22 +56,22 @@ impl Application for Storage {
     /// the last block has arrived
     type Record = ();
 
-    fn input<S: Stack<Storage>>(&mut self, _: Begin, stack: &mut S) {
-        self.ask(stack);
+    fn input<S: Netstack<Storage>>(&mut self, _: Begin, netstack: &mut S) {
+        self.ask(netstack);
     }
 
-    fn timer<S: Stack<Storage>>(&mut self, Answer(dst, id): Answer, stack: &mut S) {
+    fn timer<S: Netstack<Storage>>(&mut self, Answer(dst, id): Answer, netstack: &mut S) {
         if let Storage::Server { part, .. } = self {
             let size = *part;
-            stack.start(Flow { dst, id, size });
+            netstack.start(Flow { dst, id, size });
         }
     }
 
-    fn received<S: Stack<Storage>>(&mut self, src: HostId, id: u32, stack: &mut S) {
+    fn received<S: Netstack<Storage>>(&mut self, src: HostId, id: u32, netstack: &mut S) {
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());
-                stack.timer(Duration::from_ps(wait), Answer(src, id));
+                netstack.timer(Duration::from_ps(wait), Answer(src, id));
             }
             Storage::Client {
                 servers,
@@ -85,8 +85,8 @@ impl Application for Storage {
                 }
                 (*parts, *done) = (0, *done + 1);
                 match done < blocks {
-                    true => self.ask(stack),
-                    false => stack.record(|| ()),
+                    true => self.ask(netstack),
+                    false => netstack.record(|| ()),
                 }
             }
         }

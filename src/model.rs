@@ -24,7 +24,7 @@ pub mod tcp;
 pub mod uet;
 pub mod workload;
 
-pub use app::{Application, RingAllReduce, Stack};
+pub use app::{Application, Netstack, RingAllReduce};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;

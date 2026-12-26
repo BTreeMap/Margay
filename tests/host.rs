@@ -8,8 +8,8 @@ use margay::model::app::Done;
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Device, FatTree, Flow, HostId, LeafSpine, Link, Loss, LossModel, Ndp, Network,
-    NetworkError, OpenLoop, Queue, Random, Record, RingAllReduce, Speed, Stack, SwitchId,
+    Application, Device, FatTree, Flow, HostId, LeafSpine, Link, Loss, LossModel, Ndp, Netstack,
+    Network, NetworkError, OpenLoop, Queue, Random, Record, RingAllReduce, Speed, SwitchId,
     Transport, Trim, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
@@ -244,20 +244,20 @@ impl Application for Listener {
     type Input = Flow;
     type Record = Heard;
 
-    fn input<S: Stack<Listener>>(&mut self, flow: Flow, stack: &mut S) {
-        stack.start(flow);
+    fn input<S: Netstack<Listener>>(&mut self, flow: Flow, netstack: &mut S) {
+        netstack.start(flow);
     }
 
-    fn timer<S: Stack<Listener>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<S: Netstack<Listener>>(&mut self, timer: Infallible, _: &mut S) {
         match timer {}
     }
 
-    fn sent<S: Stack<Listener>>(&mut self, flow: Flow, stack: &mut S) {
-        stack.record(|| Heard::Sent(flow.id));
+    fn sent<S: Netstack<Listener>>(&mut self, flow: Flow, netstack: &mut S) {
+        netstack.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<S: Stack<Listener>>(&mut self, src: HostId, id: u32, stack: &mut S) {
-        stack.record(|| Heard::Received(src, id));
+    fn received<S: Netstack<Listener>>(&mut self, src: HostId, id: u32, netstack: &mut S) {
+        netstack.record(|| Heard::Received(src, id));
     }
 }
 
