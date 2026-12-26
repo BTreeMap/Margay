@@ -78,6 +78,12 @@ pub enum Loss {
     Every(NonZeroU64),
     /// each packet by itself, with this chance in 2^32
     Bernoulli(u32),
+    /// the same with link layer retry (UE 1.1, 5.1): a packet that is lost goes again
+    /// `turnaround` after its last bit, and all after it wait. `turnaround`: propagation
+    /// both ways and what the two ends take.
+    /// simplified: what waits has not left its queue, where a switch has sent it in vain and
+    /// keeps a copy. a control ordered set takes no time, and none is lost
+    Retried { chance: u32, turnaround: Duration },
 }
 
 impl From<Link> for [Link; 2] {
@@ -187,7 +193,7 @@ pub struct Counters {
     pub marked: u64,
     pub trimmed: u64,
     pub dropped: u64,
-    /// packets put on the wire that the link lost
+    /// packets put on the wire that the link lost. with link layer retry they went again
     pub lost: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -540,13 +546,20 @@ impl<P> Port<P> {
         } = self.link;
         let preamble = u64::from(preamble);
         let sent = speed.time(preamble + u64::from(packet.bytes));
-        self.free_at = now + sent + speed.time(ifg.into());
-        self.leaving = (now + sent, packet.class, packet.bytes);
+        let mut begins = now;
+        if let Loss::Retried { chance, turnaround } = loss {
+            while self.random.below(1 << 32) < u64::from(chance) {
+                begins = begins + sent + turnaround;
+                self.counters.lost += 1;
+            }
+        }
+        self.free_at = begins + sent + speed.time(ifg.into());
+        self.leaving = (begins + sent, packet.class, packet.bytes);
         self.counters.packets += 1;
         self.counters.bytes += u64::from(packet.bytes);
         // a lost packet takes its time on the wire all the same
         let lost = match loss {
-            Loss::None => false,
+            Loss::None | Loss::Retried { .. } => false,
             Loss::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
             Loss::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
         };
@@ -562,7 +575,8 @@ impl<P> Port<P> {
             true => speed.time(preamble + u64::from(self.head)),
             false => sent,
         };
-        out.send(Outgoing(self.number), heard + delay, Frame::Packet(packet));
+        let arrives = begins - now + heard + delay;
+        out.send(Outgoing(self.number), arrives, Frame::Packet(packet));
     }
 
     fn fits(&self, now: Time, packet: &Packet<P>, limit: &impl Fn(u8, u64) -> u64) -> bool {

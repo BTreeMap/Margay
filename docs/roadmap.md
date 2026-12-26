@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty papers and standards so far.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-one papers and standards so far.
 
 A reproduction takes a claim that a paper's authors tested on a simulator or a testbed. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -33,7 +33,7 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 9. Application above the transport. Flow arrivals and a ring all-reduce are written over every transport. The ASTRA-sim binding is not.
 10. Queue, buffer and link-level flow control. Strict priority with packet trimming, a shared buffer with PFC, and pFabric's queue are written. Credit-based flow control as UE 1.1 has it is not.
 11. Header. HPCC's telemetry is written. NDP's return-to-sender is not.
-12. Forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL and the schedule of a rotor network are written. A controller that chooses circuits by demand is not, and with it the sixth test of the [optical circuit switch](design.md#optical-circuit-switches).
+12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
 13. Scenario as data: topology, workload and faults apart from the packet-level build. Not written.
 14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with five algorithms, NDP, and TCP with Reno, CUBIC, DCTCP and BBR.
 
@@ -50,8 +50,8 @@ The proofs:
 
 ## Order of work
 
-1. Optical circuit switches that follow demand, with the same priority as Ultra Ethernet: a controller, ports that see their light go, and the sixth test. Then results over reconfiguration delays from nanoseconds to seconds, and TCP over circuits that come and go, as reTCP has it.
-2. What is left of Ultra Ethernet and MRC: link-layer retry, credit-based flow control and CSIG, and the RoCEv2 baseline and the all-to-all of the MRC paper.
+1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds, and TCP over circuits that come and go within microseconds, as reTCP has it.
+2. What is left of Ultra Ethernet and MRC: credit-based flow control and CSIG, and the collectives of the MRC paper over RoCEv2.
 3. More published results: Homa, Swift, and Vegas for the signal of delay ([reproductions](../reproductions/README.md#next)).
 4. The engine, lines 3 and 4, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.

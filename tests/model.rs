@@ -511,6 +511,32 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
     assert_ne!(lost(2).1, checksum);
 }
 
+/// one packet in ten is lost, and with link layer retry goes again after 100 ns, as often
+/// as it takes: 1/9 times each on average, 2,222 in all with a deviation of 50. nothing is
+/// lost for good, and each time costs the flow the packet on the wire and those 100 ns
+#[test]
+fn a_link_that_retries_is_late_and_loses_nothing() {
+    let turnaround = Duration::from_ns(100);
+    let chance = 429_496_730;
+    let (mut network, hosts) = lossy(1, Loss::Retried { chance, turnaround });
+    let message = Flow {
+        dst: hosts[1],
+        id: 0,
+        size: 20_000 * PAYLOAD,
+    };
+    network.start(Time::ZERO, hosts[0], message).unwrap();
+    let ran = run(network);
+    let node = ran.run.node(ran.built.1[0]);
+    let counters = node.host().unwrap().port(0).counters();
+    let lost = counters.lost;
+    assert!((2_000..2_450).contains(&lost), "{lost} lost");
+    assert_eq!(counters.packets, 20_000);
+    let wire = BYTE * u64::from(8 + PACKET);
+    let again = (wire + turnaround) * lost;
+    let took = SLOT * 19_999 + ACROSS + again;
+    assert_eq!(ran.host(1).arrived(hosts[0], 0), arrived(20_000, 0, took));
+}
+
 /// `leaves` switches with `each` hosts, every leaf linked to every one of `spines`
 fn clos(
     seed: u64,

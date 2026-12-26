@@ -108,7 +108,7 @@ Everything a network engineer would name is a model: a port, a queue, a switch, 
 
 Switch latency is added to the minimum delay of every edge into the switch, so it costs no event and lengthens the lookahead. Broadcom gives 250 ns for [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), where 2 m of cable take 10 ns. What this simplifies: a switch's queues see a packet only at the end of that time.
 
-Link layer retry shows why the kernel has no notion of a packet. Its acknowledgements and the credits of flow control are 8-byte control ordered sets sent between frames (UE 1.1 §6.2), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would have needed a change for each. Here both are messages on an edge, and the port models at the two ends give them meaning.
+Credit-based flow control shows why the kernel has no notion of a packet. Its credits, like the acknowledgements of link layer retry, are 8-byte control ordered sets sent between frames (UE 1.1 §6.2), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would need a change for each. Here credits are messages on an edge, and link layer retry is time that a port adds to a packet and to all behind it.
 
 ### What the models must carry
 
@@ -126,7 +126,8 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Weighted round robin between traffic classes | NDP (headers 10:1), UE traffic classes | queue discipline | strict priority only |
 | A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | written |
 | PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | written |
-| Credit-based flow control per virtual channel, link layer retry | UE 1.1 §5.2, §5.1 | the same with credits, and a link that retransmits | not written |
+| Credit-based flow control per virtual channel | UE 1.1 §5.2 | the same with credits | not written |
+| Link layer retry | UE 1.1 §5.1 | a link that sends a lost packet again, and all after it | written, as the time it takes |
 | Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
 | Credit packets that switches rate-limit, and data that returns on the path its credit took | ExpressPass | a rate limit on a queue, and ECMP that picks one path for both directions | not written |
 | ECMP on a flow hash, packet spraying by entropy value | UET, MRC, NDP | switch | written |
@@ -143,7 +144,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
 | Partitions and threads chosen by a policy, heuristic or learned | Unison | a result that does not depend on the choice, and event counts per partition | the first holds |
 
-Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames, credits and the ordered sets of link layer retry are messages on the reverse edge, and they wait for the packet on the wire as they do in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
+Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames and credits are messages on the reverse edge, and a PFC frame waits for the packet on the wire as it does in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
 
 The model interfaces that carried the first transports did not hold for all of these. Six change before 0.1.0, and the first five are written.
 
