@@ -186,8 +186,8 @@ Rust's types cannot enforce principle 5, so rules on model code support it. Mode
 
 margay hashes for three purposes. `benches/mixers.rs` is the measurement behind each choice.
 
-- ECMP. A switch hashes both addresses of a packet and its entropy value with [RapidhashNano](https://github.com/Nicoshev/rapidhash), seeded with a salt of the switch. On such keys it takes 2.9 ns where two rounds of the SplitMix64 mixer take 6.6 and XXH3-64 takes 4.5. All three spread packets evenly over 2 to 128 next hops and keep two switches in a row independent.
-- The checksum, with the same hash: 9 ns for an event of ten words.
+- ECMP. A switch hashes both addresses of a packet and its entropy value with [RapidhashNano](https://github.com/Nicoshev/rapidhash), seeded with a salt of the switch. Such a key is three words of 64 bits. When each hash waits for the one before it takes 4.2 to 4.5 ns, XXH3-64 3.7 to 4.0, and a round of the SplitMix64 mixer for each word 9.7 to 10.7. When none waits they take 1.8 to 1.9, 1.9 to 2.1 and 2.8 to 3.0. All three spread packets evenly over 2 to 128 next hops and keep two switches in a row independent, so for ECMP alone XXH3-64 would do as well.
+- The checksum, with the same hash, so that there is one to check: 8.3 to 8.9 ns for an event of ten words, where a step of SplitMix64 for each word takes 34 to 37.
 - Random numbers. A stream is SplitMix64 from a start that is a function of seed, node and purpose. All streams walk one cycle of 2^64 numbers, so two of s streams that draw n numbers each overlap with a chance of about s²n/2^64: 5 in 10,000 for 10,000 streams of 10^8 numbers.
 
 Nothing in margay today needs a hash that holds against someone who chooses its input. What does will use BLAKE3 with all 256 bits. The first such use is the identity of a run that a result publishes for others to check: the BLAKE3 of the files that describe the run.
@@ -272,7 +272,7 @@ The proofs planned, in order: the event queue returns the least event and loses 
 
 ### The checksum
 
-Each node has a chain of 64 bits. An event makes the chain the hash of the event's timestamp, source and message with the chain as seed, and the checksum of a run is the hash of the chains in order of node. Equal checksums from two executors mean equal sequences, unless 64 bits collide by chance. Whoever chooses the events can make two runs agree, so the checksum is no identity of a run. It costs time on every event, and a run may leave it out.
+Each node has a chain of 64 bits. An event makes the chain the hash of the event's timestamp, source and message with the chain as seed, and the checksum of a run is the hash of the chains in order of node. Equal checksums from two executors mean equal sequences, unless 64 bits collide by chance. It covers what was delivered to nodes, by what the `Hash` of each message, timer and input writes. It does not cover the records of a run or the state its nodes end in. Whoever chooses the events can make two runs agree, so the checksum is no identity of a run. It costs time on every event, and a run may leave it out.
 
 ### Measurement
 
