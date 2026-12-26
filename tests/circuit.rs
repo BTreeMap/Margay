@@ -4,10 +4,12 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::program::scheduled::Scheduled;
 use margay::model::{
     Arrivals, Device, Fault, Flow, HostId, Link, Loss, Network, OcsCounters, OcsId, OpenLoop,
-    Queue, Record, Speed, SwitchId, WhileDown, open_loop,
+    Queue, Record, Rotation, Speed, SwitchId, WhileDown, open_loop,
 };
+use std::sync::Arc;
 
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
@@ -443,4 +445,69 @@ fn a_change_said_from_both_ports_is_one_change() {
         );
         ran.conserves();
     }
+}
+
+/// four racks on one packet switch and on one rotor, which goes through the three matchings
+/// of four ports: 100 us each, the first 10 us dark. a packet that enters the network
+/// between rack 0 and rack 1 crosses the rotor if their circuit is lit and has 20 us left,
+/// and takes the packet switch if not. on both ways it knows its time to the picosecond
+#[test]
+fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
+    let us = Duration::from_us;
+    let mut network = Network::with_program(1, Scheduled::default());
+    let ocs = network.ocs(us(10));
+    let core = network.switch(LATENCY);
+    let hosts = [0; 4].map(|_| {
+        let rack = network.switch(LATENCY);
+        let transport = OpenLoop::new(1_000, 64, 1, false);
+        let host = network.host(rack, LINK, (&QUEUES, &QUEUES), transport, Arrivals);
+        network.fiber(rack, ocs, LINK, &QUEUES, us(0)).unwrap();
+        network.link(rack, core, LINK, &QUEUES).unwrap();
+        host.unwrap()
+    });
+    let matchings = [[1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
+    let rotation = Rotation {
+        first: Time::ZERO + us(70),
+        slot: us(100),
+        matchings: matchings.map(|peers| peers.map(Some).to_vec()).to_vec(),
+    };
+    network.rotate(ocs, rotation).unwrap();
+    let timetable = network.timetable(us(20)).unwrap();
+    // each matching has a part, and so has the time between two
+    assert_eq!(timetable.parts(), 6);
+    network.program(Scheduled(Arc::new(timetable)));
+    // when the packet is at its first switch
+    let entered = WIRE + CABLE + LATENCY;
+    for id in 0..700 {
+        let flow = Flow {
+            dst: hosts[1],
+            id,
+            size: PAYLOAD,
+        };
+        let at = Time::ZERO + us(id.into());
+        network.start(at, hosts[0], flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Both::with_checksum(built.inputs);
+    let mut trace = Vec::new();
+    run.run(Time::ZERO + us(1_000), &mut trace).unwrap();
+    assert_eq!(trace.len(), 700);
+    let rest = WIRE + CABLE + LATENCY + WIRE + CABLE;
+    let (over_rotor, over_core) = (rest + CABLE, rest + WIRE + CABLE + LATENCY);
+    let mut crossed = 0;
+    for (_, _, record) in trace {
+        let Record::Transport(open_loop::Done { flow, fct, .. }) = record else {
+            panic!("{record:?}");
+        };
+        // the circuit was last made at 70 - 100 us
+        let held = (us(flow.into()) + entered + us(30)).as_ps() % us(300).as_ps();
+        let lit = held >= us(10).as_ps() && held < us(80).as_ps();
+        crossed += u32::from(lit);
+        assert_eq!(
+            fct,
+            entered + if lit { over_rotor } else { over_core },
+            "{flow}"
+        );
+    }
+    assert_eq!(crossed, 50 + 70 + 70);
 }

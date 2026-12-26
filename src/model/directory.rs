@@ -56,11 +56,6 @@ impl Directory {
         directory
     }
 
-    /// hosts attach at `switch`
-    pub(super) fn is_edge(&self, switch: u32) -> bool {
-        self.edge[switch as usize] != u32::MAX
-    }
-
     /// `from[s]`: shortest paths from switch `s` to switch `to`, where hosts attach
     pub(super) fn set_paths(&mut self, to: u32, from: &[u32]) {
         let (b, edges) = (self.edge[to as usize] as usize, self.edges as usize);
@@ -128,7 +123,6 @@ mod tests {
         let mut directory = Directory::new(&hosts, &[2, 3, 1], Multipath::Ecmp);
         directory.set_paths(0, &[1, 4, 9]);
         directory.set_paths(1, &[5, 1, 9]);
-        assert!(directory.is_edge(0) && directory.is_edge(1) && !directory.is_edge(2));
         assert_eq!(directory.addresses(HostId(1)), [at(1, 0), at(0, 0)]);
         assert_eq!(directory.address(HostId(2), 0), Some(at(1, 2)));
         assert_eq!(directory.address(HostId(2), 1), None);

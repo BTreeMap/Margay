@@ -335,7 +335,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
         match timer {
             Timer::Transport(timer) => calls.transport.timer(timer, &mut calls.below),
             Timer::App(timer) => app.timer(timer, &mut calls),
-            Timer::Program(_) => {}
+            Timer::Program(_) | Timer::Rotate => {}
             Timer::TxDone(port) => {
                 let (at, mut wire) = calls.below.ports[port as usize].parts(calls.below.out);
                 let freed = at.tx_done(now, &mut wire);

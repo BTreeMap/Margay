@@ -44,7 +44,32 @@ pub struct OcsCounters {
 pub struct Ocs {
     reconfiguration: Duration,
     ports: Vec<Port>,
+    rotation: Option<Rotation>,
     counters: OcsCounters,
+}
+
+/// matchings that a circuit switch goes through in turn, whatever the traffic, as the rotor
+/// switches of RotorNet and Opera
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Rotation {
+    /// when the first matching gives way to the second
+    pub first: Time,
+    /// from one matching to the next, the reconfiguration within it
+    pub slot: Duration,
+    /// each the peer of every port. the last gives way to the first
+    pub matchings: Vec<Vec<Option<u32>>>,
+}
+
+impl Rotation {
+    /// which matching holds at `time`, and since when, or `first` less one slot
+    pub(super) fn at(&self, time: Time) -> (usize, Duration) {
+        let (time, first, slot) = (time.as_ps(), self.first.as_ps(), self.slot.as_ps());
+        // the first matching has held for a slot when it gives way
+        let since = u128::from(time) + u128::from(slot) - u128::from(first);
+        let slots = (since / u128::from(slot)) as usize;
+        let within = (since % u128::from(slot)) as u64;
+        (slots % self.matchings.len(), Duration::from_ps(within))
+    }
 }
 
 impl Ocs {
@@ -58,6 +83,7 @@ impl Ocs {
         Ocs {
             reconfiguration,
             ports: fibers.into_iter().map(port).collect(),
+            rotation: None,
             counters: OcsCounters::default(),
         }
     }
@@ -74,6 +100,28 @@ impl Ocs {
     pub(super) fn connected(mut self, a: u32, b: u32) -> Ocs {
         self.connect(Time::ZERO, (a, b), None);
         self
+    }
+
+    /// the same switch, to be told once to `rotate`
+    pub(super) fn rotating(mut self, rotation: Option<Rotation>) -> Ocs {
+        self.rotation = rotation;
+        self
+    }
+
+    /// goes on to the next matching. how long until the one after
+    pub(super) fn rotate(&mut self, now: Time) -> Option<Duration> {
+        let rotation = self.rotation.take()?;
+        let (at, _) = rotation.at(now);
+        for (port, peer) in (0..).zip(&rotation.matchings[at]) {
+            match peer {
+                // one of the two ends says it
+                Some(peer) if port > *peer => {}
+                peer => self.reconfigure(now, port, *peer),
+            }
+        }
+        let slot = rotation.slot;
+        self.rotation = Some(rotation);
+        Some(slot)
     }
 
     pub(super) fn reconfigure(&mut self, now: Time, port: u32, peer: Option<u32>) {

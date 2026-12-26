@@ -1,6 +1,7 @@
 //! what a switch does beyond forwarding along shortest paths: load balancing, telemetry,
 //! messages from switch to switch. a program is to a switch what a transport is to a host
 
+pub mod scheduled;
 pub mod telemetry;
 
 use super::packet::{Address, Carried, Packet, Payload};
@@ -76,6 +77,8 @@ pub trait Asic<H, S: Program<H>> {
     /// sends `packet` on as a switch without a program does
     fn forward(&mut self, packet: PacketOf<H, S>);
     fn send(&mut self, port: u32, packet: PacketOf<H, S>);
+    /// the packet ends here, as one for which there is no route
+    fn discard(&mut self, packet: PacketOf<H, S>);
     /// a packet of `bytes` with `message`, to what is at the far end of `port`
     fn tell(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
     /// asks for `Program::port_idle` once `port` has sent everything

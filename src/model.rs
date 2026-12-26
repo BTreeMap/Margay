@@ -31,7 +31,7 @@ pub use host::{Flow, Hears, Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
-pub use ocs::{Fiber, Ocs, OcsCounters};
+pub use ocs::{Fiber, Ocs, OcsCounters, Rotation};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Carried, Ecn, Frame, Packet, Payload, Trimming};
 pub use port::{
@@ -60,6 +60,8 @@ pub enum Timer<T, A = Infallible, S = Infallible> {
     Transport(T),
     App(A),
     Program(S),
+    /// an optical circuit switch goes on to its next matching
+    Rotate,
 }
 
 /// input event
@@ -71,6 +73,8 @@ pub enum Input<A, S = Infallible> {
     Program(S),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
+    /// to an optical circuit switch: go on to the next matching now, and after every slot
+    Rotate,
     /// to a host or a switch: the link at `port` is down until `until`
     LinkDown {
         port: u32,
@@ -242,6 +246,7 @@ where
             (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
             (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
+            (Device::Ocs(ocs), Timer::Rotate) => rotate(ocs, now, out),
             _ => {}
         }
     }
@@ -272,7 +277,14 @@ where
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
                 ocs.reconfigure(now, port, peer)
             }
+            (Device::Ocs(ocs), Input::Rotate) => rotate(ocs, now, out),
             _ => {}
         }
+    }
+}
+
+fn rotate<M, T, A, S, R>(ocs: &mut Ocs, now: Time, out: &mut Outbox<M, Timer<T, A, S>, R>) {
+    if let Some(slot) = ocs.rotate(now) {
+        out.timer(slot, Timer::Rotate);
     }
 }

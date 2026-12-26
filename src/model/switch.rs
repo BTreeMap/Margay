@@ -354,8 +354,12 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         let toward = self.chassis.routes.toward(&mut packet);
         match toward.filter(|port| (*port as usize) < self.chassis.ports.len()) {
             Some(port) => self.send(port, packet),
-            None => self.out.fault(|| Fault::Unroutable { dst: packet.dst }),
+            None => self.discard(packet),
         }
+    }
+
+    fn discard(&mut self, packet: PacketOf<H, S>) {
+        self.out.fault(|| Fault::Unroutable { dst: packet.dst });
     }
 
     #[inline(always)]
