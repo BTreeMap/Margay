@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
+      # the oldest compiler that Cargo.toml promises
+      - run: rustup toolchain install 1.88.0 --profile minimal && cargo +1.88.0 check --locked --lib
       - run: cargo test --locked
       # as users build it: no overflow checks, no debug assertions
       - run: cargo test --locked --release
