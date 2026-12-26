@@ -315,7 +315,7 @@ impl<P> Port<P> {
         }
         let mut offer = Admission::Accepted;
         while self.queues[class].0.discipline == QueueDiscipline::Pfabric
-            && !self.fits(now, &packet, &limit)
+            && !self.fits(now, (packet.class, packet.bytes), &limit)
         {
             let queue = &self.queues[class].1;
             let ranks = queue.iter().map(|packet| packet.rank).enumerate();
@@ -329,7 +329,7 @@ impl<P> Port<P> {
                 _ => return self.lose(packet, out),
             }
         }
-        if !self.fits(now, &packet, &limit) {
+        if !self.fits(now, (packet.class, packet.bytes), &limit) {
             let class = self.queues.get_mut(usize::from(packet.class));
             let Some((
                 Queue {
@@ -364,7 +364,7 @@ impl<P> Port<P> {
                 true => Trim::TrimmedLastHop,
                 false => Trim::Trimmed,
             };
-            if !self.fits(now, &packet, &limit) {
+            if !self.fits(now, (packet.class, packet.bytes), &limit) {
                 return self.lose(packet, out);
             }
             self.counters.trimmed += 1;
@@ -644,10 +644,12 @@ impl<P> Port<P> {
         out.send(OutEdge(self.number), arrives, Frame::Packet(packet));
     }
 
-    fn fits(&self, now: Time, packet: &Packet<P>, limit: &impl Fn(u8, u64) -> u64) -> bool {
-        (self.queues.get(usize::from(packet.class))).is_some_and(|(class, _, held)| {
-            let size = class.size.min(limit(packet.class, *held));
-            self.found(now, packet.class) + u64::from(packet.bytes) <= size
+    /// not given the packet: one whose address goes to a call stays in memory, and is
+    /// copied there once more on its way
+    fn fits(&self, now: Time, (class, bytes): (u8, u32), limit: &impl Fn(u8, u64) -> u64) -> bool {
+        (self.queues.get(usize::from(class))).is_some_and(|(queue, _, held)| {
+            let size = queue.size.min(limit(class, *held));
+            self.found(now, class) + u64::from(bytes) <= size
         })
     }
 

@@ -163,7 +163,11 @@ impl Routes {
                 let hash = rapid::hash(&flow, self.salt);
                 ((u128::from(hash) * u128::from(count)) >> 64) as usize
             }
-            Multipath::SourceRouting => self.follow(packet.dst.switch, &mut packet.entropy),
+            Multipath::SourceRouting => {
+                let (pick, path) = self.follow(packet.dst.switch, packet.entropy);
+                packet.entropy = path;
+                pick
+            }
             Multipath::RoundRobin => {
                 *turn = (u32::from(*turn) + 1).checked_rem(count).unwrap_or(0) as u16;
                 usize::from(*turn)
@@ -172,20 +176,18 @@ impl Routes {
         ports.get(pick).copied()
     }
 
-    /// which next hop toward `to` path `path` takes. `path` becomes its number from there on
-    fn follow(&self, to: u32, path: &mut u32) -> usize {
+    /// which next hop toward `to` path `path` takes, and its number from there on
+    fn follow(&self, to: u32, path: u32) -> (usize, u32) {
         let (first, count) = self.table.next_hops[to as usize];
         let through = &self.table.through[first as usize..][..count as usize];
         let all = through[through.len() - 1];
         if all == 0 {
-            let pick = *path % count;
-            *path /= count;
-            return pick as usize;
+            return ((path % count) as usize, path / count);
         }
-        *path %= all;
-        let pick = through.partition_point(|through| through <= path);
-        *path -= pick.checked_sub(1).map_or(0, |before| through[before]);
-        pick
+        let path = path % all;
+        let pick = through.partition_point(|through| *through <= path);
+        let before = pick.checked_sub(1).map_or(0, |before| through[before]);
+        (pick, path - before)
     }
 }
 
