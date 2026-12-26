@@ -1,6 +1,6 @@
 [package]
 name = "margay"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 description = "Deterministic packet-level network simulator for datacenter transports and fabrics: Ultra Ethernet, MRC, RoCEv2, TCP, programmable and optical circuit switches"
 license = "MIT"
