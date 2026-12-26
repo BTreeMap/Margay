@@ -82,8 +82,10 @@ enum State {
     Cwr,
     /// the same, with cwnd still on its way down
     Prr(Prr),
-    /// fast recovery of NewReno
-    NewReno,
+    /// fast recovery of NewReno. `partial`: a partial ACK has come
+    NewReno {
+        partial: bool,
+    },
     /// fast recovery with RACK. the window is for an algorithm that sets none itself
     Fast(Prr),
     /// RACK, after an RTO
@@ -165,7 +167,7 @@ impl<C: CongestionControl> Sender<C> {
 
     /// in fast recovery
     pub fn recovers(&self) -> bool {
-        matches!(self.state, State::NewReno | State::Fast(_))
+        matches!(self.state, State::NewReno { .. } | State::Fast(_))
     }
 
     /// a loss is not repaired yet
@@ -224,9 +226,10 @@ impl<C: CongestionControl> Sender<C> {
             && let Some(seq) = self.next()
         {
             let len = u64::from(config.mss).min(self.flow.size - seq);
+            let window = self.cwnd.min(config.room());
             let room = match &self.rack {
-                Some(rack) => self.cwnd.saturating_sub(rack.board.in_flight()),
-                None => (self.snd_una + self.cwnd).saturating_sub(self.snd_nxt),
+                Some(rack) => window.saturating_sub(rack.board.in_flight()),
+                None => (self.snd_una + window).saturating_sub(self.snd_nxt),
             };
             if len > room || !self.on_pace(nic) {
                 break;
@@ -482,8 +485,9 @@ impl<C: CongestionControl> Sender<C> {
             } else {
                 pacing.avoidance
             };
+            let window = self.cwnd.min(config.room());
             self.pace = Some(Rate::per(
-                self.cwnd * u64::from(percent) / 100,
+                window * u64::from(percent) / 100,
                 Duration::from_ps(srtt),
             ));
         }
@@ -503,18 +507,22 @@ impl<C: CongestionControl> Sender<C> {
         if ack > self.snd_una {
             let acked = ack - self.snd_una;
             (self.snd_una, self.snd_nxt) = (ack, self.snd_nxt.max(ack));
-            self.rto_at = None;
+            // the RTO starts again, but in a recovery with the first partial ACK alone
+            if !matches!(self.state, State::NewReno { partial: true }) || ack >= self.recover {
+                self.rto_at = None;
+            }
             self.rtt_sample((nic.now() - ts_echo).as_ps(), config.min_rto);
             if !self.recovers() {
                 self.dupacks = 0;
                 self.grow(config, acked, ece, nic.now());
             } else if ack >= self.recover {
                 // full ACK: recovery ends
-                self.cwnd = self.ssthresh.min(self.flight() + mss);
+                self.cwnd = self.ssthresh.min(self.flight().max(mss) + mss);
                 (self.state, self.dupacks) = (State::Open, 0);
             } else {
                 // partial ACK: one more segment was lost
                 self.cwnd = self.cwnd.saturating_sub(acked) + mss;
+                self.state = State::NewReno { partial: true };
                 self.retransmit(config, nic);
             }
             if let Some(dctcp) = config.dctcp {
@@ -534,7 +542,7 @@ impl<C: CongestionControl> Sender<C> {
             } else if self.dupacks == 3 && self.snd_una >= self.recover {
                 self.ssthresh = self.reduced(Cause::DupAcks, mss);
                 self.cwnd = self.ssthresh + 3 * mss;
-                (self.state, self.recover) = (State::NewReno, self.snd_max);
+                (self.state, self.recover) = (State::NewReno { partial: false }, self.snd_max);
                 self.record(Cause::DupAcks, self.ssthresh, nic);
                 self.retransmit(config, nic);
             } else if config.limited_transmit

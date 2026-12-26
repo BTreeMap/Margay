@@ -35,6 +35,8 @@ pub struct Config {
     pub header: u32,
     /// in segments
     pub initial_window: u32,
+    /// segments the receiver has room for, the most in flight whatever cwnd allows
+    pub receive_window: Option<u32>,
     /// also the first RTO
     pub min_rto: Duration,
     pub dctcp: Option<Dctcp>,
@@ -222,6 +224,7 @@ impl Config {
             mss: 1_460,
             header: 40,
             initial_window: 2,
+            receive_window: None,
             min_rto,
             dctcp,
             recovery: Recovery::NewReno,
@@ -232,6 +235,12 @@ impl Config {
             ack_again: true,
             class: 0,
         }
+    }
+
+    /// what `receive_window` is in bytes
+    fn room(&self) -> u64 {
+        let segments = self.receive_window.map_or(u64::MAX, u64::from);
+        segments.saturating_mul(self.mss.into())
     }
 }
 
