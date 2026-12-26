@@ -1,5 +1,6 @@
 //! every transport that sends again what is lost, between hosts whose links lose packets both
-//! ways: each flow ends, its receiver hears of it once, and then nothing is left to happen
+//! ways and whose cables are cut for a time: each flow ends, its receiver hears of it once, and
+//! then nothing is left to happen
 
 mod common;
 
@@ -104,6 +105,14 @@ impl Case {
             (network.host(switch, self.link, queues, transport(number), Listener)).unwrap();
         }
         let mut dice = Random::new(self.seed, 0, 1);
+        // of every second case, each for up to 100 us
+        for _ in 0..6 * (self.seed % 2) {
+            let mut us = |most| Duration::from_us(dice.below(most));
+            let from = Time::ZERO + us(300);
+            let until = from + us(100);
+            let host = HostId(dice.below(HOSTS.into()) as u32);
+            network.cable_down(from, (host, 0), until).unwrap();
+        }
         let mut want = BTreeMap::new();
         for id in 0..FLOWS {
             let from = dice.below(HOSTS.into()) as u32;

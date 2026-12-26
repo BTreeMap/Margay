@@ -224,6 +224,47 @@ pub struct PortCounters {
     pub pauses: u64,
 }
 
+/// takes a link down for what a port sends
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Outage {
+    /// a fault: packets are lost. where several overlap, the link is down until all have ended
+    CableCut { until: Time },
+    /// a command, or loss of signal. each takes the place of the one before, and one that
+    /// ends no later than now ends that. a cable that is cut stays so
+    Disabled { until: Time, packets: WhileDown },
+}
+
+impl Outage {
+    /// what is queued as this begins is lost
+    pub(super) fn drops(self, now: Time) -> bool {
+        match self {
+            Outage::CableCut { until } => until > now,
+            Outage::Disabled { until, packets } => until > now && packets == WhileDown::Drop,
+        }
+    }
+}
+
+/// what keeps the link of a port down
+#[derive(Clone, Copy)]
+struct Down {
+    /// `free_at` of the port, but for the outage
+    wire: Time,
+    cut: Time,
+    disabled: (Time, WhileDown),
+}
+
+impl Down {
+    fn until(&self) -> Time {
+        self.disabled.0.max(self.cut)
+    }
+
+    fn drops(&self, now: Time) -> bool {
+        let (until, packets) = self.disabled;
+        now < self.cut || now < until && packets == WhileDown::Drop
+    }
+}
+
 /// its config, the packets queued, and their bytes
 type Waiting<P> = (Queue, VecDeque<Packet<P>>, u64);
 
@@ -250,9 +291,8 @@ pub struct Port<P> {
     armed: bool,
     /// bit `c`: the far end has paused class `c`
     paused: u32,
-    /// the link is down until then
-    down: Time,
-    while_down: WhileDown,
+    /// none if the link was never down. in a box, for a port that is short
+    down: Option<Box<Down>>,
     random: Random,
     counters: PortCounters,
 }
@@ -285,8 +325,7 @@ impl<P> Port<P> {
             leaving: (Time::ZERO, 0, 0),
             armed: false,
             paused: 0,
-            down: Time::ZERO,
-            while_down: WhileDown::Hold,
+            down: None,
             random,
             counters: PortCounters::default(),
         }
@@ -342,7 +381,7 @@ impl<P> Port<P> {
             self.transmit(now, packet, out);
             return Admission::Accepted;
         }
-        if now < self.down && self.while_down == WhileDown::Drop {
+        if self.down.as_ref().is_some_and(|down| down.drops(now)) {
             return self.lose(packet, out);
         }
         let mut offer = Admission::Accepted;
@@ -413,7 +452,7 @@ impl<P> Port<P> {
     }
 
     /// on `Timer::TxDone`: transmits the next packet. false if the port may not send yet:
-    /// `link_down` has moved that time since the timer was set
+    /// an outage has moved that time since the timer was set
     #[inline(always)]
     pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<P>) -> bool {
         if now < self.free_at {
@@ -509,11 +548,10 @@ impl<P> Port<P> {
         self.paused >> class & 1 != 0
     }
 
-    /// sends `frame` ahead of every packet queued, once the packet on the wire has left
+    /// sends `frame` ahead of every packet queued, once the packet on the wire has left.
+    /// simplified: gets through a link that is down. in hardware a pause expires and is sent
+    /// again, so none that ends meanwhile holds the far end for good
     pub(super) fn control(&mut self, now: Time, frame: Frame<P>, out: &mut impl Wire<P>) {
-        if now < self.down {
-            return;
-        }
         let Link {
             speed,
             preamble,
@@ -521,11 +559,19 @@ impl<P> Port<P> {
             delay,
             ..
         } = self.link;
-        let sent = self.free_at.max(now) + speed.time(u64::from(preamble + frame.bytes()));
-        self.free_at = sent + speed.time(ifg.into());
-        if self.armed {
-            // `tx_done` ignores the timer that is set, which now comes too early
-            self.wake(now, out);
+        let down = self.down.as_mut().filter(|down| now < down.until());
+        let wire = down.as_ref().map_or(self.free_at, |down| down.wire);
+        let sent = wire.max(now) + speed.time(u64::from(preamble + frame.bytes()));
+        let wire = sent + speed.time(ifg.into());
+        if let Some(down) = down {
+            down.wire = wire;
+        }
+        if wire > self.free_at {
+            self.free_at = wire;
+            if self.armed {
+                // `tx_done` ignores the timer that is set, which now comes too early
+                self.wake(now, out);
+            }
         }
         out.send(OutEdge(self.number), sent - now + delay, frame);
     }
@@ -546,22 +592,27 @@ impl<P> Port<P> {
         }
     }
 
-    /// the link is down until `until`, or up if that is not after `now`. the packet on
-    /// the wire goes on. true if the port sends from now, as on `Timer::TxDone`
-    pub fn link_down(
-        &mut self,
-        now: Time,
-        (until, packets): (Time, WhileDown),
-        out: &mut impl Wire<P>,
-    ) -> bool {
-        let Link { speed, ifg, .. } = self.link;
-        let wire = match self.counters.packets {
-            0 => Time::ZERO,
-            _ => self.leaving.0 + speed.time(ifg.into()),
-        };
-        let was = std::mem::replace(&mut self.free_at, wire.max(until));
-        (self.down, self.while_down) = (until, packets);
-        if until > now && packets == WhileDown::Drop {
+    /// the packet on the wire goes on. true if the port sends from now, as on
+    /// `Timer::TxDone`
+    pub fn link_down(&mut self, now: Time, outage: Outage, out: &mut impl Wire<P>) -> bool {
+        let wire = self.free_at;
+        let down = self.down.get_or_insert_with(|| {
+            Box::new(Down {
+                wire,
+                cut: Time::ZERO,
+                disabled: (Time::ZERO, WhileDown::Hold),
+            })
+        });
+        if now >= down.until() {
+            down.wire = wire;
+        }
+        match outage {
+            Outage::CableCut { until } => down.cut = down.cut.max(until),
+            Outage::Disabled { until, packets } => down.disabled = (until, packets),
+        }
+        let until = down.wire.max(down.until());
+        let was = std::mem::replace(&mut self.free_at, until);
+        if down.drops(now) {
             for class in 0..self.queues.len() {
                 let (_, queue, held) = &mut self.queues[class];
                 *held = 0;
@@ -582,7 +633,7 @@ impl<P> Port<P> {
     }
 
     pub fn is_up(&self, now: Time) -> bool {
-        now >= self.down
+        (self.down.as_ref()).is_none_or(|down| now >= down.until())
     }
 
     pub fn speed(&self) -> Speed {

@@ -5,7 +5,7 @@
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::packet::{Address, Connections, Frame, Headers, Packet};
-use super::port::{Admission, Port, WhileDown};
+use super::port::{Admission, Outage, Port};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
@@ -148,7 +148,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 return self.chassis.pause(now, from, (class, paused), out);
             }
             Frame::LossOfSignal { until, packets } => {
-                return self.link_down(now, from, (until, packets), out);
+                return self.link_down(now, from, Outage::Disabled { until, packets }, out);
             }
             Frame::Credits(update, counts) => {
                 return self.credits(now, from, (update, counts), out);
@@ -218,14 +218,14 @@ impl<H, S: Program<H>> Switch<H, S> {
         &mut self,
         now: Time,
         port: u32,
-        down: (Time, WhileDown),
+        outage: Outage,
         out: &mut impl Out<H, S>,
     ) {
         if port as usize >= self.chassis.ports.len() {
             return;
         }
-        let freed = self.chassis.link_down(now, port, down, out);
-        self.freed(now, port, freed, out);
+        let freed = self.chassis.link_down(now, port, outage, out);
+        self.freed(now, port, freed || outage.drops(now), out);
         let (program, mut asic) = self.parts(now, NONE, out);
         program.link_changed(port, &mut asic);
     }
@@ -398,12 +398,13 @@ impl<H, S: Program<H>> Chassis<H, S> {
         &mut self,
         now: Time,
         port: u32,
-        down: (Time, WhileDown),
+        outage: Outage,
         out: &mut impl Wire<HeadersOf<H, S>>,
     ) -> bool {
-        let (until, packets) = down;
-        if until <= now || packets == WhileDown::Hold {
-            return self.dequeue(now, port, out, |port, wire| port.link_down(now, down, wire));
+        if !outage.drops(now) {
+            return self.dequeue(now, port, out, |port, wire| {
+                port.link_down(now, outage, wire)
+            });
         }
         let at = &mut self.ports[port as usize];
         let wire = &mut Egress::<H, S, _> {
@@ -415,7 +416,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
                 shared.changed(class, at.held(class), 0);
             }
         }
-        let freed = at.link_down(now, down, wire);
+        let freed = at.link_down(now, outage, wire);
         if let Some(credits) = &mut self.credits {
             while let Some(freed) = credits.emptied(port) {
                 if let Some(from) = self.ports.get_mut(freed.0 as usize) {
@@ -527,7 +528,9 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     fn connect(&mut self, port: u32, connections: Connections) {
         let port = &mut self.chassis.ports[port as usize];
-        port.control(self.now, Frame::Connect(connections), self.out);
+        if port.is_up(self.now) {
+            port.control(self.now, Frame::Connect(connections), self.out);
+        }
     }
 
     fn notify_idle(&mut self, port: u32) {

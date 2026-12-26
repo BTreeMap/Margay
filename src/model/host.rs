@@ -4,7 +4,7 @@ use super::app::{Application, Host};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
-use super::port::{Admission, Port, WhileDown};
+use super::port::{Admission, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::routes::{Far, Onward};
 use super::{Loss, Record, Timer, Wire};
@@ -395,22 +395,21 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
         &mut self,
         now: Time,
         port: u32,
-        down: (Time, WhileDown),
+        outage: Outage,
         out: &mut OutOf<T, A, S>,
     ) {
         let (_, mut calls) = self.parts(now, out);
         if port as usize >= calls.below.ports.len() {
             return;
         }
-        if let (true, WhileDown::Drop, Some(credits)) =
-            (down.0 > now, down.1, &mut calls.below.credits)
-        {
+        if let (true, Some(credits)) = (outage.drops(now), &mut calls.below.credits) {
             while credits.emptied(port).is_some() {}
         }
         let freed = calls
             .below
-            .serve(port, |port, wire| port.link_down(now, down, wire));
-        calls.below.freed(port, freed, calls.transport);
+            .serve(port, |port, wire| port.link_down(now, outage, wire));
+        let emptied = freed || outage.drops(now);
+        calls.below.freed(port, emptied, calls.transport);
         calls.transport.link_changed(port, &mut calls.below);
         if calls.below.told {
             self.settle(now, out);

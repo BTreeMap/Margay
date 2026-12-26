@@ -7,7 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
-    NetworkError, NodeMap, OpenLoop, PortId, Queue, Random, Record, Speed, SwitchId, open_loop,
+    NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff,
+    open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -409,22 +410,36 @@ fn an_update_goes_into_a_packet_after_its_first_256_bytes() {
     assert!(waited > 3 && went > 3, "{waited} {went}");
 }
 
-/// credits stand for room that a switch must have, and fibers have none
+/// credits stand for room that a switch must have, and neither they nor pauses reach through
+/// a circuit switch
 #[test]
-fn a_network_without_room_for_its_credits_is_refused() {
+fn a_network_that_cannot_be_lossless_is_refused() {
     let credits = cbfc(1 << 1, CreditLimit::PerClass(160));
     let mut buffer = with(credits, 2);
     assert!(hosts(buffer, &[1, 1]).build().is_ok());
     buffer.size -= 1;
     let refused = hosts(buffer, &[1, 1]).build();
-    assert!(matches!(refused, Err(NetworkError::Cbfc(SwitchId(0)))));
-    let mut network = hosts(with(credits, 3), &[1, 1]);
-    let ocs = network.ocs(Duration::ZERO);
-    let fiber = network.fiber(SwitchId(0), ocs, LINK, &QUEUES, Duration::ZERO);
-    assert_eq!(fiber, Ok(0));
-    assert!(matches!(
-        network.build(),
-        Err(NetworkError::Cbfc(SwitchId(0)))
-    ));
+    assert!(matches!(refused, Err(NetworkError::Lossless(SwitchId(0)))));
+    let pfc = Pfc {
+        classes: 1 << 1,
+        xoff: Xoff::Bytes(0),
+        resume: 0,
+    };
+    let paused = Buffer {
+        pfc: Some(pfc),
+        ..Buffer::new(1 << 20)
+    };
+    for (buffer, lossless) in [
+        (with(credits, 3), true),
+        (paused, true),
+        (Buffer::new(1 << 20), false),
+    ] {
+        let mut network = hosts(buffer, &[1, 1]);
+        let ocs = network.ocs(Duration::ZERO);
+        let fiber = network.fiber(SwitchId(0), ocs, LINK, &QUEUES, Duration::ZERO);
+        assert_eq!(fiber, Ok(0));
+        let refused = matches!(network.build(), Err(NetworkError::Lossless(SwitchId(0))));
+        assert_eq!(refused, lossless);
+    }
     let _: PortId = (SwitchId(0), 1).into();
 }

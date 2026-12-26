@@ -305,6 +305,43 @@ fn a_port_that_sees_its_light_loses_what_is_under_way() {
     ran.conserves();
 }
 
+/// the fiber of switch 1 is cut for 100 packet times. switch 0 sees no light from it and
+/// loses the same 27 packets as when a circuit changes. it holds the others, and goes on 10 ns
+/// after the fiber is whole
+#[test]
+fn a_cut_fiber_is_seen_at_the_far_end_of_its_circuit() {
+    let mut fabric = fabric(2, Duration::ZERO, Duration::ZERO);
+    let (network, ocs) = (&mut fabric.network, fabric.ocs);
+    network.connect(ocs, 0, 1).unwrap();
+    network.detect_loss_of_signal(ocs, WhileDown::Hold).unwrap();
+    let [cut, whole] = [500, 600].map(|packets| Time::ZERO + FIRST + SLOT * packets);
+    network.cable_down(cut, (SwitchId(1), 1), whole).unwrap();
+    fabric.send(0, 1, 1_000);
+    let ran = fabric.run();
+    assert_eq!(ran.counters().no_circuit, 27);
+    let took = FIRST + SLOT * (600 + 473 - 1) + CABLE * 2 + ONWARD;
+    assert_eq!(ran.arrived(), arrived(973, took));
+    ran.conserves();
+}
+
+/// its own fiber is cut: switch 0 drops what waits and what comes until it is whole again, and
+/// the packet that is on the fiber then is lost
+#[test]
+fn a_port_drops_while_its_own_fiber_is_cut() {
+    let mut fabric = fabric(2, Duration::ZERO, Duration::ZERO);
+    let network = &mut fabric.network;
+    network.connect(fabric.ocs, 0, 1).unwrap();
+    let [cut, whole] = [500, 600].map(|packets| Time::ZERO + FIRST + SLOT * packets);
+    network.cable_down(cut, (SwitchId(0), 1), whole).unwrap();
+    fabric.send(0, 1, 1_000);
+    let ran = fabric.run();
+    let dropped = ran.run.node(ran.switches[0][1]).port(1).counters().dropped;
+    assert_eq!((ran.counters().no_circuit, dropped), (1, 100));
+    let took = FIRST + SLOT * 999 + ONWARD;
+    assert_eq!(ran.arrived(), arrived(899, took));
+    ran.conserves();
+}
+
 /// 1,000 packets from host 0 to host 2. by the circuit of the start they go through switch
 /// 1 and a link half as fast, which takes two packet times a packet. a circuit straight to
 /// switch 2 takes one, so a gap of 999 packet times, and the fixed delays the way through

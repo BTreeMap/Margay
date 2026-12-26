@@ -8,7 +8,7 @@ use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, RotorSchedule};
 use super::packet::{Address, CONTROL};
-use super::port::{Link, Port, Queue, WhileDown};
+use super::port::{Link, Outage, Port, Queue, WhileDown};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
@@ -69,8 +69,8 @@ pub struct Network<T: Transport, A: Application = (), S: Program<T::Header> = ()
     told: Vec<(Time, u32, S::Input)>,
     /// time, optical circuit switch, port, peer
     changes: Vec<(Time, u32, u32, Option<u32>)>,
-    /// time, end, port, until, packets meanwhile
-    downs: Vec<(Time, End, u32, Time, WhileDown)>,
+    /// time, end, port
+    downs: Vec<(Time, End, u32, Outage)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,9 +149,10 @@ pub enum NetworkError {
     /// no matching, one that is not mutual, or a first change later than one slot. of
     /// `routing_schedule`: no rotation, or rotations that never start over together
     RotorSchedule,
-    /// a buffer without the room its credits stand for at this switch, or a fiber to an optical
-    /// circuit switch in a network with credits
-    Cbfc(SwitchId),
+    /// this switch cannot keep a class lossless: its buffer has less room than its credits
+    /// stand for, or a fiber leads from it to one switch now and to another later, which knows
+    /// nothing of the first one's pauses and credits
+    Lossless(SwitchId),
     Input(InputError),
 }
 
@@ -177,10 +178,10 @@ impl std::fmt::Display for NetworkError {
                 )
             }
             NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
-            NetworkError::Cbfc(switch) => {
+            NetworkError::Lossless(switch) => {
                 write!(
                     f,
-                    "switch {} has no room for its credits, or a fiber",
+                    "switch {} cannot be lossless: no room for its credits, or a fiber",
                     switch.0
                 )
             }
@@ -469,7 +470,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// at `time` the cable at `port` is cut, and what waits at its ends is lost. it is
-    /// whole again at `until`
+    /// whole again at `until`, or once every other cut of it has ended too
     pub fn cable_down(
         &mut self,
         time: Time,
@@ -477,11 +478,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         until: Time,
     ) -> Result<(), NetworkError> {
         let port = port.into();
-        self.link_down(time, port, until, WhileDown::Drop)?;
-        match self.far(port) {
-            Some(far) => self.link_down(time, far, until, WhileDown::Drop),
-            None => Ok(()),
+        for (end, port) in [self.end(port)?, self.far(port)] {
+            (self.downs).push((time, end, port, Outage::CableCut { until }));
         }
+        Ok(())
     }
 
     /// every cable at `switch` is cut, as by a switch that fails. other switches find no
@@ -495,40 +495,37 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         (0..self.ports(switch)?).try_for_each(|port| self.cable_down(time, (switch, port), until))
     }
 
-    /// the port at the other end of the cable. none at an optical circuit switch, which
-    /// sends nothing of its own
-    fn far(&self, port: PortId) -> Option<PortId> {
+    /// the other end of the cable at `port`, which there is, and its port there
+    fn far(&self, port: PortId) -> (End, u32) {
         let (near, port) = match port {
             PortId::Host(host, port) => {
-                let address = self.address(host, port)?;
-                return Some(PortId::Switch(SwitchId(address.switch), address.port));
+                let far = self.hosts[host.0 as usize].0[port as usize];
+                return (End::Switch(far.switch), far.port);
             }
-            PortId::Switch(switch, port) => (switch.0, port as usize),
+            PortId::Switch(switch, port) => (switch.0, port),
         };
-        let (_, ports) = self.switches.get(near as usize)?;
-        match *ports.get(port)? {
+        let ports = &self.switches[near as usize].1;
+        let far = ports[port as usize];
+        let at = match far {
             End::Host(host) => {
-                let here = Address {
-                    switch: near,
-                    port: port as u32,
-                };
-                let (addresses, ..) = &self.hosts[host];
-                let port = addresses.iter().position(|address| *address == here)?;
-                Some(PortId::Host(HostId(host as u32), port as u32))
+                let mut addresses = self.hosts[host].0.iter();
+                addresses.position(|address| (address.switch, address.port) == (near, port))
             }
             End::Switch(far) => {
                 // cables between the same two switches are in one order at both
-                let earlier = (ports[..port].iter()).filter(|end| **end == End::Switch(far));
-                let back = (0..).zip(&self.switches[far as usize].1);
+                let earlier = ports[..port as usize].iter();
+                let earlier = earlier.filter(|end| **end == End::Switch(far)).count();
+                let back = self.switches[far as usize].1.iter().enumerate();
                 let mut back = back.filter(|(_, end)| **end == End::Switch(near));
-                let (port, _) = back.nth(earlier.count())?;
-                Some(PortId::Switch(SwitchId(far), port))
+                back.nth(earlier).map(|(port, _)| port)
             }
-            End::Ocs(..) => None,
-        }
+            End::Ocs(_, port) => Some(port as usize),
+        };
+        (far, at.expect("a cable has two ends") as u32)
     }
 
-    /// at `time` the link is down for what `port` sends, until `until`
+    /// at `time` the link is down for what `port` sends, until `until`, or up if that is not
+    /// after `time`. takes the place of what this said before, and leaves a cable cut that is
     pub fn link_down(
         &mut self,
         time: Time,
@@ -537,7 +534,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         packets: WhileDown,
     ) -> Result<(), NetworkError> {
         let (end, port) = self.end(port.into())?;
-        self.downs.push((time, end, port, until, packets));
+        let outage = Outage::Disabled { until, packets };
+        self.downs.push((time, end, port, outage));
         Ok(())
     }
 
@@ -829,9 +827,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         })
     }
 
-    /// whether each switch has the room its credits stand for
-    fn check_credits(&self) -> Result<(), NetworkError> {
-        let Some(buffer) = self.buffer.filter(|buffer| buffer.cbfc.is_some()) else {
+    /// whether each switch can keep its lossless classes
+    fn check_lossless(&self) -> Result<(), NetworkError> {
+        let lossless = |buffer: &Buffer| buffer.pfc.is_some() || buffer.cbfc.is_some();
+        let Some(buffer) = self.buffer.filter(lossless) else {
             return Ok(());
         };
         let short = (0..).zip(&self.switches).find(|(_, (_, ports))| {
@@ -839,7 +838,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             fiber || buffer.reserved(ports.len()) > buffer.size
         });
         match short {
-            Some((switch, _)) => Err(NetworkError::Cbfc(SwitchId(switch))),
+            Some((switch, _)) => Err(NetworkError::Lossless(SwitchId(switch))),
             None => Ok(()),
         }
     }
@@ -853,7 +852,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     {
         let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
-        self.check_credits()?;
+        self.check_lossless()?;
         let (routes, directory, leaves) = self.routes();
         let directory = Arc::new(directory);
         let mut nodes = 0;
@@ -1041,12 +1040,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
         for (at, port, packets) in dark {
             let until = Time::MAX;
-            let down = Input::LinkDown {
-                port,
-                until,
-                packets,
-            };
-            inputs.event(Time::ZERO, at, down)?;
+            let outage = Outage::Disabled { until, packets };
+            inputs.event(Time::ZERO, at, Input::LinkDown { port, outage })?;
         }
         for (optical, ocs) in self.optical.iter().zip(&ocs) {
             if let Some(rotation) = &optical.rotation {
@@ -1060,13 +1055,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 Input::Reconfigure { port, peer: to },
             )?;
         }
-        for (time, end, port, until, packets) in self.downs {
-            let down = Input::LinkDown {
-                port,
-                until,
-                packets,
-            };
-            inputs.event(time, node(end, port), down)?;
+        for (time, end, port, outage) in self.downs {
+            inputs.event(time, node(end, port), Input::LinkDown { port, outage })?;
         }
         for (time, switch, input) in self.told {
             inputs.event(time, NodeId(first[switch as usize]), Input::Program(input))?;

@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, InEdge, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Address, Ecn, Frame, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record, Timer,
-    Trim, Trimming, WhileDown,
+    Address, Ecn, Frame, Link, Loss, MarkAt, Marking, Outage, Packet, Port, Queue, Random, Record,
+    Timer, Trim, Trimming, WhileDown,
 };
 use std::num::NonZeroU32;
 
@@ -33,7 +33,7 @@ type Out = Outbox<Frame<()>, Timer<()>, Record<u32>>;
 #[derive(Clone, Hash)]
 enum Told {
     Send(Packet<()>),
-    Down(Time, WhileDown),
+    Down(Outage),
 }
 
 impl Node for End {
@@ -66,8 +66,8 @@ impl Node for End {
             (End::Near(port), Told::Send(packet)) => {
                 port.enqueue(now, packet, out);
             }
-            (End::Near(port), Told::Down(until, packets)) => {
-                port.link_down(now, (until, packets), out);
+            (End::Near(port), Told::Down(outage)) => {
+                port.link_down(now, outage, out);
             }
             (End::Far, _) => {}
         }
@@ -92,11 +92,22 @@ struct Given {
 struct Word {
     at: u64,
     until: u64,
-    packets: WhileDown,
+    /// none: the cable is cut
+    packets: Option<WhileDown>,
+}
+
+impl Word {
+    fn outage(&self) -> Outage {
+        let until = Time::from_ps(self.until);
+        match self.packets {
+            Some(packets) => Outage::Disabled { until, packets },
+            None => Outage::CableCut { until },
+        }
+    }
 }
 
 /// packets at even times, a few thousand bytes of them waiting at the busiest, and words at
-/// odd times: up at once, down for about a packet, or down for a hundred
+/// odd times: up at once, down for about a packet, or down for a hundred. one in five is a cut
 fn schedule(seed: u64) -> (Vec<Given>, Vec<Word>) {
     let (mut dice, mut at) = (Random::new(seed, 0, 1), 0);
     let given = (0..400).map(|_| {
@@ -107,47 +118,54 @@ fn schedule(seed: u64) -> (Vec<Given>, Vec<Word>) {
     let given: Vec<Given> = given.collect();
     let mut at = 1;
     let words = (0..80).map(|_| {
-        at += 2 * dice.below(50_000);
+        at += 2 + 2 * dice.below(50_000);
         let until = at + [0, dice.below(20_000), dice.below(1_000_000)][dice.below(3) as usize];
-        let packets = [WhileDown::Hold, WhileDown::Drop][dice.below(2) as usize];
+        let packets = match dice.below(5) {
+            0 | 1 => Some(WhileDown::Hold),
+            2 | 3 => Some(WhileDown::Drop),
+            _ => None,
+        };
         Word { at, until, packets }
     });
     (given, words.collect())
 }
 
-/// the last word at or before `time`
-fn said(words: &[Word], time: u64) -> Option<usize> {
-    words.iter().rposition(|word| word.at <= time)
+/// what becomes of a packet that comes at `time`: it is lost while any cut lasts, or else as
+/// the last word before that is no cut has it. none: the link is up
+fn state(words: &[Word], time: u64) -> Option<WhileDown> {
+    let said = || words.iter().take_while(|word| word.at <= time);
+    if said().any(|word| word.packets.is_none() && time < word.until) {
+        return Some(WhileDown::Drop);
+    }
+    let last = said().filter(|word| word.packets.is_some()).last()?;
+    last.packets.filter(|_| time < last.until)
 }
 
 /// the first moment from `time` on at which the link is up. a word counts from its own
-/// moment, where it comes before the port's timer and, if it is not the last word of that
-/// moment, before the next
-fn up_from(words: &[Word], mut time: u64) -> u64 {
-    let mut last = said(words, time);
-    while let Some(word) = last.filter(|last| time < words[*last].until) {
-        match words.get(word + 1) {
-            Some(next) if next.at <= words[word].until => (time, last) = (next.at, Some(word + 1)),
-            _ => return words[word].until,
-        }
-    }
-    time
+/// moment, where it comes before the port's timer
+fn up_from(words: &[Word], time: u64) -> u64 {
+    let changes = words.iter().flat_map(|word| [word.at, word.until]);
+    let mut changes: Vec<u64> = changes.filter(|at| *at > time).chain([time]).collect();
+    changes.sort_unstable();
+    let is_up = |at: &u64| state(words, *at).is_none();
+    changes
+        .into_iter()
+        .find(is_up)
+        .expect("no outage is for good")
 }
 
-/// a word that takes the link down and drops takes the packets that wait then, and those
-/// given while it holds. the others leave in the order given, each at the first moment the
-/// link is up once it is given and the packet before it has left
+/// an outage that drops takes the packets that wait as it begins, and those given while it
+/// lasts. the others leave in the order given, each at the first moment the link is up once it
+/// is given and the packet before it has left
 fn expected(given: &[Given], words: &[Word]) -> Seen {
     let (mut arrived, mut dropped, mut free) = (Vec::new(), Vec::new(), 0);
-    let drops = |word: &&Word| word.packets == WhileDown::Drop && word.at < word.until;
     for (number, packet) in (0..).zip(given) {
         let sent = up_from(words, packet.at.max(free));
-        let found = said(words, packet.at).map(|last| &words[last]);
-        let holds = |word: &&Word| packet.at < word.until;
+        let takes = |word: &&Word| word.packets != Some(WhileDown::Hold) && word.at < word.until;
         let while_it_waits = |word: &&Word| packet.at < word.at && word.at <= sent;
-        let taken = match found.filter(drops).is_some_and(|word| holds(&word)) {
-            true => Some(packet.at),
-            false => (words.iter().filter(drops).find(while_it_waits)).map(|word| word.at),
+        let taken = match state(words, packet.at) {
+            Some(WhileDown::Drop) => Some(packet.at),
+            _ => (words.iter().filter(takes).find(while_it_waits)).map(|word| word.at),
         };
         if let Some(at) = taken {
             dropped.push((at, number));
@@ -190,7 +208,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
         inputs.event(at, near, Told::Send(packet)).unwrap();
     }
     for word in words {
-        let down = Told::Down(Time::from_ps(word.until), word.packets);
+        let down = Told::Down(word.outage());
         inputs.event(Time::from_ps(word.at), near, down).unwrap();
     }
     let mut trace: Vec<(Time, NodeId, Record<u32>)> = Vec::new();
@@ -211,13 +229,13 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
 }
 
 /// words that lengthen a down time, cut it short, end it at once and change what happens
-/// to packets, in any order, while packets wait and while none does
+/// to packets, and cuts of the cable, in any order, while packets wait and while none does
 #[test]
 fn a_port_sends_when_its_link_is_up_and_its_wire_free() {
     for seed in 0..200 {
         let (given, words) = schedule(seed);
         let expected = expected(&given, &words);
-        let enough = expected.dropped.len() > 10 && expected.arrived.len() > 100;
+        let enough = expected.dropped.len() > 100 && expected.arrived.len() > 10;
         assert!(enough, "seed {seed}");
         assert!(run(&given, &words) == expected, "seed {seed}");
     }

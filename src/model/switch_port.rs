@@ -4,7 +4,7 @@
 
 use super::cbfc::CreditUpdate;
 use super::packet::{Frame, Packet};
-use super::port::{Port, WhileDown};
+use super::port::{Outage, Port};
 use super::program::{HeadersOf, Hop, Program};
 use super::routes::{Far, Onward};
 use super::{Loss, Record, Timer, Wire};
@@ -128,10 +128,10 @@ impl<H, S: Program<H>> SwitchPort<H, S> {
     pub(super) fn link_down<T, A, R, B>(
         &mut self,
         now: Time,
-        down: (Time, WhileDown),
+        outage: Outage,
         out: &mut Out<H, S, T, A, R, B>,
     ) {
         let (port, mut wire) = self.parts(out);
-        port.link_down(now, down, &mut wire);
+        port.link_down(now, outage, &mut wire);
     }
 }

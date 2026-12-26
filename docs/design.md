@@ -132,7 +132,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Packets a switch makes: return-to-sender, a congestion notice to the sender | NDP, Bolt | a program that makes a header of the transport | messages between switches are written, these two are not |
 | Traffic classes that share a port by weight | NDP (headers 10:1), UE traffic classes, RoCEv2 beside TCP | queue discipline | written, as deficit round robin. It counts bytes, where NDP counts packets |
 | A buffer shared by the ports of a switch, with dynamic thresholds | the switches DCQCN and HPCC are evaluated on | buffer accounting across ports | written |
-| PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | written |
+| PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | written, but not through an optical circuit switch |
 | Credit-based flow control per virtual channel | UE 1.1 §5.2 | the same with credits | written, but not through an optical circuit switch |
 | Link layer retry | UE 1.1 §5.1 | a link that sends a lost packet again, and all after it | written, as the time it takes |
 | Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
@@ -219,7 +219,9 @@ Nothing in margay today needs a hash that holds against someone who chooses its 
 
 A fault schedule is a list of input events. The faults reported in the MRC paper are of this kind: 20% loss on one path, 0.1% and 1% random loss at every NIC, a switch that stops forwarding during a job. Random loss draws from the seed, so a run with faults repeats like any other.
 
-A link that goes down is an input event at the port that sends on it. The event says until when, and whether the port holds the packets it is given meanwhile or drops them. The packet on the wire goes on. A later event may lengthen the time, shorten it or end it. `tests/port.rs` gives a port 200 random schedules of packets and of such events and compares every departure and every drop with arithmetic that reads the whole schedule ahead.
+A link goes down in two ways. A cable that is cut is a fault: both ends lose what they have queued and what comes meanwhile. Faults may overlap, as when a switch fails that a cut cable leads to, and the cable is whole once all of them have ended. A port that is disabled, by a command or by loss of signal, holds its packets or drops them. A later command takes the place of the one before, and no command mends a cable. In both cases the packet on the wire goes on, and pauses and credits get through all the same, because a port in hardware sends them again until they do.
+
+`tests/port.rs` gives a port 200 random schedules of packets, commands and cuts, and compares every departure and every drop with arithmetic that reads the whole schedule ahead. `tests/outage.rs` does the same for a path on which cables and switches fail. `tests/liveness.rs` cuts cables under TCP, RoCEv2 and Ultra Ethernet and checks that every flow ends.
 
 ### Optical circuit switches
 
@@ -255,13 +257,17 @@ The limits, the one that rules out most first. All are limits of what is written
 3. A host cannot attach to a circuit switch.
 4. A packet through a circuit switch is acted on at its last bit, so a cut-through switch behind it sees the packet one serialization delay late.
 5. A circuit switch is one node, which adds an event to every packet through it.
+6. No class is lossless in a network with a circuit switch, by PFC or by credits: a port would keep the pauses and credits of a switch that it is no longer connected to.
 
-Six tests hold against arithmetic, in `tests/circuit.rs` and `tests/demand.rs`, on every executor.
+A fiber that is cut leaves its circuit dark, and any circuit it is given meanwhile, until it is whole and the receivers have locked. The far end sees loss of signal, as when a circuit changes.
+
+Seven tests hold against arithmetic, in `tests/circuit.rs` and `tests/demand.rs`, on every executor.
 
 - A circuit lit for T and dark for d in turn, offered more than it carries, passes T/(T + d) of the packets when T and d are whole numbers of packet times and packets begin as the circuit is lit: 9,000 of 10,000 at 900 and 100. In general a lit time passes the packets that fit in it whole: a lit time of one and a half packets in every two passes one packet in two.
 - A transfer that is k times as slow on the fixed network ends at the same time with one reconfiguration whose gap is (k - 1) times its duration on the circuit, once the fixed delays of the two paths are taken off, and one packet time later with a gap one packet time longer.
 - With no reconfiguration, a run gives the trace of the same network with fixed cables.
 - Once a reconfiguration that outlasts the run has begun, no packet crosses on that circuit. Packets that crossed before still arrive.
+- A fiber that is cut for 100 packet times loses the packets under way until the far end has seen it, 27 at 260 ns and 10.2 ns a packet, and none after that.
 - The packets hosts sent are those delivered, dropped at a port and lost at the circuit switch.
 - Racks that circuits connect by demand are an input-queued switch: in 20 random scenarios each of 36 flows ends at the picosecond that a separate model of such a switch gives, with the same matchings and the same gaps.
 

@@ -44,8 +44,8 @@ pub use ocs::{Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
 pub use port::{
-    Admission, Link, LossModel, MarkAt, Marking, Port, PortCounters, Queue, QueueDiscipline, Speed,
-    Trimming, WhileDown, cable,
+    Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
+    QueueDiscipline, Speed, Trimming, WhileDown, cable,
 };
 pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
@@ -90,12 +90,8 @@ pub enum Input<A, S = Infallible> {
     Reconfigure { port: u32, peer: Option<u32> },
     /// to an optical circuit switch: go on to the next matching now, and after every slot
     Rotate,
-    /// to a host or a switch: the link at `port` is down until `until`
-    LinkDown {
-        port: u32,
-        until: Time,
-        packets: WhileDown,
-    },
+    /// the link at `port`. an optical circuit switch sees `Outage::CableCut` alone
+    LinkDown { port: u32, outage: Outage },
 }
 
 /// a packet that did not get through whole
@@ -287,24 +283,19 @@ where
         match (self, input) {
             (Device::Host(host), Input::App(input)) => host.input(now, input, out),
             (Device::Switch(switch), Input::Program(input)) => switch.input(now, input, out),
-            (
-                Device::Host(host),
-                Input::LinkDown {
-                    port,
-                    until,
-                    packets,
-                },
-            ) => host.link_down(now, port, (until, packets), out),
-            (
-                Device::Switch(switch),
-                Input::LinkDown {
-                    port,
-                    until,
-                    packets,
-                },
-            ) => switch.link_down(now, port, (until, packets), out),
-            (Device::SwitchPort(port), Input::LinkDown { until, packets, .. }) => {
-                port.link_down(now, (until, packets), out);
+            (Device::Host(host), Input::LinkDown { port, outage }) => {
+                host.link_down(now, port, outage, out);
+            }
+            (Device::Switch(switch), Input::LinkDown { port, outage }) => {
+                switch.link_down(now, port, outage, out);
+            }
+            (Device::SwitchPort(port), Input::LinkDown { outage, .. }) => {
+                port.link_down(now, outage, out);
+            }
+            (Device::Ocs(ocs), Input::LinkDown { port, outage }) => {
+                if let Outage::CableCut { until } = outage {
+                    ocs.fiber_cut(now, port, until, out);
+                }
             }
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
                 ocs.reconfigure(now, [(port, peer)], out);

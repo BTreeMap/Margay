@@ -21,13 +21,16 @@ pub struct Fiber {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Circuit {
     peer: u32,
-    /// packets that begin earlier are lost
+    lit: Time,
+    /// the receiver has locked: packets that begin earlier are lost
     since: Time,
 }
 
 #[derive(Clone, Debug)]
 struct Port {
     fiber: Fiber,
+    /// the fiber is cut until then
+    cut: Time,
     circuit: Option<Circuit>,
     /// the last circuit that ended after light had returned on it, and when it ended.
     /// one is enough: a packet passes on an ended circuit only at the moment it ended, and
@@ -81,6 +84,7 @@ impl Ocs {
     pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>) -> Ocs {
         let port = |fiber| Port {
             fiber,
+            cut: Time::ZERO,
             circuit: None,
             was: None,
         };
@@ -139,9 +143,7 @@ impl Ocs {
         connections: impl IntoIterator<Item = (u32, Option<u32>)>,
         out: &mut impl Wire<P>,
     ) {
-        let circuits =
-            |ocs: &Ocs| -> Vec<_> { ocs.ports.iter().map(|port| port.circuit).collect() };
-        let before = self.loss_of_signal.map(|_| circuits(self));
+        let before = self.before();
         let lit = now + self.reconfiguration;
         for (port, peer) in connections {
             match peer {
@@ -149,19 +151,45 @@ impl Ocs {
                 None => self.disconnect(now, port),
             }
         }
-        if let (Some(packets), Some(before)) = (self.loss_of_signal, before) {
-            self.show(lit, packets, &before, out);
-        }
+        self.show(&before, out);
     }
 
-    /// tells the far end of each port whose circuit is not that of `before`
-    fn show<P>(
-        &self,
-        lit: Time,
-        packets: WhileDown,
-        before: &[Option<Circuit>],
+    /// the fiber at `port` is cut until `until`, or for longer if this said so before. what
+    /// `port` is connected to meanwhile gets no light from it
+    pub(super) fn fiber_cut<P>(
+        &mut self,
+        now: Time,
+        port: u32,
+        until: Time,
         out: &mut impl Wire<P>,
     ) {
+        let before = self.before();
+        let Some(end) = self.ports.get_mut(port as usize) else {
+            return;
+        };
+        end.cut = end.cut.max(until);
+        if let Some(Circuit { peer, lit, .. }) = end.circuit
+            && now < end.cut
+        {
+            self.disconnect(now, port);
+            self.light((port, peer), Some(lit));
+        }
+        self.show(&before, out);
+    }
+
+    /// the circuits, for `show`
+    fn before(&self) -> Vec<Option<Circuit>> {
+        let told = self.loss_of_signal.map(|_| &self.ports);
+        let ports = told.into_iter().flatten();
+        ports.map(|port| port.circuit).collect()
+    }
+
+    /// tells the far end of each port whose circuit is not that of `before`, if they detect
+    /// loss of signal
+    fn show<P>(&self, before: &[Option<Circuit>], out: &mut impl Wire<P>) {
+        let Some(packets) = self.loss_of_signal else {
+            return;
+        };
         for (number, (port, before)) in (0..).zip(self.ports.iter().zip(before)) {
             if port.circuit == *before {
                 continue;
@@ -174,8 +202,9 @@ impl Ocs {
             } = port.fiber;
             // the link is up again once both receivers have locked
             let locked = |peer: u32| lock.max(self.ports[peer as usize].fiber.lock);
-            let until = (port.circuit).map(|to| lit + (delay - latency) + locked(to.peer));
-            let until = until.unwrap_or(Time::MAX);
+            let until = (port.circuit)
+                .and_then(|to| to.lit.checked_add(delay - latency + locked(to.peer)))
+                .unwrap_or(Time::MAX);
             out.send(
                 OutEdge(number),
                 delay,
@@ -190,11 +219,25 @@ impl Ocs {
         if a == b || a.max(b) as usize >= self.ports.len() || self.peer(a) == Some(b) {
             return;
         }
-        for (port, peer) in [(a, b), (b, a)] {
+        for port in [a, b] {
             self.disconnect(now, port);
+        }
+        self.light((a, b), lit);
+    }
+
+    /// a circuit between `a` and `b`, neither of which has one. light returns at `lit`, or
+    /// once both fibers are whole
+    fn light(&mut self, (a, b): (u32, u32), lit: Option<Time>) {
+        let whole = |port: u32| self.ports[port as usize].cut;
+        let lit = lit.map(|lit| lit.max(whole(a)).max(whole(b)));
+        for (port, peer) in [(a, b), (b, a)] {
             let lock = self.ports[peer as usize].fiber.lock;
-            let since = lit.map_or(Time::ZERO, |lit| lit + lock);
-            self.ports[port as usize].circuit = Some(Circuit { peer, since });
+            let since = lit.map(|lit| lit.checked_add(lock).unwrap_or(Time::MAX));
+            self.ports[port as usize].circuit = Some(Circuit {
+                peer,
+                lit: lit.unwrap_or(Time::ZERO),
+                since: since.unwrap_or(Time::ZERO),
+            });
         }
     }
 
@@ -345,6 +388,42 @@ mod tests {
         ocs.reconfigure(at(5_000_000), [(1, Some(0))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 1, 1_000), Some(0));
+    }
+
+    /// 0 and 1 are connected. the fiber of 0 is cut at 5 us, that of 1 a moment later, and
+    /// the circuit is dark until both are whole and the receivers have locked. so is one that
+    /// 0 is given meanwhile
+    #[test]
+    fn a_circuit_is_dark_while_a_fiber_of_it_is_cut() {
+        let fiber = Fiber {
+            lock: Duration::from_ns(500),
+            ..FIBER
+        };
+        let ocs = Ocs::new(Duration::from_us(1), vec![fiber; 3]).connected(0, 1);
+        let mut ocs = ocs.detected(Some(WhileDown::Hold));
+        let mut log = Log::default();
+        ocs.fiber_cut(at(5_000_000), 0, at(8_000_000), &mut log);
+        assert_eq!(log.0, [(0, 10, 8_510), (1, 10, 8_510)]);
+        // a packet whose last bit is at the switch by then has crossed
+        assert_eq!(ocs.through(at(5_000_000), 1, 1_000), Some(0));
+        assert_eq!(ocs.through(at(5_000_001), 1, 1_000), None);
+        ocs.fiber_cut(at(6_000_000), 0, at(7_000_000), &mut log);
+        ocs.fiber_cut(at(6_000_000), 2, at(7_000_000), &mut log);
+        assert_eq!(log.0.len(), 2, "nothing new");
+        ocs.fiber_cut(at(6_000_000), 1, at(9_000_000), &mut log);
+        assert_eq!(log.0[2..], [(0, 10, 9_510), (1, 10, 9_510)]);
+        let mut same = ocs.clone();
+        assert_eq!(same.through(at(9_500_000 + PACKET - 1), 0, 1_000), None);
+        assert_eq!(same.through(at(9_500_000 + PACKET), 0, 1_000), Some(1));
+        same.fiber_cut(at(9_800_000), 0, Time::MAX, &mut Log::default());
+        assert_eq!(same.through(at(1 << 60), 0, 1_000), None);
+        // 0 goes to 2, whose fiber is whole again as light could return
+        ocs.reconfigure(at(6_000_000), [(0, Some(2))], &mut log);
+        let gone = Time::MAX.as_ps() / 1_000;
+        let told = [(0, 10, 8_510), (1, 10, gone), (2, 10, 8_510)];
+        assert_eq!(log.0[4..], told);
+        assert_eq!(ocs.through(at(8_500_000 + PACKET - 1), 2, 1_000), None);
+        assert_eq!(ocs.through(at(8_500_000 + PACKET), 2, 1_000), Some(0));
     }
 
     /// 0 and 1 were connected, as were 2 and 3. at 5 us 0 goes to 2, dark for 1 us. the
