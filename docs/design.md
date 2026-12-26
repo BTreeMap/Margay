@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and four transports: Ultra Ethernet's with NSCC and the path handling of MRC, TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. Routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer and PFC, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC and PowerTCP, TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. Routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 
@@ -13,13 +13,13 @@ The first table defines the simulation terms.
 | Term | Meaning |
 | --- | --- |
 | Simulated time | Unsigned 64-bit picoseconds since the start of a run: 213 days. Wall-clock time is what the simulator itself takes. |
-| Node | A unit of state with a handler for each source of events: a host, a switch, an optical circuit switch. Each node is a logical process: it handles its events in timestamp order. |
-| Edge | One direction of a link between two nodes, with a minimum delay of at least 1 ps. Messages on an edge arrive in the order sent. |
+| Node | A unit of state with a handler for each source of events: a host, a switch or one port of it, an optical circuit switch. Each node is a logical process: it handles its events in timestamp order. |
+| Edge | One direction of a link from a node to another, or to a group of nodes of which each message goes to one, with a minimum delay of at least 1 ps. Messages on an edge arrive in the order sent. |
 | Event | One call of a handler of a node at one timestamp. Its source is an input given before the run, a timer the node set, or a message on an incoming edge. Each source has a type of its own. |
 | Simultaneous events | Events with one timestamp at one node. The tie-breaking rule orders them by source: inputs, then timers, then edges by number, then by the order sent. |
-| Lookahead | Of an edge, its minimum delay. Of a partitioning, the least lookahead of an edge between two partitions. |
-| Partition | A set of nodes that one thread advances together from one event queue. |
-| Executor | The program that delivers events to nodes. `Sequential` is the reference. `Parallel` is conservative: it never delivers an event that a later arrival could precede. |
+| Executor | The program that delivers events to nodes. `Sequential` is the reference. `Parallel` is the fast one, on one thread or several. It is conservative: it never delivers an event that a later arrival could precede. |
+| Pass | One round of `Parallel` over the nodes that have events. |
+| Lookahead | The simulated time that a pass takes every node further. In a network whose switches run port by port, the least delay from one host to another. |
 | Trace | The records handlers emit, in order of time and node. Every statistic is computed from it. |
 | Checksum | 64 bits over the events each node received, to compare two runs. It detects accidents and is no proof of identity. |
 | Packet-hop | One packet transmitted on one link: the unit in which margay reports its cost. |
@@ -84,27 +84,29 @@ For example, hosts A and B each connect to switch S by 2 m of cable, and each se
 
 ### Executors
 
-`Sequential` keeps all pending events in one queue and delivers the least. It is the reference of principle 2. A run only adds events later than the one being delivered, so the queue is a radix heap: it files an event by the highest digit in which its timestamp differs from the last one delivered, and orders simultaneous events only when it reaches them, a few by sorting and 64 or more by counting sort ([performance.md](performance.md#simultaneous-events)).
+`Sequential` keeps all pending events in one binary heap and delivers the least. It is the reference of principle 2, short enough to check by reading, and it is slow.
 
-`Parallel` divides the nodes into partitions and runs them on one or more threads. A result can depend on how a model is divided into nodes, which its author chooses. It cannot depend on partitions or threads, which the executor chooses.
+`Parallel` is the one to use, on one thread as on many. It has no queue of all events. The messages and timers that are pending for a node are kept with that node, and the executor goes over the nodes in passes. A pass gives each node every event up to a bound, in the order of `Sequential`. The bound is safe if no event before it can still be sent to the node, which is the rule of Chandy and Misra ([Misra's 1986 survey](https://doi.org/10.1145/6462.6485) has the proof on paper).
 
-Synchronization is conservative, by the rule of Chandy and Misra ([Misra's 1986 survey](https://doi.org/10.1145/6462.6485) has the proof on paper): a node may handle an event once no earlier event can still reach it. `Parallel` applies the rule in windows. If the earliest pending event is at time t, no message sent from t on reaches another partition before t plus the lookahead. Each partition therefore delivers its own events before that time without hearing from the others. Then messages between partitions are handed over, and the next window starts at the earliest event pending.
+The bound comes from distances in the graph. Some nodes are chosen to begin, enough of them that every cycle of edges goes through one. In a network those are the hosts. The reach of a node is the least delay on a path to it from a node that begins, and the lookahead is the least delay on a path from one that begins to another or back to itself. Once all that begin have run to time t, every other node can run to t plus its reach, if those on the way to it have. Then all that begin can run to t plus the lookahead, and the next pass follows. [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) bounds a node by its distance to others in the same way, and so does Ayani, *A parallel simulation scheme based on the distance between objects* (1989).
 
-Two rules place nodes in partitions. A node with a single neighbour shares its neighbour's partition, so a host is with its switch. The two ends of an edge shorter than half the median edge delay share a partition, because one short edge between partitions would shorten every window. In a fabric with 2 m to each host, 50 m between switches and a switch latency of 250 ns, the partitions are the racks and the spine switches, and the lookahead is 500 ns. Partitions are dealt to threads by weight, the heaviest first. [Unison](https://doi.org/10.1145/3627703.3629574), a conservative parallel kernel for ns-3, also cuts the topology at long link delays and balances load between threads.
+For example, two hosts hang on one switch with 2 m of cable each. The switch latency is 250 ns, and a host acts on a packet 500 ns after its last bit. The reach of a port of the switch is 260 ns and the lookahead is 770 ns. At 800 Gb/s that is 18 packets of 4 KiB for each port in each pass, whatever the length of the other cables in the network.
 
-Each partition keeps the records of a window, and the calling thread sorts them by time and node before the sink sees them. A send that breaks a rule of the kernel stops the run at the end of its window, and the run returns the violation `Sequential` would meet first. The executor has no unsafe code.
+This works only if no shorter cycle avoids the hosts, and a switch that is one node makes one: a packet to the next switch, and whatever that switch sends back. But the output ports of a switch have nothing to do with each other as long as queues have a size of their own. So a port is a node, and whoever sends to a switch looks up in the routes of that switch which of its ports a packet leaves at. Along shortest paths in a leaf-spine or a fat tree a packet that has come down does not go up again, so no cycle of ports is left. A switch whose queues share a buffer, that sends PFC pauses, or whose program forwards packets stays one node. The lookahead of such a network is about the delay of one link. `tests/port_by_port.rs` runs networks both ways and compares when each flow ends, each packet lost, trimmed or dropped, and the counters of each port.
 
-Optimistic execution, which runs ahead and rolls back, is left out. It needs every model to save and restore its state, and it adds the rollback to what has to be proved.
+A pass visits nodes cluster by cluster: what comes down to a switch, the hosts there, what leaves them for elsewhere. What a node sends inside its cluster is read a moment later, while it is still in the cache. The first part of a cluster is one step behind the rest within a pass, which changes no bound. A node with nothing pending is not visited and costs nothing: a calendar holds the next pass of every node that has events.
 
-How much there is to gain depends on delay. In the 10 ns of a rack cable a 64-port switch at 800 Gb/s under full load receives about 16 packets of 4 KiB. In the 500 ns of 100 m it receives about 780. A partition gains when its window holds many of its events, because its state is read into the cache once for all of them.
+Threads have a share of the clusters each, and all wait for each other once a pass, or more often where an order within the pass demands it. A result can depend on how a model is divided into nodes, which its author chooses. It cannot depend on passes or threads, which the executor chooses.
 
-The next kernel keeps no event queue inside a partition. Messages on an edge arrive in the order sent, so each edge is a FIFO queue, and a node runs as far as the clocks of its neighbours allow. [roadmap.md](roadmap.md#what-010-means) has its state.
+Records are sorted by time and node before the sink sees them, once every node has run past their time. A send that breaks a rule of the kernel stops its node, the others run up to the time of the violation, and the run returns the violation `Sequential` would meet first. The executor has no unsafe code.
+
+Optimistic execution, which runs ahead and rolls back, is left out. It needs every model to save and restore its state, and it adds the rollback to what has to be proved. Approximate acceleration is discussed in [acceleration.md](acceleration.md).
 
 ## Models
 
-Everything a network engineer would name is a model: a port, a queue, a switch, a NIC, a transport, a workload. A node holds the state that has to change together with no delay, so a host is one node and a switch is one node. A link is two edges. It has no node and no events of its own.
+Everything a network engineer would name is a model: a port, a queue, a switch, a NIC, a transport, a workload. A node holds the state that has to change together with no delay. A host is one node. A switch is one node where its ports share something, and a node for each port where they do not. A link is two edges. It has no node and no events of its own.
 
-Switch latency is added to the minimum delay of every edge into the switch, so it costs no event. It also lengthens those edges from the 10 ns of a rack cable to 260 ns for a switch latency of 250 ns ([Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), by Broadcom's figure), and that delay is the lookahead a parallel executor uses. What this simplifies: a switch's queues see a packet only at the end of that time.
+Switch latency is added to the minimum delay of every edge into the switch, so it costs no event and lengthens the lookahead. Broadcom gives 250 ns for [Tomahawk Ultra](https://www.broadcom.com/products/ethernet-connectivity/switching/strataxgs/bcm78920-series), where 2 m of cable take 10 ns. What this simplifies: a switch's queues see a packet only at the end of that time.
 
 Link layer retry shows why the kernel has no notion of a packet. Its acknowledgements and the credits of flow control are 8-byte control ordered sets sent between frames (UE 1.1 §6.2), and the bytes a frame takes on the wire depend on where the frame before it ended (§5.5). A kernel that counted packets or wire bytes would have needed a change for each. Here both are messages on an edge, and the port models at the two ends give them meaning.
 
@@ -208,7 +210,7 @@ An optical circuit switch steers light. It reads no header and stores nothing. T
 - A new circuit is dark for the reconfiguration delay and then the lock time. A packet is lost if any part of it crosses the switch while its circuit is dark, and the time that counts is the packet's time at the switch.
 - Nothing knows the demand elsewhere without a message. A controller is a node with cables of its own.
 
-In the kernel the switch is a node and its fibers are edges. The matching is state of the node, and a reconfiguration is an event the node handles. Edges stay as they were made, so partitions and lookahead stay too.
+In the kernel the switch is a node and its fibers are edges. The matching is state of the node, and a reconfiguration is an event the node handles. Edges stay as they were made, so the lookahead stays too. The packet switches of such a network are one node each.
 
 A packet reaches the switch as one event, at its last bit. The switch knows the packet's size and the link speed, so it knows when the first bit came. The packet passes if its circuit was lit from the first bit to the last, and is lost otherwise, with a record in the trace.
 
@@ -260,8 +262,9 @@ Proved means a machine-checked proof about the Rust code that runs. Checked mean
 | --- | --- |
 | A send respects its edge's minimum delay and order, and time does not overflow | checked on every send |
 | Input is well formed | checked before the first event |
-| The sequential executor delivers each node's events once, in order | assumed until proved |
-| The parallel executor delivers the same sequences and the same trace | assumed until proved. The tests compare checksums and traces of both executors on every scenario |
+| `Sequential` delivers each node's events once, in order | assumed until proved |
+| `Parallel` delivers the same sequences and the same trace | assumed until proved. The tests compare checksums and traces of both executors on every scenario |
+| Ports that run on their own fare as in a whole switch | tested on three networks, with every flow, loss and counter compared |
 | Handlers are pure | assumed. The lints and the checksum are evidence |
 | A model follows its specification | measured against the specification's text and a second implementation |
 | A model matches hardware | measured against published testbed results |
@@ -270,7 +273,7 @@ Proved means a machine-checked proof about the Rust code that runs. Checked mean
 
 Proofs will be written in [Verus](https://github.com/verus-lang/verus), at a pinned version, on the Rust code that runs. Nothing is proved today. Proofs start when the kernel's interface has stopped changing, because proof is the expensive part: the case studies in the [Verus paper](https://doi.org/10.1145/3694715.3695952) have 31,000 lines of proof for 6,100 lines of code. Principle 4 bounds that cost: the kernel's proof mentions no protocol, so no model can break it.
 
-The proofs planned, in order: the event queue returns the least event and loses none. The sequential executor delivers each node's events once, in order. The parallel executor delivers the same sequences. Every packet a port accepts is transmitted, dropped with a record, or still queued. We found no machine-checked proof of a parallel simulation kernel in two searches, so the third may not succeed. If it does not, its basis stays checked.
+The proofs planned, in order: a pass gives a node no event past its bound, and no event is sent to a node before a bound it has reached. Every event is delivered once, in the order of `Sequential`. Every packet a port accepts is transmitted, dropped with a record, or still queued. We found no machine-checked proof of a parallel simulation kernel in two searches, so the second may not succeed. If it does not, its basis stays checked.
 
 ### The checksum
 
@@ -284,7 +287,7 @@ A proof shows that code follows its model. It cannot show that the model matches
 
 A program gives the nodes, the edges and the input events, and each is checked when it is given: every edge connects two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. A file format for inputs is not decided.
 
-The kernel and the models are Rust only. C and C++ are allowed in bindings that let an existing program use margay, and nowhere else. The first such program is [ASTRA-sim](https://github.com/astra-sim/astra-sim), which turns a [Chakra](https://github.com/mlcommons/chakra) trace of a training workload into messages between hosts and leaves their delivery to a network backend with four main operations: send bytes from one host to another and call back on delivery, expect a message, call back after a delay, and read the clock. The binding will export those from Rust with a C ABI. It has costs. The foreign code runs as one node on the sequential executor, because it can answer a delivery with a new message at once. The kernel also cannot see whether foreign code is pure, so such a run lists repeatability as assumed.
+The kernel and the models are Rust only. C and C++ are allowed in bindings that let an existing program use margay, and nowhere else. The first such program is [ASTRA-sim](https://github.com/astra-sim/astra-sim), which turns a [Chakra](https://github.com/mlcommons/chakra) trace of a training workload into messages between hosts and leaves their delivery to a network backend with four main operations: send bytes from one host to another and call back on delivery, expect a message, call back after a delay, and read the clock. The binding will export those from Rust with a C ABI. It has costs. The foreign code can answer a delivery with a new message at once, so everything it does counts as one node, with no delay to run ahead by. The kernel also cannot see whether foreign code is pure, so such a run lists repeatability as assumed.
 
 Models emit records, and the trace is those records in order of time and node. A run chooses which records to keep, and no handler can read that choice. The file format is not decided.
 
@@ -298,11 +301,9 @@ The table shows the core time for two workloads on 100,000 endpoints at 800 Gb/s
 | 100 ns | 270 core-hours | 2.7 core-hours |
 | 1 µs | 2,700 core-hours | 27 core-hours |
 
-Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 110 to 341 ns per packet-hop on the sequential executor, more as the network grows, and 64 to 110 ns on the parallel one with two threads. A program written by hand for one of those networks takes 13 to 29 ns ([performance.md](performance.md#the-floor)). On NDP in a fat tree of 432 hosts margay takes a seventh to a quarter of htsim's wall-clock time, on DCTCP through one link a 56th to a 45th of ns-3's, and on hundreds of TCP flows through one buffer a fifth to a third of ns-2's ([reproductions.md](reproductions.md)).
+Each factor of ten moves a study between minutes, hours and days. On a cloud machine with two cores margay takes 76 to 118 ns per packet-hop on one thread and 53 to 86 on two, more as the network grows. A program written by hand for one of those networks takes 13 to 28 ns ([performance.md](performance.md#the-floor)). Beside other simulators on the same traffic it takes a fifth to a seventh of the time of uet-htsim, a 16th to a 24th of that of the HPCC authors' ns-3, and a 45th to a 56th of that of ns-3.49 for TCP through one link ([reproductions](../reproductions/README.md)).
 
 ## Not decided
 
-- How a buffer shared between the ports of a switch is modelled. Each queue has its own size today.
-- Whether partitions should be coarser than racks when a window holds few events of each.
 - The formats of the input files and the trace.
 - Whether margay reads Chakra traces itself, which would remove the costs of the binding and repeat work ASTRA-sim has done.

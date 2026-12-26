@@ -76,7 +76,7 @@ ECMP puts two flows on each uplink, so each gets 5 Gb/s.
 
 ## Results reproduced
 
-The table gives each published result, what margay gets, and what it was compared with. [reproductions.md](https://github.com/BTreeMap/Margay/blob/main/docs/reproductions.md) has the scenarios, the commands and the differences traced to their causes.
+The table gives each published result, what margay gets, and what it was compared with. [reproductions](https://github.com/BTreeMap/Margay/tree/main/reproductions) has the scenarios, the commands and the differences traced to their causes.
 
 | Result | margay | Compared with |
 | --- | --- | --- |
