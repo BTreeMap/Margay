@@ -2,6 +2,7 @@
 //! every host. integers only, so a workload is the same on every machine. `presets` has
 //! published distributions. or read from a connection matrix
 
+use super::FormatError;
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 
@@ -165,36 +166,13 @@ pub fn poisson(
     arrivals
 }
 
-/// where a connection matrix cannot be read
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct MatrixError {
-    /// from 1. none if the file is not whole
-    pub line: Option<usize>,
-    /// what is wrong or missing
-    pub word: String,
-}
-
-impl std::fmt::Display for MatrixError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.line {
-            Some(line) => write!(f, "connection matrix, line {line}: {}", self.word),
-            None => write!(f, "connection matrix: {}", self.word),
-        }
-    }
-}
-
-impl std::error::Error for MatrixError {}
-
 /// the flows of a connection matrix, htsim's file format, in the order of the file:
 /// `7->5 id 1 start 0 size 2000000`, with the start in us. an id is read and not kept.
 /// anything else on a line, a trigger for one, is an error
-pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, MatrixError> {
+pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
     let (mut arrivals, mut nodes, mut connections) = (Vec::new(), None, None);
     for (number, line) in text.lines().enumerate() {
-        let wrong = |word: &str| MatrixError {
-            line: Some(number + 1),
-            word: word.to_owned(),
-        };
+        let wrong = |word: &str| FormatError::at(number, word);
         let mut words = line.split_whitespace();
         let first = match words.next() {
             Some(word) if !word.starts_with('#') => word,
@@ -236,13 +214,11 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, MatrixError> {
             size: size.ok_or_else(|| wrong("no size"))?,
         });
     }
-    match connections {
-        Some(connections) if connections as usize != arrivals.len() => Err(MatrixError {
-            line: None,
-            word: format!("{} flows, not {connections}", arrivals.len()),
-        }),
-        _ => Ok(arrivals),
+    if connections.is_some_and(|given| given as usize != arrivals.len()) {
+        let word = format!("{} connections, not as many as it says", arrivals.len());
+        return Err(FormatError::whole(&word));
     }
+    Ok(arrivals)
 }
 
 #[cfg(test)]
@@ -299,7 +275,11 @@ mod tests {
         stops("0->1 start -1 size 1", Some(1), "-1");
         stops("0->1 id 1 trigger 1 size 1", Some(1), "trigger");
         stops("trigger id 1 oneshot", Some(1), "trigger");
-        stops("Connections 2\n0->1 start 0 size 1", None, "1 flows, not 2");
+        stops(
+            "Connections 2\n0->1 start 0 size 1",
+            None,
+            "1 connections, not as many as it says",
+        );
     }
 
     /// 100,000 times from a mean of 1 us: the mean, and the mean square, which is twice

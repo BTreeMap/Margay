@@ -143,6 +143,8 @@ pub enum NetworkError {
     NoSuchPort(u32),
     /// a fat tree of switches of this many ports: half go up and half down
     FatTree(u32),
+    /// a cable of a `Topology` between two nodes that are both hosts
+    Cable(u32, u32),
     /// no matching, one that is not mutual, or a first change later than one slot. of
     /// `routing_schedule`: no rotation, or rotations that never start over together
     RotorSchedule,
@@ -173,6 +175,7 @@ impl std::fmt::Display for NetworkError {
                     "a fat tree of switches of {ports} ports, not an even number"
                 )
             }
+            NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
             NetworkError::Cbfc(switch) => {
                 write!(
                     f,
