@@ -430,7 +430,7 @@ fn a_held_window_waits_out_the_round_trip_after_a_cut() {
     assert!(longer > 1.05 && longer < 1.2, "{longer}");
 }
 
-/// Linux also brings the window down over the round trip (RFC 6937). the queue stays
+/// Linux also brings the window down over the round trip (RFC 9937). the queue stays
 /// above the threshold for longer, so the marks that keep coming reduce the window again
 #[test]
 fn a_spread_cut_comes_down_over_the_round_trip() {

@@ -27,6 +27,8 @@ pub(super) struct Sender<C> {
     /// the most in flight of late, and what `snd_una` has to reach for that to be long ago
     peak: (u64, u64),
     dupacks: u32,
+    /// `SafeACK` of RFC 9937: the last ACK acknowledged new data and showed no loss
+    safe_ack: bool,
     state: State,
     /// everything sent when the last loss was found. until `snd_una` reaches it there is no
     /// second reduction
@@ -108,7 +110,7 @@ enum State {
     Loss,
 }
 
-/// RFC 6937
+/// RFC 9937
 #[derive(Clone)]
 struct Prr {
     /// where cwnd ends
@@ -146,6 +148,7 @@ impl<C: CongestionControl> Sender<C> {
             ssthresh: window.ssthresh,
             peak: (0, 0),
             dupacks: 0,
+            safe_ack: false,
             state: State::Open,
             recover: 0,
             srtt_rttvar: None,
@@ -449,7 +452,7 @@ impl<C: CongestionControl> Sender<C> {
         }
     }
 
-    /// RFC 6937 on an ACK of `acked` bytes during a reduction. Linux's
+    /// RFC 9937 on an ACK of `acked` bytes during a reduction. Linux's
     /// tcp_cwnd_reduction, in bytes
     fn prr(&mut self, acked: u64, mss: u64) {
         let flight = self.flight();
@@ -461,8 +464,9 @@ impl<C: CongestionControl> Sender<C> {
             let share = (prr.prr_delivered * prr.ssthresh).div_ceil(prr.prior_cwnd);
             share.saturating_sub(prr.prr_out)
         } else {
-            let behind = prr.prr_delivered.saturating_sub(prr.prr_out).max(acked) + mss;
-            behind.min(prr.ssthresh - flight)
+            let behind = prr.prr_delivered.saturating_sub(prr.prr_out).max(acked);
+            let more = if self.safe_ack { mss } else { 0 };
+            (behind + more).min(prr.ssthresh - flight)
         };
         // the first ACK always lets a segment out
         let may = if prr.prr_out == 0 { may.max(mss) } else { may };
@@ -563,6 +567,7 @@ impl<C: CongestionControl> Sender<C> {
         nic: &mut impl Nic<Tcp<C>>,
     ) {
         let mss = u64::from(config.mss);
+        self.safe_ack = ack > self.snd_una;
         if ack > self.snd_una {
             let acked = ack - self.snd_una;
             (self.snd_una, self.snd_nxt) = (ack, self.snd_nxt.max(ack));
@@ -613,7 +618,7 @@ impl<C: CongestionControl> Sender<C> {
         }
     }
 
-    /// RFC 8985, with the reduction of RFC 6937
+    /// RFC 8985, with the reduction of RFC 9937
     fn with_rack(
         &mut self,
         config: &Config,
@@ -634,7 +639,8 @@ impl<C: CongestionControl> Sender<C> {
         // the time before
         let ended = rack.probe.take_if(|(end, _)| ack >= *end);
         let repaired = ended.is_some_and(|(_, again)| again.is_some_and(|at| ts_echo >= at));
-        if ack > self.snd_una {
+        let advanced = ack > self.snd_una;
+        if advanced {
             self.snd_una = ack;
             self.rto_at = None;
         }
@@ -649,6 +655,7 @@ impl<C: CongestionControl> Sender<C> {
             Recovery::Rack => self.find_lost(mss, nic),
             _ => 0,
         };
+        self.safe_ack = advanced && lost == 0;
         let delivery = Delivery {
             now,
             mss,
@@ -723,6 +730,7 @@ impl<C: CongestionControl> Sender<C> {
     pub fn on_timer(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         let (now, mss) = (nic.now(), u64::from(config.mss));
         let due = |at: Option<Time>| at.is_some_and(|at| at <= now);
+        self.safe_ack = false;
         if due(self.timer) {
             self.timer = None;
         }
@@ -790,6 +798,7 @@ mod tests {
         let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
         (sender.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
         sender.state = State::Prr(Prr::new(7 * SEGMENT, 9 * SEGMENT));
+        sender.safe_ack = true;
         sender
     }
 
@@ -805,7 +814,7 @@ mod tests {
         sent
     }
 
-    /// RFC 6937 by hand, nine segments to seven. the first acknowledgement lets one segment
+    /// RFC 9937 by hand, nine segments to seven. the first acknowledgement lets one segment
     /// out. after the second, 7/9 of 2,920 bytes is 2,271.1, so 2,272 may have left and
     /// 1,460 have: 812 more, not a segment. the third finds seven unacknowledged, which is
     /// the target, and from then on every acknowledgement lets one out
@@ -825,7 +834,8 @@ mod tests {
     }
 
     /// below the target a window catches up by what was acknowledged and not yet sent for,
-    /// or by this acknowledgement if that is more, and one segment: never all at once
+    /// or by this acknowledgement if that is more, and one segment if the ACK shows no loss:
+    /// never all at once
     #[test]
     fn a_window_below_its_target_catches_up_slowly() {
         // five of the nine are acknowledged at once and nothing was sent: four are left,
@@ -835,13 +845,16 @@ mod tests {
         sender.prr(5 * SEGMENT, SEGMENT);
         assert_eq!(sender.cwnd, 7 * SEGMENT);
         // three unacknowledged, and as much was sent as acknowledged. one more is
-        // acknowledged: one for it and one more may leave, not the four it is short
-        let mut sender = nine_to_seven();
-        sender.snd_una = 6 * SEGMENT;
-        if let State::Prr(prr) = &mut sender.state {
-            (prr.prr_delivered, prr.prr_out) = (2 * SEGMENT, 3 * SEGMENT);
+        // acknowledged: one for it and one more may leave, not the four it is short, and
+        // the one alone if more is lost
+        for (safe_ack, segments) in [(true, 2), (false, 1)] {
+            let mut sender = nine_to_seven();
+            (sender.snd_una, sender.safe_ack) = (6 * SEGMENT, safe_ack);
+            if let State::Prr(prr) = &mut sender.state {
+                (prr.prr_delivered, prr.prr_out) = (2 * SEGMENT, 3 * SEGMENT);
+            }
+            sender.prr(SEGMENT, SEGMENT);
+            assert_eq!(sender.cwnd, (3 + segments) * SEGMENT);
         }
-        sender.prr(SEGMENT, SEGMENT);
-        assert_eq!(sender.cwnd, 3 * SEGMENT + 2 * SEGMENT);
     }
 }

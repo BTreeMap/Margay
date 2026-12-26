@@ -1,6 +1,6 @@
 # BBR version 3
 
-BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) keeps the pace of [version 1](../bbr-2016/README.md) and adds what loss says of the path: a probe that loses more than 2% sets a bound on what is in flight. margay's version is written from the draft, and is compared here with two studies that measured the authors' Linux kernel on testbeds. Its queue agrees with one of them in every case the text gives, and its share beside CUBIC follows the other over seven buffer sizes, with Jain's index within 0.09 of the measurement.
+BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) keeps the pace of [version 1](../bbr-2016/README.md) and adds what loss says of the path: a probe that loses more than 2% sets a bound on what is in flight. margay's version is written from the draft, and is compared here with two studies that measured the authors' Linux kernel on testbeds. Its queue agrees with one of them in every case the text gives, and its share beside CUBIC follows the other: Jain's index is within 0.08 of the measurement at six buffer sizes and within 0.12 at one.
 
 ## What was run
 
@@ -27,15 +27,15 @@ A probe lasts until three round trips have shown no more bandwidth, and each of 
 
 | Buffer, BDPs | With CUBIC, the paper | margay | A second flow after 15 s, the paper | margay |
 | --- | --- | --- | --- | --- |
-| 0.25 | 0.620 | 0.595 to 0.608 | 0.978 | 0.995 to 1.000 |
-| 0.5 | 0.625 | 0.636 to 0.650 | 0.971 | 0.994 to 1.000 |
-| 1 | 0.618 | 0.594 to 0.602 | 0.974 | 0.914 to 0.988 |
-| 2 | 0.945 | 0.899 to 0.932 | 0.975 | 0.993 to 0.999 |
-| 4 | 0.923 | 0.962 to 0.967 | 0.963 | 0.993 to 0.999 |
-| 8 | 0.882 | 0.794 to 0.913 | 0.981 | 0.993 to 0.999 |
-| 16 | 0.829 | 0.794 to 0.828 | 0.922 | 0.993 to 0.999 |
+| 0.25 | 0.620 | 0.592 to 0.597 | 0.978 | 0.995 to 1.000 |
+| 0.5 | 0.625 | 0.573 to 0.578 | 0.971 | 0.994 to 1.000 |
+| 1 | 0.618 | 0.594 to 0.604 | 0.974 | 0.914 to 0.988 |
+| 2 | 0.945 | 0.867 to 0.940 | 0.975 | 0.993 to 0.999 |
+| 4 | 0.923 | 0.951 to 0.965 | 0.963 | 0.993 to 0.999 |
+| 8 | 0.882 | 0.971 to 0.998 | 0.981 | 0.993 to 0.999 |
+| 16 | 0.829 | 0.809 to 0.834 | 0.922 | 0.993 to 0.999 |
 
-Up to 1 BDP version 3 takes 83 to 87 Mb/s of the link and CUBIC 8 to 13. At 2 and 4 BDPs it gets 1.5 to 2 times as much as CUBIC, and from 8 BDPs on CUBIC gets more. Two flows of version 3 that start together have an index of 0.986 to 1.000, where the paper has 0.984 to 0.999.
+Up to 1 BDP version 3 takes 86 to 89 Mb/s of the link and CUBIC 6 to 9. At 2 BDPs it gets 1.7 to 2.3 times as much as CUBIC, at 8 BDPs 1.1 to 1.4 times, and at 16 BDPs CUBIC gets 2.6 to 2.9 times as much. Two flows of version 3 that start together have an index of 0.986 to 1.000, where the paper has 0.984 to 0.999.
 
 A late flow catches up sooner in margay. The paper reports more than four minutes with 16 BDPs. In margay the second flow has four fifths of the first one's goodput after 40 to 55 s. The queue of the two is never longer than 1.9 BDPs, so every buffer from 2 BDPs on gives the same run. The paper measured a kernel of 2023, and the draft has changed since.
 
@@ -45,7 +45,7 @@ Goodput in Mb/s of one flow for 60 s at 100 Mb/s and 100 ms, with packets lost o
 
 | Loss rate | Version 1 | Version 3 | CUBIC |
 | --- | --- | --- | --- |
-| 0.01% | 94.8 | 91.3 to 92.1 | 5.7 to 31.4 |
+| 0.01% | 94.8 | 91.3 to 92.1 | 22.5 to 46.8 |
 | 0.1% | 94.4 to 94.6 | 88.2 to 88.3 | 5.6 to 7.3 |
 | 1% | 92.0 to 92.5 | 83.4 to 85.1 | 1.5 to 1.8 |
 | 2% | 89.9 to 90.1 | 7.3 to 42.1 | 1.1 to 1.2 |

@@ -35,7 +35,7 @@ The link has 100 Mb/s, the RTT is 100 ms, packets are lost on the link at random
 | Loss rate | Most that can arrive | BBR | CUBIC |
 | --- | --- | --- | --- |
 | 0.001% | 96.5 | 94.8 | 95.5 |
-| 0.01% | 96.5 | 94.8 | 5.7 to 31.4 |
+| 0.01% | 96.5 | 94.8 | 22.5 to 46.8 |
 | 0.1% | 96.4 | 94.4 to 94.6 | 5.6 to 7.3 |
 | 1% | 95.6 | 92.0 to 92.5 | 1.5 to 1.8 |
 | 2% | 94.6 | 89.9 to 90.1 | 1.1 to 1.2 |
@@ -66,9 +66,9 @@ The table shows the share of a link of 10 Mb/s and 40 ms that one BBR flow takes
 
 | Buffer, BDPs | margay | ns-3.49 | ns-3.49, corrected | Model |
 | --- | --- | --- | --- | --- |
-| 2 | 0.45 | 0.62 | 0.51 | 0.78 |
-| 8 | 0.46 | 0.26 | 0.39 | 0.55 |
-| 64 | 0.08 | 0.08 | 0.15 | 0.37 |
+| 2 | 0.41 to 0.44 | 0.62 | 0.51 | 0.78 |
+| 8 | 0.45 | 0.26 | 0.39 | 0.55 |
+| 64 | 0.04 to 0.06 | 0.08 | 0.15 | 0.37 |
 
 margay and the corrected ns-3 are nearer to each other than to the model. The model takes the lowest RTT to be that of the queue CUBIC keeps while BBR is in ProbeRTT. In both simulators CUBIC backs off within the ten seconds that BBR remembers, the lowest RTT is that of a shorter queue, and BBR's window is smaller. We did not reproduce the testbed.
 

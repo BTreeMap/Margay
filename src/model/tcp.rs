@@ -81,7 +81,7 @@ pub enum Recovery {
     /// three duplicate ACKs, and one segment again per RTT (RFC 5681, RFC 6582)
     NewReno,
     /// with SACK, by time: RACK and tail loss probes (RFC 8985), and proportional rate
-    /// reduction (RFC 6937). an ACK has the first SACK block alone
+    /// reduction (RFC 9937). an ACK has the first SACK block alone
     Rack,
     /// with SACK, by the RTO alone, as pFabric
     Timeout,
@@ -113,7 +113,7 @@ pub enum Reduction {
     Immediate,
     /// at once, and no growth until everything sent before is acknowledged
     Cwr,
-    /// over the RTT that follows, by proportional rate reduction (RFC 6937), and no
+    /// over the RTT that follows, by proportional rate reduction (RFC 9937), and no
     /// growth meanwhile: Linux
     Prr,
 }
