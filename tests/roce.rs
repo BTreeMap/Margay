@@ -34,12 +34,12 @@ struct Ran<C: RateControl> {
     trace: Vec<(Time, Record)>,
 }
 
-/// senders 1.. to host 0 on one switch, `(start, bytes)` each. `lossy`: the link from the
-/// first sender
+/// senders 1.. to host 0 on one switch, `(start, bytes)` each. `loss`: on the links from
+/// host 0, which has the ACKs, and from the first sender
 fn run<C: RateControl + Send>(
     (config, control): (Config, C),
     flows: &[(Duration, u64)],
-    (queue, buffer, lossy): (Queue, Option<Buffer>, LossModel),
+    (queue, buffer, loss): (Queue, Option<Buffer>, [LossModel; 2]),
     until: Time,
 ) -> Ran<C>
 where
@@ -53,7 +53,7 @@ where
     let queues = [queue; 2];
     for host in 0..=flows.len() {
         let from = Link {
-            loss: if host == 1 { lossy } else { LossModel::None },
+            loss: *loss.get(host).unwrap_or(&LossModel::None),
             ..LINK
         };
         let transport = Roce::new(config, control.clone());
@@ -116,7 +116,30 @@ where
     }
 }
 
-const ROOMY: (Queue, Option<Buffer>, LossModel) = (Queue::new(1 << 40), None, LossModel::None);
+const LOSSLESS: [LossModel; 2] = [LossModel::None; 2];
+const ROOMY: (Queue, Option<Buffer>, [LossModel; 2]) = (Queue::new(1 << 40), None, LOSSLESS);
+
+const fn every(nth: u64) -> LossModel {
+    LossModel::Every(NonZeroU64::new(nth).unwrap())
+}
+
+/// the link's rate, and at most this many bytes in flight
+#[derive(Clone)]
+struct Window(u64);
+
+impl RateControl for Window {
+    type Telemetry = ();
+
+    fn on_ack(&mut self, _: &Feedback<()>) {}
+
+    fn rate(&mut self, _: Time) -> Rate {
+        LINE
+    }
+
+    fn window(&self) -> Option<u64> {
+        Some(self.0)
+    }
+}
 
 /// at line rate packets leave back to back, at a quarter of it one in four
 #[test]
@@ -137,8 +160,7 @@ fn a_flow_is_paced_at_its_rate() {
 /// sent in vain, and all of them again
 #[test]
 fn a_loss_sends_a_flow_back() {
-    let every = LossModel::Every(NonZeroU64::new(50).unwrap());
-    let link = (Queue::new(1 << 40), None, every);
+    let link = (ROOMY.0, None, [LossModel::None, every(50)]);
     let ran = run(
         (CONFIG, FixedRate(LINE)),
         &[(Duration::ZERO, 60_000)],
@@ -159,8 +181,7 @@ fn a_loss_sends_a_flow_back() {
 /// packet left, since the last ACK came before
 #[test]
 fn a_loss_at_the_end_waits_for_the_timeout() {
-    let every = LossModel::Every(NonZeroU64::new(20).unwrap());
-    let link = (Queue::new(1 << 40), None, every);
+    let link = (ROOMY.0, None, [LossModel::None, every(20)]);
     let rto = Duration::from_us(50);
     let config = Config {
         rto: Some(rto),
@@ -177,6 +198,50 @@ fn a_loss_at_the_end_waits_for_the_timeout() {
     assert_eq!(ran.done(), [last_ack + rto + RTT]);
 }
 
+/// every second ACK is lost, and the window is one packet: that of packet 2, and the last.
+/// each costs a timeout, counted from when its packet left. that packet comes again and is
+/// acknowledged again, though the receiver has nothing beyond it
+#[test]
+fn a_lost_ack_is_sent_again() {
+    let rto = Duration::from_us(50);
+    let config = Config {
+        rto: Some(rto),
+        ..CONFIG
+    };
+    let link = (ROOMY.0, None, [every(2), LossModel::None]);
+    let ran = run(
+        (config, Window(1_000)),
+        &[(Duration::ZERO, 3_000)],
+        link,
+        Time::ZERO + Duration::from_ms(1),
+    );
+    assert_eq!(ran.went_back(), 2);
+    assert_eq!(ran.receiver().0, 3 + 2);
+    assert_eq!(ran.done(), [RTT.times(3) + rto.times(2)]);
+}
+
+/// a tenth of all packets and of all ACKs is lost, for windows of one packet to 50 and ACKs
+/// for each packet or for several
+#[test]
+fn a_flow_ends_whatever_is_lost() {
+    let tenth = LossModel::Bernoulli(u32::MAX / 10);
+    for (window, ack_every) in [(1_000, 1), (3_000, 1), (5_000, 3_000), (50_000, 20_000)] {
+        let config = Config {
+            rto: Some(Duration::from_us(30)),
+            nack_interval: Duration::from_us(10),
+            ack_every,
+            ..CONFIG
+        };
+        let link = (ROOMY.0, None, [tenth, tenth]);
+        for size in [1, 1_000, 2_999, 60_000] {
+            let flows = [(Duration::ZERO, size); 2];
+            let until = Time::ZERO + Duration::from_ms(100);
+            let ran = run((config, Window(window)), &flows, link, until);
+            assert_eq!(ran.done().len(), 2, "{size} bytes, {window}, {ack_every}");
+        }
+    }
+}
+
 /// eight senders at line rate, a buffer of 1,900 packets for 8,000: PFC keeps every one
 #[test]
 fn a_lossless_class_loses_nothing() {
@@ -190,7 +255,7 @@ fn a_lossless_class_loses_nothing() {
         xoff: Xoff::Free(Alpha(1, 16)),
         resume: 0,
     };
-    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LossModel::None);
+    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);
     let ran = run((CONFIG, FixedRate(LINE)), &flows, lossless, Time::MAX);
     assert_eq!((ran.went_back(), ran.done().len()), (0, 8));
     assert_eq!(ran.receiver().0, 8_000);
@@ -200,7 +265,7 @@ fn a_lossless_class_loses_nothing() {
         PACKET.times(8_000 - 1) + RTT,
         "the link to the receiver was idle"
     );
-    let lossy = (ROOMY.0, Some(buffer(None)), LossModel::None);
+    let lossy = (ROOMY.0, Some(buffer(None)), LOSSLESS);
     let ran = run(
         (CONFIG, FixedRate(LINE)),
         &flows,
@@ -349,7 +414,7 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
     let ran = run(
         transport,
         &flows,
-        (marked, None, LossModel::None),
+        (marked, None, LOSSLESS),
         Time::ZERO + Duration::from_ms(10),
     );
     let (_, bytes, queue) = ran.receiver();

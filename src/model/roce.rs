@@ -32,7 +32,8 @@ pub struct Config {
     pub class: u8,
     pub ack_class: u8,
     /// a receiver acknowledges once this many payload bytes have come since the last ACK,
-    /// and at the end of a flow. 1 for every packet
+    /// and at the end of a flow. 1 for every packet. keep it within the window: a sender
+    /// whose window is closed waits for an ACK, and none comes before the RTO
     pub ack_every: u64,
     /// minimum time between two NACKs for the same byte
     pub nack_interval: Duration,
@@ -300,16 +301,14 @@ impl<C: RateControl> Roce<C> {
             }
             return;
         }
-        if at == state.expected {
+        // one that comes again is acknowledged at once: the ACK it had may be lost
+        let again = at < state.expected;
+        if !again {
             state.expected += u64::from(payload);
             state.unacknowledged += u64::from(payload);
         }
         let ended = state.expected == size;
-        // a packet that comes again is acknowledged at once
-        if ended
-            || at + u64::from(payload) < state.expected
-            || state.unacknowledged >= self.config.ack_every
-        {
+        if again || ended || state.unacknowledged >= self.config.ack_every {
             state.unacknowledged = 0;
             let kind = Kind::Ack {
                 expected: state.expected,
