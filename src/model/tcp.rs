@@ -67,7 +67,8 @@ pub struct Config {
     /// (RFC 3042)
     pub limited_transmit: bool,
     /// a segment that arrives again is acknowledged again (RFC 9293). such an ACK counts as
-    /// a duplicate, so NewReno sends more after it sent something again in vain
+    /// a duplicate, so NewReno sends more after it sent something again in vain. without it,
+    /// as one simulator has it, a flow that lost its last ACKs never ends
     pub ack_duplicates: bool,
     /// networks that take turns, as TDTCP has them (Chen et al., SIGCOMM 2022). a switch's
     /// program tells the hosts which is there (`Tdn`), and a sender has a window, an RTT,

@@ -109,7 +109,7 @@ The shares are what the credits last for. At 500 m a packet of 4,160 bytes is at
 - The standard and its simulator differ in one rule that matters here. An ACK for a packet that was sent again more than once has no valid RTT. The standard then leaves the window as it is (Section 3.6.13.5), and uet-htsim goes on with the average delay. The table has uet-htsim's rule on both sides. With the standard's, margay sends 5% more packets again in the incast of 127, 76,099 and 76,169 with two seeds.
 - margay sends 2% to 6% more packets again in the incast of 15 under NSCC. The two flows that join another under RCCC end 8% sooner in margay on average. Neither is traced.
 - In one run of four of the incast of 127 a packet waited for its RTO. We traced such a packet in another incast. NACKs had cut the window to one packet after it left, so nothing more could leave. It had not asked for an ACK, and too few bytes had arrived to cause one. The standard has no rule for this case.
-- Three rules in which margay differs on purpose are in the notes of the preset ([uet-htsim-65ea315](../../src/model/presets/uet-htsim-65ea315.md)).
+- Five rules in which margay differs on purpose are in the notes of the preset ([uet-htsim-65ea315](../../src/model/presets/uet-htsim-65ea315.md)).
 - Not compared: several planes, which this commit of uet-htsim refuses, and RCCC's credit rate that changes, which margay does not have.
 
 ## Time taken
