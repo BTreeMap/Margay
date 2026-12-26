@@ -7,11 +7,13 @@ The table gives each result, what margay gets, and what it was compared with.
 | Result | margay | Compared with |
 | --- | --- | --- |
 | [Ultra Ethernet](ue-1.1/README.md) with NSCC: flow completion times | ranges over four seeds overlap in twelve cases, in a sixth to a quarter of the time | uet-htsim on the same flows |
+| [REPS](ue-1.1/README.md#packet-spraying-around-slow-links) and three other ways to spray packets around slow links | median flow completion time within 0.3% for each on 1,024 hosts | uet-htsim on the same flows |
 | Ultra Ethernet with receiver credit, RCCC, alone and with NSCC | median and last completion time within 1% in nine cases, except one median | uet-htsim on the same flows |
 | [MRC](mrc-2026/README.md) with failed ports, switches and paths | the same share of throughput lost for each, and none for failures between switches | the measurements in the paper |
 | [HPCC](hpcc-2019/README.md), DCQCN, TIMELY and DCTCP over RoCEv2: flow completion times of web search flows on 320 hosts | mean slowdown within 3% for each at 30% and 50% load, in a 16th to a 24th of the time | the ns-3 of the HPCC authors, on the same flows |
 | [PowerTCP](powertcp-2022/README.md) and five others under an incast of 10 flows | peak queue within 3%, queue over time within 2% | the ns-3 of the PowerTCP authors |
 | [Opera](opera-2020/README.md), racks joined by rotors: flow completion times of web search flows on 648 hosts | median within 1% and mean within 3% at 1%, 5% and 10% load, in 10% to 43% of the time | the simulator of the Opera authors, on the same flows and paths |
+| [CONGA, LetFlow and DRILL](conga-2014/README.md) against ECMP in a leaf-spine fabric: flow completion times of web search flows under DCTCP | mean within 4% in twelve of fourteen cases and within 9% in two, in a 40th to a 47th of the time | the ns-3 of the Hermes authors, on the same flows |
 | [NDP](ndp-2017/README.md) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
 | [DCTCP](dctcp-2010/README.md) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
 | DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
