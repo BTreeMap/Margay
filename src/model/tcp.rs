@@ -6,15 +6,18 @@
 //! last is full
 
 pub mod bbr;
+pub mod bbr3;
 mod board;
 mod congestion;
 mod cubic;
+mod filter;
 mod reno;
 mod sender;
 
 pub use bbr::Bbr;
+pub use bbr3::Bbr3;
 pub use congestion::{
-    Ack, Algorithm, CongestionControl, Control, Delivery, RateSample, Repair, Window,
+    Ack, Algorithm, CongestionControl, Control, Delivery, Lost, RateSample, Repair, Window,
 };
 pub use cubic::Cubic;
 pub use reno::{Increase, Reno};

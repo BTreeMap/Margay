@@ -6,11 +6,13 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010};
 use margay::model::tcp::{
-    self, Algorithm, Cause, Config, Dctcp, Increase, Pacing, Recovery, Reduction, Reno, Tcp, bbr,
+    self, Algorithm, Bbr3, Cause, Config, Dctcp, Increase, Pacing, Recovery, Reduction, Reno, Tcp,
+    bbr,
+    bbr3::{self, Mode},
 };
 use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
-    SwitchId, WhileDown,
+    Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Rate, Record,
+    Speed, SwitchId, WhileDown,
 };
 use std::num::NonZeroU64;
 
@@ -1214,12 +1216,9 @@ fn a_probe_finds_a_loss_at_the_tail() {
     assert!(rack < Duration::from_us(500), "{rack:?}");
 }
 
-/// one flow of BBR over a path of 100 us and 10 Gb/s, a BDP of 86 packets. it finds the
-/// rate at which segments get through, 1,460 bytes of every 1,500, and the RTT of an empty
-/// queue: four links of 25 us, 0.3 and 1.2 us for the segment and two times 32 ns for the
-/// ACK. the probe for more fills the queue by a quarter of a BDP and the next phase empties it
-#[test]
-fn bbr_finds_the_path() {
+/// one flow from a host four times as fast as the path, which has 100 us, 10 Gb/s, a BDP of
+/// 86 packets and this queue
+fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, NodeId) {
     let config = Config {
         mss: 1_460,
         header: 40,
@@ -1229,12 +1228,11 @@ fn bbr_finds_the_path() {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let hosts = [0, 1].map(|_| {
-        let tcp = Tcp::new(config, bbr_2016::BBR);
+        let tcp = Tcp::new(config, congestion);
         network
-            .host(switch, slow, (&ROOMY, &ROOMY), tcp, Arrivals)
+            .host(switch, slow, (queue, &ROOMY), tcp, Arrivals)
             .unwrap()
     });
-    // the host is four times as fast as the path
     let fast = network.link_from((hosts[1], 0)).unwrap();
     fast.speed = Speed::per_byte(Duration::from_ps(200));
     let flow = Flow {
@@ -1244,25 +1242,121 @@ fn bbr_finds_the_path() {
     };
     network.start(Time::ZERO, hosts[1], flow).unwrap();
     let built = network.build().unwrap();
-    let mut run = Both::new(built.inputs);
+    (
+        Both::new(built.inputs),
+        built.hosts[1],
+        built.switches[0][0],
+    )
+}
+
+/// 1,460 bytes of every 1,500, and the RTT of an empty queue: four links of 25 us, 0.3 and
+/// 1.2 us for the segment and two times 32 ns for the ACK
+fn is_the_path(bw: Rate, min_rtt: Duration) {
+    let through = 1e10 * 1_460.0 / 1_500.0;
+    let off = bw.0 as f64 / through - 1.0;
+    assert!(off.abs() < 1e-3, "{bw:?}");
+    let empty = Duration::from_us(100) + Duration::from_ns(300) + DATA + ACK * 2;
+    assert_eq!(min_rtt, empty);
+}
+
+/// it finds the rate at which segments get through and the RTT of an empty queue. the
+/// probe for more fills the queue by a quarter of a BDP and the next phase empties it
+#[test]
+fn bbr_finds_the_path() {
+    let (mut run, sender, switch) = alone(bbr_2016::bbr(1), &ROOMY);
     run.run(Time::ZERO + Duration::from_ms(5), &mut ()).unwrap();
     let mut most = 0;
     for step in 0..2_000 {
         let now = Time::ZERO + Duration::from_ms(5) + Duration::from_us(1) * step;
         run.run(now, &mut ()).unwrap();
-        most = most.max(run.node(built.switches[0][0]).port(0).queue_length() / PACKET);
+        most = most.max(run.node(switch).port(0).queue_length() / PACKET);
     }
-    let host = run.node(built.hosts[1]).host().unwrap();
+    let host = run.node(sender).host().unwrap();
     let Some(Algorithm::Bbr(bbr)) = host.transport().congestion(0) else {
         panic!("a flow under BBR");
     };
     assert_eq!(bbr.mode(), bbr::Mode::ProbeBw);
-    let through = 1e10 * 1_460.0 / 1_500.0;
-    let off = bbr.bw().0 as f64 / through - 1.0;
-    assert!(off.abs() < 1e-3, "{:?}", bbr.bw());
-    let empty = Duration::from_us(100) + Duration::from_ns(300) + DATA + ACK * 2;
-    assert_eq!(bbr.min_rtt(), empty);
+    is_the_path(bbr.bw(), bbr.min_rtt());
     assert!((20..30).contains(&most), "{most}");
+}
+
+/// version 3 with a queue of this many packets, and times a thousandth of the draft's:
+/// its modes in order with when each began and the most in the queue, seen every 6 us, and
+/// the end
+fn bbr3(queue: u64) -> (Vec<(Mode, u64, u64)>, Bbr3) {
+    let config = bbr3::Config {
+        margin: 990,
+        loss_thresh: 20,
+        beta: 700,
+        headroom: 150,
+        full_loss_count: 6,
+        probe_wait: (Duration::from_ms(2), Duration::from_ms(1)),
+        probe_rounds: 63,
+        min_rtt_window: Duration::from_ms(10),
+        probe_rtt: Duration::from_us(200),
+        seed: 1,
+    };
+    let queue = [Queue::new(queue * PACKET)];
+    let (mut run, sender, switch) = alone(Algorithm::Bbr3(Bbr3::new(config)), &queue);
+    let mut modes: Vec<(Mode, u64, u64)> = Vec::new();
+    for us in 1..=12_000 {
+        run.run(Time::ZERO + Duration::from_us(us), &mut ())
+            .unwrap();
+        let host = run.node(sender).host().unwrap();
+        let Some(Algorithm::Bbr3(bbr)) = host.transport().congestion(0) else {
+            panic!("a flow under BBR version 3");
+        };
+        let queued = run.node(switch).port(0).queue_length() / PACKET;
+        match modes.last_mut() {
+            Some((mode, _, most)) if *mode == bbr.mode() => *most = queued.max(*most),
+            _ => modes.push((bbr.mode(), us, queued)),
+        }
+        if us == 12_000 {
+            return (modes, *bbr);
+        }
+    }
+    unreachable!()
+}
+
+/// the states in the order the draft has them. a probe comes 2 to 3 ms after the last and
+/// lasts until three rounds have found no more, at a pace of 1.25 x 0.99, each round of
+/// which begins with the queue of the one before: 0.24, 0.53 and 0.89 of a BDP. after 10 ms
+/// without a lower RTT comes ProbeRTT, with half a BDP in flight for 0.2 ms
+#[test]
+fn bbr3_goes_through_its_states() {
+    let (modes, bbr) = bbr3(1 << 20);
+    let order: Vec<Mode> = modes.iter().map(|(mode, ..)| *mode).collect();
+    use Mode::*;
+    // the first time DOWN has nothing left to drain, and ends with the next ACK
+    let probe = [Cruise, Refill, Up, Down];
+    let expected = [
+        vec![Startup, Drain],
+        probe.repeat(2),
+        vec![Cruise, ProbeRtt, Cruise],
+    ];
+    assert_eq!(order, expected.concat(), "{modes:?}");
+    let ups = || modes.iter().filter(|(mode, ..)| *mode == Up);
+    for (first, second) in ups().zip(ups().skip(1)) {
+        // the wait begins as a probe ends, up to 0.6 ms after it began, and REFILL is a round
+        let apart = second.1 - first.1;
+        assert!((2_400..3_800).contains(&apart), "{modes:?}");
+    }
+    for (_, _, most) in ups() {
+        assert!((66..=77).contains(most), "{modes:?}");
+    }
+    is_the_path(bbr.max_bw(), bbr.min_rtt());
+    assert_eq!(bbr.inflight_longterm(), None);
+}
+
+/// a queue of half a BDP drops what a probe sends beyond 86 and 43 packets. the probe ends
+/// there, and what it had in flight is the bound from then on
+#[test]
+fn a_probe_that_loses_too_much_sets_a_bound() {
+    let (_, bbr) = bbr3(43);
+    let bound = bbr.inflight_longterm().expect("a probe went too high") / 1_460;
+    assert!((120..=135).contains(&bound), "{bound}");
+    let through = 1e10 * 1_460.0 / 1_500.0;
+    assert!((bbr.max_bw().0 as f64 / through - 1.0).abs() < 0.02);
 }
 
 /// a window of 10 segments that leaves over an RTT, not at once: after the first RTT a

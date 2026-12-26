@@ -13,15 +13,17 @@ pub const SOURCE: Source = Source {
 };
 
 /// version 1
-pub const BBR: Algorithm = Algorithm::Bbr(Bbr::new(bbr::Config {
-    high_gain: 2_885,
-    margin: 990,
-    bw_rounds: 10,
-    min_rtt_window: Duration::from_s(10),
-    probe_rtt: Duration::from_ms(200),
-    quanta: 3,
-    seed: 1,
-}));
+pub const fn bbr(seed: u64) -> Algorithm {
+    Algorithm::Bbr(Bbr::new(bbr::Config {
+        high_gain: 2_885,
+        margin: 990,
+        bw_rounds: 10,
+        min_rtt_window: Duration::from_s(10),
+        probe_rtt: Duration::from_ms(200),
+        quanta: 3,
+        seed,
+    }))
+}
 
 /// TCP as Linux has it by default since the paper, as far as margay can say it
 pub const TCP: Config = Config {

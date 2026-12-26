@@ -1,16 +1,18 @@
-//! BBR (Cardwell et al., ACM Queue 2016) over one bottleneck, alone, beside its own kind and
-//! beside CUBIC or Reno:
+//! BBR (Cardwell et al., ACM Queue 2016) and its version 3 (draft-ietf-ccwg-bbr) over one
+//! bottleneck, alone, beside their own kind and beside CUBIC or Reno:
 //!   cargo run --release --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
 //! `rtt` is the propagation delay both ways in milliseconds and `queue` the room at the
 //! bottleneck in packets. `loss` packets in a million are lost on it at random. there are
 //! `flows` flows under `cc` and then `others` under `other`, and flow `n` starts after
-//! `n * apart` milliseconds. prints the goodput of each flow after the first `from` seconds.
-//! with `every=200` it first prints a line every 200 ms: seconds, then for each flow its
-//! goodput since the last line in Mb/s and cwnd in segments, and then the queue in packets.
+//! `n * apart` milliseconds. with `every=200` it prints a line every 200 ms: seconds, then
+//! for each flow its goodput since the last line in Mb/s and cwnd in segments, and then the
+//! queue in packets. at the end come, all from second `from` on, the goodput of each flow,
+//! Jain's index of them, what the bottleneck dropped, and its queue over the lines printed.
 //! the hosts have 1 Gb/s and a quarter of the delay each, as in tcp-bbr-example.cc of ns-3
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::bbr_2016::{BBR, TCP};
+use margay::model::presets::bbr_2016::{TCP, bbr};
+use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Arrivals, Built, Device, Flow, HostId, Link, Loss, Network, Queue, Speed};
@@ -36,11 +38,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("{wrong}: not one of {}", known.join("=, ")).into());
     }
     let option = |name: &str, default: u64| text(name).map_or(Ok(default), str::parse);
+    let seed = option("seed", 1)?;
     let congestion = |name: &str, default: &str| match text(name).unwrap_or(default) {
-        "bbr" => Ok(BBR),
+        "bbr" => Ok(bbr(seed)),
+        "bbr3" => Ok(bbr3(seed)),
         "cubic" => Ok(CUBIC),
         "reno" => Ok(Algorithm::RENO),
-        other => Err(format!("{name}={other}: bbr, cubic or reno")),
+        other => Err(format!("{name}={other}: bbr, bbr3, cubic or reno")),
     };
     let (own, other) = (congestion("cc", "bbr")?, congestion("other", "cubic")?);
     let rtt = Duration::from_ms(option("rtt", 100)?);
@@ -61,7 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let config = TCP;
     let packet = u64::from(config.mss + config.header);
     let room = |packets: u64| [Queue::new(packets * packet)];
-    let mut network = Network::new(option("seed", 1)?);
+    let mut network = Network::new(seed);
     let [near, far] = [(); 2].map(|_| network.switch(Duration::ZERO));
     let bottleneck = [
         link(slow, quarter * 2, lost),
@@ -117,7 +121,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Time::ZERO + Duration::from_s(option("from", 0)?),
         Time::ZERO + seconds,
     );
+    // the first port of the first switch
+    let bottleneck = |run: &Parallel<Device<Tcp>>| {
+        let node = run.node(switches[0][0]);
+        (node.port(0).queue_length(), node.port(0).counters())
+    };
     let (mut now, mut before, mut start) = (Time::ZERO, flows(&run), flows(&run));
+    let (mut queues, mut counted) = (Vec::new(), bottleneck(&run).1);
     while now < end {
         let next = if now < from { from } else { end };
         now = if every > Duration::ZERO {
@@ -127,22 +137,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         run.run(now, &mut ())?;
         let seen = flows(&run);
+        let (queue, counters) = bottleneck(&run);
         if now == from {
             start.clone_from(&seen);
+            counted = counters;
         }
         if every > Duration::ZERO {
             print!("{:.3}", now.as_ps() as f64 / 1e12);
             for ((done, cwnd), (before, _)) in seen.iter().zip(&before) {
                 print!(" {:.3} {cwnd:.2}", mbps(done - before, every));
             }
-            // the first port of the first switch is the bottleneck
-            let queue = run.node(switches[0][0]).port(0).queue_length();
             println!(" {}", queue / packet);
+            queues.extend((now > from).then_some(queue));
         }
         before = seen;
     }
-    for (id, ((done, _), (start, _))) in before.iter().zip(&start).enumerate() {
-        println!("flow {id}: {:.3} Mb/s", mbps(done - start, end - from));
+    let since = before.iter().zip(&start);
+    let goodputs: Vec<f64> = since
+        .map(|((done, _), (start, _))| mbps(done - start, end - from))
+        .collect();
+    for (id, goodput) in goodputs.iter().enumerate() {
+        println!("flow {id}: {goodput:.3} Mb/s");
+    }
+    let (sum, squares) = goodputs
+        .iter()
+        .fold((0.0, 0.0), |(sum, squares), x| (sum + x, squares + x * x));
+    println!(
+        "fairness: {:.3}",
+        sum * sum / (squares * goodputs.len() as f64)
+    );
+    let (_, counters) = bottleneck(&run);
+    let dropped = counters.dropped - counted.dropped;
+    let arrived = counters.packets - counted.packets + dropped;
+    println!("dropped: {:.3}%", dropped as f64 * 100.0 / arrived as f64);
+    queues.sort_unstable();
+    if let Some(last) = queues.len().checked_sub(1) {
+        // 125 bytes in a millisecond are 1 Mb/s
+        let bdp = (option("mbps", 100)? * option("rtt", 100)? * 125) as f64;
+        let [median, late, most] = [last / 2, last * 99 / 100, last].map(|at| queues[at]);
+        println!(
+            "queue: median {:.2}, 99th percentile {:.2}, highest {:.2} RTTs",
+            median as f64 / bdp,
+            late as f64 / bdp,
+            most as f64 / bdp
+        );
     }
     Ok(())
 }

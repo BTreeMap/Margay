@@ -24,6 +24,8 @@ The table gives each result, what margay gets, and what it was compared with.
 | [CUBIC](rfc-9438/README.md)'s average window against loss rate | follows the window function of RFC 9438 from loss to loss within 2%; as Reno, within 4% of margay's Reno | the function and the tables of RFC 9438 |
 | [BBR](bbr-2016/README.md), one flow over 10 Mb/s and 40 ms | mean queue of 4.0 packets and a goodput of 9.460 Mb/s | ns-3.49 with its rate sample corrected: 3.1 packets and 9.446 Mb/s. As released it keeps 27 packets |
 | BBR's goodput against random loss of 1% to 10% | within 2% | what its gains give by arithmetic |
+| [BBR version 3](draft-ietf-ccwg-bbr-07/README.md): the queue of 1, 2 and 32 flows, in RTTs | peaks of 0.90 for one flow, a median of 1.13 to 1.18 for two and 3.26 to 3.42 for 32 | a testbed with Linux (Bless et al.): peaks near 0.95, above 1.0, and 3.67 |
+| BBR version 3 beside CUBIC with buffers of 0.25 to 16 BDPs | Jain's index within 0.09 at each of seven sizes | a testbed with Linux (Zeynali et al.) |
 | [Buffers of 2 to 200 packets](enachescu-2006/README.md) for 40 windows of 32 packets, Enachescu et al. | throughput within 0.02 | ns-2.35 on the same scenario |
 | [Incast](vasudevan-2009/README.md): goodput of a block read from 1 to 64 servers, Vasudevan et al. | collapses with an RTO of 200 ms from 2 servers on, by 1.5 orders at 8. With 1 ms the link is full to 16 servers | ns-2.35: the same collapse from 8 servers on, and a full link to 16 servers |
 | Link utilization with small buffers, [Appenzeller et al.](appenzeller-2004/README.md) | within 0.8 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
@@ -36,4 +38,4 @@ The table lists results chosen for reproduction, with what each paper says about
 | --- | --- | --- | --- |
 | [Homa](https://doi.org/10.1145/3230543.3230564), SIGCOMM 2018 | OMNeT++ | 144 hosts in 9 racks, 10 Gb/s and 40 Gb/s, 250 ns inside a switch; five workloads, among them the web search of the DCTCP paper | At 80% load the 99th percentile slowdown of the shorter half of flows is at most 2.2 |
 
-Congestion control for TCP is reproduced in the order of the signal each algorithm reads, because a simulator is right for a study when the signal its controller reads is right. Loss is checked by the square root law and by buffer sizing, ECN marks by DCTCP, the time between losses by CUBIC, and the rate of delivery with the lowest RTT by BBR. Delay comes next, with Vegas, whose backlog at equilibrium its paper states in packets.
+Congestion control for TCP is reproduced in the order of the signal each algorithm reads, because a simulator is right for a study when the signal its controller reads is right. Loss is checked by the square root law and by buffer sizing, ECN marks by DCTCP, the time between losses by CUBIC, and the rate of delivery with the lowest RTT by BBR and its version 3. Delay comes next, with Vegas, whose backlog at equilibrium its paper states in packets.

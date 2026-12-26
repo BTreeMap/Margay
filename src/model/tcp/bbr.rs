@@ -5,6 +5,7 @@
 
 use super::Cause;
 use super::congestion::{Ack, CongestionControl, Control, Delivery, Repair, Window};
+use super::filter::Highest;
 use crate::kernel::{Duration, Time};
 use crate::model::{Random, Rate};
 
@@ -49,8 +50,8 @@ pub struct Bbr {
     config: Config,
     random: u64,
     mode: Mode,
-    /// the best samples, each later and lower than the one before, by the round they came in
-    best: [(u64, Rate); 3],
+    /// bits per second, by round
+    bw: Highest,
     min_rtt: Duration,
     min_rtt_at: Time,
     seen_rtt: bool,
@@ -81,7 +82,7 @@ impl Bbr {
             config,
             random: 0,
             mode: Mode::Startup,
-            best: [(0, Rate(0)); 3],
+            bw: Highest::NONE,
             min_rtt: Duration::MAX,
             min_rtt_at: Time::ZERO,
             seen_rtt: false,
@@ -107,7 +108,7 @@ impl Bbr {
 
     /// the estimate of the bandwidth
     pub fn bw(&self) -> Rate {
-        self.best[0].1
+        Rate(self.bw.highest())
     }
 
     pub fn min_rtt(&self) -> Duration {
@@ -130,33 +131,6 @@ impl Bbr {
         let probing = self.mode == Mode::ProbeBw && self.phase == 0;
         let more = self.config.quanta + if probing { 2 } else { 0 };
         self.bw().bytes(self.min_rtt) * u64::from(gain) / u64::from(UNIT) + more * mss
-    }
-
-    /// the highest of the last rounds, after Kathleen Nichols' filter in Linux: of three
-    /// samples the best is kept, and the next in line once it is too old
-    fn update_bw(&mut self, rate: Rate) {
-        let (new, rounds) = ((self.round, rate), self.config.bw_rounds);
-        let best = &mut self.best;
-        if rate >= best[0].1 || self.round - best[2].0 > rounds {
-            *best = [new; 3];
-            return;
-        }
-        if rate >= best[1].1 {
-            (best[1], best[2]) = (new, new);
-        } else if rate >= best[2].1 {
-            best[2] = new;
-        }
-        let age = self.round - best[0].0;
-        if age > rounds {
-            *best = [best[1], best[2], new];
-            if self.round - best[0].0 > rounds {
-                *best = [best[1], best[2], new];
-            }
-        } else if best[1].0 == best[0].0 && age > rounds / 4 {
-            (best[1], best[2]) = (new, new);
-        } else if best[2].0 == best[1].0 && age > rounds / 2 {
-            best[2] = new;
-        }
     }
 
     fn probe_bw(&mut self, now: Time) {
@@ -313,7 +287,8 @@ impl CongestionControl for Bbr {
                 (round_began, self.conserving) = (true, false);
             }
             if !sample.limited || sample.rate >= self.bw() {
-                self.update_bw(sample.rate);
+                let rounds = self.config.bw_rounds;
+                self.bw.update(self.round, sample.rate.0, rounds);
             }
         }
         self.update_phase(delivery);

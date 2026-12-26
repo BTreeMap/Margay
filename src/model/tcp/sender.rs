@@ -1,7 +1,7 @@
 //! the sending end of a flow
 
 use super::board::{Board, News};
-use super::congestion::{Ack, CongestionControl, Delivery, Repair, Window};
+use super::congestion::{Ack, CongestionControl, Delivery, Lost, Repair, Window};
 use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Timer};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
@@ -658,6 +658,7 @@ impl<C: CongestionControl> Sender<C> {
             prior_in_flight,
             in_flight: self.flight(),
             rtt: now - ts_echo,
+            cwnd_limited: self.peak.0 + mss > self.cwnd,
             sample,
             repair: match self.state {
                 State::Fast(_) => Repair::Fast,
@@ -693,13 +694,13 @@ impl<C: CongestionControl> Sender<C> {
 
     /// what RACK takes for lost now, in bytes. the first of it begins a fast recovery
     fn find_lost(&mut self, mss: u64, nic: &mut impl Nic<Tcp<C>>) -> u64 {
-        let repairs = self.repairs();
-        let srtt = self.srtt();
+        let (repairs, srtt, before) = (self.repairs(), self.srtt(), self.window());
         let Some(rack) = &mut self.rack else {
             return 0;
         };
         let window = rack.board.reordering_window(repairs, srtt);
-        let (lost, due) = rack.board.detect(nic.now(), window);
+        let tell = |lost: &Lost| self.congestion.on_loss(&before, lost);
+        let (lost, due) = rack.board.detect(nic.now(), window, tell);
         rack.reorder_at = due;
         if lost > 0 && !repairs {
             let prior_cwnd = self.cwnd;
@@ -729,12 +730,13 @@ impl<C: CongestionControl> Sender<C> {
             self.timeouts += 1;
             self.ssthresh = self.reduced(Cause::Timeout, mss);
             (self.dupacks, self.recover) = (0, self.snd_max);
-            let srtt = self.srtt();
+            let (srtt, before) = (self.srtt(), self.window());
             if let Some(rack) = &mut self.rack {
                 let window = rack.board.reordering_window(true, srtt);
                 // with nothing but the RTO to go by, all is lost
                 let spares = config.recovery == Recovery::Rack;
-                rack.board.expire(now, spares.then_some(window));
+                let tell = |lost: &Lost| self.congestion.on_loss(&before, lost);
+                rack.board.expire(now, spares.then_some(window), tell);
                 (rack.reorder_at, rack.probe) = (None, None);
                 self.state = State::Loss;
             } else {

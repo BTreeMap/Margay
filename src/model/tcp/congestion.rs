@@ -3,6 +3,7 @@
 
 use super::Cause;
 use super::bbr::Bbr;
+use super::bbr3::Bbr3;
 use super::cubic::Cubic;
 use super::reno::{Increase, Reno};
 use crate::kernel::{Duration, Time};
@@ -50,6 +51,8 @@ pub struct Delivery {
     pub prior_in_flight: u64,
     pub in_flight: u64,
     pub rtt: Duration,
+    /// cwnd was all in use at some time in the last RTT
+    pub cwnd_limited: bool,
     pub sample: Option<RateSample>,
     pub repair: Repair,
 }
@@ -59,10 +62,28 @@ pub struct Delivery {
 #[derive(Clone, Copy, Debug)]
 pub struct RateSample {
     pub rate: Rate,
-    /// `Delivery::delivered` when that segment left
+    /// `Delivery::delivered` when that segment left, and what has arrived since
     pub prior_delivered: u64,
+    pub delivered: u64,
+    /// in flight when it left, with it, and what has been lost since
+    pub in_flight: u64,
+    pub lost: u64,
     /// less was in flight than the path could take
     pub limited: bool,
+}
+
+/// a segment taken for lost under `Recovery::Rack`, in bytes
+#[derive(Clone, Copy, Debug)]
+pub struct Lost {
+    pub now: Time,
+    pub bytes: u64,
+    /// in flight when it left, and what has been lost since: with it, both
+    pub in_flight: u64,
+    pub lost: u64,
+    /// less was in flight than the path could take
+    pub limited: bool,
+    /// `Delivery::delivered` now
+    pub delivered: u64,
 }
 
 /// what an algorithm that models the path asks for
@@ -80,6 +101,9 @@ pub trait CongestionControl: Clone {
     fn start(&mut self, _now: Time, _flow: u32, _window: &Window) -> Option<Rate> {
         None
     }
+
+    /// a segment is lost
+    fn on_loss(&mut self, _window: &Window, _lost: &Lost) {}
 
     /// for an algorithm that sets cwnd and the pace itself, whatever the state of the
     /// sender. if it does, there is no call of `on_ack`
@@ -102,6 +126,7 @@ pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),
     Bbr(Bbr),
+    Bbr3(Bbr3),
 }
 
 impl Algorithm {
@@ -113,13 +138,21 @@ impl CongestionControl for Algorithm {
     fn start(&mut self, now: Time, flow: u32, window: &Window) -> Option<Rate> {
         match self {
             Algorithm::Bbr(bbr) => bbr.start(now, flow, window),
+            Algorithm::Bbr3(bbr) => bbr.start(now, flow, window),
             _ => None,
+        }
+    }
+
+    fn on_loss(&mut self, window: &Window, lost: &Lost) {
+        if let Algorithm::Bbr3(bbr) = self {
+            bbr.on_loss(window, lost);
         }
     }
 
     fn on_delivery(&mut self, window: &Window, delivery: &Delivery) -> Option<Control> {
         match self {
             Algorithm::Bbr(bbr) => bbr.on_delivery(window, delivery),
+            Algorithm::Bbr3(bbr) => bbr.on_delivery(window, delivery),
             _ => None,
         }
     }
@@ -130,6 +163,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Reno(reno) => reno.on_ack(window, ack),
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
             Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
+            Algorithm::Bbr3(bbr) => bbr.on_ack(window, ack),
         }
     }
 
@@ -138,6 +172,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Reno(reno) => reno.reduce(cause, window, flight, mss),
             Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
             Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
+            Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
         }
     }
 }

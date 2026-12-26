@@ -2,7 +2,7 @@
 //! lost as RACK has it (RFC 8985), which goes next, and how fast the path delivers
 //! (draft-ietf-ccwg-bbr, section 4.1)
 
-use super::congestion::RateSample;
+use super::congestion::{Lost, RateSample};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use std::collections::VecDeque;
@@ -24,8 +24,9 @@ pub(super) struct Board {
     again: VecDeque<(Time, u64)>,
     /// to be sent again, in the order found. void once it has arrived
     lost: VecDeque<u64>,
-    /// bytes sent, and neither arrived nor lost
+    /// bytes sent, and neither arrived nor lost, and all that were ever taken for lost
     in_flight: u64,
+    lost_bytes: u64,
     /// segments that have arrived after one that has not
     sacked: u32,
     /// bytes that have arrived, and when the last of them did
@@ -52,10 +53,12 @@ struct Sent {
     /// it left more than once
     again: bool,
     limited: bool,
-    /// what the board had when it left
+    /// what the board had when it left. it counts in `in_flight` itself
     delivered: u64,
     delivered_at: Time,
     first_sent: Time,
+    in_flight: u64,
+    lost_bytes: u64,
     /// once it has arrived, a later number up to which all have
     skip: u64,
 }
@@ -86,6 +89,7 @@ impl Board {
             again: VecDeque::new(),
             lost: VecDeque::new(),
             in_flight: 0,
+            lost_bytes: 0,
             sacked: 0,
             delivered: 0,
             delivered_at: now,
@@ -144,11 +148,16 @@ impl Board {
 
     /// the segment at `seq` leaves. returns whether it left before
     pub fn leaves(&mut self, seq: u64, now: Time) -> bool {
-        let number = seq / self.mss;
-        if self.in_flight == 0 {
+        let (number, bytes) = (seq / self.mss, self.bytes(seq / self.mss));
+        if self.segments.is_empty() {
             (self.first_sent, self.delivered_at) = (now, now);
         }
         let again = number < self.end();
+        // the probe of RFC 8985 may send one that is still in flight
+        if again && self.sent(number).fate == Fate::InFlight {
+            self.in_flight -= bytes;
+        }
+        self.in_flight += bytes;
         let sent = Sent {
             at: now,
             fate: Fate::InFlight,
@@ -157,19 +166,16 @@ impl Board {
             delivered: self.delivered,
             delivered_at: self.delivered_at,
             first_sent: self.first_sent,
+            in_flight: self.in_flight,
+            lost_bytes: self.lost_bytes,
             skip: number + 1,
         };
         if again {
-            // the probe of RFC 8985 may send one that is still in flight
-            if self.sent(number).fate == Fate::InFlight {
-                self.in_flight -= self.bytes(number);
-            }
             *self.sent(number) = sent;
             self.again.push_back((now, number));
         } else {
             self.segments.push_back(sent);
         }
-        self.in_flight += self.bytes(number);
         again
     }
 
@@ -249,10 +255,13 @@ impl Board {
     /// the rate of delivery from when `sent` left to `now`. a sample over less than an RTT is none
     fn sample(&self, sent: Sent, now: Time) -> Option<RateSample> {
         let interval = (sent.at - sent.first_sent).max(now - sent.delivered_at);
-        let bits = u128::from(self.delivered - sent.delivered) * 8_000_000_000_000;
+        let delivered = self.delivered - sent.delivered;
         (interval >= self.min_rtt && interval > Duration::ZERO).then(|| RateSample {
-            rate: Rate((bits / u128::from(interval.as_ps())) as u64),
+            rate: Rate::per(delivered, interval),
             prior_delivered: sent.delivered,
+            delivered,
+            in_flight: sent.in_flight,
+            lost: self.lost_bytes - sent.lost_bytes,
             limited: sent.limited,
         })
     }
@@ -266,9 +275,14 @@ impl Board {
         }
     }
 
-    /// takes for lost what left before a segment that has arrived, by more than `window`.
-    /// returns how many bytes, and when the next segment is due to be
-    pub fn detect(&mut self, now: Time, window: Duration) -> (u64, Option<Time>) {
+    /// takes for lost what left before a segment that has arrived, by more than `window`,
+    /// and calls `tell` for each. returns how many bytes, and when the next segment is due
+    pub fn detect(
+        &mut self,
+        now: Time,
+        window: Duration,
+        mut tell: impl FnMut(&Lost),
+    ) -> (u64, Option<Time>) {
         let limit = |board: &Board, at: Time| at + board.rack_rtt + window;
         let (mut lost, mut due) = (0, None);
         self.oldest = self.oldest.max(self.una);
@@ -282,7 +296,7 @@ impl Board {
                     due = Some(limit(self, sent.at));
                     break;
                 }
-                lost += self.lose(number);
+                lost += self.lose(number, now, &mut tell);
             }
             self.oldest += 1;
         }
@@ -296,7 +310,7 @@ impl Board {
                     due = Some(due.map_or(next, |due: Time| due.min(next)));
                     break;
                 }
-                lost += self.lose(number);
+                lost += self.lose(number, now, &mut tell);
             }
             self.again.pop_front();
         }
@@ -310,16 +324,26 @@ impl Board {
         }
     }
 
-    fn lose(&mut self, number: u64) -> u64 {
+    fn lose(&mut self, number: u64, now: Time, tell: &mut impl FnMut(&Lost)) -> u64 {
+        let (bytes, sent) = (self.bytes(number), *self.sent(number));
         self.sent(number).fate = Fate::Lost;
         self.lost.push_back(number);
-        self.in_flight -= self.bytes(number);
-        self.bytes(number)
+        self.in_flight -= bytes;
+        self.lost_bytes += bytes;
+        tell(&Lost {
+            now,
+            bytes,
+            in_flight: sent.in_flight,
+            lost: self.lost_bytes - sent.lost_bytes,
+            limited: sent.limited,
+            delivered: self.delivered,
+        });
+        bytes
     }
 
     /// the RTO has expired: the first segment is lost, and what left more than an RTT and
     /// `window` ago. without a window all are
-    pub fn expire(&mut self, now: Time, window: Option<Duration>) {
+    pub fn expire(&mut self, now: Time, window: Option<Duration>, mut tell: impl FnMut(&Lost)) {
         self.lost.clear();
         for number in self.una..self.end() {
             let sent = *self.sent(number);
@@ -328,7 +352,7 @@ impl Board {
             if sent.fate == Fate::Lost {
                 self.lost.push_back(number);
             } else if sent.fate == Fate::InFlight && late {
-                self.lose(number);
+                self.lose(number, now, &mut tell);
             }
         }
     }
@@ -393,11 +417,11 @@ mod tests {
         acknowledge(&mut board, 1, 0, (1, 2));
         let quarter = window(&board);
         assert_eq!(quarter, Duration::from_us(25));
-        assert_eq!(board.detect(at(101), quarter), (0, Some(at(125))));
+        assert_eq!(board.detect(at(101), quarter, |_| {}), (0, Some(at(125))));
         acknowledge(&mut board, 2, 0, (1, 3));
         acknowledge(&mut board, 3, 0, (1, 4));
         let window = window(&board);
-        assert_eq!(board.detect(at(103), window), (MSS, None));
+        assert_eq!(board.detect(at(103), window, |_| {}), (MSS, None));
         assert_eq!(board.in_flight(), 6 * MSS);
         assert_eq!(board.next(), Some(0));
         assert!(board.leaves(0, at(103)));
@@ -406,10 +430,13 @@ mod tests {
         board.leaves(10 * MSS, at(104));
         for number in 4..10 {
             acknowledge(&mut board, number, 0, (1, number + 1));
-            assert_eq!(board.detect(at(100 + number), Duration::ZERO), (0, None));
+            assert_eq!(
+                board.detect(at(100 + number), Duration::ZERO, |_| {}),
+                (0, None)
+            );
         }
         acknowledge(&mut board, 104, 0, (1, 11));
-        assert_eq!(board.detect(at(204), Duration::ZERO), (MSS, None));
+        assert_eq!(board.detect(at(204), Duration::ZERO, |_| {}), (MSS, None));
         assert_eq!((board.next(), board.in_flight()), (Some(0), 0));
     }
 
@@ -437,7 +464,7 @@ mod tests {
         let mut board = ten();
         acknowledge(&mut board, 0, 1, (0, 0));
         board.leaves(10 * MSS, at(1_000));
-        board.expire(at(1_050), Some(Duration::ZERO));
+        board.expire(at(1_050), Some(Duration::ZERO), |_| {});
         assert_eq!(board.in_flight(), MSS);
         let again = std::iter::from_fn(|| {
             let seq = board.next().filter(|seq| *seq < 11 * MSS)?;

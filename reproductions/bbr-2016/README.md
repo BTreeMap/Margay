@@ -38,25 +38,25 @@ The link has 100 Mb/s, the RTT is 100 ms, packets are lost on the link at random
 | 0.01% | 96.5 | 94.8 | 5.7 to 31.4 |
 | 0.1% | 96.4 | 94.4 to 94.6 | 5.6 to 7.3 |
 | 1% | 95.6 | 92.0 to 92.5 | 1.5 to 1.8 |
-| 2% | 94.6 | 89.9 to 90.2 | 1.1 to 1.2 |
-| 5% | 91.7 | 83.7 to 84.1 | 0.6 to 0.7 |
-| 10% | 86.9 | 74.0 to 74.7 | 0.4 |
-| 15% | 82.1 | 4.2 to 64.4 | 0.3 |
-| 20% | 77.2 | 24.5 to 29.9 | 0.2 to 0.3 |
-| 30% | 67.6 | 0.9 to 9.1 | 0.1 to 0.2 |
+| 2% | 94.6 | 89.9 to 90.1 | 1.1 to 1.2 |
+| 5% | 91.7 | 83.9 to 84.3 | 0.6 to 0.7 |
+| 10% | 86.9 | 74.1 to 74.3 | 0.4 |
+| 15% | 82.1 | 4.3 to 61.3 | 0.3 |
+| 20% | 77.2 | 21.7 to 28.6 | 0.2 to 0.3 |
+| 30% | 67.6 | 0.9 to 9.6 | 0.1 to 0.2 |
 
-In the paper CUBIC loses nine tenths of its goodput at 0.1% loss and stalls above 1%, and BBR is at the most that can arrive up to 5% and close to it up to 15%. margay agrees on CUBIC. Its BBR is below that limit by 8% at 5% loss and by 14% at 10%, and that follows from the gains. The phase that probes at 1.25 fills the link, so the estimate is the link rate times 1 − p. The six phases at a gain of 1 pace at 99% of that and lose p again. With the time spent in ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10%, within 2% of what margay measures. Above p = 1 − 1/(1.25 × 0.99), which is 19%, even that phase delivers less than the estimate it began with, and the estimate falls from round to round. Close below it, at 15%, a flow whose Startup ended early may not recover in 60 s, which is the 4.2.
+In the paper CUBIC loses nine tenths of its goodput at 0.1% loss and stalls above 1%, and BBR is at the most that can arrive up to 5% and close to it up to 15%. margay agrees on CUBIC. Its BBR is below that limit by 8% at 5% loss and by 14% at 10%, and that follows from the gains. The phase that probes at 1.25 fills the link, so the estimate is the link rate times 1 − p. The six phases at a gain of 1 pace at 99% of that and lose p again. With the time spent in ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10%, within 2% of what margay measures. Above p = 1 − 1/(1.25 × 0.99), which is 19%, even that phase delivers less than the estimate it began with, and the estimate falls from round to round. Close below it, at 15%, a flow whose Startup ended early may not recover in 60 s, which is the 4.3.
 
 At 1% loss ns-3 reaches 87.5 Mb/s. It has no RACK, so a segment lost twice waits for the RTO.
 
 ## Several flows
 
-| BBR flows, 100 Mb/s and 10 ms | Mean queue, BDPs | Jain's index |
+| BBR flows, 100 Mb/s and 10 ms | Median queue, BDPs | Jain's index |
 | --- | --- | --- |
-| 1 | 0.06 | 1 |
-| 2 | 1.04 | 1.000 |
-| 5 | 1.16 | 0.999 |
-| 10 | 1.46 | 0.996 |
+| 1 | 0.02 | 1 |
+| 2 | 1.06 | 1.000 |
+| 5 | 1.19 | 0.999 |
+| 10 | 1.44 | 0.999 |
 
 The table shows the last 20 of 60 s. Flows that start apart enter ProbeRTT together after the first and have equal shares a few cycles later, as in the paper's Figure 6. The queue of a BDP and more comes from the estimates: each is the best of ten rounds, together they are more than the link has, and cwnd, at two BDPs, is what holds the flows back.
 
@@ -66,8 +66,8 @@ The table shows the share of a link of 10 Mb/s and 40 ms that one BBR flow takes
 
 | Buffer, BDPs | margay | ns-3.49 | ns-3.49, corrected | Model |
 | --- | --- | --- | --- | --- |
-| 2 | 0.43 | 0.62 | 0.51 | 0.78 |
-| 8 | 0.44 | 0.26 | 0.39 | 0.55 |
+| 2 | 0.45 | 0.62 | 0.51 | 0.78 |
+| 8 | 0.46 | 0.26 | 0.39 | 0.55 |
 | 64 | 0.08 | 0.08 | 0.15 | 0.37 |
 
 margay and the corrected ns-3 are nearer to each other than to the model. The model takes the lowest RTT to be that of the queue CUBIC keeps while BBR is in ProbeRTT. In both simulators CUBIC backs off within the ten seconds that BBR remembers, the lowest RTT is that of a shorter queue, and BBR's window is smaller. We did not reproduce the testbed.
@@ -75,7 +75,6 @@ margay and the corrected ns-3 are nearer to each other than to the model. The mo
 ## Not here
 
 - The paper's Figure 3, a link whose rate changes under a flow: the rate of a link is fixed in margay.
-- BBR version 3 ([draft-ietf-ccwg-bbr](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/)).
 - Left out of version 1: the estimate for policers, and the allowance for ACKs that come in bunches, which Linux and ns-3 have.
 
 ## Time taken
@@ -93,7 +92,7 @@ One flow for 60 s on one core of the machine of [performance.md](../../docs/perf
 ```console
 $ cargo run --release --example bbr_2016 -- mbps=10 rtt=40 queue=100 every=10
 $ cargo run --release --example bbr_2016 -- loss=1000 queue=5000
-$ cargo run --release --example bbr_2016 -- rtt=10 queue=1000 flows=5 apart=1000 every=1000
+$ cargo run --release --example bbr_2016 -- rtt=10 queue=1000 flows=5 apart=1000 from=40 every=10
 $ cargo run --release --example bbr_2016 -- mbps=10 rtt=40 queue=267 others=1 seconds=260 from=60
 $ reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --mbps=10 --rtt=40 --queue=100 --every=10
 $ git -C target/ns-3 apply "$PWD/reproductions/bbr-2016/rate-sample.patch"
