@@ -170,7 +170,7 @@ What this simplifies. An application cannot cancel a flow. The open-loop transpo
 
 ### Congestion control
 
-TCP's congestion control is a trait, `CongestionControl`, with two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. The sender keeps what every algorithm shares: the RTO, fast retransmit and fast recovery, the ACK clock, delayed ACKs and the ECN echo. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written, Reno and CUBIC. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+TCP's congestion control is a trait, `CongestionControl`, with two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. The sender keeps what every algorithm shares: the RTO, fast retransmit and fast recovery, the ACK clock, delayed ACKs and the ECN echo. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written, Reno and CUBIC. It is told how many bytes an ACK newly acknowledges, and how many of them may grow the window is its own rule: one segment an ACK in RFC 5681, all of them in Linux and in CUBIC above ssthresh. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
 
 The trait has what Reno and CUBIC need and no more. An algorithm that sets a pacing rate, or reads a rate sample or the queue length a switch reports, needs calls that are added with the first algorithm that uses them.
 

@@ -12,7 +12,7 @@
 
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
-use margay::model::tcp::{Algorithm, Config, Dctcp, Tcp};
+use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
 use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
 use std::error::Error;
 
@@ -142,19 +142,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("usage: dctcp_2010_bottlenecks [wait_ms patience_ms]".into()),
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
-    let paper = |least| Config {
-        abc_limit: 2,
-        ..Config::new(
-            timers.1,
-            Some(Dctcp {
-                min_cwnd: least,
-                ..dctcp_2010::DCTCP
-            }),
-        )
+    let pairs = Algorithm::Reno(Reno::new(Increase::PerAck, 2));
+    let paper = |min_cwnd| {
+        let dctcp = Dctcp {
+            min_cwnd,
+            ..dctcp_2010::DCTCP
+        };
+        Config::new(timers.1, Some(dctcp))
     };
     let senders = [
-        ((paper(1), Algorithm::RENO), "dctcp-2010"),
-        ((paper(2), Algorithm::RENO), "dctcp-2010, two segments kept"),
+        ((paper(1), pairs), "dctcp-2010"),
+        ((paper(2), pairs), "dctcp-2010, two segments kept"),
         ((linux_6_18::TCP_DCTCP, linux_6_18::RENO), "linux-6.18"),
     ];
     println!(

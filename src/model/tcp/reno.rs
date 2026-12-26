@@ -19,15 +19,21 @@ pub enum Increase {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reno {
     increase: Increase,
+    abc_limit: u32,
     /// acknowledged in congestion avoidance and not yet in cwnd. `Increase::PerWindow`:
     /// bytes. `Increase::PerAck`: bytes times mss, less than one byte of cwnd
     cwnd_cnt: u64,
 }
 
 impl Reno {
-    pub const fn new(increase: Increase) -> Reno {
+    /// `abc_limit`: full segments one ACK may count for, L of RFC 3465. RFC 5681 has 1,
+    /// so that a window grows half as fast with delayed ACKs. Linux has no limit,
+    /// `u32::MAX`
+    pub const fn new(increase: Increase, abc_limit: u32) -> Reno {
+        assert!(abc_limit > 0, "an ACK counts for a segment at least");
         Reno {
             increase,
+            abc_limit,
             cwnd_cnt: 0,
         }
     }
@@ -40,7 +46,8 @@ impl CongestionControl for Reno {
     #[inline(always)]
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         let Window { cwnd, ssthresh } = window;
-        let (acked, mss) = (ack.acked, ack.mss);
+        let mss = ack.mss;
+        let acked = ack.acked.min(mss.saturating_mul(self.abc_limit.into()));
         let (above, per) = match self.increase {
             Increase::PerAck if *cwnd < *ssthresh => {
                 *cwnd += acked;
@@ -106,7 +113,7 @@ mod tests {
     /// that goes from 1,460,000 to 1,460,145 is 145.99 bytes
     #[test]
     fn a_smooth_window_loses_no_part_of_a_byte() {
-        let (mut reno, mut window) = (Reno::new(Increase::PerAck), avoiding(1_000));
+        let (mut reno, mut window) = (Reno::new(Increase::PerAck, 1), avoiding(1_000));
         for _ in 0..100 {
             acknowledge(&mut reno, &mut window);
         }
@@ -121,7 +128,7 @@ mod tests {
     /// segments and eleven at eleven
     #[test]
     fn a_stepped_window_grows_once_a_window_is_acknowledged() {
-        let stepped = Reno::new(Increase::PerWindow { restart: true });
+        let stepped = Reno::new(Increase::PerWindow { restart: true }, u32::MAX);
         let (mut reno, mut window) = (stepped, avoiding(10));
         for acknowledged in 1..=21 {
             acknowledge(&mut reno, &mut window);

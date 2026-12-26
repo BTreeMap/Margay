@@ -11,7 +11,7 @@ The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18
 | `TCP.initial_window` | 10 segments | `TCP_INIT_CWND` in `tcp.h` |
 | `TCP.min_rto` | 200 ms | `TCP_RTO_MIN` is HZ/5. Linux's first timeout is 1 s (`TCP_TIMEOUT_INIT`), and margay has one number for both |
 | `TCP.delayed_ack` | 40 ms | `TCP_DELACK_MIN` is HZ/25. Linux's wait moves between that and 200 ms (`TCP_DELACK_MAX`) and it ACKs at once in some states. margay holds a lone segment for one fixed time |
-| `TCP.abc_limit` | no limit | `tcp_slow_start` and `tcp_cong_avoid_ai` in `tcp_cong.c` grow a window by the packets an acknowledgement covers, however many |
+| `RENO.abc_limit` | no limit | `tcp_slow_start` and `tcp_cong_avoid_ai` in `tcp_cong.c` grow a window by the packets an acknowledgement covers, however many |
 | `RENO` | `Increase::PerWindow`, the count starting again at a cut | `tcp_cong_avoid_ai` adds a packet once `snd_cwnd_cnt` reaches the window, and `tcp_init_cwnd_reduction` and `tcp_enter_loss` set that count to 0 (`tcp_input.c`) |
 | `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not Linux's: margay's packet of 1,500 bytes |
 

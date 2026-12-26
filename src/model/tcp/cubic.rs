@@ -66,13 +66,18 @@ impl Cubic {
 
 impl CongestionControl for Cubic {
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
-        // slow start to ssthresh, and the rest of the ACK counts above it
-        let below = ack.acked.min(window.ssthresh.saturating_sub(window.cwnd));
-        window.cwnd += below;
-        let (acked, mss, cwnd) = (ack.acked - below, ack.mss, window.cwnd);
-        if acked == 0 {
-            return;
+        let (mut acked, mss) = (ack.acked, ack.mss);
+        // slow start as in RFC 5681, a segment an ACK at most. what an ACK has beyond
+        // ssthresh counts above it
+        if window.cwnd < window.ssthresh {
+            let below = acked.min(mss).min(window.ssthresh - window.cwnd);
+            window.cwnd += below;
+            acked -= below;
+            if window.cwnd < window.ssthresh || acked == 0 {
+                return;
+            }
         }
+        let cwnd = window.cwnd;
         let Cubic { c, beta, .. } = *self;
         let mut epoch = self.epoch.unwrap_or_else(|| {
             // a stage that begins above the old plateau has its plateau where it begins
@@ -105,6 +110,8 @@ impl CongestionControl for Cubic {
             let target = self
                 .w_cubic(&epoch, ahead, mss)
                 .clamp(cwnd, cwnd + cwnd / 2);
+            // the RFC adds (target - cwnd) / cwnd an ACK, one for each segment. counted by
+            // the byte, cwnd is at the target in an RTT however many segments an ACK covers
             let more = u128::from(target - cwnd) * u128::from(acked) + epoch.rest;
             window.cwnd += (more / u128::from(cwnd)) as u64;
             epoch.rest = more % u128::from(cwnd);
@@ -162,9 +169,9 @@ mod tests {
     }
 
     /// a flow whose cwnd was `before` segments when a loss was found, at the end of its
-    /// recovery. then `rtts` round trips of 100 ms, every segment acknowledged alone and
-    /// the ACKs of a round trip evenly spread. returns cwnd in segments after each
-    fn after_a_loss(cubic: &mut Cubic, before: u64, rtts: u32) -> Vec<f64> {
+    /// recovery. then `rtts` round trips of 100 ms, each with ACKs of `covers` segments,
+    /// evenly spread. returns cwnd in segments after each
+    fn after_a_loss(cubic: &mut Cubic, before: u64, rtts: u32, covers: u64) -> Vec<f64> {
         let mut window = Window {
             cwnd: before * MSS,
             ssthresh: u64::MAX,
@@ -173,13 +180,13 @@ mod tests {
         window.cwnd = window.ssthresh;
         let mut trace = Vec::new();
         for trip in 0..u64::from(rtts) {
-            let acks = window.cwnd / MSS;
+            let acks = window.cwnd / (covers * MSS);
             for ack in 0..acks {
                 let now = Time::ZERO + RTT * trip + Duration::from_ps(RTT.as_ps() * ack / acks);
                 let ack = Ack {
                     now,
                     mss: MSS,
-                    acked: MSS,
+                    acked: covers * MSS,
                     srtt: RTT,
                 };
                 cubic.on_ack(&mut window, &ack);
@@ -192,18 +199,45 @@ mod tests {
     /// RFC 9438, Figure 1 and Figure 2: from 0.7 of 1,000 segments the window is back at
     /// 1,000 after K = cbrt(1,000 * 0.3 / 0.4) = 9.09 s, 37.5 below it at half of K, and
     /// 300 above at twice K. cwnd follows the function a round trip ahead, where it rises
-    /// by 10 segments a round trip at most over this stretch
+    /// by 10 segments a round trip at most over this stretch. however many segments an ACK
+    /// covers, the window is the same
     #[test]
     fn the_window_is_the_cubic_function_of_time() {
-        let mut cubic = Cubic::new(400, 700, false);
-        let cwnd = after_a_loss(&mut cubic, 1_000, 182);
-        assert_eq!(cubic.epoch.unwrap().k, 9_085_602);
-        let at = |seconds: f64| cwnd[(seconds * 10.0) as usize - 1];
-        assert!((at(9.1) - 1_000.0).abs() < 1.0, "{}", at(9.1));
-        assert!((at(4.5) - 962.5).abs() < 5.0, "{}", at(4.5));
-        assert!((at(18.2) - 1_300.0).abs() < 12.0, "{}", at(18.2));
-        assert!(cwnd.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert!((cwnd[0] - 700.0).abs() < 12.0, "{}", cwnd[0]);
+        for covers in [1, 2, 8] {
+            let mut cubic = Cubic::new(400, 700, false);
+            let cwnd = after_a_loss(&mut cubic, 1_000, 182, covers);
+            assert_eq!(cubic.epoch.unwrap().k, 9_085_602);
+            let at = |seconds: f64| cwnd[(seconds * 10.0) as usize - 1];
+            assert!((at(9.1) - 1_000.0).abs() < 1.0, "{covers}: {}", at(9.1));
+            assert!((at(4.5) - 962.5).abs() < 5.0, "{covers}: {}", at(4.5));
+            assert!((at(18.2) - 1_300.0).abs() < 12.0, "{covers}: {}", at(18.2));
+            assert!(cwnd.windows(2).all(|pair| pair[0] <= pair[1]));
+            assert!((cwnd[0] - 700.0).abs() < 12.0, "{covers}: {}", cwnd[0]);
+        }
+    }
+
+    /// RFC 5681, equation 2: in slow start an ACK is worth a segment at most
+    #[test]
+    fn slow_start_counts_a_segment_an_ack() {
+        let mut cubic = Cubic::new(400, 700, true);
+        let mut window = Window {
+            cwnd: 10 * MSS,
+            ssthresh: 12 * MSS,
+        };
+        let mut cwnd = Vec::new();
+        for _ in 0..3 {
+            let ack = Ack {
+                now: Time::ZERO,
+                mss: MSS,
+                acked: 2 * MSS,
+                srtt: RTT,
+            };
+            cubic.on_ack(&mut window, &ack);
+            cwnd.push(window.cwnd / MSS);
+        }
+        // the second ACK reaches ssthresh, and its other segment counts above it
+        assert_eq!(cwnd, [11, 12, 12]);
+        assert!(cubic.epoch.is_some());
     }
 
     /// 4.3: from 0.7 of 12 segments the cubic function needs K = 2.08 s to add 3.6
@@ -214,7 +248,7 @@ mod tests {
     #[test]
     fn a_small_window_grows_as_reno_would() {
         let mut cubic = Cubic::new(400, 700, false);
-        let cwnd = after_a_loss(&mut cubic, 12, 14);
+        let cwnd = after_a_loss(&mut cubic, 12, 14, 1);
         let (alpha, mut want) = (3.0 * 0.3 / 1.7, 8.4f64);
         for (trip, cwnd) in cwnd.iter().enumerate() {
             for _ in 0..want as u32 {
@@ -230,7 +264,7 @@ mod tests {
     fn fast_convergence_lowers_the_plateau() {
         for (fast, plateau) in [(true, 595 * MSS), (false, 700 * MSS)] {
             let mut cubic = Cubic::new(400, 700, fast);
-            after_a_loss(&mut cubic, 1_000, 1);
+            after_a_loss(&mut cubic, 1_000, 1, 1);
             let window = Window {
                 cwnd: 700 * MSS,
                 ssthresh: 700 * MSS,

@@ -18,7 +18,7 @@ pub struct Window {
 pub struct Ack {
     pub now: Time,
     pub mss: u64,
-    /// bytes it counts for: what it newly acknowledges, up to `Config::abc_limit`
+    /// bytes it newly acknowledges. how many of them count is for the algorithm to say
     pub acked: u64,
     /// smoothed RTT (RFC 6298)
     pub srtt: Duration,
@@ -44,7 +44,7 @@ pub enum Algorithm {
 
 impl Algorithm {
     /// RFC 5681 to the letter
-    pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck));
+    pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck, 1));
 }
 
 impl CongestionControl for Algorithm {

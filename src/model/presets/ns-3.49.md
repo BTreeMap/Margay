@@ -11,7 +11,7 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 | `TCP.initial_window` | 10 segments | `InitialCwnd` in `tcp-socket.cc` |
 | `TCP.min_rto` | 1 s | `MinRto` in `tcp-socket-base.cc` |
 | `TCP.delayed_ack` | 200 ms | `DelAckTimeout`, with a `DelAckCount` of 2, in `tcp-socket.cc` |
-| `TCP.abc_limit` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
+| `RENO.abc_limit` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
 | `RENO` | `Increase::PerWindow`, the count kept at a cut | `TcpLinuxReno::CongestionAvoidance` adds a segment once `m_cWndCnt` reaches the window, and nothing in `tcp-linux-reno.cc` sets that count to 0 at a cut |
 | `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
 

@@ -21,18 +21,17 @@ pub const DCTCP: Dctcp = Dctcp {
 };
 
 /// TCP without DCTCP: a first window of 10 segments, a patience of 200 ms at least, a
-/// lone segment answered after 40 ms, and growth by every segment acknowledged. with
-/// `RENO` it is Linux's `reno`
+/// lone segment answered after 40 ms. with `RENO` it is Linux's `reno`
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
-    abc_limit: u32::MAX,
     ..Config::new(Duration::from_ms(200), None)
 };
 
-/// `tcp_reno_cong_avoid`: a segment once cwnd is acknowledged, the count starting again
-/// when cwnd is reduced
-pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerWindow { restart: true }));
+/// `tcp_reno_cong_avoid`: growth by every segment acknowledged, and in congestion avoidance
+/// by one once cwnd is, the count starting again when cwnd is reduced
+pub const RENO: Algorithm =
+    Algorithm::Reno(Reno::new(Increase::PerWindow { restart: true }, u32::MAX));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

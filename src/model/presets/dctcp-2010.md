@@ -12,4 +12,4 @@ Alizadeh, Greenberg, Maltz, Padhye, Patel, Prabhakar, Sengupta and Sridharan, "D
 | `MARKING_10G` | above 65 packets | Section 3.5 |
 | `MIN_RTO` | 10 ms | Sections 4.2 and 4.3 set RTOmin to 10 ms. Section 2.3.2 gives 300 ms for production |
 
-The paper's receivers acknowledge every second packet (Section 3.1, footnote 3) and give no time after which a lone packet is acknowledged. `tcp::Config::delayed_ack` takes that time. The paper does not say how a window grows when one acknowledgement covers two packets. Where margay's receivers acknowledge every second packet in its reproduction, an acknowledgement counts for two (`abc_limit`), which is margay's choice.
+The paper's receivers acknowledge every second packet (Section 3.1, footnote 3) and give no time after which a lone packet is acknowledged. `tcp::Config::delayed_ack` takes that time. The paper does not say how a window grows when one acknowledgement covers two packets. Where margay's receivers acknowledge every second packet in its reproduction, an acknowledgement counts for two (`abc_limit` of `Reno`), which is margay's choice.

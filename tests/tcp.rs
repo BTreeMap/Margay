@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::dctcp_2010;
-use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
+use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Increase, Reduction, Reno, Tcp};
 use margay::model::{
     Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Record, Speed,
     SwitchId, WhileDown,
@@ -70,6 +70,16 @@ const ROOMY: [Queue; 1] = [Queue {
 
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
+/// Reno where an ACK counts for the two segments a delayed one covers
+const PAIRS: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck, 2));
+
+fn growth(config: Config) -> Algorithm {
+    match config.delayed_ack {
+        Some(_) => PAIRS,
+        None => Algorithm::RENO,
+    }
+}
+
 /// one switch. senders on links of `fast`, each with one flow of `bytes` to the one
 /// receiver, whose link is 10 Gb/s behind the queue `bottleneck`
 struct Dumbbell {
@@ -86,7 +96,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
         switch,
         slow,
         (bottleneck, &ROOMY),
-        Tcp::new(config, Algorithm::RENO),
+        Tcp::new(config, growth(config)),
         Arrivals,
     );
     let senders = (0..40).map(|_| {
@@ -94,7 +104,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
             switch,
             fast,
             (&ROOMY, &ROOMY),
-            Tcp::new(config, Algorithm::RENO),
+            Tcp::new(config, growth(config)),
             Arrivals,
         );
         host.unwrap()
@@ -612,7 +622,6 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
         delayed_ack: delayed,
-        abc_limit: 2,
         ..Config::new(MIN_RTO, sender(shrink, least))
     };
     let mut network = Network::new(1);
@@ -630,7 +639,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
                 switch,
                 link,
                 (&slow, &ROOMY),
-                Tcp::new(config, Algorithm::RENO),
+                Tcp::new(config, PAIRS),
                 Arrivals,
             )
         };
@@ -705,7 +714,6 @@ fn a_receiver_answers_every_second_segment() {
     let trip = DATA * 2 + ACK * 2 + delay * 4;
     let config = Config {
         delayed_ack: Some(wait),
-        abc_limit: 2,
         ..Config::new(MIN_RTO, None)
     };
     let took = |segments: u64| {
@@ -742,7 +750,6 @@ fn delayed_answers_do_not_delay_repeats() {
     let fast = link(Duration::from_ps(80), delay);
     let config = Config {
         delayed_ack: Some(Duration::from_ms(1)),
-        abc_limit: 2,
         ..Config::new(MIN_RTO, None)
     };
     let mut network = dumbbell(config, fast, &queue(20, None), delay);
@@ -770,7 +777,6 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     let config = Config {
         initial_window: 4,
         delayed_ack: Some(wait),
-        abc_limit: 2,
         ..Config::new(MIN_RTO, Some(dctcp_2010::DCTCP))
     };
     let four = || {
@@ -925,8 +931,8 @@ fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)>
 /// that flow with Reno, from its 10th reduction on: the round trips between two
 /// reductions, least and most, the window a reduction leaves, and the segments that arrive
 /// in a round trip times the root of the loss rate, which is the C of Mathis et al.
-fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
-    let reductions = reductions(config, Algorithm::RENO, one_in);
+fn sawtooth(config: Config, growth: Algorithm, one_in: u64) -> ((f64, f64), u64, f64) {
+    let reductions = reductions(config, growth, one_in);
     let (at, left): (Vec<f64>, Vec<u64>) = reductions.into_iter().skip(10).unzip();
     assert!(left.iter().all(|window| *window == left[0]), "{left:?}");
     let between = || at.windows(2).map(|pair| pair[1] - pair[0]);
@@ -950,7 +956,7 @@ fn sawtooth(config: Config, one_in: u64) -> ((f64, f64), u64, f64) {
 #[test]
 fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
     let config = Config::new(Duration::from_s(1), None);
-    let ((least, most), left, every) = sawtooth(config, 1_000);
+    let ((least, most), left, every) = sawtooth(config, Algorithm::RENO, 1_000);
     assert!((least - 27.0).abs() < 1e-3 && (most - 27.0).abs() < 1e-3);
     assert_eq!(left, 25 * 1_460);
     assert!(
@@ -959,7 +965,7 @@ fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
     );
     // the law has no segment size in its C
     let small = Config { mss: 536, ..config };
-    let (_, left, c) = sawtooth(small, 1_000);
+    let (_, left, c) = sawtooth(small, Algorithm::RENO, 1_000);
     assert_eq!(left, 25 * 536);
     assert!((c / every - 1.0).abs() < 1e-4, "{c}");
     // every second packet acknowledged, each acknowledgement counted once: the window
@@ -968,14 +974,10 @@ fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
         delayed_ack: Some(Duration::from_ms(40)),
         ..config
     };
-    let (_, _, c) = sawtooth(delayed, 1_000);
+    let (_, _, c) = sawtooth(delayed, Algorithm::RENO, 1_000);
     assert!((0.66..0.72).contains(&(c / every)), "{c}");
     // counted for the two segments it covers, as RFC 3465 allows: as fast as before
-    let counted = Config {
-        abc_limit: 2,
-        ..delayed
-    };
-    let (_, _, c) = sawtooth(counted, 1_000);
+    let (_, _, c) = sawtooth(delayed, PAIRS, 1_000);
     assert!((0.98..1.0).contains(&(c / every)), "{c}");
 }
 
@@ -1024,19 +1026,30 @@ fn cubic_follows_its_window_function_from_loss_to_loss() {
 
 /// with one packet in 1,000 lost at a round trip of 60 ms the cubic function is below
 /// what Reno would have, and CUBIC has Reno's window: 4.3: the same segments a round
-/// trip as Reno, within 3%
+/// trip as Reno, within 3%. 4.3 counts the segments an ACK acknowledges, so a receiver
+/// that ACKs every second one slows CUBIC no more than that, where it takes three tenths
+/// from a Reno that counts each ACK once
 #[test]
 fn cubic_is_no_slower_than_reno_where_reno_is_faster() {
     use margay::model::presets::rfc_9438;
     let config = Config::new(Duration::from_s(1), None);
-    let rate = |growth| {
+    let delayed = Config {
+        delayed_ack: Some(Duration::from_ms(40)),
+        ..config
+    };
+    let rate = |config, growth| {
         let reductions = reductions(config, growth, 1_000);
         let (first, last) = (reductions[10].0, reductions[reductions.len() - 1].0);
         (reductions.len() - 11) as f64 * 999.0 / (last - first)
     };
-    let (reno, cubic) = (rate(Algorithm::RENO), rate(rfc_9438::CUBIC_ALONE));
+    let reno = rate(config, Algorithm::RENO);
     assert!((reno - 37.0).abs() < 0.01, "{reno}");
-    assert!((cubic / reno - 1.0).abs() < 0.03, "{cubic}");
+    for config in [config, delayed] {
+        let cubic = rate(config, rfc_9438::CUBIC_ALONE);
+        assert!((cubic / reno - 1.0).abs() < 0.03, "{cubic}");
+    }
+    let reno = rate(delayed, Algorithm::RENO) / reno;
+    assert!((0.66..0.72).contains(&reno), "{reno}");
 }
 
 /// percent used, from 100 s to 400 s, of a link of 155 Mb/s that `flows` long flows share

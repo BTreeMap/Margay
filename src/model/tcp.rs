@@ -36,9 +36,6 @@ pub struct Config {
     /// acknowledges at once when the CE state of arrivals changes (the paper's Figure 10).
     /// `None`: every segment is acknowledged at once
     pub delayed_ack: Option<Duration>,
-    /// full segments one ACK may count for as cwnd grows: L of RFC 3465, 1 at least.
-    /// Linux has no limit: `u32::MAX`
-    pub abc_limit: u32,
     /// traffic class of every packet
     pub class: u8,
 }
@@ -253,7 +250,6 @@ impl Config {
             min_rto,
             dctcp,
             delayed_ack: None,
-            abc_limit: 1,
             class: 0,
         }
     }
@@ -624,7 +620,6 @@ impl<C: CongestionControl> Sender<C> {
                     let reduce_again = ece && cwr_done && config.dctcp.is_some_and(uses_prr);
                     let frozen = !matches!(self.state, State::Open) || reduce_again;
                     if !frozen {
-                        let abc = u64::from(config.abc_limit.max(1));
                         let mut window = Window {
                             cwnd: self.cwnd,
                             ssthresh: self.ssthresh,
@@ -632,7 +627,7 @@ impl<C: CongestionControl> Sender<C> {
                         let ack = Ack {
                             now: nic.now(),
                             mss,
-                            acked: acked.min(mss.saturating_mul(abc)),
+                            acked,
                             srtt: Duration::from_ps(self.srtt_rttvar.map_or(0, |(srtt, _)| srtt)),
                         };
                         self.congestion.on_ack(&mut window, &ack);
