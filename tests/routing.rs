@@ -3,9 +3,10 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, Time};
+use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Arrivals, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Speed,
+    Arrivals, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
+    open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -152,4 +153,61 @@ fn random_layers_are_routed_in_full() {
         most = most.max(names_every_path(switches, &links));
     }
     assert!(most > 20, "the largest has {most} paths");
+}
+
+/// three cables between two switches. each cut from either end takes one path of three
+/// away in both directions, and no other
+#[test]
+fn a_cut_cable_is_cut_both_ways() {
+    let flows = |cut: Option<(u32, u32)>| {
+        let mut network = Network::new(1);
+        network.multipath(Multipath::SourceRouting);
+        let switches = [0; 2].map(|_| network.switch(Duration::ZERO));
+        let transport = || OpenLoop::new(1_000, 64, 0, false);
+        // the hosts first at one switch and last at the other: a cable has two numbers
+        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        for _ in 0..3 {
+            network
+                .link(switches[0], switches[1], LINK, &ROOMY)
+                .unwrap();
+        }
+        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let hosts = [left.unwrap(), right.unwrap()];
+        if let Some((switch, port)) = cut {
+            let port = (switches[switch as usize], port);
+            network.cut(Time::ZERO, port, Time::MAX).unwrap();
+        }
+        for (from, to) in [(0, 1), (1, 0)] {
+            for id in 0..3 {
+                let (dst, size) = (hosts[to], 1);
+                network
+                    .start(Time::ZERO, hosts[from], Flow { dst, id, size })
+                    .unwrap();
+            }
+        }
+        let built = network.build().unwrap();
+        let mut run = Both::with_checksum(built.inputs);
+        let mut trace: Vec<(Time, NodeId, Record<open_loop::Done>)> = Vec::new();
+        run.run(Time::MAX, &mut trace).unwrap();
+        let mut done: Vec<(u32, u32)> = (trace.iter())
+            .filter_map(|(_, _, record)| match record {
+                Record::Transport(done) => Some((done.src.0, done.flow)),
+                _ => None,
+            })
+            .collect();
+        done.sort_unstable();
+        done
+    };
+    let all: Vec<(u32, u32)> = (0..2)
+        .flat_map(|src| (0..3).map(move |id| (src, id)))
+        .collect();
+    assert_eq!(flows(None), all);
+    for path in 0..3 {
+        let left: Vec<_> = (all.iter().copied())
+            .filter(|(_, id)| *id != path)
+            .collect();
+        // ports 1 to 3 of one switch and 0 to 2 of the other
+        assert_eq!(flows(Some((0, path + 1))), left);
+        assert_eq!(flows(Some((1, path))), left);
+    }
 }

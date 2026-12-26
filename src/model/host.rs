@@ -45,6 +45,9 @@ pub trait Transport: Sized {
     fn timer<N: Nic<Self>>(&mut self, timer: Self::Timer, nic: &mut N);
     /// `port` is idle, after `Nic::notify_idle`
     fn port_idle<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
+    /// the link of `port` has gone down, or up before its time. one that comes up at the
+    /// end of its time says so to a transport that asked for `port_idle`
+    fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
 }
 
 /// what a transport may do during one call. a port number the host does not have panics
@@ -58,6 +61,8 @@ pub trait Nic<T: Transport> {
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
     /// queue length of `port`, in bytes
     fn queue_length(&self, port: u32) -> u64;
+    /// the link of `port` is up, for what the host sends
+    fn is_up(&self, port: u32) -> bool;
     /// asks for `Transport::port_idle` once `port` has sent everything
     fn notify_idle(&mut self, port: u32);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
@@ -304,6 +309,7 @@ impl<T: Transport, A: Application> Host<T, A> {
         };
         let freed = at.port.link_down(now, down, calls.below.out);
         calls.below.freed(port, freed, calls.transport);
+        calls.transport.link_changed(port, &mut calls.below);
         if calls.below.told {
             self.settle(now, out);
         }
@@ -348,6 +354,10 @@ impl<T: Transport, A: Application> Nic<T> for Below<'_, T, A> {
 
     fn queue_length(&self, port: u32) -> u64 {
         self.ports[port as usize].port.queue_length()
+    }
+
+    fn is_up(&self, port: u32) -> bool {
+        self.ports[port as usize].port.is_up(self.now)
     }
 
     fn notify_idle(&mut self, port: u32) {

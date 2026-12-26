@@ -29,10 +29,11 @@ pub struct NextHops {
 }
 
 /// how a switch picks one of its equal-cost next hops
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Multipath {
     /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
     /// its entropy keeps its path, and a new entropy for each packet sprays
+    #[default]
     Ecmp,
     /// the entropy value is the number of the path: `0..Directory::paths` name each
     /// shortest path once, and higher ones start over. a switch takes the part that picks

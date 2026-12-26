@@ -60,7 +60,7 @@ pub struct Network<T: Transport, A: Application = Arrivals> {
     downs: Vec<(Time, End, u32, Time, WhileDown)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
     Switch(u32),
     Host(usize),
@@ -315,6 +315,76 @@ impl<T: Transport, A: Application> Network<T, A> {
         Ok(())
     }
 
+    /// the link `port` sends on, for one that is not like the others
+    pub fn link_from(&mut self, port: impl Into<PortOf>) -> Result<&mut Link, NetworkError> {
+        let (end, port) = self.end(port.into())?;
+        let sides =
+            (self.cables.iter_mut()).flat_map(|cable| cable.ends.iter().zip(&mut cable.links));
+        let mut from_here = sides.filter(|(near, _)| **near == end);
+        let (_, link) = from_here.nth(port as usize).expect("each port has a cable");
+        Ok(link)
+    }
+
+    /// at `time` the cable at `port` is cut, and what waits at its ends is lost. it is
+    /// whole again at `until`
+    pub fn cut(
+        &mut self,
+        time: Time,
+        port: impl Into<PortOf>,
+        until: Time,
+    ) -> Result<(), NetworkError> {
+        let port = port.into();
+        self.link_down(time, port, until, WhileDown::Drop)?;
+        match self.far(port) {
+            Some(far) => self.link_down(time, far, until, WhileDown::Drop),
+            None => Ok(()),
+        }
+    }
+
+    /// every cable at `switch` is cut, as by a switch that fails. other switches find no
+    /// way around: routes stay
+    pub fn switch_down(
+        &mut self,
+        time: Time,
+        switch: SwitchId,
+        until: Time,
+    ) -> Result<(), NetworkError> {
+        (0..self.ports(switch)?).try_for_each(|port| self.cut(time, (switch, port), until))
+    }
+
+    /// the port at the other end of the cable. none at an optical circuit switch, which
+    /// sends nothing of its own
+    fn far(&self, port: PortOf) -> Option<PortOf> {
+        let (near, port) = match port {
+            PortOf::Host(host, port) => {
+                let address = self.address(host, port)?;
+                return Some(PortOf::Switch(SwitchId(address.switch), address.port));
+            }
+            PortOf::Switch(switch, port) => (switch.0, port as usize),
+        };
+        let (_, ports) = self.switches.get(near as usize)?;
+        match *ports.get(port)? {
+            End::Host(host) => {
+                let here = Address {
+                    switch: near,
+                    port: port as u32,
+                };
+                let (addresses, ..) = &self.hosts[host];
+                let port = addresses.iter().position(|address| *address == here)?;
+                Some(PortOf::Host(HostId(host as u32), port as u32))
+            }
+            End::Switch(far) => {
+                // cables between the same two switches are in one order at both
+                let earlier = (ports[..port].iter()).filter(|end| **end == End::Switch(far));
+                let back = (0..).zip(&self.switches[far as usize].1);
+                let mut back = back.filter(|(_, end)| **end == End::Switch(near));
+                let (port, _) = back.nth(earlier.count())?;
+                Some(PortOf::Switch(SwitchId(far), port))
+            }
+            End::Ocs(..) => None,
+        }
+    }
+
     /// at `time` the link is down for what `port` sends, until `until`
     pub fn link_down(
         &mut self,
@@ -323,21 +393,23 @@ impl<T: Transport, A: Application> Network<T, A> {
         until: Time,
         packets: WhileDown,
     ) -> Result<(), NetworkError> {
-        let (end, port) = match port.into() {
-            PortOf::Switch(switch, port) if port < self.ports(switch)? => {
-                (End::Switch(switch.0), port)
-            }
-            PortOf::Switch(_, port) => return Err(NetworkError::NoSuchPort(port)),
-            PortOf::Host(host, port) if self.address(host, port).is_some() => {
-                (End::Host(host.0 as usize), port)
-            }
-            PortOf::Host(host, port) => {
-                self.index(host)?;
-                return Err(NetworkError::NoSuchPort(port));
-            }
-        };
+        let (end, port) = self.end(port.into())?;
         self.downs.push((time, end, port, until, packets));
         Ok(())
+    }
+
+    fn end(&self, port: PortOf) -> Result<(End, u32), NetworkError> {
+        let (end, port, ports) = match port {
+            PortOf::Switch(switch, port) => (End::Switch(switch.0), port, self.ports(switch)?),
+            PortOf::Host(host, port) => {
+                let host = self.index(host)?;
+                (End::Host(host), port, self.hosts[host].0.len() as u32)
+            }
+        };
+        match port < ports {
+            true => Ok((end, port)),
+            false => Err(NetworkError::NoSuchPort(port)),
+        }
     }
 
     /// input event for the application of `host`
@@ -436,7 +508,7 @@ impl<T: Transport, A: Application> Network<T, A> {
         let fan_out: Vec<u32> = (self.switches.iter())
             .map(|(_, ports)| ports.len() as u32)
             .collect();
-        let mut directory = Directory::new(&attached, &fan_out);
+        let mut directory = Directory::new(&attached, &fan_out, self.multipath);
         let edge: Vec<usize> = (0..count)
             .filter(|to| directory.is_edge(*to as u32))
             .collect();

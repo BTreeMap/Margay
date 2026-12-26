@@ -6,13 +6,18 @@
 use super::app::Application;
 use super::directory::HostId;
 use super::host::Transport;
-use super::network::{Network, NetworkError};
+use super::network::{Network, NetworkError, SwitchId};
 use super::port::{Link, Queue};
 use crate::kernel::Duration;
 
+/// ports of a leaf: to each spine in order, then to its hosts. ports of a spine: to each
+/// leaf in order
 pub struct LeafSpine {
     /// leaf by leaf
     pub hosts: Vec<HostId>,
+    /// plane by plane, as are the spines
+    pub leaves: Vec<SwitchId>,
+    pub spines: Vec<SwitchId>,
 }
 
 impl LeafSpine {
@@ -39,11 +44,18 @@ impl LeafSpine {
         (switch, host): (&[Queue], &[Queue]),
         mut stack: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
-        let mut hosts = Vec::new();
+        let mut fabric = LeafSpine {
+            hosts: Vec::new(),
+            leaves: Vec::new(),
+            spines: Vec::new(),
+        };
+        let hosts = &mut fabric.hosts;
         for plane in 0..planes {
             let above: Vec<_> = (0..spines).map(|_| network.switch(latency)).collect();
+            fabric.spines.extend(&above);
             for at in 0..leaves {
                 let leaf = network.switch(latency);
+                fabric.leaves.push(leaf);
                 for spine in &above {
                     network.link(leaf, *spine, fabric_link, switch)?;
                 }
@@ -57,6 +69,6 @@ impl LeafSpine {
                 }
             }
         }
-        Ok(LeafSpine { hosts })
+        Ok(fabric)
     }
 }

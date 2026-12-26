@@ -2,6 +2,7 @@
 //! shortest paths lead from one switch with hosts to another
 
 use super::packet::Address;
+use super::switch::Multipath;
 
 /// a host, in the order hosts were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -22,14 +23,16 @@ pub struct Directory {
     /// shortest paths from edge switch `a` to edge switch `b`: `paths[a * edges + b]`.
     /// 16 MiB at 2,048 such switches
     paths: Vec<u32>,
+    multipath: Multipath,
 }
 
 impl Directory {
     /// `hosts`: the addresses of each, by port. `ports`: per switch, how many it has
-    pub(super) fn new(hosts: &[Vec<Address>], ports: &[u32]) -> Directory {
+    pub(super) fn new(hosts: &[Vec<Address>], ports: &[u32], multipath: Multipath) -> Directory {
         let mut directory = Directory {
             first: vec![0],
             edge: vec![u32::MAX; ports.len()],
+            multipath,
             ..Directory::default()
         };
         for count in ports {
@@ -66,6 +69,11 @@ impl Directory {
                 self.paths[*a as usize * edges + b] = *count;
             }
         }
+    }
+
+    /// how every switch picks a next hop: what an entropy value means
+    pub fn multipath(&self) -> Multipath {
+        self.multipath
     }
 
     /// where each port of `host` attaches, by port. empty for a host that is not there
@@ -117,7 +125,7 @@ mod tests {
     #[test]
     fn hosts_addresses_and_paths_are_found() {
         let hosts = [vec![at(0, 1)], vec![at(1, 0), at(0, 0)], vec![at(1, 2)]];
-        let mut directory = Directory::new(&hosts, &[2, 3, 1]);
+        let mut directory = Directory::new(&hosts, &[2, 3, 1], Multipath::Ecmp);
         directory.set_paths(0, &[1, 4, 9]);
         directory.set_paths(1, &[5, 1, 9]);
         assert!(directory.is_edge(0) && directory.is_edge(1) && !directory.is_edge(2));
