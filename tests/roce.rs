@@ -106,8 +106,7 @@ where
 
     /// what the switch sent to the receiver, and what waits there: packets, bytes, bytes
     fn receiver(&self) -> (u64, u64, u64) {
-        let switch = self.run.node(margay::kernel::NodeId(0)).switch().unwrap();
-        let port = &switch.ports()[0];
+        let port = self.run.node(margay::kernel::NodeId(0)).port(0);
         (
             port.counters().packets,
             port.counters().bytes,

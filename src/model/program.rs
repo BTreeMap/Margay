@@ -24,6 +24,10 @@ pub trait Program<H>: Clone {
     /// state per port on the sending side, which `departs` keeps
     type Egress: Clone + Default;
 
+    /// it does nothing but `departs`. the ports of a switch then run each on its own, which
+    /// is faster
+    const PORT_BY_PORT: bool = false;
+
     /// a packet of a transport to forward, from port `from`
     #[inline(always)]
     fn packet<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
@@ -89,4 +93,6 @@ impl<H> Program<H> for () {
     type Input = Infallible;
     type Record = Infallible;
     type Egress = ();
+
+    const PORT_BY_PORT: bool = true;
 }

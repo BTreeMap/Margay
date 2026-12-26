@@ -1,13 +1,13 @@
 //! the Ultra Ethernet transport on a fat tree, with uet-htsim's numbers and its
 //! connection matrices:
-//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [spraying=recycle] [trim=1] [reordering=0] [threads=0]
+//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [spraying=recycle] [trim=1] [reordering=0] [threads=1]
 //! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does with
 //! -sender_cc_only. `spraying` is oblivious, bitmap or recycle, which is that
 //! simulator's `mixed`. `trim=0`: switches drop, and queues hold 5 BDP. `reordering`: the
 //! reordering window in microseconds, and 0 for none.
-//! `threads=0` is the sequential executor; any other number gives the same lines
+//! any number of threads gives the same lines
 
-use margay::kernel::{Duration, Parallel, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::{
@@ -26,8 +26,8 @@ const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// trimmed, dropped and marked by the switches
 fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet>>) -> (u64, u64, u64) {
     let ports = nodes
-        .filter_map(Device::switch)
-        .flat_map(|switch| switch.ports());
+        .filter(|node| node.host().is_none())
+        .flat_map(Device::ports);
     ports.fold((0, 0, 0), |(trimmed, dropped, marked), port| {
         let counters = port.counters();
         (
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
             "usage: ue_1_1 <k> <connection matrix> [seed=1] [gbps=100] [spraying=recycle] \
-                    [trim=1] [reordering=0] [threads=0]"
+                    [trim=1] [reordering=0] [threads=1]"
                 .into(),
         );
     };
@@ -143,18 +143,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let inputs = network.build()?.inputs;
     let mut trace = Vec::new();
-    let ((trimmed, dropped, marked), events, checksum) = match option("threads", 0)? {
-        0 => {
-            let mut run = Sequential::with_checksum(inputs);
-            run.run(Time::MAX, &mut trace)?;
-            (counted(run.nodes()), run.delivered(), run.checksum())
-        }
-        threads => {
-            let mut run = Parallel::with_checksum(inputs, threads as usize);
-            run.run(Time::MAX, &mut trace)?;
-            (counted(run.nodes()), run.delivered(), run.checksum())
-        }
-    };
+    let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
+    run.run(Time::MAX, &mut trace)?;
+    let (trimmed, dropped, marked) = counted(run.nodes());
     for (time, _, record) in &trace {
         if let Record::Transport(done) = record {
             let (from, to) = flows[done.flow as usize];
@@ -166,7 +157,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    let checksum = checksum.ok_or("no checksum")?;
+    let (events, checksum) = (run.delivered(), run.checksum().ok_or("no checksum")?);
     println!(
         "flows {} trimmed {trimmed} dropped {dropped} marked {marked} events {events} checksum {checksum}",
         flows.len()

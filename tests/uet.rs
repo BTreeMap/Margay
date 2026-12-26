@@ -108,7 +108,7 @@ fn a_short_flow_takes_its_packets_and_one_round_trip() {
     assert_eq!(done.fct.as_ps(), at);
     assert_eq!((done.retransmits, done.trimmed, done.timeouts), (0, 0, 0));
     let port = |host: usize| match run.node(hosts[host]) {
-        Device::Host(host) => host.port(0).counters(),
+        Device::Host(host) => host.ports().next().unwrap().counters(),
         _ => unreachable!(),
     };
     assert_eq!((port(1).packets, port(1).bytes), (8, 8 * PACKET));
@@ -140,7 +140,10 @@ fn the_last_packet_is_as_long_as_what_is_left() {
     let Device::Host(host) = run.node(hosts[1]) else {
         unreachable!()
     };
-    assert_eq!(host.port(0).counters().bytes, PACKET + 64 + 100 + 64 + 1);
+    assert_eq!(
+        host.ports().next().unwrap().counters().bytes,
+        PACKET + 64 + 100 + 64 + 1
+    );
 }
 
 /// the queue to the receiver as UE 1.1 recommends it (3.6.17): data trimmed past one
@@ -190,7 +193,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "3ed98301a84c2cf0");
+    assert_eq!(checksum(), "6893ff477a1f1850");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -231,8 +234,8 @@ fn a_lost_packet_is_sent_again_after_its_rto() {
     };
     assert_eq!(
         (
-            host.port(0).counters().packets,
-            host.port(0).counters().lost
+            host.ports().next().unwrap().counters().packets,
+            host.ports().next().unwrap().counters().lost
         ),
         (111, 11)
     );

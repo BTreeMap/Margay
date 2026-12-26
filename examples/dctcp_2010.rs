@@ -9,7 +9,7 @@
 //!   cargo run --release --example dctcp_2010 -- 40 1
 //! is 40 flows for 1 s
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
 use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
 use margay::model::{
@@ -100,7 +100,7 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn E
 
 fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen, Box<dyn Error>> {
     let built = network(flows, sender)?;
-    let mut run = Sequential::new(built.inputs);
+    let mut run = Parallel::new(built.inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::ZERO + from, &mut ())?;
     let (mut samples, mut now) = (Vec::new(), Time::ZERO + from);
@@ -108,11 +108,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
     while now < Time::ZERO + to {
         now = now + BYTE * PACKET;
         run.run(now, &mut trace)?;
-        let port = &run
-            .node(built.switches[0])
-            .switch()
-            .ok_or("a switch")?
-            .ports()[0];
+        let port = run.node(built.switches[0][0]).port(0);
         samples.push(port.queue_length() / PACKET);
     }
     samples.sort_unstable();
@@ -121,12 +117,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
         matches!(record, Record::Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
-    let counters = run
-        .node(built.switches[0])
-        .switch()
-        .ok_or("a switch")?
-        .ports()[0]
-        .counters();
+    let counters = run.node(built.switches[0][0]).port(0).counters();
     Ok(Seen {
         most: samples[samples.len() - 1],
         low: samples[samples.len() / 100],
@@ -145,16 +136,11 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let paper = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let built = network(flows, (paper, Algorithm::RENO))?;
-    let mut run = Sequential::new(built.inputs);
+    let mut run = Parallel::new(built.inputs, 1);
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
     let wall = start.elapsed();
-    let counters = run
-        .node(built.switches[0])
-        .switch()
-        .ok_or("a switch")?
-        .ports()[0]
-        .counters();
+    let counters = run.node(built.switches[0][0]).port(0).counters();
     println!(
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),

@@ -35,15 +35,6 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
     for seed in 0..40 {
         let groups = [3, 7, 40, 120][seed as usize % 4];
         let mut run = Both::on(grouped(seed, groups, |_| None), &[1, 2, 3, 5]);
-        let (parts, window) = run.partitions();
-        assert!(
-            parts.iter().all(|parts| *parts >= groups as usize),
-            "{parts:?}"
-        );
-        assert!(
-            window >= Duration::from_ps(LONG),
-            "most edges are long: none of them is short"
-        );
         let (mut dice, mut until, mut trace) = (seed, Time::ZERO, Vec::new());
         // stops within a window, at its end, and many windows on
         for _ in 0..30 {
@@ -135,35 +126,37 @@ impl Node for Ring {
     }
 }
 
-fn ring(nodes: u32, panics: Option<u32>) -> Inputs<Ring> {
+/// two rings of `nodes` nodes each, with a token on each for 100 steps
+fn rings(nodes: u32, panics: Option<u32>) -> Inputs<Ring> {
     let mut inputs = Inputs::new();
-    for node in 0..nodes {
+    for node in 0..2 * nodes {
         inputs.node(Ring(panics == Some(node))).unwrap();
     }
-    for node in 0..nodes {
-        let next = NodeId((node + 1) % nodes);
-        inputs
-            .edge(NodeId(node), next, Duration::from_ns(1))
-            .unwrap();
+    for ring in [0, nodes] {
+        for node in 0..nodes {
+            let next = NodeId(ring + (node + 1) % nodes);
+            let node = NodeId(ring + node);
+            inputs.edge(node, next, Duration::from_ns(1)).unwrap();
+        }
+        inputs.event(Time::ZERO, NodeId(ring + 2), 100).unwrap();
     }
-    inputs.event(Time::ZERO, NodeId(2), 100).unwrap();
     inputs
 }
 
 #[test]
 fn a_panic_on_any_thread_ends_the_run() {
-    let mut whole = Parallel::new(ring(8, None), 2);
+    let mut whole = Parallel::new(rings(4, None), 2);
+    // a thread for each ring. a pass takes the token once around
     assert_eq!(
-        (whole.partitions(), whole.lookahead()),
-        (8, Duration::from_ns(1))
+        (whole.threads(), whole.phases(), whole.lookahead()),
+        (2, 1, Duration::from_ns(4))
     );
     whole.run(Time::MAX, &mut ()).unwrap();
-    assert_eq!(whole.delivered(), 101);
-    // nodes are dealt in turn: node 0 runs on the calling thread, node 1 on the other
-    for node in [0, 1] {
+    assert_eq!(whole.delivered(), 202);
+    for node in 0..8 {
         let (done, ended) = mpsc::channel();
         thread::spawn(move || {
-            let mut run = Parallel::new(ring(8, Some(node)), 2);
+            let mut run = Parallel::new(rings(4, Some(node)), 2);
             let outcome = catch_unwind(AssertUnwindSafe(|| run.run(Time::MAX, &mut ())));
             done.send(outcome.is_err())
         });
@@ -178,8 +171,8 @@ fn few_nodes_or_none() {
     let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(
-        (none.partitions(), none.delivered(), none.next()),
-        (0, 0, None)
+        (none.threads(), none.delivered(), none.next()),
+        (1, 0, None)
     );
     assert_eq!(
         none.checksum(),
@@ -187,10 +180,10 @@ fn few_nodes_or_none() {
     );
 
     for threads in [0, 1, 2, 64] {
-        let mut run = Both::on(ring(3, None), &[threads]);
+        let mut run = Both::on(rings(3, None), &[threads]);
         let mut trace = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        assert_eq!(trace.len(), 101);
+        assert_eq!(trace.len(), 202);
     }
 }
 
@@ -236,7 +229,7 @@ fn nodes_without_edges_run_to_the_end_of_time() {
     // an event at the last time there is
     inputs.event(Time::MAX, NodeId(3), 0).unwrap();
     let mut run = Both::on(inputs, &[1, 2, 3]);
-    assert_eq!(run.partitions().0, [5, 5, 5]);
+    assert_eq!(run.pass(), (1, Duration::from_ps(u64::MAX)));
     let mut trace = Vec::new();
     run.run(Time::from_ps(40), &mut trace).unwrap();
     run.run(Time::MAX, &mut trace).unwrap();
@@ -296,20 +289,13 @@ fn two_tier(
     Both::with_checksum(network.build().unwrap().inputs)
 }
 
+/// hosts begin, and what a host sends another at the same switch takes its cable,
+/// the switch and the cable of the other: 10 ns, 250 ns and 10 ns
 #[test]
-fn a_host_shares_the_part_of_its_switch() {
-    // into a host 10 ns, into a switch 250 ns more, between switches 300 ns
+fn a_pass_goes_the_least_delay_between_hosts() {
     let mut run = two_tier(4, 6, 8, Duration::from_ns(50));
-    assert_eq!(run.partitions(), (vec![10, 10, 10], Duration::from_ns(300)));
+    assert_eq!(run.pass().1, Duration::from_ns(270));
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     assert!(run.delivered() > 5_000);
-
-    // no trunks: every edge is short or leads to the one switch
-    let mut star = two_tier(0, 1, 8, Duration::from_ns(50));
-    assert_eq!(
-        star.partitions(),
-        (vec![1, 1, 1], Duration::from_ps(u64::MAX))
-    );
-    star.run(Time::MAX, &mut trace).unwrap();
 }

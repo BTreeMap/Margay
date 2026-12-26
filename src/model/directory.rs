@@ -2,7 +2,7 @@
 //! shortest paths lead from one switch with hosts to another
 
 use super::packet::Address;
-use super::switch::Multipath;
+use super::routes::Multipath;
 
 /// a host, in the order hosts were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

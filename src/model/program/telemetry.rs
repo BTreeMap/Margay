@@ -30,6 +30,8 @@ impl<H: Stamped> Program<H> for Telemetry {
     type Record = Infallible;
     type Egress = ();
 
+    const PORT_BY_PORT: bool = true;
+
     #[inline(always)]
     fn departs(_: &mut (), hop: &Hop, packet: &mut Carried<H, ()>) {
         packet.header.stamp(hop);

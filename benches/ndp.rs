@@ -78,7 +78,7 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
             run.run(Time::MAX, &mut ()).unwrap();
             let took = took(start);
             all_ended(run.nodes());
-            (took, run.partitions(), run.delivered(), run.now())
+            (took, run.threads(), run.delivered(), run.now())
         }
     }
 }

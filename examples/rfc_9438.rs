@@ -11,7 +11,7 @@
 //!   cargo run --release --example rfc_9438 -- 100 1000000
 //! is a round trip of 100 ms and one packet in 1,000,000 lost
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::rfc_9438::{CUBIC, CUBIC_ALONE, TABLE_1, TABLE_2};
 use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
@@ -69,7 +69,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     };
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let segment = u64::from(SEGMENT);
     // the first loss finds a window far above where it settles: let it come down
     let warm = 50 * one_in * segment;

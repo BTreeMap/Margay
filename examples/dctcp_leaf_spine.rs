@@ -1,6 +1,6 @@
 //! four DCTCP flows across a leaf-spine fabric at 10 Gb/s: their flow completion times
 
-use margay::kernel::{Sequential, Time};
+use margay::kernel::{Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 
-    let mut run = Sequential::new(network.build()?.inputs);
+    let mut run = Parallel::new(network.build()?.inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {

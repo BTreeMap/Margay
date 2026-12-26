@@ -16,12 +16,8 @@ const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 
 /// packets each port sent
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>) -> u64 {
-    let ports = nodes.flat_map(|node| match (node.host(), node.switch()) {
-        (Some(host), _) => vec![host.port(0).counters()],
-        (_, Some(switch)) => switch.ports().iter().map(|port| port.counters()).collect(),
-        _ => vec![],
-    });
-    ports.map(|counters| counters.packets).sum()
+    let ports = nodes.flat_map(Device::ports);
+    ports.map(|port| port.counters().packets).sum()
 }
 
 /// what one run gave
@@ -57,7 +53,7 @@ fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
             let (hops, events, end) = (hops(run.nodes()), run.delivered(), run.now());
             Ran {
                 took,
-                parts: run.partitions(),
+                parts: run.threads(),
                 hops,
                 events,
                 end,

@@ -129,7 +129,7 @@ impl Dumbbell {
         let mut run = Both::with_checksum(built.inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        let port = &run.node(built.switches[0]).switch().unwrap().ports()[0];
+        let port = &run.node(built.switches[0][0]).port(0);
         (
             trace,
             port.counters().dropped,
@@ -275,10 +275,10 @@ fn dctcp(flows: u32, shrink: Reduction, least: u32) -> Seen {
     while now < to {
         now = now + DATA;
         run.run(now, &mut trace).unwrap();
-        let switch: &Device<Tcp> = run.node(built.switches[0]);
-        samples.push(switch.switch().unwrap().ports()[0].queue_length() / PACKET);
+        let node: &Device<Tcp> = run.node(built.switches[0][0]);
+        samples.push(node.port(0).queue_length() / PACKET);
     }
-    let port = &run.node(built.switches[0]).switch().unwrap().ports()[0];
+    let port = &run.node(built.switches[0][0]).port(0);
     samples.sort_unstable();
     let mean = samples.iter().sum::<u64>() as f64 / samples.len() as f64;
     let trip = 100.0 + mean * DATA.as_ps() as f64 / 1e6;
@@ -519,9 +519,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "02d0d72fa28f4c25");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "dca64964556d2281");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "3daf837b53e3f84d");
+    assert_eq!(checksum, "f6c89417c839f3ad");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "6777b5885cdb450c");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "a2b56bc2bb61f239");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -1096,8 +1096,8 @@ fn used(flows: u32, buffer: u64) -> f64 {
     let mut bytes = |until: u64| {
         run.run(Time::ZERO + Duration::from_s(until), &mut ())
             .unwrap();
-        let switch: &Device<Tcp> = run.node(built.switches[0]);
-        switch.switch().unwrap().ports()[0].counters().bytes
+        let node: &Device<Tcp> = run.node(built.switches[0][0]);
+        node.port(0).counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
     (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0

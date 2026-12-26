@@ -76,8 +76,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run
         .nodes()
-        .filter_map(Device::switch)
-        .flat_map(|switch| switch.ports());
+        .filter(|node| node.host().is_none())
+        .flat_map(Device::ports);
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
         (
             trimmed + port.counters().trimmed,
@@ -184,10 +184,10 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "d9229b7646a001b1");
+    assert_eq!(checksum(1), "f8e79eb3440d8afb");
 }
 
-/// the size of the comparison with htsim in docs/reproductions.md: 432 hosts
+/// the size of the comparison with htsim in reproductions/ndp-2017: 432 hosts
 #[test]
 fn many_senders_to_one_take_turns() {
     let flows: Vec<_> = (1..432).map(|from| (from, 0, 135_000)).collect();

@@ -67,13 +67,8 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
     let mut run = Both::with_checksum(built.inputs);
     run.run(Time::MAX, &mut ()).unwrap();
     let carried = |switch: &u32| {
-        let node = run.node(built.switches[*switch as usize]);
-        let ports = node.switch().unwrap().ports();
-        ports
-            .iter()
-            .map(|port| port.counters().packets)
-            .sum::<u64>()
-            > 0
+        let mut ports = (0..).zip(&built.switches[*switch as usize]);
+        ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
     };
     // links lead from lower switches to higher ones
     ((0..switches).filter(carried).collect(), paths)

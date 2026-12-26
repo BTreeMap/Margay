@@ -9,7 +9,7 @@
 //! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
 //! of 1,460 bytes and 30 ms each way
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
 use margay::model::tcp::{Algorithm, Config, Increase, Reno, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
@@ -93,7 +93,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     };
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let packet = u64::from(case.segment + HEADER);
     let trip = case.one_way * 2 + BYTE * (2 * packet + 2 * u64::from(HEADER));
     let segment = u64::from(case.segment);

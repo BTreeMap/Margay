@@ -27,6 +27,11 @@ pub struct Violation {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rule {
     NoSuchEdge(Outgoing),
+    /// the edge leads to fewer nodes
+    NoSuchMember {
+        edge: Outgoing,
+        member: u32,
+    },
     ShortDelay {
         edge: Outgoing,
         delay: Duration,
@@ -66,6 +71,9 @@ impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Rule::NoSuchEdge(edge) => write!(f, "no outgoing edge {}", edge.0),
+            Rule::NoSuchMember { edge, member } => {
+                write!(f, "edge {} leads to no node {member}", edge.0)
+            }
             Rule::ShortDelay {
                 edge,
                 delay,

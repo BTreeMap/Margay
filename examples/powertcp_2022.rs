@@ -6,7 +6,7 @@
 //! receiver's port and its queue every 6.96 us, as that simulator does.
 //! ALGORITHM is hpcc, powertcp, theta-powertcp, timely, dcqcn or dctcp
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::{Rate, RateControl};
@@ -30,11 +30,14 @@ const BURST: Duration = Duration::from_ms(3);
 /// three times 25 Gb/s for 1 us
 const HEADROOM: u64 = 9_375;
 
-fn run<C: RateControl>(
+fn run<C: RateControl + Send>(
     config: Config,
     control: C,
     (senders, each): (u32, u64),
-) -> Result<(), Box<dyn Error>> {
+) -> Result<(), Box<dyn Error>>
+where
+    C::Telemetry: Send,
+{
     let mut network = Network::with_program(1, Telemetry);
     network.buffer(preset::buffer(u64::from(senders + 2) * HEADROOM));
     let switch = network.switch(Duration::ZERO);
@@ -61,8 +64,8 @@ fn run<C: RateControl>(
         network.start(burst, HostId(2 + sender), flow(0, size))?;
     }
     let built = network.build()?;
-    let node = built.switches[switch.0 as usize];
-    let mut run = Sequential::new(built.inputs);
+    let node = built.switches[switch.0 as usize][0];
+    let mut run = Parallel::new(built.inputs, 1);
     let (mut before, mut sample) = (0, 0u64);
     println!("us,gbps,queue");
     loop {
@@ -70,7 +73,7 @@ fn run<C: RateControl>(
         let now = Time::ZERO + SAMPLE.times(sample);
         run.run(now, &mut ())?;
         let device: &Device<Roce<C>, Arrivals, Telemetry> = run.node(node);
-        let port = &device.switch().expect("a switch").ports()[0];
+        let port = device.port(0);
         let sent = port.counters().bytes;
         let us = (now.as_ps() as f64 - BURST.as_ps() as f64) / 1e6;
         if us > 2_000.0 {

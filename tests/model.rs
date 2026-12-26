@@ -47,7 +47,7 @@ type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    built: (Vec<NodeId>, Vec<NodeId>),
+    built: (Vec<Vec<NodeId>>, Vec<NodeId>),
     trace: Trace,
 }
 
@@ -70,8 +70,8 @@ fn run(network: Network<OpenLoop>) -> Ran {
 
 impl Ran {
     fn port(&self, switch: SwitchId, port: u32) -> Counters {
-        let node = self.built.0[switch.0 as usize];
-        self.run.node(node).switch().unwrap().ports()[port as usize].counters()
+        let node = self.built.0[switch.0 as usize][port as usize];
+        self.run.node(node).port(port).counters()
     }
 
     fn host(&self, host: usize) -> &OpenLoop {
@@ -620,7 +620,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "68042e8c30a0258e");
+    assert_eq!(checksum(5).to_string(), "1fb0d6b5375efdb9");
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn a_frame_for_nowhere_is_recorded() {
         .collect();
     assert_eq!(
         lost,
-        [(ran.built.0[0], Record::Fault(Fault::Unroutable { dst }))]
+        [(ran.built.1[0], Record::Fault(Fault::Unroutable { dst }))]
     );
 }
 

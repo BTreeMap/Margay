@@ -1,5 +1,7 @@
 //! what a model implements, and all a handler can do
 
+use super::error::Rule;
+use super::events::{Events, Wires};
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
@@ -51,38 +53,71 @@ pub trait Node {
 
 pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Timer, <N as Node>::Record>;
 
-/// effects of one handler call, applied when it returns
+/// where the effects of a handler go. an effect that breaks a rule ends the run, and what
+/// the handler does after it has no effect
 pub struct Outbox<M, T, R> {
-    pub(super) sent: Vec<(Outgoing, Duration, M)>,
-    pub(super) timers: Vec<(Duration, T)>,
-    pub(super) records: Vec<R>,
+    pub(super) wires: Wires,
+    pub(super) events: Events<M, T>,
+    pub(super) records: Vec<(u64, NodeId, R)>,
     pub(super) recording: bool,
+    pub(super) broken: Option<Rule>,
+    /// the event being handled: its time, its node, and the node's place among its thread's
+    now: u64,
+    id: NodeId,
+    place: u32,
 }
 
 impl<M, T, R> Outbox<M, T, R> {
-    pub(super) fn new() -> Outbox<M, T, R> {
+    pub(super) fn new(wires: Wires, events: Events<M, T>) -> Outbox<M, T, R> {
         Outbox {
-            sent: Vec::new(),
-            timers: Vec::new(),
+            wires,
+            events,
             records: Vec::new(),
             recording: false,
+            broken: None,
+            now: 0,
+            id: NodeId(0),
+            place: 0,
         }
     }
 
+    #[inline(always)]
+    pub(super) fn begin(&mut self, now: u64, id: NodeId, place: u32) {
+        (self.now, self.id, self.place) = (now, id, place);
+    }
+
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
+    #[inline(always)]
     pub fn send(&mut self, edge: Outgoing, delay: Duration, message: M) {
-        self.sent.push((edge, delay, message));
+        self.send_to(edge, 0, delay, message);
+    }
+
+    /// to node `member` of those the edge leads to
+    #[inline(always)]
+    pub fn send_to(&mut self, edge: Outgoing, member: u32, delay: Duration, message: M) {
+        match (self.wires).send((self.place, self.now), (edge, member), delay) {
+            Ok(_) if self.broken.is_some() => {}
+            Ok(arrival) => self.events.message(arrival, message),
+            Err(rule) => self.broken = self.broken.or(Some(rule)),
+        }
     }
 
     /// `delay` at least 1 ps. cannot be cancelled
+    #[inline(always)]
     pub fn timer(&mut self, delay: Duration, timer: T) {
-        self.timers.push((delay, timer));
+        match self.now.checked_add(delay.as_ps()) {
+            _ if self.broken.is_some() => {}
+            _ if delay == Duration::ZERO => self.broken = Some(Rule::ZeroTimer),
+            None => self.broken = Some(Rule::TimeOverflow),
+            Some(time) => self.events.timer(time, self.place, timer),
+        }
     }
 
     /// `record` runs only if the run keeps a trace
+    #[inline(always)]
     pub fn record(&mut self, record: impl Fn() -> R) {
         if self.recording {
-            self.records.push(record());
+            self.records.push((self.now, self.id, record()));
         }
     }
 }

@@ -13,10 +13,22 @@ pub struct Inputs<N: Node> {
     events: Vec<(u64, u32, N::Input)>,
 }
 
+/// where an edge leads: a node, or this many of consecutive ids, of which each message
+/// goes to one
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Nodes(pub NodeId, pub u32);
+
+impl From<NodeId> for Nodes {
+    fn from(node: NodeId) -> Nodes {
+        Nodes(node, 1)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Edge {
     pub(super) to: u32,
-    /// place of the edge among the sources of `to`
+    pub(super) count: u32,
+    /// place of the edge among the sources of the nodes it leads to
     pub(super) rank: u32,
     pub(super) minimum: u64,
 }
@@ -26,7 +38,15 @@ pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
     pub(super) first: Vec<u32>,
     pub(super) edges: Vec<Edge>,
+    /// in order of time and node, and as given
     pub(super) events: Vec<(u64, u32, N::Input)>,
+}
+
+impl<N: Node> Sealed<N> {
+    /// the edges from `node`
+    pub(super) fn from(&self, node: u32) -> &[Edge] {
+        &self.edges[self.first[node as usize] as usize..self.first[node as usize + 1] as usize]
+    }
 }
 
 impl<N: Node + Clone> Clone for Inputs<N>
@@ -69,32 +89,41 @@ impl<N: Node> Inputs<N> {
         Ok(NodeId(id))
     }
 
-    /// returns the edge's number at each end
+    /// returns the edge's number at each end: at every node it leads to, one more than any
+    /// of them had. nodes it leads to run on one thread
     pub fn edge(
         &mut self,
         from: NodeId,
-        to: NodeId,
+        to: impl Into<Nodes>,
         minimum: Duration,
     ) -> Result<(Outgoing, Incoming), InputError> {
+        let Nodes(to, count) = to.into();
         self.known(from)?;
         self.known(to)?;
+        let last = count.checked_sub(1).and_then(|more| to.0.checked_add(more));
+        self.known(NodeId(last.ok_or(InputError::NoSuchNode(to))?))?;
         if minimum == Duration::ZERO {
             return Err(InputError::ZeroDelay { from, to });
         }
-        let (out, into) = (self.fan_out[from.0 as usize], self.fan_in[to.0 as usize]);
-        let rank = into.checked_add(rank::EDGES).ok_or(InputError::TooLarge)?;
-        if self.edges.len() >= u32::MAX as usize || out == u32::MAX {
+        let out = self.fan_out[from.0 as usize];
+        let into = &mut self.fan_in[to.0 as usize..][..count as usize];
+        let number = into.iter().copied().max().unwrap_or(0);
+        let rank = number
+            .checked_add(rank::EDGES)
+            .ok_or(InputError::TooLarge)?;
+        if self.edges.len() >= u32::MAX as usize {
             return Err(InputError::TooLarge);
         }
+        into.fill(number + 1);
         self.fan_out[from.0 as usize] = out + 1;
-        self.fan_in[to.0 as usize] = into + 1;
         let edge = Edge {
             to: to.0,
+            count,
             rank,
             minimum: minimum.as_ps(),
         };
         self.edges.push((from.0, edge));
-        Ok((Outgoing(out), Incoming(into)))
+        Ok((Outgoing(out), Incoming(number)))
     }
 
     /// simultaneous input events of a node keep the order given
@@ -119,14 +148,15 @@ impl<N: Node> Inputs<N> {
             total += count;
         }
         first.push(total);
-        // stable: an edge's number at its sender is its place in the group
-        let mut edges = self.edges;
+        // both stable: an edge's number at its sender is its place in the group
+        let (mut edges, mut events) = (self.edges, self.events);
         edges.sort_by_key(|(from, _)| *from);
+        events.sort_by_key(|(time, node, _)| (*time, *node));
         Sealed {
             nodes: self.nodes,
             first,
             edges: edges.into_iter().map(|(_, edge)| edge).collect(),
-            events: self.events,
+            events,
         }
     }
 }

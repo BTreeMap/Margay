@@ -8,7 +8,7 @@
 //!   cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
 //! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
 use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
@@ -78,11 +78,10 @@ fn run(
     let Built {
         inputs, switches, ..
     } = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
-        let switch = run.node(switches[0]).switch().ok_or("a switch")?;
-        Ok(switch.ports()[0].counters())
+        Ok(run.node(switches[0][0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;

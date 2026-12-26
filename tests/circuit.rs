@@ -88,9 +88,7 @@ impl Fabric {
         let mut run = Both::with_checksum(built.inputs);
         let mut trace = Trace::new();
         run.run(pause, &mut trace).unwrap();
-        let by_then = run.node(built.switches[1]).switch().unwrap().ports()[0]
-            .counters()
-            .packets;
+        let by_then = run.node(built.switches[1][0]).port(0).counters().packets;
         run.run(Time::MAX, &mut trace).unwrap();
         let (switches, hosts, ocs) = (built.switches, built.hosts, built.ocs);
         let ran = Ran {
@@ -106,7 +104,7 @@ impl Fabric {
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    switches: Vec<NodeId>,
+    switches: Vec<Vec<NodeId>>,
     hosts: Vec<NodeId>,
     ocs: Vec<NodeId>,
     trace: Trace,
@@ -135,9 +133,9 @@ impl Ran {
     fn packets(&self) -> (u64, u64, u64) {
         let hosts = self.hosts.iter().map(|host| self.run.node(*host));
         let sent = hosts.map(|host| host.host().unwrap().port(0).counters().packets);
-        let switches = || self.switches.iter().map(|switch| self.run.node(*switch));
-        let ports = || switches().flat_map(|switch| switch.switch().unwrap().ports());
-        let delivered = switches().map(|switch| switch.switch().unwrap().ports()[0].counters());
+        let switches = || self.switches.iter().map(|ports| self.run.node(ports[0]));
+        let ports = || switches().flat_map(Device::ports);
+        let delivered = switches().map(|switch| switch.port(0).counters());
         let gone = ports().map(|port| port.counters().dropped + port.counters().lost);
         (
             sent.sum(),
@@ -263,7 +261,7 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
     );
     let (packets, lost) = (9_000, 0);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
-    let dropped = ran.run.node(ran.switches[0]).switch().unwrap().ports()[1].counters();
+    let dropped = ran.run.node(ran.switches[0][1]).port(1).counters();
     assert_eq!(dropped.dropped, 1_000);
     ran.conserves();
 }
@@ -332,7 +330,8 @@ fn circuits_that_stay_are_cables() {
         let mut run = Both::with_checksum(network.build().unwrap().inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        trace
+        let records = trace.into_iter().map(|(time, _, record)| (time, record));
+        records.collect::<Vec<_>>()
     };
     let mut circuits = fabric(2, Duration::from_s(1), Duration::from_s(1));
     circuits.network.connect(circuits.ocs, 0, 1).unwrap();

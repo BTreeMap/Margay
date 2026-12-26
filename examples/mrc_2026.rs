@@ -15,7 +15,7 @@
 //! an all-reduce over a ring of 64 hosts whose NICs lose `permille` packets in a thousand
 //! (Figure 16)
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::{Ring, RingDone, Start};
 use margay::model::presets::mrc_2026::{self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH};
 use margay::model::uet;
@@ -93,7 +93,7 @@ fn watch(
 ) -> Result<(), Box<dyn Error>> {
     let built = network.build()?;
     let nodes = built.hosts;
-    let mut run = Sequential::new(built.inputs);
+    let mut run = Parallel::new(built.inputs, 1);
     let mut before = vec![0; flows.len()];
     for step in 1..=steps {
         run.run(Time::ZERO + STEP * step, &mut ())?;
@@ -228,7 +228,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             for host in &fabric.hosts {
                 network.start(Time::ZERO, *host, Start)?;
             }
-            let mut run = Sequential::new(network.build()?.inputs);
+            let mut run = Parallel::new(network.build()?.inputs, 1);
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace)?;
             let took = trace.iter().filter_map(|(_, _, record)| match record {

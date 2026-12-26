@@ -120,7 +120,7 @@ fn once(nodes: u32, tokens_each: u64, checksum: bool, threads: Option<usize>) ->
             let (start, before) = (Instant::now(), run.delivered());
             run.run(end, &mut ()).unwrap();
             let took = start.elapsed().as_nanos() as f64;
-            (run.partitions(), run.delivered() - before, took)
+            (run.threads(), run.delivered() - before, took)
         }
     }
 }

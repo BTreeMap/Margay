@@ -7,9 +7,9 @@ use super::packet::{Address, Ecn, Frame, Packet, Payload, Trimming};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{Asic, Hop, PacketOf, PayloadOf, Program};
 use super::random::Random;
+use super::routes::Routes;
 use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
-use crate::rapid;
 
 /// a switch and the program it runs
 #[derive(Clone)]
@@ -23,13 +23,9 @@ struct Chassis<H, S: Program<H>> {
     number: u32,
     ports: Vec<Port<PayloadOf<H, S>>>,
     egress: Vec<S::Egress>,
-    /// per switch a packet may be for: which of `next_hops` leads there
-    route: Vec<u32>,
-    next_hops: Vec<NextHops>,
+    routes: Routes,
     /// ports of this switch by number, for a packet whose destination attaches here
     here: Vec<u32>,
-    salt: u64,
-    multipath: Multipath,
     buffer: Option<Box<Shared>>,
     /// per port: the program asked for `port_idle`
     notify: Vec<bool>,
@@ -42,70 +38,11 @@ pub(super) trait Out<H, S: Program<H>>: Wire<PayloadOf<H, S>> {
     fn program_record(&mut self, record: impl Fn() -> S::Record);
 }
 
-/// the ports on the shortest paths to some switch
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct NextHops {
-    ports: Vec<u32>,
-    /// `through[i]`: shortest paths by way of the first `i + 1` ports. empty where every
-    /// port leads to as many, as in a Clos
-    through: Vec<u32>,
-}
-
-/// how a switch picks one of its equal-cost next hops
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum Multipath {
-    /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
-    /// its entropy keeps its path, and a new entropy for each packet sprays
-    #[default]
-    Ecmp,
-    /// the entropy value is the number of the path: `0..Directory::paths` name each
-    /// shortest path once, and higher ones start over. a switch takes the part that picks
-    /// its next hop and passes on the rest: with `n` next hops that lead to equally many
-    /// paths, `entropy % n` and `entropy / n`
-    SourceRouting,
-}
-
-impl NextHops {
-    /// ports, each with the number of shortest paths from the switch it leads to
-    pub fn new(ports: impl Iterator<Item = (u32, u32)>) -> NextHops {
-        let (ports, paths): (Vec<u32>, Vec<u32>) = ports.unzip();
-        let through = match paths.windows(2).all(|pair| pair[0] == pair[1]) {
-            true => Vec::new(),
-            false => (paths.iter())
-                .scan(0u32, |sum, paths| {
-                    *sum = sum.saturating_add(*paths);
-                    Some(*sum)
-                })
-                .collect(),
-        };
-        NextHops { ports, through }
-    }
-
-    /// index of the port that path `path` takes. `path` becomes its number from there on
-    #[inline]
-    fn follow(&self, path: &mut u32) -> usize {
-        let Some(all) = self.through.last() else {
-            let count = self.ports.len() as u32;
-            let pick = *path % count;
-            *path /= count;
-            return pick as usize;
-        };
-        *path %= all;
-        let pick = self.through.partition_point(|through| through <= path);
-        *path -= pick.checked_sub(1).map_or(0, |before| self.through[before]);
-        pick
-    }
-}
-
 /// what a switch is made of, with its number
 pub(super) struct Made<H, S: Program<H>> {
     pub number: u32,
     pub ports: Vec<Port<PayloadOf<H, S>>>,
-    /// `next_hops[route[s]]`: the ports toward switch `s`
-    pub route: Vec<u32>,
-    pub next_hops: Vec<NextHops>,
-    pub multipath: Multipath,
-    pub salt: u64,
+    pub routes: Routes,
     pub buffer: Option<Box<Shared>>,
     pub random: Random,
 }
@@ -130,10 +67,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
         let Made {
             number,
             ports,
-            route,
-            next_hops,
-            multipath,
-            salt,
+            routes,
             buffer,
             random,
         } = made;
@@ -149,10 +83,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
                 here: (0..ports.len() as u32).collect(),
                 notify: vec![false; ports.len()],
                 ports,
-                route,
-                next_hops,
-                salt,
-                multipath,
+                routes,
                 buffer,
                 random,
             },
@@ -259,33 +190,6 @@ impl<H, S: Program<H>> Switch<H, S> {
 const NONE: u32 = u32::MAX;
 
 impl<H, S: Program<H>> Chassis<H, S> {
-    fn next_hops(&self, to: u32) -> Option<&NextHops> {
-        self.next_hops.get(*self.route.get(to as usize)? as usize)
-    }
-
-    fn toward<C>(&self, packet: &mut Packet<C>) -> Option<u32> {
-        if packet.dst.switch == self.number {
-            return Some(packet.dst.port);
-        }
-        let next_hops = self.next_hops(packet.dst.switch)?;
-        let ports = &next_hops.ports;
-        let count = u32::try_from(ports.len()).ok().filter(|count| *count > 0)?;
-        let pick = match self.multipath {
-            Multipath::Ecmp => {
-                let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
-                let flow = [
-                    address(packet.src),
-                    address(packet.dst),
-                    packet.entropy.into(),
-                ];
-                let hash = rapid::hash(&flow, self.salt);
-                ((u128::from(hash) * u128::from(count)) >> 64) as usize
-            }
-            Multipath::SourceRouting => next_hops.follow(&mut packet.entropy),
-        };
-        ports.get(pick).copied()
-    }
-
     /// queues at port `to` a packet that came in at port `from`
     #[inline(always)]
     fn enqueue(
@@ -431,9 +335,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     fn next_hops(&self, dst: Address) -> &[u32] {
         let chassis = &self.chassis;
         if dst.switch != chassis.number {
-            return chassis
-                .next_hops(dst.switch)
-                .map_or(&[], |hops| &hops.ports);
+            return chassis.routes.next_hops(dst.switch);
         }
         let port = dst.port as usize;
         chassis.here.get(port..=port).unwrap_or(&[])
@@ -449,7 +351,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     #[inline(always)]
     fn forward(&mut self, mut packet: PacketOf<H, S>) {
-        let toward = self.chassis.toward(&mut packet);
+        let toward = self.chassis.routes.toward(&mut packet);
         match toward.filter(|port| (*port as usize) < self.chassis.ports.len()) {
             Some(port) => self.send(port, packet),
             None => self.out.fault(|| Fault::Unroutable { dst: packet.dst }),

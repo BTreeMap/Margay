@@ -16,7 +16,9 @@ pub mod presets;
 pub mod program;
 mod random;
 pub mod roce;
+mod routes;
 mod switch;
+mod switch_port;
 pub mod tcp;
 pub mod uet;
 pub mod workload;
@@ -39,7 +41,9 @@ pub use port::{
 pub use program::{Asic, Hop, Program};
 pub use random::Random;
 pub use roce::Roce;
-pub use switch::{Multipath, NextHops, Switch};
+pub use routes::Multipath;
+pub use switch::Switch;
+pub use switch_port::SwitchPort;
 pub use tcp::Tcp;
 pub use uet::Uet;
 
@@ -150,8 +154,10 @@ impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
 /// switches run `S`
 #[derive(Clone)]
 pub enum Device<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
-    Host(Host<T, A, S>),
+    /// in a box: it is the largest, and most nodes are ports
+    Host(Box<Host<T, A, S>>),
     Switch(Switch<T::Header, S>),
+    SwitchPort(SwitchPort<T::Header, S>),
     Ocs(Ocs),
 }
 
@@ -166,6 +172,34 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
     pub fn switch(&self) -> Option<&Switch<T::Header, S>> {
         match self {
             Device::Switch(switch) => Some(switch),
+            _ => None,
+        }
+    }
+
+    /// port `number` of the host or the switch. panics if this node does not have it
+    pub fn port(&self, number: u32) -> &Port<PayloadOf<T::Header, S>> {
+        let first = self.switch_port().map_or(0, SwitchPort::number);
+        let at = number.checked_sub(first).and_then(|at| self.nth(at));
+        at.expect("a port of this node")
+    }
+
+    /// the ports this node has
+    pub fn ports(&self) -> impl Iterator<Item = &Port<PayloadOf<T::Header, S>>> {
+        (0..).map_while(|at| self.nth(at))
+    }
+
+    fn nth(&self, at: u32) -> Option<&Port<PayloadOf<T::Header, S>>> {
+        match self {
+            Device::Host(host) => host.ports().nth(at as usize),
+            Device::Switch(switch) => switch.ports().get(at as usize),
+            Device::SwitchPort(one) => (at == 0).then_some(one.port()),
+            Device::Ocs(_) => None,
+        }
+    }
+
+    pub fn switch_port(&self) -> Option<&SwitchPort<T::Header, S>> {
+        match self {
+            Device::SwitchPort(port) => Some(port),
             _ => None,
         }
     }
@@ -196,6 +230,7 @@ where
     ) {
         match self {
             Device::Host(host) => host.receive(now, from.0, frame, out),
+            Device::SwitchPort(port) => port.receive(now, frame, out),
             Device::Switch(switch) => switch.receive(now, from.0, frame, out),
             Device::Ocs(ocs) => ocs.pass(now, from.0, frame, out),
         }
@@ -204,6 +239,7 @@ where
     fn timer(&mut self, now: Time, timer: Self::Timer, out: &mut OutboxOf<Self>) {
         match (self, timer) {
             (Device::Host(host), timer) => host.timer(now, timer, out),
+            (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
             (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
             _ => {}
@@ -230,6 +266,9 @@ where
                     packets,
                 },
             ) => switch.link_down(now, port, (until, packets), out),
+            (Device::SwitchPort(port), Input::LinkDown { until, packets, .. }) => {
+                port.link_down(now, (until, packets), out);
+            }
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
                 ocs.reconfigure(now, port, peer)
             }

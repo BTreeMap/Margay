@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::{
     Alpha, Arrivals, Buffer, Built, Counters, Device, Flow, HostId, Link, Loss, Network, OpenLoop,
-    Pfc, Queue, Record, Speed, SwitchId, Xoff,
+    Pfc, Queue, Record, Speed, Xoff,
 };
 
 /// 800 Gb/s, 2 m
@@ -67,13 +67,12 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
 
 impl Ran {
     fn port(&self, port: u32) -> (Counters, u64) {
-        let switch = self.run.node(self.built.switches[SwitchId(0).0 as usize]);
-        let port = &switch.switch().unwrap().ports()[port as usize];
+        let port = self.run.node(self.built.switches[0][0]).port(port);
         (port.counters(), port.queue_length())
     }
 
     fn peak(&self) -> u64 {
-        let switch = self.run.node(self.built.switches[0]);
+        let switch = self.run.node(self.built.switches[0][0]);
         switch.switch().unwrap().buffer_peak().unwrap()
     }
 

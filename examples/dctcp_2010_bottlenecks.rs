@@ -10,7 +10,7 @@
 //!   cargo run --release --example dctcp_2010_bottlenecks -- 1 10
 //! is a wait of 1 ms for a lone segment, and a RTO of 10 ms at least
 
-use margay::kernel::{Duration, NodeId, Sequential, Time};
+use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
 use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
@@ -101,8 +101,8 @@ fn run(
         &built.hosts[10..30],
         &built.hosts[30..40],
     ];
-    let mut run = Sequential::new(built.inputs);
-    let sent = |run: &Sequential<Device<Tcp>>, host: &NodeId| {
+    let mut run = Parallel::new(built.inputs, 1);
+    let sent = |run: &Parallel<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
         Ok::<u64, Box<dyn Error>>(host.port(0).counters().bytes)
     };

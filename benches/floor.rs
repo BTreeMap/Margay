@@ -16,7 +16,7 @@ const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
 const SENT: u64 = HOST.speed.byte().as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
 const SLOT: u64 = SENT + HOST.speed.byte().as_ps() * HOST.ifg as u64;
 // last bit sent to queued at the far end
-const TO_HOST: u64 = HOST.delay.as_ps();
+const TO_HOST: u64 = fabric::TO_HOST.delay.as_ps();
 const FROM_HOST: u64 = HOST.delay.as_ps() + LATENCY.as_ps();
 const BETWEEN: u64 = TRUNK.delay.as_ps() + LATENCY.as_ps();
 

@@ -5,6 +5,7 @@ use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
 use super::program::{PayloadOf, Program};
+use super::routes::{Far, Onward};
 use super::{Fault, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
 use std::collections::BTreeSet;
@@ -112,8 +113,18 @@ struct Flows {
 struct Attached<P> {
     address: Address,
     port: Port<P>,
+    far: Far,
     /// the transport asked for `port_idle`
     notify: bool,
+}
+
+impl<P> Attached<P> {
+    /// the port, and the outbox as it sees it
+    #[inline(always)]
+    fn parts<'a, O>(&'a mut self, out: &'a mut O) -> (&'a mut Port<P>, Onward<'a, O>) {
+        let far = &self.far;
+        (&mut self.port, Onward { far, out })
+    }
 }
 
 /// one port is held in the host itself: most hosts have one, and a pointer to follow is
@@ -181,19 +192,20 @@ struct Calls<'a, T: Transport, A: Application, S: Program<T::Header>> {
 }
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
-    /// each port with the address it attaches at. port `n` sends on outgoing edge `n` and
-    /// hears incoming edge `n`
-    pub fn new(
+    /// each port with the address it attaches at and what is there. port `n` sends on
+    /// outgoing edge `n` and hears incoming edge `n`
+    pub(super) fn new(
         id: HostId,
-        ports: Vec<(Address, PortIn<T, S>)>,
+        ports: Vec<(Address, PortIn<T, S>, Far)>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
     ) -> Host<T, A, S> {
-        let numbered = Port::are_numbered(ports.iter().map(|(_, port)| port));
+        let numbered = Port::are_numbered(ports.iter().map(|(_, port, _)| port));
         assert!(numbered, "port n of a host has number n");
-        let attached = |(address, port)| Attached {
+        let attached = |(address, port, far)| Attached {
             address,
             port,
+            far,
             notify: false,
         };
         let mut ports: Vec<_> = ports.into_iter().map(attached).collect();
@@ -230,6 +242,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
     /// panics if the host has no such port
     pub fn port(&self, port: u32) -> &Port<PayloadOf<T::Header, S>> {
         &self.ports.all()[port as usize].port
+    }
+
+    pub fn ports(&self) -> impl Iterator<Item = &Port<PayloadOf<T::Header, S>>> {
+        self.ports.all().iter().map(|at| &at.port)
     }
 
     fn parts<'a>(
@@ -284,9 +300,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
             Frame::Packet(packet) => packet,
             Frame::Pause { class, paused } => {
                 let at = &mut self.ports.all_mut()[port as usize];
-                at.port.pause(now, class, paused, out);
-                if at.notify {
-                    at.port.arm(now, out);
+                let notify = at.notify;
+                let (port, mut wire) = at.parts(out);
+                port.pause(now, class, paused, &mut wire);
+                if notify {
+                    port.arm(now, &mut wire);
                 }
                 return;
             }
@@ -319,9 +337,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
             Timer::App(timer) => app.timer(timer, &mut calls),
             Timer::Program(_) => {}
             Timer::TxDone(port) => {
-                let freed = calls.below.ports[port as usize]
-                    .port
-                    .tx_done(now, calls.below.out);
+                let (at, mut wire) = calls.below.ports[port as usize].parts(calls.below.out);
+                let freed = at.tx_done(now, &mut wire);
                 calls.below.freed(port, freed, calls.transport);
             }
         }
@@ -349,7 +366,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
         let Some(at) = calls.below.ports.get_mut(port as usize) else {
             return;
         };
-        let freed = at.port.link_down(now, down, calls.below.out);
+        let (at, mut wire) = at.parts(calls.below.out);
+        let freed = at.link_down(now, down, &mut wire);
         calls.below.freed(port, freed, calls.transport);
         calls.transport.link_changed(port, &mut calls.below);
         if calls.below.told {
@@ -391,7 +409,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        (self.ports[port as usize].port).enqueue(self.now, packet.seal(), self.out)
+        let (port, mut wire) = self.ports[port as usize].parts(self.out);
+        port.enqueue(self.now, packet.seal(), &mut wire)
     }
 
     fn queue_length(&self, port: u32) -> u64 {
@@ -405,7 +424,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     fn notify_idle(&mut self, port: u32) {
         let at = &mut self.ports[port as usize];
         at.notify = true;
-        at.port.arm(self.now, self.out);
+        let (port, mut wire) = at.parts(self.out);
+        port.arm(self.now, &mut wire);
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {
