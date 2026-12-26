@@ -145,6 +145,23 @@ fn an_edge_keeps_the_order_of_sending() {
     assert_eq!(got, [(at(9), 1), (at(9), 2), (at(9), 3)]);
 }
 
+/// two messages over one edge arrive at one time, the first sent hundreds of passes before
+/// the second
+#[test]
+fn a_long_delay_keeps_the_order_of_sending() {
+    let (mut inputs, n) = scripted(2);
+    let (edge, _) = inputs.edge(n[0], n[1], NS).unwrap();
+    inputs.edge(n[1], n[0], NS).unwrap();
+    for (sent, tag) in [(0, 1), (991, 2)] {
+        let step = (Some(edge), NS * (1_000 - sent), tag);
+        inputs.event(at(sent), n[0], Told::Do(vec![step])).unwrap();
+    }
+    assert_eq!(Both::new(inputs.clone()).pass(), (1, NS * 2));
+    let got = finish(inputs).unwrap();
+    let got: Vec<_> = (got.iter().map(|(time, _, (_, tag))| (*time, *tag))).collect();
+    assert_eq!(got, [(at(1_000), 1), (at(1_000), 2)]);
+}
+
 #[test]
 fn input_events_of_one_time_keep_the_order_given() {
     let (mut inputs, n) = scripted(1);

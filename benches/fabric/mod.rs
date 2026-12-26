@@ -1,6 +1,8 @@
-//! the network `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts per
-//! leaf. every host sends one flow to the host half the network away, each packet on
+//! what benchmarks share. each uses a part of it.
+//! `network`, which `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts
+//! per leaf. every host sends one flow to the host half the network away, each packet on
 //! its own path
+#![allow(dead_code)]
 
 use margay::kernel::{Duration, Time};
 use margay::model::{Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};

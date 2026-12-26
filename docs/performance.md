@@ -87,6 +87,18 @@ A random graph has short cycles everywhere, so a pass covers a few nanoseconds a
 
 A node without events costs nothing. Three messages that go around in rings of four nodes take 27 ns per event among 32 nodes, 28 among 8,192 and 63 among 262,144.
 
+## A long link
+
+`cargo bench --bench long` runs `benches/long.rs`: two sites, each a switch with 16 hosts at 800 Gb/s, and one flow between them at link speed. A pass covers 770 ns, the delay between two hosts of one site, so most of the packets on a link of 1,000 km are thousands of passes ahead. The far end does not look at them before they are within 16 passes. Until then they wait in a heap, and that is what the longer rows pay for.
+
+| Link, km | Passes ahead | ns per packet-hop |
+| --- | --- | --- |
+| 0 | 0 | 37 |
+| 1 | 6 | 40 |
+| 10 | 64 | 63 |
+| 100 | 649 | 70 |
+| 1,000 | 6,493 | 81 |
+
 ## What follows
 
 Use `Parallel`, with as many threads as the machine has cores. `Parallel::lookahead` says how far a pass goes. A model that gives hosts, NICs and switches the latency they have runs faster than one that leaves it out.

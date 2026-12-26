@@ -27,6 +27,10 @@ name = "ndp"
 harness = false
 
 [[bench]]
+name = "long"
+harness = false
+
+[[bench]]
 name = "mixers"
 harness = false
 

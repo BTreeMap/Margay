@@ -326,7 +326,7 @@ impl<N: Node> Crew<N> {
         sink: &mut impl Sink<N::Record>,
     ) {
         while !turn.over {
-            cells(&mut self.out).calendar.turn(turn.pass);
+            cells(&mut self.out).turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
             }
@@ -350,7 +350,7 @@ impl<N: Node> Crew<N> {
             if turn.over {
                 return;
             }
-            cells(&mut self.out).calendar.turn(turn.pass);
+            cells(&mut self.out).turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
                 self.post(thread, shared);
@@ -475,9 +475,9 @@ impl<N: Node> Crew<N> {
 
     /// adds what this thread found in the pass
     fn report(&mut self, turn: Turn, report: &mut Report<N>) {
-        let calendar = &cells(&mut self.out).calendar;
-        let covered = calendar.covered(turn.pass);
-        let soonest = calendar.soonest(turn.pass + 1);
+        let cells = cells(&mut self.out);
+        let covered = cells.calendar.covered(turn.pass);
+        let soonest = cells.soonest(turn.pass + 1);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
         report.violation = first(report.violation, self.violation);
         if let Some(covered) = covered {

@@ -316,6 +316,10 @@ pub(super) struct Cells<M, T> {
     thread: u32,
     cells: Vec<Cell<M, T>>,
     pub(super) calendar: Calendar,
+    /// messages past `horizon`. a visit looks at every message of a cell, and thousands are
+    /// under way to the end of a long link
+    far: Queue<M, T>,
+    horizon: u64,
     /// per thread: messages to its nodes
     pub(super) away: Vec<Vec<(Arrival, M)>>,
 }
@@ -340,6 +344,8 @@ impl<M, T> Cells<M, T> {
             thread,
             cells: (0..nodes).map(|_| cell()).collect(),
             calendar,
+            far: Queue::new(),
+            horizon: 0,
             away: (0..threads).map(|_| Vec::new()).collect(),
         }
     }
@@ -350,6 +356,9 @@ impl<M, T> Cells<M, T> {
         let Arrival {
             place, rank, time, ..
         } = *arrival;
+        if time > self.horizon {
+            return self.far.push(time, place, rank, Source::Message(message));
+        }
         let cell = &mut self.cells[place as usize];
         cell.messages.push((time, Slot::Due(rank, message)));
         if time < cell.next {
@@ -371,6 +380,35 @@ impl<M, T> Cells<M, T> {
             Some(first) if time < first.time => cell.later.push(std::mem::replace(first, set)),
             Some(_) => cell.later.push(set),
         }
+    }
+
+    /// goes on to `pass`. there is nothing to do in the passes before it
+    pub(super) fn turn(&mut self, pass: u64) {
+        self.calendar.turn(pass);
+        self.horizon = self.calendar.horizon(pass);
+        // before this pass sends anything: of two messages that arrive over one edge at one
+        // time, the one sent first is in the cell first
+        while let Some((time, _)) = self.far.peek()
+            && time <= self.horizon
+            && let Some(event) = self.far.pop()
+        {
+            let arrival = Arrival {
+                thread: self.thread,
+                place: event.place,
+                rank: event.rank,
+                time,
+            };
+            if let Source::Message(message) = event.source {
+                self.message(&arrival, message);
+            }
+        }
+    }
+
+    /// the first pass from `pass` on that has something to do
+    pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
+        let far = self.far.peek();
+        let far = far.map(|(time, _)| self.calendar.sees(time).max(pass));
+        self.calendar.soonest(pass).into_iter().chain(far).min()
     }
 
     /// has the calendar visit the node in the first pass that covers `time`
@@ -446,8 +484,9 @@ impl<M, T> Cells<M, T> {
     }
 
     pub(super) fn least(&self) -> Option<u64> {
-        let next = self.cells.iter().map(|cell| cell.next).min();
-        next.filter(|time| *time < NEVER)
+        let near = self.cells.iter().map(|cell| cell.next);
+        let far = self.far.peek().map(|(time, _)| time);
+        near.chain(far).min().filter(|time| *time < NEVER)
     }
 
     #[inline(always)]

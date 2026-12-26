@@ -10,6 +10,8 @@ pub(super) struct Calendar {
     step: u64,
     /// per place
     nodes: Vec<Visit>,
+    /// the greatest `reach`
+    farthest: u64,
     /// the pass in progress, or the last
     pass: u64,
     phases: usize,
@@ -30,6 +32,7 @@ impl Calendar {
         Calendar {
             base: 0,
             step,
+            farthest: nodes.iter().map(|visit| visit.reach).max().unwrap_or(0),
             nodes,
             pass: 0,
             phases,
@@ -64,6 +67,18 @@ impl Calendar {
     pub(super) fn covered(&self, pass: u64) -> Option<u64> {
         let end = self.after(pass.checked_sub(1)?).checked_sub(1)?;
         Some(u64::try_from(end).unwrap_or(u64::MAX))
+    }
+
+    /// the first time that is no concern of `pass` or of the `NEAR` passes after it
+    pub(super) fn horizon(&self, pass: u64) -> u64 {
+        let end = self.after(pass.saturating_add(NEAR)) + u128::from(self.farthest);
+        u64::try_from(end).unwrap_or(u64::MAX)
+    }
+
+    /// the first pass whose horizon is not before `time`
+    pub(super) fn sees(&self, time: u64) -> u64 {
+        let after = (time - self.base).saturating_sub(self.farthest);
+        after.div_ceil(self.step).saturating_sub(NEAR)
     }
 
     /// the first pass that covers `time` at `place`, and the first time that needs it
