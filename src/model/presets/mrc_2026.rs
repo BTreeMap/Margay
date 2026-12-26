@@ -60,3 +60,42 @@ pub const fn marking(plane_bdp: u64) -> Marking {
         ..ue_1_1::marking(plane_bdp)
     }
 }
+
+/// RoCEv2 as the paper runs it beside MRC: 400 Gb/s, PFC and DCQCN. it gives no parameters
+pub mod roce {
+    use super::super::{dcqcn_2015, hpcc_2019};
+    use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+    use crate::model::port::Marking;
+    use crate::model::rate::Rate;
+    use crate::model::roce::{Config, dcqcn};
+
+    pub const ROCE: Config = Config {
+        mss: super::MSS,
+        header: 98,
+        ack: 86,
+        ..dcqcn_2015::ROCE
+    };
+
+    /// the timers of the DCQCN paper, and its additive increase at ten times its speed
+    pub const DCQCN: dcqcn::Config = dcqcn::Config {
+        line: Rate::gbps(400),
+        least: Rate::mbps(100),
+        additive: Rate::mbps(400),
+        hyper: Rate::mbps(4_000),
+        ..dcqcn_2015::DCQCN
+    };
+
+    /// 1.6 MB, 6.4 MB and 20%
+    pub const MARKING: Marking = hpcc_2019::marking(400);
+
+    /// a port pauses when it holds an eighth of what is free
+    pub const BUFFER: Buffer = Buffer {
+        size: 165_200_000,
+        alpha: None,
+        pfc: Some(Pfc {
+            classes: 1 << 1,
+            xoff: Xoff::Free(Alpha(1, 8)),
+            resume: 2 * 4_194,
+        }),
+    };
+}

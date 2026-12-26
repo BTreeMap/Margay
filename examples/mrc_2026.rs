@@ -6,6 +6,8 @@
 //! - t0, t1: a switch goes down and comes back (Figures 10 and 11)
 //! - path: one of the two paths on every plane drops 20% of its packets (Figures 12 and 13)
 //! - incast: seven hosts send to one, and an eighth to its neighbour (Figure 18c)
+//! - balance: the hosts of two racks each send to one of the other two, which fills the links
+//!   between switches (Figure 20)
 //!
 //! prints the payload throughput of each flow in Gb/s for every 0.1 ms, where the paper has
 //! seconds.
@@ -187,16 +189,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             watch(network, 16, &flows)
         }
-        "incast" => {
+        "incast" | "balance" => {
             let speed = Speed::gbps(400);
             let config = mrc_2026::mrc(1, speed, base_rtt(speed));
             let shape = (4, 4, 4);
             let (mut network, fabric) =
                 fabric((1, speed, shape), (config, Loss::None), seed, |_| Arrivals)?;
             let hosts = &fabric.hosts;
-            // hosts 0 to 3 share a rack: 0 is the target, 1 the victim's
-            let mut flows = vec![(hosts[4], hosts[1])];
-            flows.extend(hosts[5..12].iter().map(|from| (*from, hosts[0])));
+            let flows = if args[0] == "balance" {
+                (0..8).map(|host| (hosts[host], hosts[host + 8])).collect()
+            } else {
+                // hosts 0 to 3 share a rack: 0 is the target, 1 the victim's
+                let mut flows = vec![(hosts[4], hosts[1])];
+                flows.extend(hosts[5..12].iter().map(|from| (*from, hosts[0])));
+                flows
+            };
             for (number, (from, to)) in (0..).zip(&flows) {
                 let flow = Flow {
                     dst: *to,
@@ -246,8 +253,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
             Ok(())
         }
-        _ => {
-            Err("usage: mrc_2026 <ports | cables | t0 | t1 | path | incast | ring> [seed=1]".into())
-        }
+        _ => Err(
+            "usage: mrc_2026 <ports | cables | t0 | t1 | path | incast | balance | ring> [seed=1]"
+                .into(),
+        ),
     }
 }

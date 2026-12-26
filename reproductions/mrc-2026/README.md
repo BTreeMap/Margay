@@ -1,6 +1,6 @@
 # MRC
 
-[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to four or eight parallel fabrics, sprays every connection over all of them by source routing, and leaves a path as soon as it loses a packet. Its paper measures what failures leave of a transfer. margay loses the same share for every failed port and switch, and nothing for failures between switches. With three timers fitted, it also follows the paper's all-reduce under packet loss.
+[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to four or eight parallel fabrics, sprays every connection over all of them by source routing, and leaves a path as soon as it loses a packet. Its paper measures what failures leave of a transfer. margay loses the same share for every failed port and switch, and nothing for failures between switches. With three timers fitted, it also follows the paper's all-reduce under packet loss. RoCEv2 beside it suffers from collisions and pauses as it does on the paper's testbed.
 
 ## What was run
 
@@ -44,6 +44,31 @@ What sets the level at 1% is the rule that only a path without a loss carries da
 
 margay's ring starts a step when the one before it has ended. We think NCCL overlaps them, which would explain why the paper is ahead at 1 GB without loss.
 
+## Beside RoCEv2
+
+The paper sets RoCEv2 with ECMP, PFC and DCQCN beside MRC on a testbed of 16 hosts in four racks under four spines, all at 400 Gb/s (Figures 18, 20 and 21). `examples/mrc_2026_roce.rs` runs it. The paper gives no parameters, so the buffer is a Tomahawk 5's, a port pauses when it holds an eighth of what is free, and DCQCN has the timers of its paper with thresholds and steps scaled to 400 Gb/s. ECMP maps the queue pairs (QPs) in ten ways. Throughput is payload in Gb/s, of which a link carries 389.
+
+In the first experiment the hosts of two racks each send to a host of the other two, which fills the links between the switches.
+
+| QPs, congestion control | The paper | margay |
+| --- | --- | --- |
+| 1, PFC alone or with DCQCN | line rate for some, a half or a third for others, and other numbers in each run | of 80 transfers 23 at line rate, 34 at a half, 15 at a third and 8 at a quarter, with either |
+| 8, PFC alone | only marginally better, because a paused NIC slows all its QPs | 130 to 389, mean 309, against a mean of 228 with one QP |
+| 8, DCQCN | avoids this | 331 to 389, mean 382 |
+| MRC with 1 QP | 390 for all | 385 for all |
+
+In the second, seven hosts send to one, and an eighth sends to a neighbour of that one, where nothing is full.
+
+| QPs, congestion control | The eighth host, the paper | margay |
+| --- | --- | --- |
+| 1, PFC alone | 30 to 100 | 26 to 129, median 43 |
+| 8, PFC alone | not in the text | 39 to 350, median 75 |
+| 1, DCQCN | about 25% below line rate | 188 to 339, mean 272, which is 30% below |
+| 8, DCQCN | a smaller loss on average, with seconds at 100 | 389, no loss after the first 40 ms, and 26 to 61 between 5 and 10 ms |
+| MRC with 1 QP | no loss | 385, no loss |
+
+The one row that differs is the last with DCQCN. In margay the 56 QPs of the incast settle at their share, and then no port pauses. On the testbed DCQCN never keeps the queue short enough to do without pauses, and the authors call its tuning very hard.
+
 ## A SACK that says things once
 
 The standard gives an example of how a receiver picks the 64 packets its next SACK covers (Section 3.5.12.4.3): from the lowest new arrival up, each once. margay had this rule first. In the experiment of Figure 12 the dropping path also drops ACKs, and what a lost ACK had said was not said again. The sender took arrived packets for lost and retired good paths, and throughput fell to between 415 and 560 Gb/s for half a millisecond. margay's receiver now goes round the packets it holds out of order, so a lost ACK costs one round, and the loss of throughput is gone.
@@ -52,7 +77,7 @@ The standard gives an example of how a receiver picks the 64 packets its next SA
 
 - The paper's NICs take seconds to move all connections off a failed port, and margay's sender takes an RTT. Only the steady state is compared.
 - The delay of a NIC, 2.2 µs at each end, is part of the delay of its links.
-- Not run: the comparison with RoCE, which needs DCQCN and PFC, and the all-to-all of Figure 17.
+- Not run: the ring and the all-to-all over RoCEv2 (Figures 16 and 17).
 
 ## To run it again
 
@@ -60,6 +85,7 @@ The standard gives an example of how a receiver picks the 64 packets its next SA
 $ cargo run --release --example mrc_2026 -- ports
 $ cargo run --release --example mrc_2026 -- incast steps=1000
 $ cargo run --release --example mrc_2026 -- ring megabytes=64 permille=10
+$ cargo run --release --example mrc_2026_roce -- 10 40
 ```
 
-The other experiments are `cables`, `t0`, `t1` and `path`.
+The other experiments of the first are `cables`, `t0`, `t1`, `path` and `balance`. The last command takes seven minutes, and one with 5 in place of 40 half a minute.
