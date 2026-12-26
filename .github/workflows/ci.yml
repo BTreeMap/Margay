@@ -44,6 +44,15 @@ jobs:
       # what crates.io gets, built from the packed files alone
       - run: cargo package --locked
 
+  # no part of the crate, so nothing below waits for it
+  astra-sim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get install -y -q protobuf-compiler libprotobuf-dev
+      - run: bindings/astra-sim/test.sh
+
   # the two jobs below can write, so they build and run nothing of the crate
 
   # to crates.io, if it lacks the version in Cargo.toml

@@ -15,7 +15,8 @@ margay is early: the interfaces change until 0.1.0.
 - Programs in switches: telemetry in packets, CSIG of UE 1.1, which reaches the sender with the ACK, forwarding with state such as CONGA, LetFlow and DRILL, packets held back, and messages from switch to switch.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time: over a schedule, with routes that follow it as in Opera, or by demand, with a controller that racks report to, beside packet switches or without.
 - Hosts with a port on each of several planes, and links and switches that fail.
-- Leaf-spine fabrics in one plane or several, fat trees, flow arrivals from published size distributions, and a ring all-reduce.
+- Leaf-spine fabrics in one plane or several, fat trees, and topologies from the files of the HPCC authors' simulator. Flow arrivals from published size distributions, connection matrices as htsim reads them, and a ring all-reduce.
+- Training workloads: [ASTRA-sim](https://github.com/astra-sim/astra-sim) runs on margay through its [interface in C](https://github.com/BTreeMap/Margay/tree/main/bindings).
 - Presets for all of these: each is named for the paper, standard, kernel or chip its values come from, with a note that says where they were read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
 
 ## Example
@@ -127,13 +128,13 @@ The table shows how many times as long other simulators take for the same flows,
 | the simulator of the Opera authors | Opera on 648 hosts | 2 to 10 |
 | the simulator of the pHost authors | pFabric on 144 hosts | 2 to 3 |
 | ns-2.35 | hundreds of TCP flows through one link | 3 to 4 |
+| the ns-3 of ASTRA-sim | collectives of 1 MB on 4 to 16 of 128 hosts | 67 to 89 |
 
 [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and the other sizes.
 
 ## Not there yet
 
 - Receiver-driven transports with priorities, such as Homa.
-- A C interface, and with it ASTRA-sim on top of margay.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.
 
 [design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) defines the terms and says what is built and why. [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) says what 0.1.0 means.

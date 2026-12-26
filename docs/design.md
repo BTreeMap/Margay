@@ -303,9 +303,9 @@ A proof shows that code follows its model. It cannot show that the model matches
 
 ## Interfaces
 
-A program gives the nodes, the edges and the input events, and each is checked when it is given: every edge connects two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. A file format for inputs is not decided.
+A program gives the nodes, the edges and the input events, and each is checked when it is given: every edge connects two nodes that exist, every minimum delay is at least 1 ps, every input event names a node. A topology can be read from a file in the format of the HPCC authors' simulator, which ASTRA-sim's ns-3 also takes, and the flows of a run from a connection matrix of htsim.
 
-The kernel and the models are Rust only. C and C++ are allowed in bindings that let an existing program use margay, and nowhere else. The first such program is [ASTRA-sim](https://github.com/astra-sim/astra-sim), which turns a [Chakra](https://github.com/mlcommons/chakra) trace of a training workload into messages between hosts and leaves their delivery to a network backend with four main operations: send bytes from one host to another and call back on delivery, expect a message, call back after a delay, and read the clock. The binding will export those from Rust with a C ABI. It has costs. The foreign code can answer a delivery with a new message at once, so everything it does counts as one node, with no delay to run ahead by. The kernel also cannot see whether foreign code is pure, so such a run lists repeatability as assumed.
+The kernel and the models are Rust only. C and C++ are allowed in bindings that let an existing program use margay, and nowhere else. The first such program is [ASTRA-sim](https://github.com/astra-sim/astra-sim), which turns a [Chakra](https://github.com/mlcommons/chakra) trace of a training workload into messages between hosts and leaves their delivery to a network backend with four main operations: send bytes from one host to another and call back on delivery, expect a message, call back after a delay, and read the clock. [The binding](../bindings/README.md) exports those from Rust with a C ABI. The foreign code is called as the application of a host and acts for that host alone. What a program asks for between two runs becomes input events of a run that [can take them](#a-run-is-a-value). It has two costs. All hosts share the program's memory, so such a run uses one thread. The kernel also cannot see whether foreign code is pure, so repeatability is assumed there and not shown.
 
 Models emit records, and the trace is those records in order of time and node. A run chooses which records to keep, and no handler can read that choice. The file format is not decided.
 
@@ -323,5 +323,5 @@ Each factor of ten moves a study between minutes, hours and days. On a cloud mac
 
 ## Not decided
 
-- The formats of the input files and the trace.
+- The format of the trace, and one file for a whole scenario: topology, transports, workload and faults.
 - Whether margay reads Chakra traces itself, which would remove the costs of the binding and repeat work ASTRA-sim has done.
