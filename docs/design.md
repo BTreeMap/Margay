@@ -32,7 +32,7 @@ The second table defines the network terms.
 | Link speed | Bits per second of one direction of a link. Kept as the time of one byte, a whole number of picoseconds at every Ethernet speed from 1 Gb/s (8,000 ps) to 1.6 Tb/s (5 ps). |
 | Serialization delay | Packet size plus preamble, over link speed. |
 | Propagation delay | Time on the cable: 5 ns per metre. |
-| Switch latency | From the last bit of a packet in to the egress queue, or from its first bits with cut-through. |
+| Switch latency | From the last bit of a packet in to the egress queue. With cut-through from its first bits, if no port of the switch is faster than the link it came on. |
 | Port | The sending end of one direction of a link, with one queue per traffic class served in strict priority, class 0 first. |
 | Queue size, queue length | The bytes a queue can hold, and the bytes it holds now. |
 | ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, and between them with a probability that rises from 0 to Pmax. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |

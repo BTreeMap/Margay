@@ -245,7 +245,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// switches cut through: each acts on a packet once its first `bytes` have arrived, and
     /// its latency counts from there. with 0 that is first bit in to first bit out, as chip
-    /// makers give it. every link into a switch must be as fast as the links out
+    /// makers give it. from a link slower than the fastest port of the switch it takes the
+    /// whole packet first: a faster port would send bits that have not come.
+    /// simplified: also where the packet leaves at a port no faster than that link
     pub fn cut_through(&mut self, bytes: u32) {
         self.head = Some(bytes);
     }
@@ -876,6 +878,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             End::Ocs(ocs, _) => NodeId(circuits + ocs),
         };
 
+        // by switch: what a byte takes at its fastest port
+        let mut fastest = vec![Duration::MAX; self.switches.len()];
+        for (near, _, link, _) in self.cables.iter().flat_map(Cable::ways) {
+            if let End::Switch(switch) = near {
+                let least = &mut fastest[switch as usize];
+                *least = link.speed.byte().min(*least);
+            }
+        }
+
         // per switch and then per host: its ports, each with what it leads to
         let mut ports: Vec<Vec<(PortIn<T, S>, Far)>> = Vec::new();
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
@@ -942,7 +953,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     }
                     _ => (Far::Node, node(far, 0).into()),
                 };
-                let least = match self.least.min(self.head.unwrap_or(u32::MAX)) {
+                let head = match far {
+                    End::Switch(far) if link.speed.byte() <= fastest[far as usize] => self.head,
+                    _ => None,
+                };
+                let least = match self.least.min(head.unwrap_or(u32::MAX)) {
                     0 => Duration::ZERO,
                     bytes => link.speed.time((link.preamble + bytes).into()),
                 };
@@ -950,8 +965,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 let random = Random::new(self.seed, unit as u32, number);
                 let alone = split && matches!(near, End::Switch(_));
                 let port = Port::new(if alone { 0 } else { number }, link, queues, random);
-                let port = match (far, self.head) {
-                    (End::Switch(_), Some(bytes)) => port.cut_through(bytes),
+                let port = match (far, head) {
+                    (_, Some(bytes)) => port.cut_through(bytes),
                     (End::Host(_), _) => port.facing_host(),
                     _ => port,
                 };

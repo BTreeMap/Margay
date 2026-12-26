@@ -150,6 +150,54 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     assert_eq!(run(network).received()[0].0, Time::ZERO + took + BYTE * 64);
 }
 
+/// host, two switches that cut through at 64 bytes, host, over links of 100 or 400 Gb/s. the
+/// last bit is there no sooner than the slowest link lets it, and where the link into a
+/// switch is as fast as any out of it, the packet waits there for 64 bytes alone
+#[test]
+fn no_bit_leaves_a_switch_before_it_has_come() {
+    let queues = [CONTROL, data(1 << 20)];
+    let link = |gbps| Link {
+        speed: Speed::gbps(gbps),
+        ..LINK
+    };
+    for speeds in 0..8 {
+        let speeds = [0, 1, 2].map(|at| if speeds >> at & 1 == 0 { 100 } else { 400 });
+        let crosses = |head: Option<u32>| {
+            let mut network = Network::new(1);
+            head.inspect(|bytes| network.cut_through(*bytes));
+            let [a, b] = [(); 2].map(|()| network.switch(LATENCY));
+            network.link(a, b, link(speeds[1]), &queues).unwrap();
+            let mut host = |at, gbps| {
+                let queues = (&queues[..], &queues[..]);
+                (network.host(at, link(gbps), queues, burst(false), ())).unwrap()
+            };
+            let (from, dst) = (host(a, speeds[0]), host(b, speeds[2]));
+            let (id, size) = (0, PAYLOAD);
+            network
+                .start(Time::ZERO, from, Flow { dst, id, size })
+                .unwrap();
+            run(network).received()[0].0 - Time::ZERO
+        };
+        let wire = |gbps, bytes: u32| Speed::gbps(gbps).time(u64::from(bytes) + 8);
+        let on_the_way = CABLE * 3 + LATENCY * 2;
+        let whole = speeds.map(|gbps| wire(gbps, PACKET));
+        let forward = on_the_way + whole[0] + whole[1] + whole[2];
+        assert_eq!(crosses(None), forward, "{speeds:?}");
+        let took = crosses(Some(64));
+        assert!(
+            took >= on_the_way + *whole.iter().max().unwrap(),
+            "{speeds:?}"
+        );
+        // each switch has a port on the cable between them and one to its host
+        let waits = |link: u64, other: u64| match link >= other {
+            true => wire(link, 64),
+            false => wire(link, PACKET),
+        };
+        let want = waits(speeds[0], speeds[1]) + waits(speeds[1], speeds[2]) + whole[2];
+        assert_eq!(took, on_the_way + want, "{speeds:?}");
+    }
+}
+
 #[test]
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out

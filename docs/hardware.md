@@ -33,7 +33,7 @@ The table shows three switch chips of one maker, read from its pages.
 
 Broadcom gives 250 ns for the Tomahawk Ultra at full load and 600 to 1,000 ns as typical of switches in cloud computing ([its blog](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up), [its release](https://www.broadcom.com/company/news/product-releases/63341)). A [summary of its presentation](https://vimeo.com/1118828682) says the 250 ns run from the first bit in to the first bit out. `presets::tomahawk_ultra_bcm78920::LATENCY` is that number.
 
-A switch in margay waits for the last bit of a packet unless told otherwise, and its latency counts from there. `Network::cut_through(0)` makes that time count from the first bit, as the chip's figure does. A test sends one packet through such a switch and checks its arrival to the picosecond.
+A switch in margay waits for the last bit of a packet unless told otherwise, and its latency counts from there. `Network::cut_through(0)` makes that time count from the first bit, as the chip's figure does. From a link slower than the fastest port of the switch it waits for the last bit all the same, since a faster port would send bits that have not come yet. A test sends one packet through such a switch and checks its arrival to the picosecond.
 
 We did not find the size of a buffer on Broadcom's pages. A [third party's table](https://port-buffers.forwardingplane.net/concepts/broadcom-tomahawk5/) gives 165.2 MB for the Tomahawk 5 and 113.66 MB for the Tomahawk 4.
 
