@@ -4,6 +4,7 @@ use super::plan::Visit;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+#[derive(Clone)]
 pub(super) struct Calendar {
     base: u64,
     step: u64,

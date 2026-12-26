@@ -81,6 +81,18 @@ impl<M, T, R> Outbox<M, T, R> {
         }
     }
 
+    /// for a copy of a run, between two calls of `run`: no records wait
+    pub(super) fn copy(&self) -> Outbox<M, T, R>
+    where
+        M: Clone,
+        T: Clone,
+    {
+        Outbox {
+            broken: self.broken,
+            ..Outbox::new(self.edges.clone(), self.events.clone())
+        }
+    }
+
     #[inline(always)]
     pub(super) fn begin(&mut self, now: u64, id: NodeId, place: u32) {
         (self.now, self.id, self.place) = (now, id, place);

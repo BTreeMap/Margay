@@ -85,6 +85,10 @@ A node receives its events in timestamp order, and simultaneous events in the or
 
 For example, hosts A and B each connect to switch S by 2 m of cable, and each sends a packet that reaches S at the same picosecond. S handles A's packet first on every run, because A's edge has the lower number. A simulator that breaks ties by the order in which events were scheduled gives whichever a thread scheduled first. The fixed order is repeatable and biased: the lower edge wins every tie. Inputs that would put many events on one picosecond should spread their start times with the seed.
 
+### A run is a value
+
+Between two calls of `run` a run is data: its nodes, their pending events and its checksums. `clone` copies it, and the copy goes on as the run would. `event` gives it one more input event, later than all that has happened, and the outcome is what it would have been with that event from the start. So a network is brought to the state of interest once, and copied for each case to compare: a link that fails, a flow more, another command to a circuit switch or to the program of a switch. A copy kept from before an interval can also run that interval again with a full trace. `tests/parallel.rs` compares copies with runs that were never copied, and in all other tests `Parallel` goes on as a copy after every stop.
+
 ### Executors
 
 `Sequential` keeps all pending events in one binary heap and delivers the least. It is the reference of principle 2, short enough to check by reading, and it is slow.
@@ -144,10 +148,10 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | written for NDP and RCCC |
 | Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce. The ASTRA-sim binding is not |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
-| Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
+| Skipping a steady state, exactly where a state repeats | Wormhole | a copy of a run, which is written, and a fingerprint of its state relative to the present | not written |
 | Partitions and threads chosen by a policy, heuristic or learned | Unison | a result that does not depend on the choice, and event counts per partition | the first holds |
 
-Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames and credits are messages on the reverse edge, and a PFC frame waits for the packet on the wire as it does in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be checkpointed.
+Nothing in the table needs more from the kernel than nodes, edges with a minimum delay, messages in order and timers. PFC frames and credits are messages on the reverse edge, and a PFC frame waits for the packet on the wire as it does in hardware, so the order of an edge holds. What the table asks of the kernel is cost and reach: timers cheap enough for pacing, hosts with several edges, switches with 512 ports, and a run that can be copied.
 
 The model interfaces that carried the first transports did not hold for all of these. Six change before 0.1.0, and the first five are written.
 

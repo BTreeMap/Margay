@@ -19,7 +19,7 @@ The kernel:
 1. Done: no queue of all events. `Parallel` keeps what is pending for a node with that node and goes over the nodes in passes, and a node without events costs nothing.
 2. Done: one engine on one thread and on many, and `Sequential` as the reference it is tested against.
 3. Fewer events per packet-hop, where there are 1.7 and [the floor](performance.md#the-floor) takes 1.25 steps. A port whose order of departure is known at arrival, with one traffic class and ECN marking at enqueue, needs no timer: it sends the packet with the delay of its wait.
-4. A run can be checkpointed: its nodes and pending events are data that can be copied and resumed. Skipping a steady state and comparing a state with an earlier one build on that ([acceleration.md](acceleration.md)).
+4. Done: a run is [a value](design.md#a-run-is-a-value) that can be copied, and a copy takes other input events. Skipping a steady state and comparing a state with an earlier one build on that ([acceleration.md](acceleration.md)).
 5. Then `Node`, `Outbox`, `Inputs` and the executors are frozen.
 
 The cost:
@@ -53,7 +53,7 @@ The proofs:
 1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
 2. What is left of Ultra Ethernet and MRC: CSIG's measure of delay and a sender that goes by CSIG, and the collectives of the MRC paper over RoCEv2.
 3. More published results: Homa ([reproductions](../reproductions/README.md#next)).
-4. The engine, lines 3 and 4, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
+4. The engine, line 3, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
 5. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
 6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few, and Vegas uses 28 points less of a circuit than there.
 7. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.

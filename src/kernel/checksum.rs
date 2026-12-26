@@ -16,6 +16,7 @@ impl fmt::Display for Checksum {
 }
 
 /// one chain per node: the order across nodes is not part of the result
+#[derive(Clone)]
 pub(super) struct Checksums {
     chains: Vec<u64>,
     /// the words of the event being added

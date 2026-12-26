@@ -11,12 +11,14 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) enum Events<M, T> {
     Queue(Queue<M, T>),
     Cells(Cells<M, T>),
 }
 
 /// a message on its way: where it goes, from which source, when it is there
+#[derive(Clone, Copy)]
 pub(super) struct Arrival {
     pub(super) thread: u32,
     pub(super) place: u32,
@@ -51,6 +53,7 @@ impl<M, T> Events<M, T> {
 }
 
 /// the edges of the nodes of one thread
+#[derive(Clone)]
 pub(super) struct Edges {
     /// per node: its thread, and its place there
     home: Arc<[(u32, u32)]>,
@@ -59,6 +62,7 @@ pub(super) struct Edges {
     edges: Vec<EdgeState>,
 }
 
+#[derive(Clone, Copy)]
 struct EdgeState {
     minimum: u64,
     /// arrival of the last message
@@ -137,17 +141,20 @@ impl Edges {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Source<M, T> {
     Message(M),
     Timer(T),
 }
 
 /// all events to come, least first
+#[derive(Clone)]
 pub(super) struct Queue<M, T> {
     pending: BinaryHeap<Pending<M, T>>,
     pushed: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct Pending<M, T> {
     pub(super) time: u64,
     pub(super) place: u32,
@@ -218,6 +225,7 @@ impl<M, T> Eq for Pending<M, T> {}
 pub(super) type Key = (u64, u64);
 
 /// what one node has to come
+#[derive(Clone)]
 struct Cell<M, T> {
     /// minimum time of an event to come
     next: Option<u64>,
@@ -232,6 +240,7 @@ struct Cell<M, T> {
     timers_set: u64,
 }
 
+#[derive(Clone)]
 struct Set<T> {
     time: u64,
     order: u64,
@@ -259,6 +268,7 @@ impl<T> PartialEq for Set<T> {
 impl<T> Eq for Set<T> {}
 
 /// what the nodes of one thread have to come, by place
+#[derive(Clone)]
 pub(super) struct Cells<M, T> {
     thread: u32,
     cells: Vec<Cell<M, T>>,
@@ -379,9 +389,10 @@ impl<M, T> Cells<M, T> {
         }
     }
 
-    /// says when the first input event of a node is, before the run
+    /// the node has an input event at `time`. between runs
     pub(super) fn expect(&mut self, place: u32, time: u64) {
-        self.cells[place as usize].next = Some(time);
+        let next = &mut self.cells[place as usize].next;
+        *next = Some(next.map_or(time, |next| next.min(time)));
     }
 
     /// the node gets nothing more

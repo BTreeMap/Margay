@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-four papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. It can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-four papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 

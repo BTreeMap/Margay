@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{Both, Break, Chatty, chatter_with};
+use common::{Both, Break, Chatty, Word, chatter_with};
 use margay::kernel::{
-    Duration, InEdge, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
+    Duration, InEdge, InputError, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
 };
 use margay::model::{Flow, Link, LossModel, Network, OpenLoop, Queue, Speed};
 use std::convert::Infallible;
@@ -49,6 +49,56 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
         );
         assert_eq!(trace.len() as u64, run.events());
     }
+}
+
+/// a run is copied half way, and the copy gets ten input events more, some at one time. it
+/// is then the run that had them from the start, and the first run is what it would have been
+#[test]
+fn a_copy_with_other_events_is_another_run() {
+    for seed in 0..5 {
+        let inputs = grouped(seed, 7, |_| None);
+        let finish = |mut run: Both<Chatty>| {
+            let mut trace = Vec::new();
+            run.run(Time::MAX, &mut trace).unwrap();
+            (run.now(), run.checksum(), trace)
+        };
+        let whole = finish(Both::with_checksum(inputs.clone()));
+        let half = Time::from_ps(whole.0.as_ps() / 2);
+        let mut run = Both::with_checksum(inputs.clone());
+        let mut first = Vec::new();
+        run.run(half, &mut first).unwrap();
+
+        let (mut copy, mut other) = (run.clone(), inputs);
+        let mut dice = seed;
+        for _ in 0..10 {
+            let time = run.now() + Duration::from_ps(1 + 1_000 * random(&mut dice, 5));
+            let node = NodeId(random(&mut dice, 3) as u32);
+            copy.event(time, node, Word::at(time)).unwrap();
+            other.event(time, node, Word::at(time)).unwrap();
+        }
+        let (run, copy) = (finish(run), finish(copy));
+        assert_eq!((run.0, run.1), (whole.0, whole.1));
+        assert!([first.clone(), run.2].concat() == whole.2);
+        let other = finish(Both::with_checksum(other));
+        assert_ne!(copy.1, whole.1);
+        assert_eq!((copy.0, copy.1), (other.0, other.1));
+        assert!([first, copy.2].concat() == other.2);
+    }
+}
+
+#[test]
+fn an_event_cannot_be_given_for_the_past() {
+    let mut run = Both::with_checksum(grouped(1, 7, |_| None));
+    let give = |run: &mut Both<Chatty>, time, node| run.event(time, NodeId(node), Word::at(time));
+    assert_eq!(give(&mut run, Time::ZERO, 0), Ok(()));
+    assert_eq!(
+        give(&mut run, Time::ZERO, 120),
+        Err(InputError::NoSuchNode(NodeId(120)))
+    );
+    run.run(Time::from_ps(5_000), &mut ()).unwrap();
+    let now = run.now();
+    assert_eq!(give(&mut run, now, 0), Err(InputError::Past(now)));
+    assert_eq!(give(&mut run, now + Duration::from_ps(1), 0), Ok(()));
 }
 
 #[test]

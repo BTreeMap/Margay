@@ -2,20 +2,20 @@
 //! tested against, and slower
 
 use super::checksum::{Checksum, Checksums};
-use super::error::Violation;
+use super::error::{InputError, Violation};
 use super::events::{Edges, Events, Queue, Source};
 use super::inputs::Inputs;
 use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::time::Time;
 use super::trace::Sink;
-use std::vec::IntoIter;
+use std::collections::VecDeque;
 
 /// delivers events one at a time, in order of time, node, source, sending
 pub struct Sequential<N: Node> {
     nodes: Vec<N>,
     out: OutboxOf<N>,
-    /// input events not yet delivered
-    inputs: IntoIter<(u64, u32, N::Input)>,
+    /// input events not yet delivered, in order of time and node
+    inputs: VecDeque<(u64, u32, N::Input)>,
     checksums: Option<Checksums>,
     now: u64,
     events: u64,
@@ -42,7 +42,7 @@ impl<N: Node> Sequential<N> {
             checksums: checksum.then(|| Checksums::new(sealed.nodes.len())),
             nodes: sealed.nodes,
             out: Outbox::new(edges, Events::Queue(Queue::new())),
-            inputs: sealed.events.into_iter(),
+            inputs: sealed.events.into(),
             now: 0,
             events: 0,
             stopped: None,
@@ -70,7 +70,7 @@ impl<N: Node> Sequential<N> {
         let Events::Queue(queue) = &self.out.events else {
             unreachable!("made with a queue");
         };
-        let input = self.inputs.as_slice().first();
+        let input = self.inputs.front();
         let input = input.map(|(time, node, _)| (*time, *node, true));
         let other = queue.peek().map(|(time, node)| (time, node, false));
         let first = |event: &(u64, u32, bool)| (event.0, event.1, !event.2);
@@ -90,7 +90,7 @@ impl<N: Node> Sequential<N> {
         };
         let at = node as usize;
         if input {
-            let (.., input) = self.inputs.next().expect("peeked");
+            let (.., input) = self.inputs.pop_front().expect("peeked");
             hash(rank::INPUT, &|sums, rank| {
                 sums.event(at, time, rank, &input)
             });
@@ -124,6 +124,21 @@ impl<N: Node> Sequential<N> {
         }
     }
 
+    /// one more input event, later than all that has happened. the same as if it had been
+    /// given at the start, after the others of its node at that time
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        if node.0 as usize >= self.nodes.len() {
+            return Err(InputError::NoSuchNode(node));
+        }
+        if self.events > 0 && time <= self.now() {
+            return Err(InputError::Past(time));
+        }
+        let key = (time.as_ps(), node.0);
+        let at = (self.inputs).partition_point(|(time, node, _)| (*time, *node) <= key);
+        self.inputs.insert(at, (key.0, key.1, input));
+        Ok(())
+    }
+
     /// time of the last event delivered
     pub fn now(&self) -> Time {
         Time::from_ps(self.now)
@@ -151,5 +166,25 @@ impl<N: Node> Sequential<N> {
     pub fn checksum(&self) -> Option<Checksum> {
         let checksums = self.checksums.as_ref()?;
         Some(Checksums::total(checksums.chains().iter().copied()))
+    }
+}
+
+/// a copy goes on as the run would
+impl<N: Node + Clone> Clone for Sequential<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Sequential<N> {
+        Sequential {
+            nodes: self.nodes.clone(),
+            out: self.out.copy(),
+            inputs: self.inputs.clone(),
+            checksums: self.checksums.clone(),
+            now: self.now,
+            events: self.events,
+            stopped: self.stopped,
+        }
     }
 }

@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Duration, InEdge, Inputs, Node, NodeId, OutEdge, Outbox, Parallel, Sequential, Sink,
-    Time, Violation,
+    Checksum, Duration, InEdge, InputError, Inputs, Node, NodeId, OutEdge, Outbox, Parallel,
+    Sequential, Sink, Time, Violation,
 };
 use std::fmt::Debug;
 
@@ -21,11 +21,25 @@ pub struct Both<N: Node> {
     many: Vec<Parallel<N>>,
 }
 
+impl<N: Node + Clone> Clone for Both<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Both<N> {
+        Both {
+            one: self.one.clone(),
+            many: self.many.clone(),
+        }
+    }
+}
+
 impl<N> Both<N>
 where
     N: Node + Clone + Send,
-    N::Message: Send,
-    N::Timer: Send,
+    N::Message: Clone + Send,
+    N::Timer: Clone + Send,
     N::Input: Clone + Send,
     N::Record: Clone + Send + PartialEq + Debug,
 {
@@ -80,9 +94,19 @@ where
                     "on {threads} threads"
                 );
             }
+            // from here on the copy runs
+            *other = other.clone();
         }
         for (time, node, record) in trace {
             sink.record(time, node, record);
+        }
+        outcome
+    }
+
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        let outcome = self.one.event(time, node, input.clone());
+        for other in &mut self.many {
+            assert_eq!(other.event(time, node, input.clone()), outcome);
         }
         outcome
     }
@@ -147,6 +171,18 @@ pub struct Word {
     /// place among the sends of its edge, or zero for a timer
     count: u64,
     hops_left: u32,
+}
+
+impl Word {
+    /// an input event of this time
+    pub fn at(sent: Time) -> Word {
+        Word {
+            sent,
+            delay: Duration::ZERO,
+            count: 0,
+            hops_left: 40,
+        }
+    }
 }
 
 impl Chatty {
@@ -310,13 +346,7 @@ pub fn chatter_with(
         }
         // many nodes start in the same picosecond
         let sent = Time::from_ps(dice.random(4) * 1_000);
-        let word = Word {
-            sent,
-            delay: Duration::ZERO,
-            count: 0,
-            hops_left: 40,
-        };
-        inputs.event(sent, NodeId(from), word).unwrap();
+        inputs.event(sent, NodeId(from), Word::at(sent)).unwrap();
     }
     inputs
 }

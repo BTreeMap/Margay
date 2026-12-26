@@ -14,6 +14,8 @@ pub enum InputError {
     },
     /// more nodes or edges than 32 bits count
     TooLarge,
+    /// an event for a run that is as far, or further
+    Past(Time),
 }
 
 /// a handler broke a rule of the kernel. the run is over
@@ -57,6 +59,7 @@ impl fmt::Display for InputError {
                 write!(f, "edge from node {} to node {} has no delay", from.0, to.0)
             }
             InputError::TooLarge => write!(f, "more than 2^32 nodes or edges"),
+            InputError::Past(time) => write!(f, "event at {time}, which the run has passed"),
         }
     }
 }

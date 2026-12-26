@@ -5,7 +5,7 @@
 
 use super::calendar::Calendar;
 use super::checksum::{Checksum, Checksums};
-use super::error::Violation;
+use super::error::{InputError, Violation};
 use super::events::{Arrival, Cells, Edges, Events, Key};
 use super::inputs::Inputs;
 use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
@@ -124,9 +124,7 @@ impl<N: Node> Parallel<N> {
         for (time, node, input) in sealed.events {
             let (thread, place) = home[node as usize];
             let crew = &mut crews[thread as usize];
-            if crew.inputs[place as usize].is_empty() {
-                cells(&mut crew.out).expect(place, time);
-            }
+            cells(&mut crew.out).expect(place, time);
             crew.inputs[place as usize].push_back((time, input));
         }
         Parallel {
@@ -136,6 +134,51 @@ impl<N: Node> Parallel<N> {
             step,
             stopped: None,
         }
+    }
+
+    /// one more input event, later than all that has happened. the same as if it had been
+    /// given at the start, after the others of its node at that time.
+    ///
+    /// a fabric is brought up to 10 us once, and copied for what follows:
+    /// ```
+    /// use margay::kernel::{Duration, Parallel, Time};
+    /// use margay::model::presets::ieee_802_3dj_2026::ethernet;
+    /// use margay::model::{Flow, Input, Network, OpenLoop, Queue, cable};
+    ///
+    /// let mut network = Network::new(1);
+    /// let switch = network.switch(Duration::from_ns(250));
+    /// let queues = [Queue::new(1 << 24)];
+    /// let hosts = [(); 3].map(|()| {
+    ///     let nic = OpenLoop::new(4_096, 100, 0, false);
+    ///     let link = ethernet(800, cable(2));
+    ///     network.host(switch, link, (&queues, &queues), nic, ()).unwrap()
+    /// });
+    /// let flow = |id| Flow { dst: hosts[0], id, size: 4_000_000 };
+    /// network.start(Time::ZERO, hosts[1], flow(1)).unwrap();
+    /// let (inputs, nodes) = network.build().unwrap();
+    /// let mut alone = Parallel::new(inputs, 1);
+    /// let now = Time::ZERO + Duration::from_us(10);
+    /// alone.run(now, &mut ()).unwrap();
+    ///
+    /// let mut both = alone.clone();
+    /// let node = nodes.hosts[hosts[2].0 as usize];
+    /// both.event(now + Duration::from_ns(1), node, Input::App(flow(2))).unwrap();
+    /// alone.run(Time::MAX, &mut ()).unwrap();
+    /// both.run(Time::MAX, &mut ()).unwrap();
+    /// assert!(both.now() > alone.now());
+    /// ```
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        let home = self.home.get(node.0 as usize);
+        let (thread, place) = *home.ok_or(InputError::NoSuchNode(node))?;
+        if self.events() > 0 && time <= self.now() {
+            return Err(InputError::Past(time));
+        }
+        let crew = &mut self.crews[thread as usize];
+        let (inputs, time) = (&mut crew.inputs[place as usize], time.as_ps());
+        let at = inputs.partition_point(|(other, _)| *other <= time);
+        inputs.insert(at, (time, input));
+        cells(&mut crew.out).expect(place, time);
+        Ok(())
     }
 
     /// time of the last event delivered
@@ -226,6 +269,35 @@ where
         report.write(sink);
         self.stopped = report.violation;
         self.stopped.map_or(Ok(()), Err)
+    }
+}
+
+/// a copy goes on as the run would
+impl<N: Node + Clone> Clone for Parallel<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Parallel<N> {
+        let crew = |crew: &Crew<N>| Crew {
+            nodes: crew.nodes.clone(),
+            ids: crew.ids.clone(),
+            inputs: crew.inputs.clone(),
+            out: crew.out.copy(),
+            checksums: crew.checksums.clone(),
+            batch: Vec::new(),
+            now: crew.now,
+            events: crew.events,
+            violation: crew.violation,
+        };
+        Parallel {
+            crews: self.crews.iter().map(crew).collect(),
+            home: self.home.clone(),
+            phases: self.phases,
+            step: self.step,
+            stopped: self.stopped,
+        }
     }
 }
 
