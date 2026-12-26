@@ -1,0 +1,66 @@
+#![doc = include_str!("dcqcn-2015.md")]
+
+use super::Source;
+use crate::kernel::Duration;
+use crate::model::Rate;
+use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::port::{MarkAt, Marking, Speed};
+use crate::model::roce::{Config, dcqcn};
+
+/// the paper
+pub const SOURCE: Source = Source {
+    name: "dcqcn-2015",
+    title: "Zhu et al., Congestion Control for Large-Scale RDMA Deployments, SIGCOMM 2015",
+    link: "https://doi.org/10.1145/2785956.2787484",
+    notes: include_str!("dcqcn-2015.md"),
+};
+
+pub const SPEED: Speed = Speed::gbps(40);
+
+/// RoCEv2 with an MTU of 1,024 bytes, data in a class that PFC pauses
+pub const ROCE: Config = Config {
+    mss: 1_024,
+    header: 62,
+    ack: 66,
+    class: 1,
+    ack_class: 0,
+    ack_every: 1,
+    nack_interval: Duration::from_us(500),
+    rto: None,
+    repace: false,
+};
+
+pub const DCQCN: dcqcn::Config = dcqcn::Config {
+    line: Rate::gbps(40),
+    least: Rate::mbps(10),
+    gain: 0.003_906_25,
+    alpha_interval: Duration::from_us(55),
+    cut: dcqcn::Cut::OnCnp(Duration::from_us(50)),
+    clamp: false,
+    increase_timer: Duration::from_us(55),
+    increase_bytes: Some(10_000_000),
+    fast_recovery: 5,
+    additive: Rate::mbps(40),
+    hyper: Rate::mbps(400),
+    window: None,
+};
+
+pub const MARKING: Marking = Marking {
+    kmin: 5_000,
+    kmax: 200_000,
+    pmax: 10_000,
+    at: MarkAt::Enqueue,
+    last_hop: true,
+};
+
+/// of a switch: 12 MB without the headroom of 32 ports of 8 classes, 22.4 kB each. an
+/// ingress port pauses when it holds as much as is free
+pub const BUFFER: Buffer = Buffer {
+    size: 12_000_000 - 32 * 8 * 22_400,
+    alpha: None,
+    pfc: Some(Pfc {
+        classes: 1 << 1,
+        xoff: Xoff::Free(Alpha(1, 1)),
+        resume: 3_000,
+    }),
+};

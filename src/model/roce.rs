@@ -154,6 +154,13 @@ impl<C: RateControl> Roce<C> {
         self.sending.get(&flow).map(|sending| &sending.control)
     }
 
+    /// bytes of a flow it sends that are acknowledged
+    pub fn snd_una(&self, flow: u32) -> Option<u64> {
+        self.sending
+            .get(&flow)
+            .map(|sending| sending.unacknowledged)
+    }
+
     /// gives `port` the next packet of a flow that may send, or waits for the first that may
     fn serve<N: Nic<Roce<C>>>(&mut self, port: u32, nic: &mut N) {
         let (now, ports) = (nic.now(), nic.ports());
