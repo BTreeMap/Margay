@@ -7,8 +7,10 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::program::telemetry::Telemetry;
+use margay::model::program::Hop;
+use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
 use margay::model::roce::control::{Feedback, FixedRate, RateControl};
+use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
     self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
@@ -359,6 +361,153 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
     let (_, bytes, queue) = ran.receiver();
     assert!(bytes as f64 * 8.0 / 10e-3 / 100e9 > 0.95);
     assert!(queue < 120_000, "{queue}");
+}
+
+/// a target of 20 us and 1 us a switch, packets of 1,000 bytes in 1,048
+const SWIFT: swift::Config = swift::Config {
+    line_rate: LINE,
+    mss: 1_000,
+    packet: 1_048,
+    initial_window: 10.0,
+    additive_increase: 1.0,
+    decrease_factor: 0.8,
+    max_decrease: 0.5,
+    min_cwnd: 0.01,
+    max_cwnd: 100.0,
+    base_target: Duration::from_us(20),
+    hop_target: Duration::from_us(1),
+    flow_scaling: None,
+};
+
+/// tells Swift of one more packet of 1,000 bytes, over three switches
+struct Acks {
+    swift: Swift,
+    acknowledged: u64,
+}
+
+impl Acks {
+    fn of(config: swift::Config) -> Acks {
+        Acks {
+            swift: Swift::new(config),
+            acknowledged: 0,
+        }
+    }
+
+    /// `at` and `rtt` in ns. the window after it
+    fn ack(&mut self, at: u64, rtt: u64) -> f64 {
+        let mut telemetry = Hops::default();
+        for _ in 0..3 {
+            telemetry.add_hop(&Hop {
+                now: Time::ZERO,
+                port: 0,
+                speed: LINK.speed,
+                bytes: 1_048,
+                trimmed: false,
+                queue_length: 0,
+                tx_bytes: 0,
+            });
+        }
+        self.acknowledged += 1_000;
+        self.swift.on_ack(&Feedback {
+            now: Time::ZERO + Duration::from_ns(at),
+            acknowledged: self.acknowledged,
+            next: self.acknowledged,
+            marked: false,
+            rtt: Duration::from_ns(rtt),
+            telemetry: &telemetry,
+        });
+        self.swift.cwnd()
+    }
+}
+
+/// algorithm 1 of the paper by hand. the target is 23 us
+#[test]
+fn swift_follows_its_target() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+    let mut acks = Acks::of(SWIFT);
+    near(acks.ack(10_000, 10_000), 10.1);
+    // 23 us above it, half of the delay: a cut of 0.8 / 2. the smoothed RTT is then 14.5 us
+    near(acks.ack(50_000, 46_000), 10.1 * 0.6);
+    // at most one cut in a smoothed RTT, which that ACK brings to 18.4375 us
+    near(acks.ack(60_000, 46_000), 10.1 * 0.6);
+    near(acks.ack(68_436, 46_000), 10.1 * 0.6);
+    // 0.8 * 207 / 230 is above the largest cut
+    near(acks.ack(200_000, 230_000), 10.1 * 0.6 * 0.5);
+    // a loss cuts by the largest, and no more than once in an RTT either
+    acks.swift.on_loss(Time::ZERO + Duration::from_ns(200_001));
+    near(acks.swift.cwnd(), 10.1 * 0.6 * 0.5);
+    acks.swift.on_loss(Time::ZERO + Duration::from_us(400));
+    near(acks.swift.cwnd(), 10.1 * 0.6 * 0.25);
+    assert_eq!(acks.swift.window(), Some(1_000));
+    // an increase below one packet is not divided by the window
+    let mut acks = Acks::of(swift::Config {
+        initial_window: 0.25,
+        ..SWIFT
+    });
+    near(acks.ack(10_000, 10_000), 1.25);
+}
+
+/// between windows of 1/4 and 4 packets the target grows by 15 us, which makes it
+/// 10 us * (1 / root of the window - 1/2): 5 us at one packet
+#[test]
+fn swift_raises_the_target_of_a_small_window() {
+    let config = |initial_window| swift::Config {
+        initial_window,
+        flow_scaling: Some(FlowScaling {
+            range: Duration::from_us(15),
+            min_cwnd: 0.25,
+            max_cwnd: 4.0,
+        }),
+        ..SWIFT
+    };
+    for (window, target) in [(4.0, 23), (9.0, 23), (1.0, 28), (0.25, 38), (0.1, 38)] {
+        let after = |rtt| Acks::of(config(window)).ack(1_000_000, rtt);
+        assert!(after(target * 1_000 - 1) > window, "{window}");
+        assert_eq!(after(target * 1_000), window);
+        assert!(after(target * 1_000 + 1) < window, "{window}");
+    }
+}
+
+/// a window held at a quarter of a packet is one packet in four RTTs
+#[test]
+fn swift_paces_a_window_below_one_packet() {
+    let quarter = swift::Config {
+        initial_window: 0.25,
+        min_cwnd: 0.25,
+        max_cwnd: 0.25,
+        ..SWIFT
+    };
+    let config = Config {
+        reschedule: true,
+        ..CONFIG
+    };
+    let flow = [(Duration::ZERO, 10_000)];
+    let ran = run((config, Swift::new(quarter)), &flow, ROOMY, Time::MAX);
+    let [fct] = ran.done()[..] else {
+        panic!("one flow");
+    };
+    let expected = RTT.times(9 * 4 + 1);
+    let off = fct.as_ps().abs_diff(expected.as_ps());
+    assert!(off < 100, "{fct:?} {expected:?}");
+}
+
+/// eight flows fill the bottleneck, and the queue is what is left of the target
+#[test]
+fn swift_settles_at_its_target() {
+    let flows = [(Duration::ZERO, 1 << 40); 8];
+    let sent = |until| {
+        let until = Time::ZERO + Duration::from_us(until);
+        run((CONFIG, Swift::new(SWIFT)), &flows, ROOMY, until).receiver()
+    };
+    let (_, before, _) = sent(1_000);
+    // 21 us less the RTT without a queue, at 12,500 bytes a us. each RTT adds a packet a flow
+    let target = (21_000_000 - RTT.as_ps()) / 80;
+    for until in [1_200, 1_600, 2_000] {
+        let (_, _, queue) = sent(until);
+        assert!(queue.abs_diff(target) < target / 5, "{queue} {target}");
+    }
+    let (_, after, _) = sent(2_000);
+    assert!((after - before).abs_diff(12_500_000) < 1_048);
 }
 
 #[test]

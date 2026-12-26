@@ -2,14 +2,14 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-three papers and standards so far, where possible against the simulators of their authors on the same flows.
+A run gives the same events in the same order on any number of threads, and CI checks that on x86-64 and on ARM64. The models have been compared with twenty-four papers and standards so far, where possible against the simulators of their authors on the same flows.
 
 margay is early: the interfaces change until 0.1.0.
 
 ## What it models
 
 - Ultra Ethernet's transport (UE 1.1) with NSCC and with receiver credit (RCCC), packet trimming, and packet spraying by entropy value, REPS among the ways to do it. MRC, which leaves a path or a port that fails.
-- RoCEv2 with go-back-N and with HPCC, DCQCN, TIMELY, DCTCP or PowerTCP. NDP.
+- RoCEv2 with go-back-N and with HPCC, DCQCN, TIMELY, DCTCP, PowerTCP or Swift. NDP.
 - TCP with Reno, CUBIC, DCTCP, Vegas or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities.
 - Switches with ECMP, source routing or packet spraying, store-and-forward or cut-through. Ports with traffic classes, ECN, trimming and queues by rank. Shared buffers with dynamic thresholds, PFC, and the credit-based flow control of UE 1.1. Links with random loss, and link layer retry.
 - Programs in switches: telemetry in packets, CSIG of UE 1.1, which reaches the sender with the ACK, forwarding with state such as CONGA, LetFlow and DRILL, packets held back, and messages from switch to switch.
@@ -106,6 +106,7 @@ The table shows how close margay comes to some of the results it has been compar
 | CONGA, LetFlow and DRILL, mean FCT | 4% in twelve cases of fourteen, 9% in two | the ns-3 of the Hermes authors |
 | pFabric, mean FCT on 144 hosts | 0.2% | the simulator of the pHost authors |
 | NDP, FCT | 0.5% | htsim |
+| Swift, FCT of each flow, on average over a permutation of 1,024 hosts and over incasts | 0.3%, and 1.6% | htsim with two errors corrected |
 | DCTCP, peak queue | 1 packet, and 3 | the analysis in its paper, and ns-3.49 |
 | BBR version 3 beside CUBIC, Jain's index for seven buffer sizes | 0.08 for six, 0.12 for one | a testbed with Linux (Zeynali et al., PAM 2024) |
 
@@ -119,6 +120,7 @@ The table shows how many times as long other simulators take for the same flows,
 | --- | --- | --- |
 | uet-htsim | Ultra Ethernet with NSCC on up to 1,024 hosts | 4 to 6 |
 | htsim | NDP on 432 hosts | 4 to 7 |
+| htsim | Swift on up to 1,024 hosts | 3 to 17 |
 | the ns-3 of the HPCC authors | RoCEv2 on 320 hosts | 16 to 24 |
 | the ns-3 of the Hermes authors | DCTCP with CONGA, LetFlow, DRILL or ECMP | 40 to 47 |
 | ns-3.49 | DCTCP through one link | 50 to 57 |

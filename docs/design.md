@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP and PowerTCP, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
+The kernel, both executors and the first models are implemented: port, switch with programs, shared buffer, PFC and credit-based flow control, optical circuit switch, host, leaf-spine and fat tree, and five transports: Ultra Ethernet's with NSCC and RCCC and the path handling of MRC, RoCEv2 with DCQCN, TIMELY, HPCC, DCTCP, PowerTCP and Swift, TCP with Reno, CUBIC, DCTCP and BBR, NDP, and an open-loop sender. The C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions](../reproductions/README.md).
 
 ## Terms
 

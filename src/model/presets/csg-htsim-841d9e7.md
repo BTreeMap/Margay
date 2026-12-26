@@ -1,6 +1,6 @@
 # csg-htsim-841d9e7
 
-htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d9e7>. Read on 2026-12-25: `sim/datacenter/main_ndp.cpp`, `sim/ndp.cpp` and `sim/cbrpacket.h`.
+htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d9e7>. Read on 2026-12-25: `sim/datacenter/main_ndp.cpp`, `sim/ndp.cpp` and `sim/cbrpacket.h`. Read on 2026-12-26: `sim/datacenter/main_swift.cpp`, `sim/swift.cpp`, `sim/swiftpacket.h` and `sim/swift_scheduler.cpp`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -10,5 +10,17 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `ndp(..).initial_window` | 15 packets | `cwnd` in `main_ndp.cpp` |
 | `ndp(..).pull_interval` | a packet's time over 0.99 | `main_ndp.cpp` makes its pull pacers with a rate of 0.99 of the link |
 | `ndp(..).class` | 1 | margay's: data in a class below headers and control, as htsim's queues serve headers first |
+| `SWIFT.mss` and `.header` | 4,000 and 0 bytes | `packet_size` in `main_swift.cpp`. A packet has no more bytes than its payload |
+| `SWIFT.ack_size` | 40 bytes | `ACKSIZE` in `swiftpacket.h` |
+| `SWIFT.ack_every` | every packet | `SwiftSubflowSink::receivePacket` in `swift.cpp` |
+| `SWIFT.class` and `.ack_class` | one class | its queues are first in, first out |
+| `SWIFT.nack_interval` and `.rto` | none | margay's: for queues that lose nothing. That simulator recovers as TCP does |
+| `SWIFT.reschedule` | true | margay's: that simulator keeps the time its pacer has set |
+| `swift(..).initial_window` | 15 packets | `cwnd` in `main_swift.cpp` |
+| `swift(..).additive_increase`, `.decrease_factor`, `.max_decrease` | 1, 0.8, 0.5 | `_ai`, `_beta` and `_max_mdf` in `swift.cpp`, each a guess by its comment |
+| `swift(..).min_cwnd` and `.max_cwnd` | 0.0025 and 1,000 packets | `_min_cwnd` of 10 bytes and `_max_cwnd` there |
+| `swift(..).base_target` | 20 us, and one `hop_target` | `_base_delay` there. It adds its `_h` for each link, one more than switches |
+| `swift(..).hop_target` | 3,053,435 ps | `_h` there, `_base_delay` over 6.55 |
+| `swift(..).flow_scaling` | 100 us from 0.1 to 100 packets | `_fs_range`, `_fs_min_cwnd` and `_fs_max_cwnd` there |
 
-reproductions/ndp-2017 compares the two simulators with these numbers.
+reproductions/ndp-2017 and reproductions/swift-2020 compare the two simulators with these numbers.

@@ -26,6 +26,8 @@ pub trait RateControl: Clone {
     type Telemetry: Clone + Hash + Default + TelemetryHeader;
 
     fn on_ack(&mut self, feedback: &Feedback<Self::Telemetry>);
+    /// a NACK or a timeout sends the flow back
+    fn on_loss(&mut self, _now: Time) {}
     fn rate(&mut self, now: Time) -> Rate;
     /// most bytes in flight. none for an algorithm that sets a rate alone
     fn window(&self) -> Option<u64>;

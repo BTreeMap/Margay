@@ -1,0 +1,95 @@
+Four changes for csg-htsim at commit 841d9e7. The copyright of the files is in that repository's LICENSE.
+
+route.cpp: a copy of a route had a hop count of 0, and every flow sends on a copy, so topology scaling was off. With AS_PUBLISHED in the environment it is.
+swift.cpp: flow scaling rounded the window down to whole packets, so every window below one packet had the largest target delay. With AS_PUBLISHED it does.
+main_swift.cpp: flow n of the connection matrix takes path n, where it took one at random.
+swift.cpp and swift.h: with NEWEST_WINDOW in the environment a window below one packet keeps one packet in flight, and an ACK moves the packet that waits. Without it the pacer keeps the time it has set and does not look at what is in flight, as published.
+
+--- a/sim/datacenter/main_swift.cpp
++++ b/sim/datacenter/main_swift.cpp
+@@ -365,6 +365,13 @@ is_dest[i] = 0;
+         }
+ #endif
+           
++        // connection c takes path c, the aggregation switch by its lowest digit
++        {
++            uint32_t half = 1;
++            while (2 * half * half * half < no_of_nodes) half++;
++            uint32_t all = net_paths[src][dest]->size();
++            choice = all == half * half ? c % half * half + c / half % half : c % all;
++        }
+         routeout = new Route(*(net_paths[src][dest]->at(choice)));
+         //routeout->push_back(swiftSnk);
+           
+@@ -374,7 +381,7 @@ is_dest[i] = 0;
+         if (no_of_subflows == 1) {
+             swiftSrc->connect(*routeout, *routein, *swiftSnk, timeFromUs((uint32_t)crt->start));
+         }
+-        swiftSrc->set_paths(net_paths[src][dest]);
++        if (plb || no_of_subflows > 1) swiftSrc->set_paths(net_paths[src][dest]);
+         if (no_of_subflows > 1) {
+             // could probably use this for single-path case too, but historic reasons
+             cout << "will start subflow " << c << " at " << crt->start << endl;
+--- a/sim/route.cpp
++++ b/sim/route.cpp
+@@ -1,5 +1,6 @@
+ // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-  
+ #include <climits>
++#include <cstdlib>
+ #include "route.h"
+ #include "network.h"
+ #include "queue.h"
+@@ -30,6 +31,8 @@ Route::Route(const Route& orig, PacketSink& dst) : _sinklist(orig.size()+1){
+ Route*
+ Route::clone() const {
+     Route *copy = new Route(_hop_count);
++    static const bool as_published = getenv("AS_PUBLISHED");
++    if (!as_published) copy->_hop_count = _hop_count;
+     copy->set_path_id(_path_id, _no_of_paths);
+     /* don't clone the reverse path
+        if (_reverse) {
+--- a/sim/swift.cpp
++++ b/sim/swift.cpp
+@@ -310,6 +310,8 @@ SwiftSubflowSrc::send_packets() {
+         // reschedule, as we've more recent information, but seems
+         // like this isn't what Google does with hardware pacing.
+         
++        static const bool newest_window = getenv("NEWEST_WINDOW");
++        if (newest_window && _pacer.is_pending()) _pacer.cancel();
+         if (!_pacer.is_pending()) {
+             _pacer.schedule_send(_pacing_delay);
+             //cout << eventlist().now() << " " << nodename() << " pacer set for " << timeAsUs(_pacing_delay) << "us" << endl;
+@@ -774,7 +776,8 @@ SwiftSrc::multipath_connect(SwiftSink& sink, simtime_picosec starttime, uint32_t
+ simtime_picosec
+ SwiftSrc::targetDelay(uint32_t cwnd, const Route& route) {
+     // note fs_delay can be negative, so don't use simtime_picosec here!
+-    double fs_delay = _fs_alpha/sqrt(cwnd/_mss) + _fs_beta;  // _sub->_swift_cwnd is in bytes
++    static const bool as_published = getenv("AS_PUBLISHED");
++    double fs_delay = _fs_alpha/sqrt(as_published ? cwnd/_mss : (double)cwnd/_mss) + _fs_beta;  // _sub->_swift_cwnd is in bytes
+     //cout << "fs_delay " << fs_delay << " range " << _fs_range << " _sub->_swift_cwnd/_mss " << _sub->_swift_cwnd/_mss << " sqrt " << sqrt(_sub->_swift_cwnd/_mss) << " beta " << _fs_beta << endl;
+     //cout << "fs_alpha " << _fs_alpha << endl;
+     
+@@ -858,6 +861,13 @@ SwiftPacer::just_sent() {
+ void
+ SwiftPacer::doNextEvent() {
+     assert(eventlist().now() == _next_send);
++    static const bool newest_window = getenv("NEWEST_WINDOW");
++    if (newest_window && _sub->_last_acked < _sub->_highest_sent) {
++        // the next ACK schedules the packet
++        _interpacket_delay = 0;
++        _next_send = 0;
++        return;
++    }
+     _sub->send_next_packet();
+     _last_send = eventlist().now();
+     //cout << "sending paced packet" << endl;
+--- a/sim/swift.h
++++ b/sim/swift.h
+@@ -43,6 +43,7 @@ private:
+ // stuff that is specific to a subflow rather than the whole connection
+ class SwiftSubflowSrc : public EventSource, public PacketSink, public ScheduledSrc {
+     friend class SwiftSrc;
++    friend class SwiftPacer;
+     friend class SwiftLoggerSimple;
+ public:
+     SwiftSubflowSrc(SwiftSrc& src, TrafficLogger* pktlogger, int subflow_id);

@@ -8,6 +8,7 @@ pub mod dcqcn;
 pub mod dctcp;
 pub mod hpcc;
 pub mod powertcp;
+pub mod swift;
 pub mod timely;
 
 use super::directory::HostId;
@@ -388,6 +389,7 @@ impl<C: RateControl> Sending<C> {
 
     fn go_back<N: Nic<Roce<C>>>(&mut self, nic: &mut N) {
         self.next = self.unacknowledged;
+        self.control.on_loss(nic.now());
         let (flow, to) = (self.flow.id, self.next);
         nic.record(|| Record::WentBack { flow, to });
     }

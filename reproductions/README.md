@@ -20,6 +20,8 @@ The table gives each result, what margay gets, and what it was compared with.
 | [CONGA, LetFlow and DRILL](conga-2014/README.md) against ECMP in a leaf-spine fabric: flow completion times of web search flows under DCTCP | mean within 4% in twelve of fourteen cases and within 9% in two, in a 40th to a 47th of the time | the ns-3 of the Hermes authors, on the same flows |
 | [pFabric](pfabric-2013/README.md): flow completion times on 144 hosts | mean within 0.2%, in a third to a half of the time | the simulator of the pHost authors, on the same flows |
 | pFabric against an ideal scheduler, 10% to 80% load of web search and data mining flows | mean 0.7% to 11.1% above it | the paper: 0.7% to 17.8% |
+| [Swift](swift-2020/README.md): flow completion times of a permutation of 1,024 hosts, and of incasts | within 0.3% by flow, on average, and within 1.6%, in a 17th to 40% of the time | htsim on the same flows and paths, with two errors corrected |
+| What Swift's scaling of the target delay and its windows below one packet do for 5,000 flows to one host | an RTT of 166 us and no loss, and 2 ms and loss without such windows. Jain's index of 0.89 with flow scaling and 0.77 without | the testbed in the paper: 110 us and 2 ms, 0.91 and 0.78 |
 | [NDP](ndp-2017/README.md) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
 | [DCTCP](dctcp-2010/README.md) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which takes 50 to 57 times as long |
 | DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
