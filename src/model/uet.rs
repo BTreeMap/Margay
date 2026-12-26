@@ -346,7 +346,9 @@ impl Sender {
             let to = directory.address(dst, port)?;
             let count = directory.paths(nic.address(port), to);
             let routes = (directory.multipath(), count);
-            let paths = Paths::new(config.spraying, config.evs, routes, random);
+            let leads = directory.ports(nic.host(), dst).any(|leads| leads == port);
+            let evs = if leads { config.evs } else { 0 };
+            let paths = Paths::new(config.spraying, evs, routes, random);
             Some(Plane { to, paths })
         };
         let planes: Box<[Plane]> = (0..nic.ports()).map_while(plane).collect();

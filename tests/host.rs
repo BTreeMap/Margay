@@ -5,12 +5,15 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::app::Done;
-use margay::model::presets::csg_htsim_841d9e7;
+use margay::model::presets::{
+    csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
+};
+use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
     Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
-    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Record, RingAllReduce, Speed,
-    SwitchId, Transport, Trimming, WhileDown, ndp, open_loop,
+    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, Record, RingAllReduce, Roce,
+    Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -281,7 +284,7 @@ fn pair<T: Transport>(
 }
 
 /// what each host's application heard, and when
-fn heard<R: Copy>(trace: &[(Time, NodeId, Record<R, Heard>)]) -> Vec<(Duration, NodeId, Heard)> {
+fn heard<R>(trace: &[(Time, NodeId, Record<R, Heard>)]) -> Vec<(Duration, NodeId, Heard)> {
     let heard = trace
         .iter()
         .filter_map(|(time, node, record)| match record {
@@ -346,6 +349,60 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
         (sender.unfinished_flows(), sender.port(0).counters().packets),
         (0, 11)
     );
+}
+
+/// hosts 0 and 1 share a switch, hosts 2 and 3 another, and all four a third, as a rack has a
+/// fabric of its own beside the one for all. host 0 sends two flows of ten packets to each of
+/// the others. the packets that host 0 sends at each port
+fn two_fabrics<T>(transport: impl Fn(u32) -> T) -> [u64; 2]
+where
+    T: Transport + Clone + Send,
+    T::Header: Send,
+    T::Timer: Send,
+    T::Record: Clone + Send + PartialEq + std::fmt::Debug,
+{
+    let mut network = Network::new(1);
+    let [one, two, all] = [(); 3].map(|()| network.switch(LATENCY));
+    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+    let hosts: Vec<HostId> = (0..4)
+        .map(|number| {
+            let own = if number < 2 { one } else { two };
+            let host = network.host(own, LINK, queues, transport(number), Listener);
+            network.attach(host.unwrap(), all, LINK, queues).unwrap();
+            host.unwrap()
+        })
+        .collect();
+    for id in 0..6 {
+        let flow = Flow {
+            dst: hosts[1 + id as usize / 2],
+            id,
+            size: 10_000,
+        };
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+    }
+    let (run, nodes, trace) = run(network);
+    let lost = trace
+        .iter()
+        .any(|record| matches!(record.2, Record::Loss(_)));
+    assert!(!lost, "every packet has a route");
+    let received = |heard: &&(Duration, NodeId, Heard)| matches!(heard.2, Heard::Received(..));
+    assert_eq!(heard(&trace).iter().filter(received).count(), 6);
+    let sender = run.node(nodes[0]).host().unwrap();
+    [0, 1].map(|port| sender.port(port).counters().packets)
+}
+
+#[test]
+fn a_flow_leaves_at_a_port_that_leads_to_its_receiver() {
+    let config = ns3_datacenter_4dd55d8::roce(48, 60, false);
+    let roce = |_| Roce::new(config, FixedRate(Rate::gbps(800)));
+    // of the flows to host 1 the second takes the shared fabric, as do all to the others
+    assert_eq!(two_fabrics(roce), [10, 50]);
+    let speed = Speed::gbps(1_600);
+    let rtt = Duration::from_us(2);
+    let config = uet_htsim_65ea315::uet(speed, rtt, ue_1_1::bdp(speed, rtt), true);
+    let uet = |number| Uet::new(config, Random::new(1, number, 0));
+    let [own, shared] = two_fabrics(uet);
+    assert!(own > 0 && own < shared, "{own} and {shared}");
 }
 
 /// sends a packet each time its port is idle, and a short one in between

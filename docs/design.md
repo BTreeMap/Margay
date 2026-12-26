@@ -173,6 +173,8 @@ A host without an application, `()`, starts each flow at the time its input even
 
 A host with one port on each of two planes sends a flow of eight sprayed packets in three slots where one port takes seven: each port sends four. The entropy value of a packet picks the plane, and what is left of it picks the path within the plane.
 
+The ports of a host may also be in unlike networks, such as one for the hosts of a rack and one for all. RoCEv2 and Ultra Ethernet send on the ports that lead to the receiver, which the directory gives. TCP, NDP and Homa use the first port.
+
 A flow id is used once. Packets and ACKs can be late, so the id of a flow that has ended still means that flow, and a second flow under it would be taken for the first. There are 2^32 ids at each sender. The host keeps the ids its application has used and panics on a second use. A receiver keeps a flow that has arrived apart from those in progress: TCP needs only its size, to acknowledge a segment that comes again, and NDP needs nothing, since every packet comes whole once. So a packet is looked up among the flows in progress, however many have ended.
 
 A flow has arrived when every byte of it has, and the application hears of it then, once. A lost packet that nobody sends again leaves its flow open for ever. `HostNode::unfinished_flows` counts such flows at their sender once a run has no more events.

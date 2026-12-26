@@ -1,6 +1,6 @@
 //! RoCEv2, reliable connections: a flow is a queue pair, sent at a rate that congestion
 //! control sets, go-back-N after a NACK or a timeout. a host with several ports sends each
-//! flow on one, by its id.
+//! flow on one of those that lead to the receiver, by its id.
 //! simplified: an ACK says that a packet arrived marked, where a NIC sends a CNP of its own
 
 pub mod control;
@@ -68,8 +68,9 @@ struct Sending<C> {
     last: (Time, u32, Duration),
     /// when an ACK last said something new
     progress: Time,
-    /// where the flow goes, and from where
+    /// where the flow goes, and from which port
     dst: Address,
+    port: u32,
 }
 
 /// how the flows of one port take turns
@@ -330,10 +331,11 @@ impl<C: RateControl> Roce<C> {
         (expected, marked, gap): (u64, bool, bool),
         nic: &mut N,
     ) {
-        let (now, id, port) = (nic.now(), header.flow, header.flow % nic.ports());
+        let (now, id) = (nic.now(), header.flow);
         let Some(sending) = self.sending.get_mut(&id) else {
             return;
         };
+        let port = sending.port;
         if expected > sending.unacknowledged {
             sending.unacknowledged = expected;
             sending.next = sending.next.max(expected);
@@ -401,9 +403,13 @@ impl<C: RateControl> Transport for Roce<C> {
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         self.ports.resize(nic.ports() as usize, Serving::default());
-        let port = flow.id % nic.ports();
-        let dst = (nic.directory().address(flow.dst, port))
-            .unwrap_or_else(|| panic!("a flow to host {}, which has no port {port}", flow.dst.0));
+        let (dst, directory) = (flow.dst, nic.directory());
+        let ports = || directory.ports(nic.host(), dst);
+        assert!(ports().count() > 0, "no host {} to send to", dst.0);
+        let port = ports()
+            .nth(flow.id as usize % ports().count())
+            .expect("one of them");
+        let dst = directory.address(dst, port).expect("both have it");
         let began = nic.now();
         let sending = Sending {
             flow,
@@ -414,6 +420,7 @@ impl<C: RateControl> Transport for Roce<C> {
             last: (began, 0, Duration::ZERO),
             progress: began,
             dst,
+            port,
         };
         self.sending.insert(flow.id, sending);
         if let Some(rto) = self.config.rto {
@@ -445,11 +452,11 @@ impl<C: RateControl> Transport for Roce<C> {
         match timer {
             Timer::Pace(port) => self.serve(port, nic),
             Timer::Rto(id) => {
-                let port = id % nic.ports();
                 let (Some(rto), Some(sending)) = (self.config.rto, self.sending.get_mut(&id))
                 else {
                     return;
                 };
+                let port = sending.port;
                 let flight = sending.next > sending.unacknowledged;
                 let due = sending.progress.max(sending.last.0) + rto;
                 if flight && due <= now {
