@@ -1,10 +1,10 @@
 //! which mixer for which use, by speed and by quality: the evidence for what `src` has.
-//! three uses: a path among equals from 16 bytes of a packet and a switch's salt, a word
-//! added to the checksum of a node, and the next number of a random stream.
+//! three uses: a next hop among equals from what a switch hashes of a packet, a word added
+//! to the checksum of a node, and the next number of a random stream.
 //!
 //! `rapid` is RapidhashNano by Nicolas De Carli, after github.com/Nicoshev/rapidhash at
 //! 1ae7842, and `xxh3` is XXH3-64 by Yann Collet, after github.com/Cyan4973/xxHash at
-//! 2ec67ca, each for a key of 16 bytes and checked here against outputs of that C code
+//! 2ec67ca, for a key of 24 bytes. both are checked here against outputs of that C code
 
 // the one place that may read the wall clock
 #![allow(clippy::disallowed_methods)]
@@ -12,40 +12,35 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-/// a, b, seed, RapidhashNano, XXH3-64: from the C code
-const REFERENCE: [(u64, u64, u64, u64, u64); 8] = [
-    (0, 0, 0, 0xa4096b29990c1731, 0xd0a66a65c7528968),
-    (1, 2, 3, 0x548c9b1aa4aff241, 0x0dc8b45684f61ed8),
+/// what a switch hashes: the two addresses of a packet, switch and port, and its entropy
+/// value
+type Key = [u64; 3];
+
+/// key, seed, RapidhashNano, XXH3-64: from the C code
+const REFERENCE: [(Key, u64, u64, u64); 8] = [
+    ([0, 0, 0], 0, 0xf02a79325f0cd6cb, 0x743df94ee4c78a2a),
+    ([1, 2, 3], 4, 0xbb07bb1be897fcec, 0xf23f478d3f6f35f2),
     (
-        0x0123456789abcdef,
-        0xfedcba9876543210,
+        [0x0123456789abcdef, 0xfedcba9876543210, 0x0f1e2d3c4b5a6978],
         0,
-        0xbd2e7b04ba96b42e,
-        0xb5fd91feb4c92044,
+        0x59e3bf5d716741ae,
+        0x43ad0f6bda64d9e8,
     ),
     (
+        [u64::MAX; 3],
         u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        0x5f941f00f4b22874,
-        0xeba04b131c4a828e,
+        0xba108d5ec3c75ca2,
+        0x7e7a8a9e4c44e22a,
     ),
     (
-        0x0000000100000002,
-        0x0000000300000004,
+        [0x0000000100000002, 0x0000000300000004, 5],
         0x9e3779b97f4a7c15,
-        0x1c610ec82865d1c8,
-        0xb0b90aad3a08b229,
+        0xe0f3d9260a63c2a1,
+        0xe7236bed9d7d536e,
     ),
-    (42, 0, 7, 0x0646448b2fb825fe, 0x246d66a011f21d27),
-    (0, 42, 7, 0xde40f06f3be90b6b, 0xf24e125a2f13821f),
-    (
-        0xdeadbeefcafef00d,
-        0x8badf00d0d15ea5e,
-        0x1234567812345678,
-        0xcbc1273feeef857a,
-        0xa61964b8311e0f0f,
-    ),
+    ([42, 0, 0], 7, 0x2415e21a68439349, 0x6a678e88d0aa5b56),
+    ([0, 42, 0], 7, 0xddd12ab5c01bd699, 0x944bde35fd56cc52),
+    ([0, 0, 42], 7, 0xfb9118cf35957a49, 0x67efffc2917a877b),
 ];
 
 const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -56,9 +51,9 @@ fn splitmix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// two rounds of the splitmix64 mixer
-fn nested(a: u64, b: u64, salt: u64) -> u64 {
-    splitmix(splitmix(a ^ salt) ^ b)
+/// a round of the splitmix64 mixer for each word
+fn nested(key: Key, salt: u64) -> u64 {
+    key.iter().fold(salt, |hash, word| splitmix(hash ^ word))
 }
 
 /// low and high half of a product of 128 bits
@@ -83,10 +78,8 @@ const RAPID: [u64; 8] = [
     0xaaaaaaaaaaaaaaaa,
 ];
 
-fn rapid(a: u64, b: u64, seed: u64) -> u64 {
-    let seed = seed ^ fold(seed ^ RAPID[2], RAPID[1]) ^ 16;
-    let (low, high) = mum(a ^ RAPID[1], b ^ seed);
-    fold(low ^ RAPID[7], high ^ RAPID[1] ^ 16)
+fn rapid(key: Key, seed: u64) -> u64 {
+    rapid_words(&key, seed)
 }
 
 /// RapidhashNano of the bytes of `words`, least byte first
@@ -144,27 +137,41 @@ const OF_WORDS: [u64; 14] = [
     0xa6b32b773c7c9be2,
 ];
 
-fn xxh3(a: u64, b: u64, seed: u64) -> u64 {
-    let low = a ^ (0x1f67_b3b7_a4a4_4072u64 ^ 0x78e5_c0cc_4ee6_79cb).wrapping_add(seed);
-    let high = b ^ (0x2172_ffcc_7dd0_5a82u64 ^ 0x8e24_43f7_7446_08b8).wrapping_sub(seed);
-    let sum = 16u64.wrapping_add(low.swap_bytes()).wrapping_add(high);
-    let mut hash = sum.wrapping_add(fold(low, high));
+/// the first four words of its secret
+const XXH3: [u64; 4] = [
+    0xbe4ba423396cfeb8,
+    0x1cad21f72c81017c,
+    0xdb979083e96dd4de,
+    0x1f67b3b7a4a44072,
+];
+
+/// XXH3-64 of 24 bytes: of the first 16 and of the last 16
+fn xxh3([a, b, c]: Key, seed: u64) -> u64 {
+    let part = |low: u64, high: u64, secret: [u64; 2]| {
+        let (add, sub) = (secret[0].wrapping_add(seed), secret[1].wrapping_sub(seed));
+        fold(low ^ add, high ^ sub)
+    };
+    let mut hash = 24u64
+        .wrapping_mul(0x9e37_79b1_85eb_ca87)
+        .wrapping_add(part(a, b, [XXH3[0], XXH3[1]]))
+        .wrapping_add(part(b, c, [XXH3[2], XXH3[3]]));
     hash ^= hash >> 37;
     hash = hash.wrapping_mul(0x1656_6791_9e37_79f9);
     hash ^ (hash >> 32)
 }
 
-/// one product and no more: the least a mixer of this kind can cost. not a published hash
-fn one_fold(a: u64, b: u64, salt: u64) -> u64 {
-    fold(a ^ salt, b ^ GOLDEN)
+/// two products and no more: about the least a mixer of this kind can cost for three
+/// words. not a published hash
+fn two_folds([a, b, c]: Key, salt: u64) -> u64 {
+    fold(fold(a ^ salt, b ^ GOLDEN) ^ c, RAPID[1])
 }
 
-type Mixer = fn(u64, u64, u64) -> u64;
+type Mixer = fn(Key, u64) -> u64;
 const MIXERS: [(&str, Mixer); 4] = [
     ("nested splitmix64", nested),
     ("rapidhash nano", rapid),
     ("xxh3-64", xxh3),
-    ("one fold", one_fold),
+    ("two folds", two_folds),
 ];
 
 fn below(hash: u64, count: u64) -> u64 {
@@ -186,22 +193,25 @@ fn speed(mix: Mixer) -> (f64, f64) {
     const CALLS: u64 = 1 << 25;
     let salt = black_box(0x5eed);
     let chained = timed(CALLS, || {
-        (0..CALLS).fold(1, |last, key| mix(last, key, salt))
+        (0..CALLS).fold(1, |last, key| mix([last, key, key], salt))
     });
     let apart = timed(CALLS, || {
-        (0..CALLS).fold(0, |sum, key| sum ^ mix(key, key.wrapping_mul(GOLDEN), salt))
+        (0..CALLS).fold(0, |sum, key| {
+            sum ^ mix([key, key.wrapping_mul(GOLDEN), !key], salt)
+        })
     });
     (chained, apart)
 }
 
-/// keys as a switch sees them: the sender's switch and port, the receiver's port, and the
-/// entropy of the packet, each from a small range
-fn packets(seed: u64) -> impl Iterator<Item = (u64, u64)> {
+/// keys as a switch sees them: hosts of 64 switches with 32 ports each, 32 receivers, and
+/// entropy values from a small range
+fn packets(seed: u64) -> impl Iterator<Item = Key> {
     let entropies = [1u64, 16, 256][(seed % 3) as usize];
+    let address = |switch: u64, port: u64| switch << 32 | port;
     (0..1u64 << 16).map(move |index| {
-        let (switch, port) = (index % 64, (index / 64) % 32);
-        let (to, entropy) = ((index / 2_048) % 32, index % entropies);
-        (switch << 32 | port, to << 32 ^ entropy)
+        let from = address(index % 64, (index / 64) % 32);
+        let to = (index / 2_048) % 32;
+        [from, address(to / 4, to % 4), index % entropies]
     })
 }
 
@@ -225,14 +235,14 @@ fn quality(mix: Mixer) -> (f64, f64) {
         let salts = [splitmix(seed + 1), splitmix(seed + 101)];
         for count in [2, 3, 5, 8, 12, 16, 32, 64, 96, 128] {
             let mut counters = vec![0; count as usize];
-            for (a, b) in packets(seed) {
-                counters[below(mix(a, b, salts[0]), count) as usize] += 1;
+            for key in packets(seed) {
+                counters[below(mix(key, salts[0]), count) as usize] += 1;
             }
             alone = alone.max(spread(&counters));
         }
         let mut pairs = vec![0; 64];
-        for (a, b) in packets(seed) {
-            let (first, second) = (mix(a, b, salts[0]), mix(a, b, salts[1]));
+        for key in packets(seed) {
+            let (first, second) = (mix(key, salts[0]), mix(key, salts[1]));
             pairs[(below(first, 8) * 8 + below(second, 8)) as usize] += 1;
         }
         together = together.max(spread(&pairs));
@@ -243,16 +253,14 @@ fn quality(mix: Mixer) -> (f64, f64) {
 /// how far from one half the chance is that an output bit changes when one input bit does
 fn avalanche(mix: Mixer) -> f64 {
     const KEYS: u64 = 1 << 12;
-    let mut flips = [[0u32; 64]; 128];
+    let mut flips = [[0u32; 64]; 192];
     for key in 0..KEYS {
-        let (a, b) = (splitmix(key), splitmix(key ^ GOLDEN));
-        let hash = mix(a, b, 0x5eed);
+        let key = [splitmix(key), splitmix(key ^ GOLDEN), splitmix(!key)];
+        let hash = mix(key, 0x5eed);
         for (bit, flips) in flips.iter_mut().enumerate() {
-            let (a, b) = match bit {
-                ..64 => (a ^ 1 << bit, b),
-                _ => (a, b ^ 1 << (bit - 64)),
-            };
-            let changed = hash ^ mix(a, b, 0x5eed);
+            let mut other = key;
+            other[bit / 64] ^= 1 << (bit % 64);
+            let changed = hash ^ mix(other, 0x5eed);
             (flips.iter_mut().enumerate())
                 .for_each(|(out, flips)| *flips += (changed >> out & 1) as u32);
         }
@@ -262,14 +270,9 @@ fn avalanche(mix: Mixer) -> f64 {
 }
 
 fn main() {
-    for (a, b, seed, rapid_out, xxh3_out) in REFERENCE {
-        assert_eq!(rapid(a, b, seed), rapid_out, "rapidhash nano");
-        assert_eq!(xxh3(a, b, seed), xxh3_out, "xxh3-64");
-        assert_eq!(
-            rapid_words(&[a, b], seed),
-            rapid_out,
-            "rapidhash nano of two words"
-        );
+    for (key, seed, rapid_out, xxh3_out) in REFERENCE {
+        assert_eq!(rapid(key, seed), rapid_out, "rapidhash nano");
+        assert_eq!(xxh3(key, seed), xxh3_out, "xxh3-64");
     }
     let words: Vec<u64> = (1..=13)
         .map(|word: u64| word.wrapping_mul(GOLDEN))
@@ -277,7 +280,7 @@ fn main() {
     for (count, out) in OF_WORDS.iter().enumerate() {
         assert_eq!(rapid_words(&words[..count], 0x5eed), *out, "{count} words");
     }
-    println!("a path multipath equals, from 16 bytes and a salt");
+    println!("a next hop among equals, from two addresses, an entropy value and a salt");
     println!(
         "{:>26} {:>10} {:>8} {:>10} {:>10} {:>10}",
         "", "ns chained", "ns apart", "alone", "in a row", "avalanche"

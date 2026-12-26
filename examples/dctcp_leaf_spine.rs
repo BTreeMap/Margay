@@ -1,17 +1,16 @@
 //! four DCTCP flows across a leaf-spine fabric at 10 Gb/s: their flow completion times
 
-use margay::kernel::{Sequential, Time};
+use margay::kernel::{Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let queue = [Queue {
-        size: 1 << 20,
         marking: Some(dctcp_2010::MARKING_10G),
-        trim: None,
+        ..Queue::new(1 << 20)
     }];
     let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
@@ -25,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| (Tcp::new(dctcp), Arrivals),
+        |_| (Tcp::new(dctcp, Algorithm::RENO), Arrivals),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
@@ -38,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 
-    let mut run = Sequential::new(network.build()?.inputs);
+    let mut run = Parallel::new(network.build()?.inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {

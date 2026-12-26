@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{self, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
     Arrivals, Directory, Flow, HostId, LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue,
@@ -89,11 +89,7 @@ fn nothing_arrives_without_load_or_a_second_host() {
     assert!(two.len() > 600 && two.iter().all(|flow| flow.dst == 1 - flow.src));
 }
 
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 const ACCESS: Link = Link {
     speed: Speed::gbps(10),
     preamble: 0,
@@ -117,7 +113,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
-    let host = |_| (Tcp::new(config), Arrivals);
+    let host = |_| (Tcp::new(config, Algorithm::RENO), Arrivals);
     let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
@@ -186,14 +182,14 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
 #[test]
 fn a_workload_runs_to_its_end() {
     let marking = [Queue {
-        size: 1_000 * 1_500,
         marking: Some(Marking {
             kmin: 65 * 1_500,
             kmax: 65 * 1_500,
             pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
+            last_hop: true,
         }),
-        trim: None,
+        ..Queue::new(1_000 * 1_500)
     }];
     let until = Time::ZERO + Duration::from_ms(2);
     let flows = workload::poisson(1, HOSTS, HADOOP, (TEN_GIGABITS, 300), until);

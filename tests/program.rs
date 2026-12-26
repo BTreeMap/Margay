@@ -1,0 +1,240 @@
+//! what the program of a switch may do: read and write what a packet carries, pick its
+//! port, hold it back, tell a neighbour, keep a timer
+
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
+use margay::model::program::PacketOf;
+use margay::model::{
+    Address, Arrivals, Asic, Carried, Flow, Hears, Hop, HostId, LeafSpine, Link, Loss, Network,
+    Nic, OpenLoop, Program, Queue, Record, Speed, SwitchId, open_loop,
+};
+
+/// 800 Gb/s, 2 m
+const LINK: Link = Link {
+    speed: Speed::gbps(800),
+    preamble: 8,
+    ifg: 12,
+    delay: Duration::from_ns(10),
+    loss: Loss::None,
+};
+const LATENCY: Duration = Duration::from_ns(250);
+const QUEUES: [Queue; 2] = [Queue::new(1 << 20); 2];
+/// serialization delay of `bytes`, a cable, and the switch at its end
+fn hop(bytes: u64) -> Duration {
+    Duration::from_ps(10 * (8 + bytes)) + LINK.delay + LATENCY
+}
+
+/// sends every packet up the last of its next hops, and writes down what it sees
+#[derive(Clone, Default)]
+struct Watch {
+    /// kept back until the timer
+    held: Option<PacketOf<open_loop::Segment, Watch>>,
+}
+
+/// how many switches a packet has left, and the most it left behind in a queue
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+struct Trail {
+    hops: u32,
+    queue: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Seen {
+    /// by the last switch
+    Trail(Trail),
+    /// at a port, what its far end said
+    Heard(u32, u32),
+    /// bytes a port had sent when a packet left
+    Sent(u32),
+}
+
+/// the number of the switch that says it
+#[derive(Clone, Hash)]
+struct Said(u32);
+
+#[derive(Clone, Hash)]
+enum Order {
+    /// tell the far end of this port the number of the switch
+    Tell(u32),
+}
+
+impl Program<open_loop::Segment> for Watch {
+    type Shim = Trail;
+    type Message = Said;
+    type Timer = ();
+    type Input = Order;
+    type Record = Seen;
+    /// packets the port sent
+    type Egress = u32;
+
+    fn packet<X: Asic<open_loop::Segment, Watch>>(
+        &mut self,
+        _: u32,
+        mut packet: PacketOf<open_loop::Segment, Watch>,
+        asic: &mut X,
+    ) {
+        if packet.dst.switch == asic.number() {
+            let trail = packet.header.carried().unwrap().shim;
+            asic.record(|| Seen::Trail(trail));
+        }
+        // the first packet of the host at port 3 waits here for 5 us
+        if packet.src
+            == (Address {
+                switch: asic.number(),
+                port: 3,
+            })
+            && self.held.is_none()
+        {
+            self.held = Some(packet);
+            return asic.timer(Duration::from_us(5), ());
+        }
+        let port = *asic.next_hops(packet.dst).last().unwrap();
+        asic.send(port, packet);
+    }
+
+    fn message<X: Asic<open_loop::Segment, Watch>>(&mut self, from: u32, said: Said, asic: &mut X) {
+        asic.record(|| Seen::Heard(from, said.0));
+    }
+
+    fn timer<X: Asic<open_loop::Segment, Watch>>(&mut self, _: (), asic: &mut X) {
+        asic.forward(self.held.take().unwrap());
+    }
+
+    fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
+        let Order::Tell(port) = order;
+        let (number, sent) = (Said(asic.number()), *asic.egress(port));
+        asic.tell(port, 0, 64, number);
+        asic.record(|| Seen::Sent(sent));
+    }
+
+    fn departs(egress: &mut u32, hop: &Hop, carried: &mut Carried<open_loop::Segment, Trail>) {
+        let Trail { hops, queue } = carried.shim;
+        carried.shim = Trail {
+            hops: hops + 1,
+            queue: queue.max(hop.queue),
+        };
+        *egress += 1;
+        assert_eq!(hop.sent, u64::from(*egress - 1) * u64::from(hop.bytes));
+    }
+}
+
+impl Hears<Said> for OpenLoop {
+    /// writes it down as the id of a flow
+    fn message<N: Nic<OpenLoop>>(&mut self, _: u32, said: Said, nic: &mut N) {
+        let (src, flow) = (nic.host(), said.0);
+        let fct = Duration::ZERO;
+        nic.record(|| open_loop::Done { src, flow, fct });
+    }
+}
+
+type Trace = Vec<(
+    Time,
+    NodeId,
+    Record<open_loop::Done, std::convert::Infallible, Seen>,
+)>;
+
+/// two leaves of four hosts and two spines. each `(from, to, packets)` starts at zero
+fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>) {
+    let mut network = Network::with_program(1, Watch::default());
+    let fabric = LeafSpine::new(
+        &mut network,
+        (2, 2, 4),
+        (LATENCY, LINK, LINK),
+        (&QUEUES, &QUEUES),
+        |_| (OpenLoop::new(1_000, 64, 1, true), Arrivals),
+    )
+    .unwrap();
+    for (id, (from, to, packets)) in (0..).zip(flows) {
+        let (dst, size) = (HostId(*to), packets * 936);
+        network
+            .start(Time::ZERO, HostId(*from), Flow { dst, id, size })
+            .unwrap();
+    }
+    for (time, switch, port) in told {
+        network
+            .tell(*time, SwitchId(*switch), Order::Tell(*port))
+            .unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Both::with_checksum(built.inputs);
+    let mut trace = Trace::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let spines = fabric.spines.iter().map(|spine| {
+        let ports = run.node(built.switches[spine.0 as usize][0]).ports();
+        ports.map(|port| port.counters().packets).sum()
+    });
+    let spines = spines.collect();
+    (trace, spines)
+}
+
+/// a flow whose packets have each their own entropy value takes one spine, because the
+/// program says so. the last switch reads what the two before it wrote
+#[test]
+fn a_program_picks_the_port_and_writes_for_the_next() {
+    let (trace, spines) = run(&[(0, 4, 100)], &[]);
+    assert_eq!(spines, [0, 100]);
+    let trails: Vec<_> = trace
+        .iter()
+        .filter_map(|(.., record)| match record {
+            Record::Program(Seen::Trail(trail)) => Some(*trail),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(trails, [Trail { hops: 2, queue: 0 }; 100]);
+}
+
+/// two hosts send to two others over one link between switches: a packet that leaves the
+/// first leaf leaves behind what is queued there, at most half of what was sent less itself
+#[test]
+fn a_program_sees_the_queue_a_packet_leaves_behind() {
+    let (trace, _) = run(&[(0, 4, 50), (2, 5, 50)], &[]);
+    let most = trace.iter().filter_map(|(.., record)| match record {
+        Record::Program(Seen::Trail(trail)) => Some(trail.queue),
+        _ => None,
+    });
+    assert_eq!(most.max(), Some(49_000));
+}
+
+/// a message is a packet of its own: it takes its bytes on the link, the cable and the
+/// latency of the switch at the far end. a host hears one as well
+#[test]
+fn a_program_tells_its_neighbour() {
+    // spines are switches 0 and 1, leaves 2 and 3. port 1 of a leaf leads to spine 1
+    let at = Time::ZERO + Duration::from_us(1);
+    let (trace, _) = run(&[], &[(at, 2, 1), (at, 2, 3)]);
+    let leaf = NodeId(2);
+    let heard = [
+        (at, leaf, Record::Program(Seen::Sent(0))),
+        (at, leaf, Record::Program(Seen::Sent(0))),
+        (
+            at + (hop(64) - LATENCY),
+            NodeId(4 + 1),
+            Record::Transport(open_loop::Done {
+                src: HostId(1),
+                flow: 2,
+                fct: Duration::ZERO,
+            }),
+        ),
+        (at + hop(64), NodeId(1), Record::Program(Seen::Heard(0, 2))),
+    ];
+    assert_eq!(trace, heard);
+}
+
+/// host 1 is at port 3 of its leaf, after the two spines
+#[test]
+fn a_program_holds_a_packet_back() {
+    let (trace, _) = run(&[(1, 4, 1)], &[]);
+    let done = trace.iter().find_map(|(time, _, record)| match record {
+        Record::Transport(done) => Some((*time, *done)),
+        _ => None,
+    });
+    let across = hop(1_000).times(4) - LATENCY + Duration::from_us(5);
+    let want = open_loop::Done {
+        src: HostId(1),
+        flow: 0,
+        fct: across,
+    };
+    assert_eq!(done, Some((Time::ZERO + across, want)));
+}

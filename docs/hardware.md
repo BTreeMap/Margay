@@ -41,8 +41,7 @@ We did not find the size of a buffer on Broadcom's pages. A [third party's table
 
 Ranked by how much we expect each to change a result.
 
-1. A buffer shared between the ports of a switch. Each queue in margay has its own limit, and the chips above share one buffer.
-2. Link layer retry and credit-based flow control, which the Tomahawk Ultra has and Ultra Ethernet 1.1 specifies. A full queue in margay drops or trims.
-3. A switch that cuts through from a slow link to a faster one. The model would let a packet leave before its end has arrived, and nothing checks the speeds.
-4. Host latency. A packet leaves a host the moment its transport sends it. The Homa paper's simulations add 1.5 µs of software at a host.
-5. Forward error correction and the exact framing of a link. Every packet costs the same 8 and 12 bytes, though a real link aligns packets and lets the gap vary.
+1. Credit-based flow control, which the Tomahawk Ultra has and Ultra Ethernet 1.1 specifies. A full queue in margay drops or trims, or PFC pauses the port before.
+2. A switch that cuts through from a slow link to a faster one. The model would let a packet leave before its end has arrived, and nothing checks the speeds.
+3. Host latency that depends on load. A constant one is part of the delay of the link to the host. The Homa paper's simulations add 1.5 µs of software at a host.
+4. Forward error correction and the exact framing of a link. Every packet costs the same 8 and 12 bytes, though a real link aligns packets and lets the gap vary.

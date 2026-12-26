@@ -6,17 +6,33 @@
 //! source does not give is margay's choice, and the file says so
 
 pub mod appenzeller_2004;
+pub mod bbr_2016;
+pub mod c_through_2010;
+pub mod conga_2014;
 pub mod csg_htsim_841d9e7;
+pub mod dcqcn_2015;
 pub mod dctcp_2010;
+pub mod draft_ietf_ccwg_bbr_07;
+pub mod enachescu_2006;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod linux_6_18;
+pub mod low_2000;
 pub mod mathis_1997;
+pub mod mrc_2026;
 pub mod ndp_2017;
+pub mod ns3_datacenter_4dd55d8;
+pub mod ns3_load_balance_41a1350;
 pub mod ns_3_49;
+pub mod opera_sim_c098613;
 pub mod pfabric_2013;
+pub mod retcp_2020;
+pub mod rfc_9438;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
+pub mod ue_1_1;
+pub mod uet_htsim_65ea315;
+pub mod vasudevan_2009;
 
 /// where the numbers of a module of presets were read. a configuration of your own can
 /// have one too
@@ -34,19 +50,35 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 12] = [
+pub const ALL: [&Source; 28] = [
     &appenzeller_2004::SOURCE,
+    &bbr_2016::SOURCE,
+    &c_through_2010::SOURCE,
+    &conga_2014::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
+    &dcqcn_2015::SOURCE,
     &dctcp_2010::SOURCE,
+    &draft_ietf_ccwg_bbr_07::SOURCE,
+    &enachescu_2006::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &linux_6_18::SOURCE,
+    &low_2000::SOURCE,
     &mathis_1997::SOURCE,
+    &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,
     &ns_3_49::SOURCE,
+    &ns3_datacenter_4dd55d8::SOURCE,
+    &ns3_load_balance_41a1350::SOURCE,
+    &opera_sim_c098613::SOURCE,
     &pfabric_2013::SOURCE,
+    &retcp_2020::SOURCE,
+    &rfc_9438::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
+    &ue_1_1::SOURCE,
+    &uet_htsim_65ea315::SOURCE,
+    &vasudevan_2009::SOURCE,
 ];
 
 #[cfg(test)]

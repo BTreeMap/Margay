@@ -8,9 +8,9 @@
 //!   cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
 //! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
-use margay::model::tcp::{Config, Tcp};
+use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
 use std::error::Error;
 
@@ -22,11 +22,7 @@ const SHORT: Duration = Duration::from_ms(1);
 const STARTS: Duration = Duration::from_s(20);
 const FROM: Duration = Duration::from_s(100);
 const TO: Duration = Duration::from_s(400);
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// the share of the link used from `FROM` to `TO`, and the packets its buffer dropped
 fn run(
@@ -43,11 +39,7 @@ fn run(
         loss: Loss::None,
     };
     // `buffer` packets wait, and one more is on the wire
-    let queue = [Queue {
-        size: (buffer + 1) * PACKET,
-        marking: None,
-        trim: None,
-    }];
+    let queue = [Queue::new((buffer + 1) * PACKET)];
     let config = Config::new(MIN_RTO, None);
     let mut network = Network::new(seed);
     let (near, far) = (
@@ -59,7 +51,7 @@ fn run(
         far,
         link(FAST, SHORT),
         (&ROOMY, &ROOMY),
-        Tcp::new(config),
+        Tcp::new(config, Algorithm::RENO),
         Arrivals,
     )?;
     let mut random = Random::new(seed, u32::MAX, 0);
@@ -72,7 +64,7 @@ fn run(
             near,
             link(FAST, cable),
             (&ROOMY, &ROOMY),
-            Tcp::new(config),
+            Tcp::new(config, Algorithm::RENO),
             Arrivals,
         )?;
         let flow = Flow {
@@ -86,11 +78,10 @@ fn run(
     let Built {
         inputs, switches, ..
     } = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
-        let switch = run.node(switches[0]).switch().ok_or("a switch")?;
-        Ok(switch.ports()[0].counters())
+        Ok(run.node(switches[0][0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;

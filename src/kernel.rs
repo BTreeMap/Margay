@@ -1,20 +1,20 @@
 //! orders and delivers events. knows no protocol: see docs/design.md
 
+mod calendar;
 mod checksum;
-mod engine;
 mod error;
+mod events;
 mod inputs;
 mod node;
 mod parallel;
-mod partition;
-mod queue;
+mod plan;
 mod sequential;
 mod time;
 mod trace;
 
 pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};
-pub use inputs::Inputs;
+pub use inputs::{Inputs, Nodes};
 pub use node::{Incoming, Node, NodeId, Outbox, OutboxOf, Outgoing};
 pub use parallel::Parallel;
 pub use sequential::Sequential;

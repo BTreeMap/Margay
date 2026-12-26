@@ -1,8 +1,8 @@
 [package]
 name = "margay"
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
-description = "Deterministic packet-level network simulator (early: kernel on one thread or several, ports, switches, optical circuit switches, NDP, TCP with DCTCP)"
+description = "Deterministic packet-level network simulator for datacenter transports and fabrics: Ultra Ethernet, MRC, RoCEv2, TCP, programmable and optical circuit switches"
 license = "MIT"
 repository = "https://github.com/BTreeMap/Margay"
 readme = "README.md"

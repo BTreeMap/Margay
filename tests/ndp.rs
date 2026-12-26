@@ -3,12 +3,13 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, NodeId, Time};
+use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
     Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
     Speed, Trim, ndp,
 };
+use std::num::NonZeroU64;
 
 /// htsim's network: 100 Gb/s, 1 us a link, no IFG, no switch latency
 const LINK: Link = Link {
@@ -18,11 +19,7 @@ const LINK: Link = Link {
     delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// a packet and an ACK on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
@@ -32,17 +29,13 @@ fn switch(packets: u64) -> [Queue; 2] {
         bytes: 64,
         class: 0,
         newest: true,
+        last_hop: false,
     });
     [
+        Queue::new(2 * packets * 9_000),
         Queue {
-            size: 2 * packets * 9_000,
-            marking: None,
-            trim: None,
-        },
-        Queue {
-            size: packets * 9_000,
-            marking: None,
             trim,
+            ..Queue::new(packets * 9_000)
         },
     ]
 }
@@ -83,8 +76,8 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     run.run(Time::MAX, &mut trace).unwrap();
     let ports = run
         .nodes()
-        .filter_map(Device::switch)
-        .flat_map(|switch| switch.ports());
+        .filter(|node| node.host().is_none())
+        .flat_map(Device::ports);
     let (trimmed, dropped) = ports.fold((0, 0), |(trimmed, dropped), port| {
         (
             trimmed + port.counters().trimmed,
@@ -191,10 +184,10 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "25b33f4df5a74ef4");
+    assert_eq!(checksum(1), "f8e79eb3440d8afb");
 }
 
-/// the size of the comparison with htsim in docs/reproductions.md: 432 hosts
+/// the size of the comparison with htsim in reproductions/ndp-2017: 432 hosts
 #[test]
 fn many_senders_to_one_take_turns() {
     let flows: Vec<_> = (1..432).map(|from| (from, 0, 135_000)).collect();
@@ -220,4 +213,51 @@ fn first_windows_spread_over_the_paths() {
         .collect();
     let ran = run(1, 12, 15, &flows);
     assert_eq!((ran.done.len(), ran.dropped, ran.trimmed), (432, 0, 0));
+}
+
+/// host 0 sends a flow of `size` bytes to host 1 over a switch. the link of host 0 loses
+/// packets as `loss` says
+fn two_hosts(size: u64, loss: Loss) -> Network<Ndp> {
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let config = csg_htsim_841d9e7::ndp(LINK.speed);
+    let up = Link { loss, ..LINK };
+    let hosts = [0, 1].map(|number| {
+        let ndp = Ndp::new(config, Random::new(1, number, 0));
+        let host = network.host(switch, [LINK, up], (&HOST, &HOST), ndp, Arrivals);
+        host.unwrap()
+    });
+    let flow = Flow {
+        dst: hosts[1],
+        id: 0,
+        size,
+    };
+    network.start(Time::ZERO, hosts[0], flow).unwrap();
+    network
+}
+
+/// NDP has no RTO: a packet the link loses is lost for good. the run ends, the flow does
+/// not, and its sender still counts it
+#[test]
+fn a_flow_that_lost_a_packet_is_left_unfinished() {
+    for (nth, unfinished) in [(5, 1), (21, 0)] {
+        let loss = Loss::Every(NonZeroU64::new(nth).unwrap());
+        let built = two_hosts(20 * 9_000, loss).build().unwrap();
+        let mut run = Both::with_checksum(built.inputs);
+        let mut trace = Vec::new();
+        run.run(Time::MAX, &mut trace).unwrap();
+        let sender = run.node(built.hosts[0]).host().unwrap();
+        assert_eq!(sender.unfinished(), unfinished, "every {nth}th packet lost");
+        let done =
+            |(.., record): &&(_, _, Record<ndp::Done>)| matches!(record, Record::Transport(_));
+        assert_eq!(trace.iter().filter(done).count(), 1 - unfinished);
+    }
+}
+
+/// 2^32 packets of 9,000 bytes: the count would start again at 0
+#[test]
+#[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
+fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
+    let inputs = two_hosts(9_000 << 32, Loss::None).build().unwrap().inputs;
+    let _ = Sequential::new(inputs).run(Time::MAX, &mut ());
 }

@@ -5,7 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Fault, Link, Loss, Packet, Port, Queue, Random, Record, Speed, Timer, WhileDown,
+    Address, Ecn, Fault, Frame, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record,
+    Speed, Timer, Trim, Trimming, WhileDown,
 };
 
 /// 800 Gb/s
@@ -16,11 +17,12 @@ const LINK: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const ROOM: Queue = Queue {
-    size: 1 << 40,
-    marking: None,
-    trim: None,
-};
+const ROOM: Queue = Queue::new(1 << 40);
+
+/// added to the number of a packet that arrives trimmed, or with CE
+const TRIMMED: u32 = 1_000;
+const TRIMMED_LAST_HOP: u32 = 2_000;
+const MARKED: u32 = 4_000;
 
 /// a port, and the far end of its link, which writes down each packet as its last bit comes
 #[derive(Clone)]
@@ -29,7 +31,7 @@ enum End {
     Far,
 }
 
-type Out = Outbox<Packet<()>, Timer<()>, Record<u32>>;
+type Out = Outbox<Frame<()>, Timer<()>, Record<u32>>;
 
 /// given to the near end
 #[derive(Clone, Hash)]
@@ -39,13 +41,22 @@ enum Told {
 }
 
 impl Node for End {
-    type Message = Packet<()>;
+    type Message = Frame<()>;
     type Timer = Timer<()>;
     type Input = Told;
     type Record = Record<u32>;
 
-    fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out) {
-        out.record(|| Record::Transport(packet.src.port));
+    fn message(&mut self, _: Time, _: Incoming, frame: Frame<()>, out: &mut Out) {
+        let Frame::Packet(packet) = frame else {
+            return;
+        };
+        let trimmed = match packet.trim {
+            Trimming::Never | Trimming::Trimmable => 0,
+            Trimming::Trimmed => TRIMMED,
+            Trimming::TrimmedLastHop => TRIMMED_LAST_HOP,
+        };
+        let marked = if packet.ecn == Ecn::Ce { MARKED } else { 0 };
+        out.record(|| Record::Transport(packet.src.port + trimmed + marked));
     }
 
     fn timer(&mut self, now: Time, _: Timer<()>, out: &mut Out) {
@@ -127,24 +138,30 @@ fn up_from(words: &[Word], mut time: u64) -> u64 {
     time
 }
 
-/// a packet given while the link is down under a word that drops is dropped. the others
-/// leave in the order given, each at the first moment the link is up once it is given and
-/// the packet before it has left
+/// a word that takes the link down and drops takes the packets that wait then, and those
+/// given while it holds. the others leave in the order given, each at the first moment the
+/// link is up once it is given and the packet before it has left
 fn expected(given: &[Given], words: &[Word]) -> Seen {
     let (mut arrived, mut dropped, mut free) = (Vec::new(), Vec::new(), 0);
+    let drops = |word: &&Word| word.packets == WhileDown::Drop && word.at < word.until;
     for (number, packet) in (0..).zip(given) {
-        let drops = said(words, packet.at).is_some_and(|last| {
-            words[last].packets == WhileDown::Drop && packet.at < words[last].until
-        });
-        if drops {
-            dropped.push((packet.at, number));
+        let sent = up_from(words, packet.at.max(free));
+        let found = said(words, packet.at).map(|last| &words[last]);
+        let holds = |word: &&Word| packet.at < word.until;
+        let while_it_waits = |word: &&Word| packet.at < word.at && word.at <= sent;
+        let taken = match found.filter(drops).is_some_and(|word| holds(&word)) {
+            true => Some(packet.at),
+            false => (words.iter().filter(drops).find(while_it_waits)).map(|word| word.at),
+        };
+        if let Some(at) = taken {
+            dropped.push((at, number));
             continue;
         }
-        let sent = up_from(words, packet.at.max(free));
         let last_bit = sent + 10 * u64::from(8 + packet.bytes);
         free = last_bit + 10 * 12;
         arrived.push((last_bit + 10_000, number));
     }
+    dropped.sort_unstable();
     Seen { arrived, dropped }
 }
 
@@ -167,10 +184,10 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             src: from,
             bytes: packet.bytes,
             entropy: 0,
+            rank: 0,
             class: 0,
             ecn: Ecn::NotEct,
-            trimmable: false,
-            trimmed: false,
+            trim: Trimming::Never,
             header: (),
         };
         let at = Time::from_ps(given[number as usize].at);
@@ -217,4 +234,81 @@ fn a_port_whose_link_stays_up_sends_when_its_wire_is_free() {
     let expected = expected(&given, &[]);
     assert_eq!((expected.arrived.len(), expected.dropped.len()), (400, 0));
     assert!(run(&given, &[]) == expected);
+}
+
+/// two packets of 1,000 bytes at once into a queue of class 1. what the far end reads in
+/// each
+fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
+    let mut inputs = Inputs::new();
+    let made = port(Port::new(0, LINK, &[ROOM, data], Random::new(0, 0, 0)));
+    let near = inputs.node(End::Near(made)).unwrap();
+    let far = inputs.node(End::Far).unwrap();
+    inputs.edge(near, far, LINK.delay).unwrap();
+    for number in 0..2 {
+        let packet = Packet {
+            dst: Address { switch: 0, port: 0 },
+            src: Address {
+                switch: 0,
+                port: number,
+            },
+            bytes: 1_000,
+            entropy: 0,
+            rank: 0,
+            class: 1,
+            ecn: Ecn::Ect,
+            trim: Trimming::Trimmable,
+            header: (),
+        };
+        inputs.event(Time::ZERO, near, Told::Send(packet)).unwrap();
+    }
+    let mut trace: Vec<(Time, NodeId, Record<u32>)> = Vec::new();
+    Both::with_checksum(inputs)
+        .run(Time::MAX, &mut trace)
+        .unwrap();
+    let arrived = |(_, _, record)| match record {
+        Record::Transport(number) => Some(number),
+        _ => None,
+    };
+    trace.into_iter().filter_map(arrived).collect()
+}
+
+/// UE 1.1, 3.6.4.4: a packet trimmed by the port that faces its host says so, if the
+/// queue is set to say it. a port that faces a switch never does
+#[test]
+fn a_trim_at_the_last_hop_is_told_apart() {
+    // room for one: the second is cut to 64 bytes and follows in class 0
+    let trimming = |last_hop| Queue {
+        trim: Some(Trim {
+            bytes: 64,
+            class: 0,
+            newest: false,
+            last_hop,
+        }),
+        ..Queue::new(1_000)
+    };
+    let to_host = two_at_once(Port::facing_host, trimming(true));
+    assert_eq!(to_host, [0, 1 + TRIMMED_LAST_HOP]);
+    let untold = two_at_once(Port::facing_host, trimming(false));
+    assert_eq!(untold, [0, 1 + TRIMMED]);
+    assert_eq!(two_at_once(|port| port, trimming(true)), [0, 1 + TRIMMED]);
+}
+
+/// the second finds the first and is marked. the port that faces a host leaves it as it
+/// is, if the queue is set so
+#[test]
+fn marks_can_stop_before_the_last_hop() {
+    let marking = |last_hop| Queue {
+        marking: Some(Marking {
+            kmin: 0,
+            kmax: 0,
+            pmax: Marking::ALWAYS,
+            at: MarkAt::Enqueue,
+            last_hop,
+        }),
+        ..ROOM
+    };
+    assert_eq!(two_at_once(|port| port, marking(false)), [0, 1 + MARKED]);
+    let to_host = |last_hop| two_at_once(Port::facing_host, marking(last_hop));
+    assert_eq!(to_host(true), [0, 1 + MARKED]);
+    assert_eq!(to_host(false), [0, 1]);
 }

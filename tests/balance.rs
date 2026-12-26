@@ -1,0 +1,178 @@
+//! switches that share the load over the paths between two leaves
+
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
+use margay::model::program::Program;
+use margay::model::program::conga::{self, Conga};
+use margay::model::program::drill::Drill;
+use margay::model::program::flowlet::{Flowlets, LetFlow};
+use margay::model::{
+    Arrivals, Device, Flow, LeafSpine, Link, Loss, Network, OpenLoop, Queue, Record, Speed,
+    open_loop,
+};
+use std::convert::Infallible;
+
+const LINK: Link = Link {
+    speed: Speed::gbps(100),
+    preamble: 0,
+    ifg: 0,
+    delay: Duration::from_us(1),
+    loss: Loss::None,
+};
+const PACKET: u32 = 1_000;
+/// of a packet on a link
+const SLOT: Duration = Duration::from_ns(80);
+
+type Segment = open_loop::Segment;
+type Node<S> = Device<OpenLoop, Arrivals, S>;
+
+type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, R>)>;
+
+struct Fabric<S: Program<Segment, Message = Infallible> + Send> {
+    run: Both<Node<S>>,
+    leaves: Vec<NodeId>,
+    trace: Trace<S::Record>,
+}
+
+/// two spines, and two hosts on each of `leaves` leaves. a flow: when, from, to, packets
+fn fabric<S>(program: S, leaves: u32, flows: &[(Duration, u32, u32, u64)]) -> Fabric<S>
+where
+    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
+    S::Shim: Send,
+    S::Egress: Send,
+    S::Record: Send + Clone + PartialEq + std::fmt::Debug,
+{
+    let mut network = Network::with_program(1, program);
+    let queues = [Queue::new(u64::MAX)];
+    let shape = (leaves, 2, 2);
+    let links = (Duration::ZERO, LINK, LINK);
+    let stack = |_| (OpenLoop::new(PACKET, 100, 0, false), Arrivals);
+    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), stack).unwrap();
+    for (id, (at, from, to, packets)) in (0..).zip(flows) {
+        let flow = Flow {
+            dst: made.hosts[*to as usize],
+            id,
+            size: packets * 900,
+        };
+        let from = made.hosts[*from as usize];
+        network.start(Time::ZERO + *at, from, flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    // spines come first
+    let leaves = built.switches[2..].iter().map(|ports| ports[0]);
+    Fabric {
+        leaves: leaves.collect(),
+        run: Both::with_checksum(built.inputs),
+        trace: Vec::new(),
+    }
+}
+
+impl<S> Fabric<S>
+where
+    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
+    S::Shim: Send,
+    S::Egress: Send,
+    S::Record: Send + Clone + PartialEq + std::fmt::Debug,
+{
+    /// packets that `leaf` has sent to each spine by `until`
+    fn sent(&mut self, leaf: usize, until: Duration) -> [u64; 2] {
+        self.run.run(Time::ZERO + until, &mut self.trace).unwrap();
+        let ports = self.run.node(self.leaves[leaf]).ports();
+        let mut sent = ports.map(|port| port.counters().packets);
+        [(); 2].map(|_| sent.next().unwrap())
+    }
+
+    /// when each flow had arrived, by its number
+    fn arrived(&self) -> Vec<Time> {
+        let done = self
+            .trace
+            .iter()
+            .filter_map(|(time, _, record)| match record {
+                Record::Transport(done) => Some((done.flow, *time)),
+                _ => None,
+            });
+        let mut done: Vec<_> = done.collect();
+        done.sort();
+        done.into_iter().map(|(_, time)| time).collect()
+    }
+}
+
+/// a host of leaf 2 fills one path to leaf 1. short flows from leaf 0 find that path half
+/// the time, until leaf 1 has told leaf 0 of it on a packet that goes back. its own links
+/// are idle all the while
+#[test]
+fn a_leaf_hears_of_a_load_it_cannot_see() {
+    let us = Duration::from_us;
+    let mut flows = vec![(us(0), 4, 2, 20_000)];
+    for round in 0..200 {
+        // there and back
+        flows.push((us(40 + 5 * round), 0, 3, 1));
+        flows.push((us(41 + 5 * round), 3, 0, 1));
+    }
+    let config = conga::Config {
+        period: us(20),
+        share: 200_000,
+        bits: 3,
+        age: Duration::from_ms(10),
+    };
+    let flowlets = Flowlets::new(us(500), 4_096);
+    let mut conga = fabric(Conga::new(config, flowlets.clone()), 3, &flows);
+    let first = conga.sent(0, us(240));
+    let last = conga.sent(0, us(1_100));
+    let full = usize::from(conga.sent(2, us(1_100))[1] > 0);
+    assert_eq!(last[full], first[full], "{first:?} {last:?}");
+    assert_eq!(first[0] + first[1], 40);
+    assert_eq!(last[0] + last[1], 200);
+    // a random pick goes on finding it
+    let mut letflow = fabric(LetFlow(flowlets), 3, &flows);
+    let sent = letflow.sent(0, us(1_100));
+    assert!(sent.iter().all(|sent| (70..130).contains(sent)), "{sent:?}");
+}
+
+/// two hosts of a leaf send at full speed. DRILL looks at both queues for every packet, so
+/// neither path ever has more than its share, and both flows end as if alone, but for one
+/// packet
+#[test]
+fn packets_take_the_shorter_queue() {
+    let packets = 10_000;
+    let flows = [
+        (Duration::ZERO, 0, 2, packets),
+        (Duration::ZERO, 1, 3, packets),
+    ];
+    let mut drill = fabric(Drill::new(2, 1), 2, &flows);
+    let sent = drill.sent(0, Duration::from_ms(10));
+    assert!(sent[0].abs_diff(sent[1]) <= 2, "{sent:?}");
+    let alone = Time::ZERO + SLOT * (packets + 3) + LINK.delay * 4;
+    for arrived in drill.arrived() {
+        assert!(arrived >= alone && arrived <= alone + SLOT, "{arrived:?}");
+    }
+}
+
+/// no program is any different where there is one path, and none breaks a flow up
+#[test]
+fn a_flow_alone_is_not_held_up() {
+    let flows = [(Duration::ZERO, 0, 2, 1_000)];
+    let alone = Time::ZERO + SLOT * 1_003 + LINK.delay * 4;
+    let flowlets = Flowlets::new(Duration::from_us(1), 16);
+    let ran = |sent: [u64; 2], arrived: Vec<Time>| {
+        assert_eq!((sent[0] + sent[1], arrived), (1_000, vec![alone]));
+        sent[0].max(sent[1])
+    };
+    let mut letflow = fabric(LetFlow(flowlets.clone()), 2, &flows);
+    let sent = letflow.sent(0, Duration::from_ms(1));
+    assert_eq!(ran(sent, letflow.arrived()), 1_000);
+    let config = conga::Config {
+        period: Duration::from_us(20),
+        share: 200_000,
+        bits: 3,
+        age: Duration::from_ms(10),
+    };
+    let mut conga = fabric(Conga::new(config, flowlets), 2, &flows);
+    let sent = conga.sent(0, Duration::from_ms(1));
+    assert_eq!(ran(sent, conga.arrived()), 1_000);
+    let mut drill = fabric(Drill::new(1, 1), 2, &flows);
+    let sent = drill.sent(0, Duration::from_ms(1));
+    ran(sent, drill.arrived());
+}

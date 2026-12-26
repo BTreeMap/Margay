@@ -16,7 +16,7 @@ const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
 const SENT: u64 = HOST.speed.byte().as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
 const SLOT: u64 = SENT + HOST.speed.byte().as_ps() * HOST.ifg as u64;
 // last bit sent to queued at the far end
-const TO_HOST: u64 = HOST.delay.as_ps();
+const TO_HOST: u64 = fabric::TO_HOST.delay.as_ps();
 const FROM_HOST: u64 = HOST.delay.as_ps() + LATENCY.as_ps();
 const BETWEEN: u64 = TRUNK.delay.as_ps() + LATENCY.as_ps();
 
@@ -57,8 +57,8 @@ struct Host {
     next: u64,
     sent: u32,
     arrived: u32,
-    /// arrival of its sender's last packet, and packets arrived by then
-    done: Option<(u64, u32)>,
+    /// when the last packet it waits for arrived
+    done: Option<u64>,
 }
 
 struct Fabric {
@@ -160,11 +160,11 @@ impl Fabric {
             self.steps += 1;
         }
         let arrivals = &mut self.down[at].flying;
-        while let Some((now, packet)) = arrivals.front().copied().filter(|(now, _)| *now < bound) {
+        while let Some((now, _)) = arrivals.front().copied().filter(|(now, _)| *now < bound) {
             arrivals.pop_front();
             host.arrived += 1;
-            if packet.number == self.packets - 1 {
-                host.done = Some((now, host.arrived));
+            if host.arrived == self.packets {
+                host.done = Some(now);
             }
             self.delivered += 1;
             self.steps += 1;
@@ -247,7 +247,7 @@ struct Ran {
     /// picoseconds
     end: u64,
     /// `Host::done` of each host
-    done: Vec<(u64, u32)>,
+    done: Vec<u64>,
 }
 
 fn once(leaves: u32, each: u32, packets: u64) -> Ran {
@@ -264,13 +264,13 @@ fn once(leaves: u32, each: u32, packets: u64) -> Ran {
         steps: fabric.steps,
         end: fabric.end,
         done: (fabric.hosts.iter())
-            .map(|host| host.done.expect("its last packet arrived"))
+            .map(|host| host.done.expect("its packets arrived"))
             .collect(),
     }
 }
 
 /// `Ran::done` and `Ran::end` of the same network on margay
-fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<(u64, u32)>, u64) {
+fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<u64>, u64) {
     let built = network(leaves, each, packets);
     let first = built.hosts[0].0;
     let mut run = Sequential::new(built.inputs);
@@ -278,10 +278,10 @@ fn on_margay(leaves: u32, each: u32, packets: u64) -> (Vec<(u64, u32)>, u64) {
     run.run(Time::MAX, &mut trace).unwrap();
     let mut done = vec![None; built.hosts.len()];
     for (time, node, record) in trace {
-        let Record::Transport(received) = record else {
+        let Record::Transport(_) = record else {
             panic!("a packet went astray");
         };
-        done[(node.0 - first) as usize] = Some((time.as_ps(), received.arrived.packets as u32));
+        done[(node.0 - first) as usize] = Some(time.as_ps());
     }
     let done = done
         .into_iter()

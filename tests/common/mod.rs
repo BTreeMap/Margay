@@ -64,17 +64,21 @@ where
                 true => other.run(until, &mut same),
                 false => other.run(until, &mut ()),
             };
-            let parts = other.partitions();
-            assert_eq!(got, outcome, "outcome in {parts} parts");
-            assert!(same == trace, "trace in {parts} parts");
+            let threads = other.threads();
+            assert_eq!(got, outcome, "outcome on {threads} threads");
+            assert!(same == trace, "trace on {threads} threads");
             // a broken run answers for nothing but its violation and its trace
             if outcome.is_ok() {
                 assert_eq!(
                     (other.now(), other.next(), other.delivered()),
                     (self.one.now(), self.one.next(), self.one.delivered()),
-                    "in {parts} parts"
+                    "on {threads} threads"
                 );
-                assert_eq!(other.checksum(), self.one.checksum(), "in {parts} parts");
+                assert_eq!(
+                    other.checksum(),
+                    self.one.checksum(),
+                    "on {threads} threads"
+                );
             }
         }
         for (time, node, record) in trace {
@@ -107,10 +111,9 @@ where
         self.one.nodes()
     }
 
-    /// partitions of each `Parallel`, and the lookahead of the first
-    pub fn partitions(&self) -> (Vec<usize>, Duration) {
-        let parts = self.many.iter().map(Parallel::partitions).collect();
-        (parts, self.many[0].lookahead())
+    /// phases of a pass of `Parallel`, and how far it goes
+    pub fn pass(&self) -> (usize, Duration) {
+        (self.many[0].phases(), self.many[0].lookahead())
     }
 }
 

@@ -13,23 +13,17 @@ pub const HOST: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
+/// a host acts on a packet 500 ns after its last bit: a NIC and the bus behind it
+pub const TO_HOST: Link = Link {
+    delay: Duration::from_ns(510),
+    ..HOST
+};
 pub const TRUNK: Link = Link {
     delay: Duration::from_ns(250),
     ..HOST
 };
 pub const LATENCY: Duration = Duration::from_ns(250);
-const QUEUES: [Queue; 2] = [
-    Queue {
-        size: 1 << 20,
-        marking: None,
-        trim: None,
-    },
-    Queue {
-        size: 1 << 30,
-        marking: None,
-        trim: None,
-    },
-];
+const QUEUES: [Queue; 2] = [Queue::new(1 << 20), Queue::new(1 << 30)];
 /// bytes of a packet
 pub const PAYLOAD: u32 = 4_096;
 pub const HEADER: u32 = 64;
@@ -48,7 +42,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         }
         for _ in 0..each {
             let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
-            let host = network.host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals);
+            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, Arrivals);
             hosts.push(host.unwrap());
         }
     }

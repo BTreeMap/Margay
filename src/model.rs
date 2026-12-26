@@ -1,6 +1,7 @@
 //! packet networks on the kernel: packets, ports, switches, hosts, transports, applications
 
 pub mod app;
+mod buffer;
 mod directory;
 mod fat_tree;
 mod host;
@@ -12,47 +13,70 @@ pub mod open_loop;
 mod packet;
 mod port;
 pub mod presets;
+pub mod program;
 mod random;
+mod rate;
+pub mod roce;
+mod routes;
 mod switch;
+mod switch_port;
 pub mod tcp;
+pub mod uet;
 pub mod workload;
 
 pub use app::{Application, Arrivals, Socket};
+pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use directory::{Directory, HostId};
 pub use fat_tree::FatTree;
-pub use host::{Flow, Host, Nic, Transport};
+pub use host::{Flow, Hears, Host, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
 pub use network::{Built, Network, NetworkError, OcsId, PortOf, SwitchId};
-pub use ocs::{Fiber, Ocs, OcsCounters};
+pub use ocs::{Fiber, Ocs, OcsCounters, Rotation};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Packet};
+pub use packet::{Address, Carried, Ecn, Frame, Packet, Payload, Trimming};
 pub use port::{
-    Admission, Counters, Link, Loss, MarkAt, Marking, Port, Queue, Speed, Trim, WhileDown, cable,
+    Admission, Counters, Link, Loss, MarkAt, Marking, Order, Port, Queue, Speed, Trim, WhileDown,
+    cable,
 };
+pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
-pub use switch::{Multipath, Switch};
+pub use rate::Rate;
+pub use roce::Roce;
+pub use routes::Multipath;
+pub use switch::Switch;
+pub use switch_port::SwitchPort;
 pub use tcp::Tcp;
+pub use uet::Uet;
 
 use crate::kernel::{Duration, Incoming, Node, Outbox, OutboxOf, Outgoing, Time};
+use program::PayloadOf;
 use std::convert::Infallible;
 
-/// `T` and `A`: the timers of the transport and of the application at a host
+/// `T` and `A`: the timers of the transport and of the application at a host. `S`: of the
+/// program at a switch
 #[derive(Clone, Hash)]
-pub enum Timer<T, A = Infallible> {
+pub enum Timer<T, A = Infallible, S = Infallible> {
     /// the port of this number may transmit its next packet
     TxDone(u32),
     Transport(T),
     App(A),
+    Program(S),
+    /// an optical circuit switch goes on to its next matching
+    Rotate,
 }
 
 /// input event
 #[derive(Clone, Hash)]
-pub enum Input<A> {
+pub enum Input<A, S = Infallible> {
     /// to a host: for its application
     App(A),
+    /// to a switch: for its program
+    Program(S),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
+    /// to an optical circuit switch: go on to the next matching now, and after every slot
+    Rotate,
     /// to a host or a switch: the link at `port` is down until `until`
     LinkDown {
         port: u32,
@@ -82,26 +106,31 @@ pub enum Fault {
     Unroutable { dst: Address },
 }
 
-/// `R` and `A`: the records of the transport and of the application at a host
+/// `R` and `A`: the records of the transport and of the application at a host. `S`: of the
+/// program at a switch
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Record<R, A = Infallible> {
+pub enum Record<R, A = Infallible, S = Infallible> {
     Fault(Fault),
     Transport(R),
     App(A),
+    Program(S),
 }
 
-/// what a port needs of the node it is part of
-pub trait Wire<H> {
-    fn send(&mut self, edge: Outgoing, delay: Duration, packet: Packet<H>);
+/// what a port needs of the node it is part of. `P`: what a packet carries
+pub trait Wire<P> {
+    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<P>);
     /// asks for `Timer::TxDone` of `port`
     fn tx_done(&mut self, delay: Duration, port: u32);
     fn fault(&mut self, fault: impl Fn() -> Fault);
+    /// `packet` goes on the wire, as soon as this returns
+    #[inline(always)]
+    fn departs(&mut self, _hop: impl FnOnce() -> Hop, _packet: &mut Packet<P>) {}
 }
 
-impl<H, T, A, R, B> Wire<H> for Outbox<Packet<H>, Timer<T, A>, Record<R, B>> {
+impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>> {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, packet: Packet<H>) {
-        Outbox::send(self, edge, delay, packet);
+    fn send(&mut self, edge: Outgoing, delay: Duration, frame: Frame<P>) {
+        Outbox::send(self, edge, delay, frame);
     }
 
     #[inline]
@@ -115,24 +144,68 @@ impl<H, T, A, R, B> Wire<H> for Outbox<Packet<H>, Timer<T, A>, Record<R, B>> {
     }
 }
 
+impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
+    for Outbox<Frame<PayloadOf<H, S>>, Timer<T, A, S::Timer>, Record<R, B, S::Record>>
+{
+    fn program_timer(&mut self, delay: Duration, timer: S::Timer) {
+        self.timer(delay, Timer::Program(timer));
+    }
+
+    fn program_record(&mut self, record: impl Fn() -> S::Record) {
+        self.record(|| Record::Program(record()));
+    }
+}
+
+/// a node of a network whose hosts have the transport `T` and the application `A`, and whose
+/// switches run `S`
 #[derive(Clone)]
-pub enum Device<T: Transport, A: Application = Arrivals> {
-    Host(Host<T, A>),
-    Switch(Switch<T::Header>),
+pub enum Device<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
+    /// in a box: it is the largest, and most nodes are ports
+    Host(Box<Host<T, A, S>>),
+    Switch(Switch<T::Header, S>),
+    SwitchPort(SwitchPort<T::Header, S>),
     Ocs(Ocs),
 }
 
-impl<T: Transport, A: Application> Device<T, A> {
-    pub fn host(&self) -> Option<&Host<T, A>> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
+    pub fn host(&self) -> Option<&Host<T, A, S>> {
         match self {
             Device::Host(host) => Some(host),
             _ => None,
         }
     }
 
-    pub fn switch(&self) -> Option<&Switch<T::Header>> {
+    pub fn switch(&self) -> Option<&Switch<T::Header, S>> {
         match self {
             Device::Switch(switch) => Some(switch),
+            _ => None,
+        }
+    }
+
+    /// port `number` of the host or the switch. panics if this node does not have it
+    pub fn port(&self, number: u32) -> &Port<PayloadOf<T::Header, S>> {
+        let first = self.switch_port().map_or(0, SwitchPort::number);
+        let at = number.checked_sub(first).and_then(|at| self.nth(at));
+        at.expect("a port of this node")
+    }
+
+    /// the ports this node has
+    pub fn ports(&self) -> impl Iterator<Item = &Port<PayloadOf<T::Header, S>>> {
+        (0..).map_while(|at| self.nth(at))
+    }
+
+    fn nth(&self, at: u32) -> Option<&Port<PayloadOf<T::Header, S>>> {
+        match self {
+            Device::Host(host) => host.ports().nth(at as usize),
+            Device::Switch(switch) => switch.ports().get(at as usize),
+            Device::SwitchPort(one) => (at == 0).then_some(one.port()),
+            Device::Ocs(_) => None,
+        }
+    }
+
+    pub fn switch_port(&self) -> Option<&SwitchPort<T::Header, S>> {
+        match self {
+            Device::SwitchPort(port) => Some(port),
             _ => None,
         }
     }
@@ -145,30 +218,41 @@ impl<T: Transport, A: Application> Device<T, A> {
     }
 }
 
-impl<T: Transport, A: Application> Node for Device<T, A> {
-    type Message = Packet<T::Header>;
-    type Timer = Timer<T::Timer, A::Timer>;
-    type Input = Input<A::Input>;
-    type Record = Record<T::Record, A::Record>;
+impl<T: Transport, A: Application, S: Program<T::Header>> Node for Device<T, A, S>
+where
+    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+{
+    type Message = Frame<PayloadOf<T::Header, S>>;
+    type Timer = Timer<T::Timer, A::Timer, S::Timer>;
+    type Input = Input<A::Input, S::Input>;
+    type Record = Record<T::Record, A::Record, S::Record>;
 
     fn message(
         &mut self,
         now: Time,
         from: Incoming,
-        packet: Packet<T::Header>,
+        frame: Self::Message,
         out: &mut OutboxOf<Self>,
     ) {
         match self {
-            Device::Host(host) => host.receive(now, from.0, packet, out),
-            Device::Switch(switch) => switch.forward(now, packet, out),
-            Device::Ocs(ocs) => ocs.pass(now, from.0, packet, out),
+            Device::Host(host) => host.receive(now, from.0, frame, out),
+            Device::SwitchPort(port) => port.receive(now, frame, out),
+            Device::Switch(switch) => switch.receive(now, from.0, frame, out),
+            Device::Ocs(ocs) => ocs.pass(now, from.0, frame, out),
         }
     }
 
     fn timer(&mut self, now: Time, timer: Self::Timer, out: &mut OutboxOf<Self>) {
         match (self, timer) {
             (Device::Host(host), timer) => host.timer(now, timer, out),
+            (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
             (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
+            (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
+            (Device::Ocs(ocs), Timer::Rotate) => {
+                if let Some(slot) = ocs.rotate(now, out) {
+                    out.timer(slot, Timer::Rotate);
+                }
+            }
             _ => {}
         }
     }
@@ -176,6 +260,7 @@ impl<T: Transport, A: Application> Node for Device<T, A> {
     fn input(&mut self, now: Time, input: Self::Input, out: &mut OutboxOf<Self>) {
         match (self, input) {
             (Device::Host(host), Input::App(input)) => host.input(now, input, out),
+            (Device::Switch(switch), Input::Program(input)) => switch.input(now, input, out),
             (
                 Device::Host(host),
                 Input::LinkDown {
@@ -192,8 +277,16 @@ impl<T: Transport, A: Application> Node for Device<T, A> {
                     packets,
                 },
             ) => switch.link_down(now, port, (until, packets), out),
+            (Device::SwitchPort(port), Input::LinkDown { until, packets, .. }) => {
+                port.link_down(now, (until, packets), out);
+            }
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
-                ocs.reconfigure(now, port, peer)
+                ocs.reconfigure(now, [(port, peer)], out);
+            }
+            (Device::Ocs(ocs), Input::Rotate) => {
+                if let Some(slot) = ocs.rotate(now, out) {
+                    out.timer(slot, Timer::Rotate);
+                }
             }
             _ => {}
         }

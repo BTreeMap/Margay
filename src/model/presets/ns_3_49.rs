@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Config, Dctcp, Increase, Reduction};
+use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno, Vegas, vegas};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -24,10 +24,21 @@ pub const DCTCP: Dctcp = Dctcp {
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(200)),
-    abc_limit: u32::MAX,
-    increase: Increase::PerWindow { restart: false },
     ..Config::new(Duration::from_s(1), None)
 };
+
+/// `TcpLinuxReno`: growth by every segment acknowledged, and in congestion avoidance by one
+/// once cwnd is, the count kept when cwnd is reduced
+pub const RENO: Algorithm =
+    Algorithm::Reno(Reno::new(Increase::PerWindow { restart: false }, u32::MAX));
+
+/// `TcpVegas`
+pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
+    alpha: 2,
+    beta: 4,
+    gamma: 1,
+    rtt: vegas::Rtt::Least,
+}));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

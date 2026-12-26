@@ -1,0 +1,172 @@
+//! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
+//! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014) and DRILL (Ghorbani et al.,
+//! SIGCOMM 2017), as ns3-load-balance has them:
+//!   cargo run --release --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
+//! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
+//! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga
+//! or drill, `gap` the pause between flowlets in microseconds. runs until `until`
+//! milliseconds and prints each flow again with its flow completion time (FCT) in
+//! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
+
+use margay::kernel::{Duration, Parallel, Time};
+use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
+use margay::model::program::Program;
+use margay::model::program::conga::Conga;
+use margay::model::program::drill::Drill;
+use margay::model::program::flowlet::{Flowlets, LetFlow};
+use margay::model::tcp::{Segment, Tcp};
+use margay::model::{
+    Application, Flow, HostId, Link, Loss, Network, Record, Socket, Speed, SwitchId,
+};
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::error::Error;
+
+type Fail = Box<dyn Error>;
+
+/// starts flows, and writes down when one has arrived in full
+#[derive(Clone, Copy)]
+struct Receive;
+
+impl Application for Receive {
+    type Timer = Infallible;
+    type Input = Flow;
+    /// `Flow::id`
+    type Record = u32;
+
+    fn input<S: Socket<Receive>>(&mut self, flow: Flow, socket: &mut S) {
+        socket.start(flow);
+    }
+    fn timer<S: Socket<Receive>>(&mut self, timer: Infallible, _: &mut S) {
+        match timer {}
+    }
+    fn received<S: Socket<Receive>>(&mut self, _: HostId, id: u32, socket: &mut S) {
+        socket.record(|| id);
+    }
+}
+
+struct Scenario {
+    leaves: u32,
+    spines: u32,
+    /// of a leaf
+    hosts: u32,
+    until: Time,
+    seed: u64,
+    threads: usize,
+    slow: BTreeSet<(u32, u32)>,
+    /// from, to, bytes and start
+    flows: Vec<[u64; 4]>,
+}
+
+fn link(speed: Speed) -> Link {
+    Link {
+        speed,
+        preamble: 0,
+        ifg: 0,
+        delay: DELAY,
+        loss: Loss::None,
+    }
+}
+
+impl Scenario {
+    fn run<S>(&self, program: S) -> Result<(), Fail>
+    where
+        S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
+        S::Shim: Send,
+        S::Record: Send,
+        S::Egress: Send,
+    {
+        let mut network = Network::with_program(self.seed, program);
+        let mut switches = |count| -> Vec<SwitchId> {
+            (0..count).map(|_| network.switch(Duration::ZERO)).collect()
+        };
+        let (leaves, spines) = (switches(self.leaves), switches(self.spines));
+        let mut hosts = Vec::new();
+        for (leaf, at) in (0..).zip(&leaves) {
+            for (spine, above) in (0..).zip(&spines) {
+                let slow = self.slow.contains(&(leaf, spine));
+                let speed = if slow { preset::SLOW } else { SPEED };
+                network.link(*at, *above, link(speed), &preset::QUEUE)?;
+            }
+            for _ in 0..self.hosts {
+                let tcp = Tcp::new(preset::TCP, preset::RENO);
+                let queues = (&preset::QUEUE[..], &preset::QUEUE[..]);
+                hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
+            }
+        }
+        for (id, [from, to, size, start]) in (0..).zip(&self.flows) {
+            let (dst, size) = (hosts[*to as usize], *size);
+            let start = Time::ZERO + Duration::from_ns(*start);
+            network.start(start, hosts[*from as usize], Flow { dst, id, size })?;
+        }
+        let mut run = Parallel::new(network.build()?.inputs, self.threads);
+        let mut trace = Vec::new();
+        run.run(self.until, &mut trace)?;
+        let mut fct = vec![0; self.flows.len()];
+        let mut faults = 0;
+        for (time, _, record) in trace {
+            match record {
+                Record::App(id) => {
+                    let start = Duration::from_ns(self.flows[id as usize][3]);
+                    fct[id as usize] = (time - (Time::ZERO + start)).as_ps() / 1_000;
+                }
+                Record::Fault(_) => faults += 1,
+                _ => {}
+            }
+        }
+        for ([from, to, size, start], fct) in self.flows.iter().zip(&fct) {
+            println!("FLOW {from} {to} {size} {start} {fct}");
+        }
+        let ended = fct.iter().filter(|fct| **fct > 0).count();
+        let (flows, events) = (self.flows.len(), run.delivered());
+        eprintln!("{ended} of {flows} flows ended, {faults} packets dropped, {events} events");
+        Ok(())
+    }
+}
+
+fn main() -> Result<(), Fail> {
+    let args: Vec<String> = std::env::args().collect();
+    let [_, file, rest @ ..] = &args[..] else {
+        return Err(
+            "usage: conga_2014 <flows> [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] \
+             [until=400] [seed=1] [threads=1]"
+                .into(),
+        );
+    };
+    let word = |name: &str| {
+        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+        rest.iter().find_map(word)
+    };
+    let option = |name: &str, default: u64| word(name).map_or(Ok(default), |word| word.parse());
+    let (mut slow, mut flows) = (BTreeSet::new(), Vec::new());
+    for line in std::fs::read_to_string(file)?.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["SLOW", leaf, spine] => {
+                slow.insert((leaf.parse()?, spine.parse()?));
+            }
+            ["FLOW", from, to, size, start, ..] => {
+                flows.push([from.parse()?, to.parse()?, size.parse()?, start.parse()?]);
+            }
+            _ => return Err(format!("{line}: neither a flow nor a slow link").into()),
+        }
+    }
+    let scenario = Scenario {
+        leaves: option("leaves", 4)? as u32,
+        spines: option("spines", 4)? as u32,
+        hosts: option("hosts", 8)? as u32,
+        until: Time::ZERO + Duration::from_ms(option("until", 400)?),
+        seed: option("seed", 1)?,
+        threads: option("threads", 1)? as usize,
+        slow,
+        flows,
+    };
+    let flowlets = Flowlets::new(Duration::from_us(option("gap", 500)?), preset::FLOWLETS);
+    match word("lb").as_deref() {
+        Some("ecmp") => scenario.run(()),
+        Some("letflow") => scenario.run(LetFlow(flowlets)),
+        None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets)),
+        Some("drill") => scenario.run(Drill::new(2, 1)),
+        Some(other) => Err(format!("lb={other}: ecmp, letflow, conga or drill").into()),
+    }
+}

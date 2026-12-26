@@ -94,18 +94,19 @@ mod tests {
         }
     }
 
-    /// and for two words with other seeds, the case of a switch
+    /// and for three words with other seeds, the case of a switch
     #[test]
-    fn gives_what_the_reference_gives_for_sixteen_bytes() {
+    fn gives_what_the_reference_gives_for_the_key_of_a_switch() {
         let reference = [
-            (0, 0, 0, 0xa4096b29990c1731),
-            (1, 2, 3, 0x548c9b1aa4aff241),
-            (u64::MAX, u64::MAX, u64::MAX, 0x5f941f00f4b22874),
-            (42, 0, 7, 0x0646448b2fb825fe),
-            (0, 42, 7, 0xde40f06f3be90b6b),
+            ([0, 0, 0], 0, 0xf02a79325f0cd6cb),
+            ([1, 2, 3], 4, 0xbb07bb1be897fcec),
+            ([u64::MAX; 3], u64::MAX, 0xba108d5ec3c75ca2),
+            ([42, 0, 0], 7, 0x2415e21a68439349),
+            ([0, 42, 0], 7, 0xddd12ab5c01bd699),
+            ([0, 0, 42], 7, 0xfb9118cf35957a49),
         ];
-        for (a, b, seed, out) in reference {
-            assert_eq!(hash(&[a, b], seed), out);
+        for (key, seed, out) in reference {
+            assert_eq!(hash(&key, seed), out);
         }
     }
 }

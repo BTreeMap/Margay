@@ -1,0 +1,189 @@
+//! congestion control: how cwnd grows on an ACK and where ssthresh goes on congestion.
+//! the sender finds losses and recovers from them the same way for every algorithm
+
+use super::Cause;
+use super::bbr::Bbr;
+use super::bbr3::Bbr3;
+use super::cubic::Cubic;
+use super::reno::{Increase, Reno};
+use super::vegas::Vegas;
+use crate::kernel::{Duration, Time};
+use crate::model::Rate;
+use crate::model::program::Signal;
+
+/// of one flow, in bytes
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Window {
+    pub cwnd: u64,
+    pub ssthresh: u64,
+}
+
+/// an ACK of new data, with no loss recovery and no reduction under way
+#[derive(Clone, Copy, Debug)]
+pub struct Ack {
+    pub now: Time,
+    pub mss: u64,
+    /// bytes it newly acknowledges. how many of them count is for the algorithm to say
+    pub acked: u64,
+    /// smoothed RTT (RFC 6298)
+    pub srtt: Duration,
+    /// of the segment it acknowledges
+    pub rtt: Duration,
+    /// ECE of the ACK: its segment came with CE, or a switch says something with it
+    pub ece: bool,
+    /// what switches said with that segment
+    pub signal: Option<Signal>,
+}
+
+/// what the sender does about losses
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repair {
+    None,
+    /// fast recovery
+    Fast,
+    /// the RTO expired
+    Timeout,
+}
+
+/// any ACK, under `Recovery::Rack`: what it says of the path, in bytes
+#[derive(Clone, Copy, Debug)]
+pub struct Delivery {
+    pub now: Time,
+    pub mss: u64,
+    /// arrived, as this ACK is the first to say, and lost, as this ACK shows
+    pub acked: u64,
+    pub lost: u64,
+    /// arrived so far
+    pub delivered: u64,
+    /// sent, and neither arrived nor lost: before this ACK, and after it
+    pub prior_in_flight: u64,
+    pub in_flight: u64,
+    pub rtt: Duration,
+    /// cwnd was all in use at some time in the last RTT
+    pub cwnd_limited: bool,
+    pub sample: Option<RateSample>,
+    pub repair: Repair,
+}
+
+/// how fast segments arrived while the last of them was on its way
+/// (draft-ietf-ccwg-bbr, section 4.1)
+#[derive(Clone, Copy, Debug)]
+pub struct RateSample {
+    pub rate: Rate,
+    /// `Delivery::delivered` when that segment left, and what has arrived since
+    pub prior_delivered: u64,
+    pub delivered: u64,
+    /// in flight when it left, with it, and what has been lost since
+    pub in_flight: u64,
+    pub lost: u64,
+    /// less was in flight than the path could take
+    pub limited: bool,
+}
+
+/// a segment taken for lost under `Recovery::Rack`, in bytes
+#[derive(Clone, Copy, Debug)]
+pub struct Lost {
+    pub now: Time,
+    pub bytes: u64,
+    /// in flight when it left, and what has been lost since: with it, both
+    pub in_flight: u64,
+    pub lost: u64,
+    /// less was in flight than the path could take
+    pub limited: bool,
+    /// `Delivery::delivered` now
+    pub delivered: u64,
+}
+
+/// what an algorithm that models the path asks for
+#[derive(Clone, Copy, Debug)]
+pub struct Control {
+    pub cwnd: u64,
+    pub pace: Rate,
+    /// what is in flight now is less than the path can take
+    pub limited: bool,
+}
+
+/// one per flow, cloned from the one its `Tcp` was made with
+pub trait CongestionControl: Clone {
+    /// flow `flow` starts. returns the pace of an algorithm that sets one
+    fn start(&mut self, _now: Time, _flow: u32, _window: &Window) -> Option<Rate> {
+        None
+    }
+
+    /// a segment is lost
+    fn on_loss(&mut self, _window: &Window, _lost: &Lost) {}
+
+    /// for an algorithm that sets cwnd and the pace itself, whatever the state of the
+    /// sender. if it does, there is no call of `on_ack`
+    fn on_delivery(&mut self, _window: &Window, _delivery: &Delivery) -> Option<Control> {
+        None
+    }
+
+    /// slow start and congestion avoidance
+    fn on_ack(&mut self, window: &mut Window, ack: &Ack);
+
+    /// congestion found by `cause`, with `flight` bytes sent and not acknowledged.
+    /// returns ssthresh. for `Cause::Ecn` DCTCP sets the window instead, and the call
+    /// only says that cwnd is reduced
+    fn reduce(&mut self, cause: Cause, window: &Window, flight: u64, mss: u64) -> u64;
+}
+
+/// the algorithms written here, so that hosts of one network may differ in theirs
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Algorithm {
+    Reno(Reno),
+    Cubic(Cubic),
+    Bbr(Bbr),
+    Bbr3(Bbr3),
+    Vegas(Vegas),
+}
+
+impl Algorithm {
+    /// RFC 5681 to the letter
+    pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck, 1));
+}
+
+impl CongestionControl for Algorithm {
+    fn start(&mut self, now: Time, flow: u32, window: &Window) -> Option<Rate> {
+        match self {
+            Algorithm::Bbr(bbr) => bbr.start(now, flow, window),
+            Algorithm::Bbr3(bbr) => bbr.start(now, flow, window),
+            _ => None,
+        }
+    }
+
+    fn on_loss(&mut self, window: &Window, lost: &Lost) {
+        if let Algorithm::Bbr3(bbr) = self {
+            bbr.on_loss(window, lost);
+        }
+    }
+
+    fn on_delivery(&mut self, window: &Window, delivery: &Delivery) -> Option<Control> {
+        match self {
+            Algorithm::Bbr(bbr) => bbr.on_delivery(window, delivery),
+            Algorithm::Bbr3(bbr) => bbr.on_delivery(window, delivery),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
+        match self {
+            Algorithm::Reno(reno) => reno.on_ack(window, ack),
+            Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
+            Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
+            Algorithm::Bbr3(bbr) => bbr.on_ack(window, ack),
+            Algorithm::Vegas(vegas) => vegas.on_ack(window, ack),
+        }
+    }
+
+    fn reduce(&mut self, cause: Cause, window: &Window, flight: u64, mss: u64) -> u64 {
+        match self {
+            Algorithm::Reno(reno) => reno.reduce(cause, window, flight, mss),
+            Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
+            Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
+            Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
+            Algorithm::Vegas(vegas) => vegas.reduce(cause, window, flight, mss),
+        }
+    }
+}

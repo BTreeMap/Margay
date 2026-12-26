@@ -6,21 +6,27 @@
 use super::app::Application;
 use super::directory::HostId;
 use super::host::Transport;
-use super::network::{Network, NetworkError};
+use super::network::{Network, NetworkError, SwitchId};
 use super::port::{Link, Queue};
+use super::program::Program;
 use crate::kernel::Duration;
 
+/// ports of a leaf: to each spine in order, then to its hosts. ports of a spine: to each
+/// leaf in order
 pub struct LeafSpine {
     /// leaf by leaf
     pub hosts: Vec<HostId>,
+    /// plane by plane, as are the spines
+    pub leaves: Vec<SwitchId>,
+    pub spines: Vec<SwitchId>,
 }
 
 impl LeafSpine {
     /// one plane. `stack` makes the transport and the application of each host from its
     /// number. `latency` is that of every switch. queues: of every switch port, then of
     /// every host port
-    pub fn new<T: Transport, A: Application>(
-        network: &mut Network<T, A>,
+    pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
+        network: &mut Network<T, A, S>,
         shape: (u32, u32, u32),
         links: (Duration, Link, Link),
         queues: (&[Queue], &[Queue]),
@@ -31,19 +37,26 @@ impl LeafSpine {
 
     /// `planes` fabrics of the same shape. port `p` of a host is on plane `p`, at the
     /// leaf of its number there
-    pub fn planes<T: Transport, A: Application>(
-        network: &mut Network<T, A>,
+    pub fn planes<T: Transport, A: Application, S: Program<T::Header>>(
+        network: &mut Network<T, A, S>,
         planes: u32,
         (leaves, spines, per_leaf): (u32, u32, u32),
         (latency, host_link, fabric_link): (Duration, Link, Link),
         (switch, host): (&[Queue], &[Queue]),
         mut stack: impl FnMut(u32) -> (T, A),
     ) -> Result<LeafSpine, NetworkError> {
-        let mut hosts = Vec::new();
+        let mut fabric = LeafSpine {
+            hosts: Vec::new(),
+            leaves: Vec::new(),
+            spines: Vec::new(),
+        };
+        let hosts = &mut fabric.hosts;
         for plane in 0..planes {
             let above: Vec<_> = (0..spines).map(|_| network.switch(latency)).collect();
+            fabric.spines.extend(&above);
             for at in 0..leaves {
                 let leaf = network.switch(latency);
+                fabric.leaves.push(leaf);
                 for spine in &above {
                     network.link(leaf, *spine, fabric_link, switch)?;
                 }
@@ -57,6 +70,6 @@ impl LeafSpine {
                 }
             }
         }
-        Ok(LeafSpine { hosts })
+        Ok(fabric)
     }
 }

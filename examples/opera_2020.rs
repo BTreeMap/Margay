@@ -1,0 +1,305 @@
+//! web search flows over Opera (Mellette et al., NSDI 2020, figure 9): racks joined by
+//! rotor switches, NDP on the paths that the circuits of the moment make:
+//!   cargo run --release --example opera_2020 -- TOPOLOGY FLOWS [until=100] [window=20] [paths=0] [seed=1] [threads=1]
+//! TOPOLOGY and FLOWS are files of the authors' simulator, `topologies/dynexp_*.txt` and
+//! `Figure9_websearch/opera/traffic_gen/*.htsim`. `paths=1`: every packet takes the path
+//! that the topology file names for its racks. without it the network works out all
+//! shortest paths over the circuits of the moment, and packets are sprayed over them. runs
+//! until `until` milliseconds and prints a line for each flow that ended, as that simulator
+//! does: source, destination, bytes, FCT and start in milliseconds
+
+use margay::kernel::{Duration, Parallel, Time};
+use margay::model::presets::opera_sim_c098613 as preset;
+use margay::model::program::PacketOf;
+use margay::model::program::scheduled::Timetable;
+use margay::model::{
+    Arrivals, Asic, Fault, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record,
+    Rotation, SwitchId, ndp,
+};
+use std::convert::Infallible;
+use std::error::Error;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
+
+type Fail = Box<dyn Error>;
+
+const LINK: Link = Link {
+    speed: preset::SPEED,
+    preamble: 0,
+    ifg: 0,
+    // to or from a host: the least there can be
+    delay: Duration::from_ps(1),
+    loss: Loss::None,
+};
+/// a circuit switch is halfway between two racks
+const FIBER: Link = Link {
+    delay: Duration::from_ps(preset::HOP.as_ps() / 2),
+    ..LINK
+};
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
+
+fn numbers<N: std::str::FromStr>(line: &str) -> Result<Vec<N>, Fail>
+where
+    N::Err: Error + 'static,
+{
+    Ok(line
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?)
+}
+
+struct Topology {
+    hosts: usize,
+    racks: usize,
+    rotors: usize,
+    /// a third of the slices: each ends with the reconfiguration of one rotor
+    period: Duration,
+    /// per slice, rack and rotor: the rack at the other end, or -1
+    circuits: Vec<Vec<i32>>,
+    labels: Labels,
+}
+
+/// the paths of the topology file
+#[derive(Clone)]
+struct Labels {
+    period: Duration,
+    racks: u32,
+    /// per period, source rack and destination rack: the ports on the way
+    ports: Arc<Vec<Vec<u8>>>,
+}
+
+/// the program of every rack switch
+#[derive(Clone, Default)]
+struct Routing {
+    timetable: Arc<Timetable>,
+    /// in place of the timetable
+    labels: Option<Labels>,
+}
+
+/// written by the first switch, which counts as hop 0
+#[derive(Clone, Hash)]
+struct Way {
+    /// part of the timetable, or place in `Labels::ports`
+    route: u32,
+    hop: u8,
+}
+
+impl<H> Program<H> for Routing {
+    type Shim = Option<Way>;
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+        let (here, now, dst) = (asic.number(), asic.now(), packet.dst);
+        if dst.switch == here {
+            return asic.send(dst.port, packet);
+        }
+        let Some(carried) = packet.header.carried() else {
+            return;
+        };
+        let Some(labels) = &self.labels else {
+            let first = || Way {
+                route: self.timetable.part(now),
+                hop: 0,
+            };
+            let part = carried.shim.get_or_insert_with(first).route;
+            return match self.timetable.port(part, here, &mut packet) {
+                Some(port) => asic.send(port, packet),
+                None => asic.discard(packet),
+            };
+        };
+        let way = carried.shim.get_or_insert_with(|| {
+            let periods = labels.ports.len() as u64 / u64::from(labels.racks).pow(2);
+            let period = now.as_ps() / labels.period.as_ps() % periods;
+            Way {
+                route: (period as u32 * labels.racks + here) * labels.racks + dst.switch,
+                hop: 0,
+            }
+        });
+        let port = labels.ports[way.route as usize][usize::from(way.hop)];
+        way.hop += 1;
+        asic.send(port.into(), packet);
+    }
+}
+
+fn topology(path: &str) -> Result<Topology, Fail> {
+    let mut lines = BufReader::new(std::fs::File::open(path)?).lines();
+    let mut line = || {
+        lines
+            .next()
+            .ok_or("the topology ends too soon")?
+            .map_err(Fail::from)
+    };
+    let [hosts, _, rotors, racks] = numbers::<usize>(&line()?)?[..] else {
+        return Err("want hosts, downlinks, uplinks and racks".into());
+    };
+    let [slices, epsilon, delta, dark] = numbers::<u64>(&line()?)?[..] else {
+        return Err("want the number of slices and three times".into());
+    };
+    let guard = Duration::from_ps(epsilon + delta);
+    if (guard, Duration::from_ps(dark)) != (preset::GUARD, preset::RECONFIGURATION) {
+        return Err("a schedule with other times than the preset's".into());
+    }
+    let circuits = (0..slices).map(|_| numbers::<i32>(&line()?));
+    let circuits = circuits.collect::<Result<_, _>>()?;
+    let period = guard + preset::RECONFIGURATION;
+    let mut ports = vec![Vec::new(); slices as usize / 3 * racks * racks];
+    let mut slice = 0;
+    for line in lines {
+        match numbers::<usize>(&line?)?[..] {
+            [] => {}
+            [next] => slice = next,
+            // the three slices of a period have the same paths
+            [from, to, ref path @ ..] if slice % 3 == 0 => {
+                let path = path.iter().map(|port| *port as u8);
+                ports[(slice / 3 * racks + from) * racks + to] = path.collect();
+            }
+            _ => {}
+        }
+    }
+    Ok(Topology {
+        hosts,
+        racks,
+        rotors,
+        period,
+        circuits,
+        labels: Labels {
+            period,
+            racks: racks as u32,
+            ports: Arc::new(ports),
+        },
+    })
+}
+
+impl Topology {
+    /// the matchings of one rotor. it reconfigures at the end of every period in which the
+    /// third slice has no circuit for it
+    fn rotation(&self, rotor: usize) -> Result<Rotation, Fail> {
+        let periods = self.circuits.len() / 3;
+        let row = |slice: usize| (0..self.racks).map(move |rack| (slice, rack));
+        let at = |(slice, rack): (usize, usize)| self.circuits[slice][rack * self.rotors + rotor];
+        let ends: Vec<usize> = (0..periods)
+            .filter(|period| row(3 * period + 2).all(|rack| at(rack) < 0))
+            .collect();
+        let every = periods / ends.len().max(1);
+        let first = *ends.first().ok_or("a rotor that never turns")?;
+        if (0..)
+            .zip(&ends)
+            .any(|(nth, end)| *end != first + nth * every)
+        {
+            return Err("a rotor that does not turn at even times".into());
+        }
+        let matching = |nth: usize| {
+            // the first holds until the first turn, and each other from the period after one
+            let period = (first + 1 + nth * every + periods - every) % periods;
+            let peers = row(3 * period).map(|(slice, rack)| {
+                let peer = at((slice, rack));
+                // a rack that would face itself has no circuit
+                (peer >= 0 && peer as usize != rack).then_some(peer as u32)
+            });
+            peers.collect()
+        };
+        Ok(Rotation {
+            first: Time::ZERO + self.period.times(first as u64) + preset::GUARD,
+            slot: self.period.times(every as u64),
+            matchings: (0..ends.len()).map(matching).collect(),
+        })
+    }
+}
+
+fn main() -> Result<(), Fail> {
+    let args: Vec<String> = std::env::args().collect();
+    let [_, circuits, flows, rest @ ..] = &args[..] else {
+        return Err(
+            "usage: opera_2020 <topology> <flows> [until=100] [window=20] [paths=0] [seed=1] \
+             [threads=1]"
+                .into(),
+        );
+    };
+    let option = |name: &str, default: u64| {
+        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+        (rest.iter().find_map(word)).map_or(Ok(default), |word| word.parse())
+    };
+    let topology = topology(circuits)?;
+    let how = How {
+        until: Time::ZERO + Duration::from_ms(option("until", 100)?),
+        window: option("window", 20)? as u32,
+        seed: option("seed", 1)?,
+        threads: option("threads", 1)? as usize,
+    };
+    let labels = (option("paths", 0)? != 0).then(|| topology.labels.clone());
+    run(&topology, flows, how, labels)
+}
+
+struct How {
+    until: Time,
+    window: u32,
+    seed: u64,
+    threads: usize,
+}
+
+fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Result<(), Fail> {
+    let mut network = Network::with_program(how.seed, Routing::default());
+    network.least_packet(preset::ndp(0).header);
+    let racks: Vec<SwitchId> = (0..topology.racks)
+        .map(|_| network.switch(Duration::ZERO))
+        .collect();
+    let mut hosts = Vec::new();
+    for number in 0..topology.hosts {
+        let rack = racks[number / (topology.hosts / topology.racks)];
+        let random = Random::new(how.seed, number as u32, 0);
+        let ndp = Ndp::new(preset::ndp(how.window), random);
+        hosts.push(network.host(rack, LINK, (&preset::QUEUES, &HOST), ndp, Arrivals)?);
+    }
+    for rotor in 0..topology.rotors {
+        let ocs = network.ocs(preset::RECONFIGURATION);
+        for rack in &racks {
+            network.fiber(*rack, ocs, FIBER, &preset::QUEUES, Duration::ZERO)?;
+        }
+        network.rotate(ocs, topology.rotation(rotor)?)?;
+    }
+    let timetable = Arc::new(network.timetable(preset::GUARD)?);
+    network.program(Routing { timetable, labels });
+
+    let mut started = Vec::new();
+    for line in std::fs::read_to_string(flows)?.lines() {
+        let [from, to, size, start] = numbers::<u64>(line)?[..] else {
+            continue;
+        };
+        let at = Time::ZERO + Duration::from_ns(start);
+        if at > how.until {
+            continue;
+        }
+        let flow = Flow {
+            dst: HostId(to as u32),
+            id: started.len() as u32,
+            size,
+        };
+        network.start(at, hosts[from as usize], flow)?;
+        started.push((from, to, size, at));
+    }
+    let mut run = Parallel::new(network.build()?.inputs, how.threads);
+    let mut trace = Vec::new();
+    run.run(how.until, &mut trace)?;
+    let (mut ended, mut lost) = (0, 0);
+    for (_, _, record) in trace {
+        match record {
+            Record::Transport(ndp::Done { flow, fct, .. }) => {
+                let (from, to, size, at) = started[flow as usize];
+                let ms = |ps: u64| ps as f64 / 1e9;
+                let (fct, at) = (ms(fct.as_ps()), ms(at.as_ps()));
+                println!("FCT {from} {to} {size} {fct:.6} {at:.6}");
+                ended += 1;
+            }
+            Record::Fault(Fault::Trimmed { .. }) => {}
+            Record::Fault(_) => lost += 1,
+            _ => {}
+        }
+    }
+    let (flows, events) = (started.len(), run.delivered());
+    eprintln!("{ended} of {flows} flows ended, {lost} packets lost, {events} events");
+    Ok(())
+}

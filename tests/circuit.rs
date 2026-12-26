@@ -4,10 +4,12 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::program::scheduled::Scheduled;
 use margay::model::{
     Arrivals, Device, Fault, Flow, HostId, Link, Loss, Network, OcsCounters, OcsId, OpenLoop,
-    Queue, Record, Speed, SwitchId, WhileDown, open_loop,
+    Queue, Record, Rotation, Speed, SwitchId, WhileDown, open_loop,
 };
+use std::sync::Arc;
 
 /// 800 Gb/s
 const BYTE: Duration = Duration::from_ps(10);
@@ -31,18 +33,7 @@ const FIRST: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_000);
 /// from a packet's first bit at the circuit switch to its last at the far host: the packet
 /// on the fiber, the fiber on, the far switch, the packet on the host's link, its cable
 const ONWARD: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_080 + 10_000);
-const QUEUES: [Queue; 2] = [
-    Queue {
-        size: 1 << 20,
-        marking: None,
-        trim: None,
-    },
-    Queue {
-        size: 1 << 30,
-        marking: None,
-        trim: None,
-    },
-];
+const QUEUES: [Queue; 2] = [Queue::new(1 << 20), Queue::new(1 << 30)];
 
 type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 
@@ -99,9 +90,7 @@ impl Fabric {
         let mut run = Both::with_checksum(built.inputs);
         let mut trace = Trace::new();
         run.run(pause, &mut trace).unwrap();
-        let by_then = run.node(built.switches[1]).switch().unwrap().ports()[0]
-            .counters()
-            .packets;
+        let by_then = run.node(built.switches[1][0]).port(0).counters().packets;
         run.run(Time::MAX, &mut trace).unwrap();
         let (switches, hosts, ocs) = (built.switches, built.hosts, built.ocs);
         let ran = Ran {
@@ -117,7 +106,7 @@ impl Fabric {
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    switches: Vec<NodeId>,
+    switches: Vec<Vec<NodeId>>,
     hosts: Vec<NodeId>,
     ocs: Vec<NodeId>,
     trace: Trace,
@@ -132,6 +121,12 @@ impl Ran {
         self.trace.iter().filter_map(received).collect()
     }
 
+    /// what host 1 has of the flow from host 0
+    fn arrived(&self) -> open_loop::Arrived {
+        let host = self.run.node(self.hosts[1]).host().unwrap();
+        host.transport().arrived(HostId(0), 0)
+    }
+
     fn counters(&self) -> OcsCounters {
         self.run.node(self.ocs[0]).ocs().unwrap().counters()
     }
@@ -140,9 +135,9 @@ impl Ran {
     fn packets(&self) -> (u64, u64, u64) {
         let hosts = self.hosts.iter().map(|host| self.run.node(*host));
         let sent = hosts.map(|host| host.host().unwrap().port(0).counters().packets);
-        let switches = || self.switches.iter().map(|switch| self.run.node(*switch));
-        let ports = || switches().flat_map(|switch| switch.switch().unwrap().ports());
-        let delivered = switches().map(|switch| switch.switch().unwrap().ports()[0].counters());
+        let switches = || self.switches.iter().map(|ports| self.run.node(ports[0]));
+        let ports = || switches().flat_map(Device::ports);
+        let delivered = switches().map(|switch| switch.port(0).counters());
         let gone = ports().map(|port| port.counters().dropped + port.counters().lost);
         (
             sent.sum(),
@@ -158,19 +153,24 @@ impl Ran {
     }
 }
 
-/// one flow from host 0 to host 1 as it arrives whole or in part
-fn arrived(packets: u64, took: Duration) -> Vec<(Time, open_loop::Done)> {
-    let received = open_loop::Done {
+/// a flow from host 0 that arrived whole
+fn whole(took: Duration) -> Vec<(Time, open_loop::Done)> {
+    let done = open_loop::Done {
         src: HostId(0),
         flow: 0,
-        arrived: open_loop::Arrived {
-            bytes: packets * PAYLOAD,
-            packets,
-            trimmed: 0,
-        },
         fct: took,
     };
-    vec![(Time::ZERO + took, received)]
+    vec![(Time::ZERO + took, done)]
+}
+
+/// `packets` of a flow, the latest of them after `took`
+fn arrived(packets: u64, took: Duration) -> open_loop::Arrived {
+    open_loop::Arrived {
+        bytes: packets * PAYLOAD,
+        packets,
+        trimmed: 0,
+        latest: Time::ZERO + took,
+    }
 }
 
 /// two switches connected by a circuit that is made again every `period` packet times from the
@@ -186,15 +186,17 @@ fn alternating(period: u64, dark: Duration) -> Fabric {
 
 /// dark for 100 packet times and lit for 900, in turn, with packets that begin as the circuit
 /// is lit: packets 0 to 99 of every 1,000 are lost and the other 900 pass, which is
-/// T / (T + d). the last of 10,000 arrives as if nothing had been lost
+/// T / (T + d). the last of 10,000 arrives as if nothing had been lost, and the flow never
+/// completes
 #[test]
 fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     let mut fabric = alternating(1_000, SLOT * 100);
     fabric.send(0, 1, 10_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), vec![])
     );
     let (packets, lost) = (9_000, 1_000);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
@@ -238,9 +240,10 @@ fn a_port_that_holds_while_dark_loses_nothing() {
     let mut fabric = told(WhileDown::Hold);
     fabric.send(0, 1, 9_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), whole(took))
     );
     assert_eq!(ran.counters().lost, 0);
     ran.conserves();
@@ -253,14 +256,36 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
     let mut fabric = told(WhileDown::Drop);
     fabric.send(0, 1, 10_000);
     let ran = fabric.run();
+    let took = SLOT * 9_999 + FIRST + ONWARD;
     assert_eq!(
-        ran.received(),
-        arrived(9_000, SLOT * 9_999 + FIRST + ONWARD)
+        (ran.arrived(), ran.received()),
+        (arrived(9_000, took), vec![])
     );
     let (packets, lost) = (9_000, 0);
     assert_eq!(ran.counters(), OcsCounters { packets, lost });
-    let dropped = ran.run.node(ran.switches[0]).switch().unwrap().ports()[1].counters();
+    let dropped = ran.run.node(ran.switches[0][1]).port(1).counters();
     assert_eq!(dropped.dropped, 1_000);
+    ran.conserves();
+}
+
+/// the same, with a port that sees its light go. it learns of a change after its cable and
+/// the latency of its switch, 260 ns or 25.5 packet times. what it has begun to send until
+/// then is lost, and what was on its way: 27 packets at each change. it goes on 10 ns after
+/// light is back. from there to where the next change stops it are 900 packet times and
+/// 250 ns, in which 925 packets begin, and the rest begin after the last change
+#[test]
+fn a_port_that_sees_its_light_loses_what_is_under_way() {
+    let mut fabric = alternating(1_000, SLOT * 100);
+    (fabric.network)
+        .see_light(fabric.ocs, WhileDown::Hold)
+        .unwrap();
+    fabric.send(0, 1, 10_000);
+    let ran = fabric.run();
+    assert_eq!(ran.counters().lost, 270);
+    let rest = 10_000 - 27 - 9 * 925;
+    let last = SLOT * (9_000 + 100 + rest - 1) + CABLE * 2;
+    let took = FIRST + last + ONWARD;
+    assert_eq!(ran.arrived(), arrived(10_000 - 270, took));
     ran.conserves();
 }
 
@@ -296,11 +321,11 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
         fabric.send(0, 2, 1_000);
         let ran = fabric.run();
         ran.conserves();
-        let [(_, received)] = ran.received()[..] else {
-            panic!("one message, arrived once");
+        assert_eq!(ran.counters().lost, 0);
+        let [(_, done)] = ran.received()[..] else {
+            panic!("one flow, done once");
         };
-        assert_eq!((received.arrived.packets, ran.counters().lost), (1_000, 0));
-        received.fct
+        done.fct
     };
     // on from the relay: the packet on the slow link, its cable, and switch 2
     let relay = WIRE * 2 + CABLE + LATENCY;
@@ -328,7 +353,8 @@ fn circuits_that_stay_are_cables() {
         let mut run = Both::with_checksum(network.build().unwrap().inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        trace
+        let records = trace.into_iter().map(|(time, _, record)| (time, record));
+        records.collect::<Vec<_>>()
     };
     let mut circuits = fabric(2, Duration::from_s(1), Duration::from_s(1));
     circuits.network.connect(circuits.ocs, 0, 1).unwrap();
@@ -391,7 +417,7 @@ fn a_link_that_comes_up_early_sends_at_once() {
     let ran = fabric.run();
     // the first packet is on the fiber at 1 ms, and nine follow it
     let took = Duration::from_ms(1) + CABLE + SLOT * 9 + ONWARD;
-    assert_eq!(ran.received(), arrived(10, took));
+    assert_eq!(ran.received(), whole(took));
     assert_eq!(ran.run.now(), late);
     ran.conserves();
 }
@@ -412,7 +438,7 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;
-    assert_eq!(ran.received(), arrived(10, took));
+    assert_eq!(ran.received(), whole(took));
     assert_eq!(ran.run.now(), late);
     ran.conserves();
 }
@@ -431,7 +457,7 @@ fn a_change_said_from_both_ports_is_one_change() {
         }
         fabric.send(0, 1, 1);
         let ran = fabric.run();
-        assert_eq!(ran.received(), arrived(1, FIRST + ONWARD), "both: {both}");
+        assert_eq!(ran.received(), whole(FIRST + ONWARD), "both: {both}");
         let (packets, lost) = (1, 0);
         assert_eq!(
             ran.counters(),
@@ -440,4 +466,69 @@ fn a_change_said_from_both_ports_is_one_change() {
         );
         ran.conserves();
     }
+}
+
+/// four racks on one packet switch and on one rotor, which goes through the three matchings
+/// of four ports: 100 us each, the first 10 us dark. a packet that enters the network
+/// between rack 0 and rack 1 crosses the rotor if their circuit is lit and has 20 us left,
+/// and takes the packet switch if not. on both ways it knows its time to the picosecond
+#[test]
+fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
+    let us = Duration::from_us;
+    let mut network = Network::with_program(1, Scheduled::default());
+    let ocs = network.ocs(us(10));
+    let core = network.switch(LATENCY);
+    let hosts = [0; 4].map(|_| {
+        let rack = network.switch(LATENCY);
+        let transport = OpenLoop::new(1_000, 64, 1, false);
+        let host = network.host(rack, LINK, (&QUEUES, &QUEUES), transport, Arrivals);
+        network.fiber(rack, ocs, LINK, &QUEUES, us(0)).unwrap();
+        network.link(rack, core, LINK, &QUEUES).unwrap();
+        host.unwrap()
+    });
+    let matchings = [[1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
+    let rotation = Rotation {
+        first: Time::ZERO + us(70),
+        slot: us(100),
+        matchings: matchings.map(|peers| peers.map(Some).to_vec()).to_vec(),
+    };
+    network.rotate(ocs, rotation).unwrap();
+    let timetable = network.timetable(us(20)).unwrap();
+    // each matching has a part, and so has the time between two
+    assert_eq!(timetable.parts(), 6);
+    network.program(Scheduled(Arc::new(timetable)));
+    // when the packet is at its first switch
+    let entered = WIRE + CABLE + LATENCY;
+    for id in 0..700 {
+        let flow = Flow {
+            dst: hosts[1],
+            id,
+            size: PAYLOAD,
+        };
+        let at = Time::ZERO + us(id.into());
+        network.start(at, hosts[0], flow).unwrap();
+    }
+    let built = network.build().unwrap();
+    let mut run = Both::with_checksum(built.inputs);
+    let mut trace = Vec::new();
+    run.run(Time::ZERO + us(1_000), &mut trace).unwrap();
+    assert_eq!(trace.len(), 700);
+    let rest = WIRE + CABLE + LATENCY + WIRE + CABLE;
+    let (over_rotor, over_core) = (rest + CABLE, rest + WIRE + CABLE + LATENCY);
+    let mut crossed = 0;
+    for (_, _, record) in trace {
+        let Record::Transport(open_loop::Done { flow, fct, .. }) = record else {
+            panic!("{record:?}");
+        };
+        // the circuit was last made at 70 - 100 us
+        let held = (us(flow.into()) + entered + us(30)).as_ps() % us(300).as_ps();
+        let lit = held >= us(10).as_ps() && held < us(80).as_ps();
+        crossed += u32::from(lit);
+        assert_eq!(
+            fct,
+            entered + if lit { over_rotor } else { over_core },
+            "{flow}"
+        );
+    }
+    assert_eq!(crossed, 50 + 70 + 70);
 }

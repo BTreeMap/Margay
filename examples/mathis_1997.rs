@@ -9,9 +9,9 @@
 //! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
 //! of 1,460 bytes and 30 ms each way
 
-use margay::kernel::{Duration, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
-use margay::model::tcp::{Config, Tcp};
+use margay::model::tcp::{Algorithm, Config, Increase, Reno, Tcp};
 use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
@@ -19,11 +19,7 @@ use std::num::NonZeroU64;
 /// 100 Gb/s: the link is never the limit
 const BYTE: Duration = Duration::from_ps(80);
 const HEADER: u32 = 40;
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 /// RFC 6298's minimum RTO. above every round trip here
 const MIN_RTO: Duration = Duration::from_s(1);
 /// a lone segment is acknowledged after this long
@@ -69,15 +65,27 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         mss: case.segment,
         header: HEADER,
         delayed_ack: (case.answers == 2).then_some(WAIT),
-        abc_limit: case.abc,
         ..Config::new(MIN_RTO, None)
     };
+    let growth = Algorithm::Reno(Reno::new(Increase::PerAck, case.abc));
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals)?;
+    let receiver = network.host(
+        switch,
+        link,
+        (&ROOMY, &ROOMY),
+        Tcp::new(config, growth),
+        Arrivals,
+    )?;
     // the way from the sender to the switch loses
     let links = [link, Link { loss: lost, ..link }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), Tcp::new(config), Arrivals)?;
+    let sender = network.host(
+        switch,
+        links,
+        (&ROOMY, &ROOMY),
+        Tcp::new(config, growth),
+        Arrivals,
+    )?;
     let flow = Flow {
         dst: receiver,
         id: 0,
@@ -85,7 +93,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     };
     network.start(Time::ZERO, sender, flow)?;
     let Built { inputs, hosts, .. } = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let packet = u64::from(case.segment + HEADER);
     let trip = case.one_way * 2 + BYTE * (2 * packet + 2 * u64::from(HEADER));
     let segment = u64::from(case.segment);

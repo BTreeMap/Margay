@@ -1,9 +1,9 @@
 //! NDP on a fat tree, with htsim's numbers and htsim's connection matrices:
-//!   cargo run --release --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=0]
+//!   cargo run --release --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=1]
 //! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
-//! `threads=0` is the sequential executor; any other number gives the same lines
+//! any number of threads gives the same lines
 
-use margay::kernel::{Duration, Parallel, Sequential, Time};
+use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::{
     Arrivals, Device, FatTree, Flow, Link, Loss, Multipath, Ndp, Network, Queue, Random, Record,
@@ -28,32 +28,24 @@ fn switch(packets: u64) -> [Queue; 2] {
         bytes: 64,
         class: 0,
         newest: true,
+        last_hop: false,
     });
     [
+        Queue::new(2 * packets * 9_000),
         Queue {
-            size: 2 * packets * 9_000,
-            marking: None,
-            trim: None,
-        },
-        Queue {
-            size: packets * 9_000,
-            marking: None,
             trim,
+            ..Queue::new(packets * 9_000)
         },
     ]
 }
 
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
 /// packets the switches trimmed, and packets they dropped
 fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> (u64, u64) {
     let ports = nodes
-        .filter_map(Device::switch)
-        .flat_map(|switch| switch.ports());
+        .filter(|node| node.host().is_none())
+        .flat_map(Device::ports);
     ports.fold((0, 0), |(trimmed, dropped), port| {
         let counters = port.counters();
         (trimmed + counters.trimmed, dropped + counters.dropped)
@@ -65,7 +57,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
             "usage: ndp_2017 <k> <connection matrix> [seed=1] [gbps=100] [queue=15] \
-                    [window=15] [threads=0]"
+                    [window=15] [threads=1]"
                 .into(),
         );
     };
@@ -120,18 +112,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let inputs = network.build()?.inputs;
     let mut trace = Vec::new();
-    let ((trimmed, dropped), events, checksum) = match option("threads", 0)? {
-        0 => {
-            let mut run = Sequential::with_checksum(inputs);
-            run.run(Time::MAX, &mut trace)?;
-            (lost(run.nodes()), run.delivered(), run.checksum())
-        }
-        threads => {
-            let mut run = Parallel::with_checksum(inputs, threads as usize);
-            run.run(Time::MAX, &mut trace)?;
-            (lost(run.nodes()), run.delivered(), run.checksum())
-        }
-    };
+    let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
+    run.run(Time::MAX, &mut trace)?;
+    let (trimmed, dropped) = lost(run.nodes());
     for (time, _, record) in &trace {
         if let Record::Transport(ndp::Done {
             flow,
@@ -144,7 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("ndp::Flow ndp_{from}_{to} finished at {micros:.3} sent again {again}");
         }
     }
-    let checksum = checksum.ok_or("no checksum")?;
+    let (events, checksum) = (run.delivered(), run.checksum().ok_or("no checksum")?);
     println!(
         "flows {} trimmed {trimmed} dropped {dropped} events {events} checksum {checksum}",
         flows.len()

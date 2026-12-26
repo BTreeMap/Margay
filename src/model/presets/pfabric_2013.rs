@@ -1,6 +1,10 @@
 #![doc = include_str!("pfabric-2013.md")]
 
 use super::Source;
+use crate::kernel::Duration;
+use crate::model::port::{MarkAt, Marking, Order, Queue};
+use crate::model::tcp::{Config, Dctcp, Recovery, Reduction};
+use crate::model::workload::FlowSizeCdf;
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -15,3 +19,82 @@ pub const SHAPE: (u32, u32, u32) = (9, 4, 16);
 
 /// Gb/s of a link to a host, and of one between a leaf and a spine
 pub const SPEEDS: (u64, u64) = (10, 40);
+
+/// of a cable, and what a host adds each time a packet enters or leaves it
+pub const DELAYS: (Duration, Duration) = (Duration::from_ns(200), Duration::from_ns(2_500));
+
+/// least remaining flow size first
+pub const QUEUE: Queue = Queue {
+    order: Order::Rank,
+    ..Queue::new(36_000)
+};
+
+/// a window of a BDP at once, and nothing but a short RTO to find losses
+pub const PFABRIC: Config = Config {
+    initial_window: 12,
+    receive_window: Some(15),
+    max_rto: RTO,
+    recovery: Recovery::Timeout,
+    ranked: true,
+    ..Config::new(RTO, None)
+};
+const RTO: Duration = Duration::from_us(45);
+
+/// of the switches under DCTCP
+pub const DCTCP_QUEUE: Queue = Queue {
+    marking: Some(Marking {
+        kmin: 22_500,
+        kmax: 22_500,
+        pmax: Marking::ALWAYS,
+        at: MarkAt::Enqueue,
+        last_hop: true,
+    }),
+    ..Queue::new(225_000)
+};
+
+/// DCTCP as the paper compares with it: no fast retransmit, since switches spray packets
+pub const DCTCP: Config = Config {
+    initial_window: 12,
+    recovery: Recovery::Timeout,
+    ..Config::new(
+        Duration::from_us(200),
+        Some(Dctcp {
+            shift_g: 4,
+            initial_alpha: 1_024,
+            reduction: Reduction::Cwr,
+            min_cwnd: 1,
+        }),
+    )
+};
+
+/// payload of a full packet, in which the two distributions count
+const MSS: u64 = 1_460;
+
+/// flow sizes of the web search cluster of the DCTCP paper
+pub const WEB_SEARCH: FlowSizeCdf<'static> = FlowSizeCdf::read(&[
+    (6 * MSS - 1, 0),
+    (6 * MSS, 1_500),
+    (13 * MSS, 2_000),
+    (19 * MSS, 3_000),
+    (33 * MSS, 4_000),
+    (53 * MSS, 5_300),
+    (133 * MSS, 6_000),
+    (667 * MSS, 7_000),
+    (1_333 * MSS, 8_000),
+    (3_333 * MSS, 9_000),
+    (6_667 * MSS, 9_700),
+    (20_000 * MSS, 10_000),
+]);
+
+/// flow sizes of the data mining cluster of the VL2 paper
+pub const DATA_MINING: FlowSizeCdf<'static> = FlowSizeCdf::read(&[
+    (MSS - 1, 0),
+    (MSS, 5_000),
+    (2 * MSS, 6_000),
+    (3 * MSS, 7_000),
+    (7 * MSS, 8_000),
+    (267 * MSS, 9_000),
+    (2_107 * MSS, 9_500),
+    (66_667 * MSS, 9_900),
+    (666_667 * MSS, 10_000),
+]);

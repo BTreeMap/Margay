@@ -4,25 +4,32 @@
 use super::app::Application;
 use super::directory::HostId;
 use super::host::Transport;
-use super::network::{Network, NetworkError};
+use super::network::{Network, NetworkError, SwitchId};
 use super::port::{Link, Queue};
+use super::program::Program;
 use crate::kernel::Duration;
 
 pub struct FatTree {
     /// edge switch by edge switch, pod by pod
     pub hosts: Vec<HostId>,
+    /// port `p` of a core switch leads to pod `p`: to the first aggregation switch there
+    /// from the first `k / 2` core switches, to the second from the next
+    pub cores: Vec<SwitchId>,
 }
 
 impl FatTree {
-    /// `stack` makes the transport and the application of each host from its number.
-    /// queues: of every switch port, then of every host port
-    pub fn new<T: Transport, A: Application>(
-        network: &mut Network<T, A>,
+    /// `k` is even. `stack` makes the transport and the application of each host from its
+    /// number. queues: of every switch port, then of every host port
+    pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
+        network: &mut Network<T, A, S>,
         k: u32,
         (latency, link): (Duration, Link),
         (switch, host): (&[Queue], &[Queue]),
         mut stack: impl FnMut(u32) -> (T, A),
     ) -> Result<FatTree, NetworkError> {
+        if k == 0 || !k.is_multiple_of(2) {
+            return Err(NetworkError::FatTree(k));
+        }
         let half = k / 2;
         let cores: Vec<_> = (0..half * half).map(|_| network.switch(latency)).collect();
         let mut hosts = Vec::new();
@@ -44,6 +51,6 @@ impl FatTree {
                 }
             }
         }
-        Ok(FatTree { hosts })
+        Ok(FatTree { hosts, cores })
     }
 }

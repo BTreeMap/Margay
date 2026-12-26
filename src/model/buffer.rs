@@ -1,0 +1,178 @@
+//! the packet buffer of a switch, shared by the queues of its ports, and priority flow
+//! control from what each port has put into it.
+//! simplified: a packet counts from its last bit in until its transmission begins, and no
+//! part of the buffer is set aside for a port
+
+use super::packet::Frame;
+use super::port::Port;
+use std::collections::VecDeque;
+
+/// the buffer every switch has
+#[derive(Clone, Copy, Debug)]
+pub struct Buffer {
+    pub size: u64,
+    /// dynamic thresholds (Choudhury and Hahne, 1998): a queue may hold this many times
+    /// the bytes that are free. without it a queue is held to its own size alone
+    pub alpha: Option<Alpha>,
+    pub pfc: Option<Pfc>,
+}
+
+/// a ratio, `Alpha(1, 8)` for one eighth
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Alpha(pub u32, pub u32);
+
+impl Alpha {
+    fn of(self, bytes: u64) -> u64 {
+        bytes * u64::from(self.0) / u64::from(self.1)
+    }
+}
+
+/// priority flow control: an ingress port whose packets of one class hold more of the
+/// buffer than `xoff` pauses that class at the far end of its link
+#[derive(Clone, Copy, Debug)]
+pub struct Pfc {
+    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for
+    pub classes: u32,
+    pub xoff: Xoff,
+    /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
+    pub resume: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Xoff {
+    Bytes(u64),
+    /// this many times the bytes that are free
+    Free(Alpha),
+}
+
+/// what one ingress port holds of one class
+#[derive(Clone, Default)]
+struct Ingress {
+    bytes: u64,
+    paused: bool,
+}
+
+/// the buffer during a run
+#[derive(Clone)]
+pub(super) struct Shared {
+    buffer: Buffer,
+    classes: usize,
+    used: u64,
+    /// most it ever held
+    peak: u64,
+    /// per port and lossless class
+    ingress: Vec<Ingress>,
+    /// per port and lossless class, the packets queued: ingress port, bytes
+    queued: Vec<VecDeque<(u32, u32)>>,
+}
+
+impl Shared {
+    pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
+        let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
+        let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
+        Shared {
+            buffer,
+            classes,
+            used: 0,
+            peak: 0,
+            ingress: vec![Ingress::default(); slots],
+            queued: vec![VecDeque::new(); slots],
+        }
+    }
+
+    pub(super) fn peak(&self) -> u64 {
+        self.peak
+    }
+
+    fn lossless(&self, class: u8) -> Option<Pfc> {
+        let pfc = self.buffer.pfc?;
+        (pfc.classes >> class & 1 != 0).then_some(pfc)
+    }
+
+    /// bytes a queue of `class` that holds `held` may hold now
+    pub(super) fn limit(&self, class: u8, held: u64) -> u64 {
+        let free = self.buffer.size - self.used;
+        let share = match (self.lossless(class), self.buffer.alpha) {
+            (None, Some(alpha)) => alpha.of(free),
+            _ => u64::MAX,
+        };
+        share.min(held + free)
+    }
+
+    fn slot(&self, port: u32, class: u8) -> usize {
+        port as usize * self.classes + usize::from(class)
+    }
+
+    /// the queues of a port went from `before` to `after` bytes without PFC to tell
+    pub(super) fn changed(&mut self, before: u64, after: u64) {
+        self.used = self.used + after - before;
+        self.peak = self.peak.max(self.used);
+    }
+
+    /// a packet of `bytes` that came in at port `from` was queued at port `to`. a pause to
+    /// send on `from`
+    pub(super) fn stored<P>(
+        &mut self,
+        (from, to): (u32, u32),
+        class: u8,
+        bytes: u32,
+    ) -> Option<Frame<P>> {
+        let pfc = self.lossless(class)?;
+        let (from_slot, to_slot) = (self.slot(from, class), self.slot(to, class));
+        self.queued[to_slot].push_back((from, bytes));
+        // a packet a program made or held back came in at no port
+        let ingress = self.ingress.get_mut(from_slot)?;
+        ingress.bytes += u64::from(bytes);
+        let (held, paused) = (ingress.bytes, ingress.paused);
+        let pause = !paused && held > self.xoff(pfc);
+        self.ingress[from_slot].paused |= pause;
+        pause.then_some(Frame::Pause {
+            class,
+            paused: true,
+        })
+    }
+
+    /// the oldest packet of `class` at `port` left. the ingress port it came from, and what
+    /// lifts the pause there
+    pub(super) fn released<P>(&mut self, port: u32, class: u8) -> Option<(u32, Frame<P>)> {
+        let pfc = self.lossless(class)?;
+        let slot = self.slot(port, class);
+        let (from, bytes) = self.queued[slot].pop_front()?;
+        let xoff = self.xoff(pfc);
+        let slot = self.slot(from, class);
+        let ingress = self.ingress.get_mut(slot)?;
+        ingress.bytes -= u64::from(bytes);
+        let resume = ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.resume <= xoff);
+        ingress.paused &= !resume;
+        let lifted = Frame::Pause {
+            class,
+            paused: false,
+        };
+        resume.then_some((from, lifted))
+    }
+
+    /// `port` dropped all it had queued. call until it gives nothing: the pauses that lifts
+    pub(super) fn emptied<P>(&mut self, port: u32) -> Option<(u32, Frame<P>)> {
+        let classes = if self.queued.is_empty() {
+            0
+        } else {
+            self.classes
+        };
+        (0..classes as u8).find_map(|class| {
+            while !self.queued[self.slot(port, class)].is_empty() {
+                let lifted = self.released(port, class);
+                if lifted.is_some() {
+                    return lifted;
+                }
+            }
+            None
+        })
+    }
+
+    fn xoff(&self, pfc: Pfc) -> u64 {
+        match pfc.xoff {
+            Xoff::Bytes(bytes) => bytes,
+            Xoff::Free(alpha) => alpha.of(self.buffer.size - self.used),
+        }
+    }
+}

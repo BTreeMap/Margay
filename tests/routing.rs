@@ -1,0 +1,246 @@
+//! source routing: the numbers below the count of shortest paths name each of them once
+
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, NodeId, Time};
+use margay::model::{
+    Arrivals, Buffer, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
+    open_loop,
+};
+use std::collections::BTreeSet;
+
+const LINK: Link = Link {
+    speed: Speed::gbps(800),
+    preamble: 8,
+    ifg: 12,
+    delay: Duration::from_ns(10),
+    loss: Loss::None,
+};
+const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
+
+/// the shortest paths from switch 0 to the last of `switches`, by the switches they pass,
+/// found by walking every link of `links` onward. every link leads one hop nearer
+fn walked(switches: u32, links: &[(u32, u32)]) -> BTreeSet<Vec<u32>> {
+    let mut open = vec![vec![0]];
+    let mut paths = BTreeSet::new();
+    while let Some(path) = open.pop() {
+        let at = path[path.len() - 1];
+        if at == switches - 1 {
+            paths.insert(path);
+            continue;
+        }
+        for (_, to) in links.iter().filter(|(from, _)| *from == at) {
+            open.push([&path[..], &[*to]].concat());
+        }
+    }
+    paths
+}
+
+/// the switches that a packet with entropy value `entropy` passes from a host at switch 0
+/// to a host at the last one, and the paths the directory counts between them
+fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
+    let mut network = Network::new(1);
+    network.multipath(Multipath::SourceRouting);
+    let made: Vec<_> = (0..switches)
+        .map(|_| network.switch(Duration::ZERO))
+        .collect();
+    for (from, to) in links {
+        let (from, to) = (made[*from as usize], made[*to as usize]);
+        network.link(from, to, LINK, &ROOMY).unwrap();
+    }
+    let hosts = [made[0], made[made.len() - 1]].map(|switch| {
+        let transport = OpenLoop::new(1_000, 64, 0, false);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+        host.unwrap()
+    });
+    // the open-loop sender gives a flow its id as entropy value
+    let flow = Flow {
+        dst: hosts[1],
+        id: entropy,
+        size: 1,
+    };
+    network.start(Time::ZERO, hosts[0], flow).unwrap();
+    let built = network.build().unwrap();
+    let ends = [hosts[0], hosts[1]].map(|host| built.directory.address(host, 0).unwrap());
+    let paths = built.directory.paths(ends[0], ends[1]);
+    let mut run = Both::with_checksum(built.inputs);
+    run.run(Time::MAX, &mut ()).unwrap();
+    let carried = |switch: &u32| {
+        let mut ports = (0..).zip(&built.switches[*switch as usize]);
+        ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
+    };
+    // links lead from lower switches to higher ones
+    ((0..switches).filter(carried).collect(), paths)
+}
+
+/// every number below the count names a path of its own, and higher ones start over
+fn names_every_path(switches: u32, links: &[(u32, u32)]) -> usize {
+    let want = walked(switches, links);
+    let count = want.len() as u32;
+    let mut seen = BTreeSet::new();
+    for entropy in 0..count {
+        let (path, counted) = taken(switches, links, entropy);
+        assert_eq!(counted, count, "{links:?}");
+        assert!(
+            seen.insert(path),
+            "entropy {entropy} takes a path taken before: {links:?}"
+        );
+    }
+    assert_eq!(seen, want, "{links:?}");
+    for entropy in [count, 3 * count + 1, u32::MAX] {
+        assert!(want.contains(&taken(switches, links, entropy).0));
+    }
+    want.len()
+}
+
+/// 0-1-3-5, 0-2-3-5 and 0-2-4-5: of the two next hops of switch 0, one leads to one path
+/// and the other to two
+#[test]
+fn next_hops_that_lead_to_unlike_numbers_of_paths_share_no_path() {
+    let links = [(0, 1), (0, 2), (1, 3), (2, 3), (2, 4), (3, 5), (4, 5)];
+    assert_eq!(names_every_path(6, &links), 3);
+}
+
+/// layers of one to four switches between the two ends, and between two layers in a row
+/// each link with a chance of one half, and at least one from every switch and into every
+/// switch, so that every path is a shortest one
+#[test]
+fn random_layers_are_routed_in_full() {
+    let mut random = Random::new(7, 0, 0);
+    let mut below = |bound: u32| random.below(bound.into()) as u32;
+    let mut most = 0;
+    for _ in 0..40 {
+        // the widths, then the switches of each layer
+        let mut widths = vec![1];
+        widths.extend(
+            (0..1 + below(3))
+                .map(|_| 1 + below(4))
+                .collect::<Vec<u32>>(),
+        );
+        widths.push(1);
+        let mut switches = 0;
+        let layer = |width| {
+            switches += width;
+            switches - width..switches
+        };
+        let layers: Vec<_> = widths.into_iter().map(layer).collect();
+        let mut links = BTreeSet::new();
+        for pair in layers.windows(2) {
+            for from in pair[0].clone() {
+                links.insert((from, pair[1].start + below(pair[1].len() as u32)));
+                links.extend(
+                    pair[1]
+                        .clone()
+                        .filter(|_| below(2) == 0)
+                        .map(|to| (from, to)),
+                );
+            }
+            for to in pair[1].clone() {
+                links.insert((pair[0].start + below(pair[0].len() as u32), to));
+            }
+        }
+        let links: Vec<_> = links.into_iter().collect();
+        most = most.max(names_every_path(switches, &links));
+    }
+    assert!(most > 20, "the largest has {most} paths");
+}
+
+/// three cables between two switches. each cut from either end takes one path of three
+/// away in both directions, and no other
+#[test]
+fn a_cut_cable_is_cut_both_ways() {
+    let flows = |cut: Option<(u32, u32)>| {
+        let mut network = Network::new(1);
+        network.multipath(Multipath::SourceRouting);
+        let switches = [0; 2].map(|_| network.switch(Duration::ZERO));
+        let transport = || OpenLoop::new(1_000, 64, 0, false);
+        // the hosts first at one switch and last at the other: a cable has two numbers
+        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        for _ in 0..3 {
+            network
+                .link(switches[0], switches[1], LINK, &ROOMY)
+                .unwrap();
+        }
+        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let hosts = [left.unwrap(), right.unwrap()];
+        if let Some((switch, port)) = cut {
+            let port = (switches[switch as usize], port);
+            network.cut(Time::ZERO, port, Time::MAX).unwrap();
+        }
+        for (from, to) in [(0, 1), (1, 0)] {
+            for id in 0..3 {
+                let (dst, size) = (hosts[to], 1);
+                network
+                    .start(Time::ZERO, hosts[from], Flow { dst, id, size })
+                    .unwrap();
+            }
+        }
+        let built = network.build().unwrap();
+        let mut run = Both::with_checksum(built.inputs);
+        let mut trace: Vec<(Time, NodeId, Record<open_loop::Done>)> = Vec::new();
+        run.run(Time::MAX, &mut trace).unwrap();
+        let mut done: Vec<(u32, u32)> = (trace.iter())
+            .filter_map(|(_, _, record)| match record {
+                Record::Transport(done) => Some((done.src.0, done.flow)),
+                _ => None,
+            })
+            .collect();
+        done.sort_unstable();
+        done
+    };
+    let all: Vec<(u32, u32)> = (0..2)
+        .flat_map(|src| (0..3).map(move |id| (src, id)))
+        .collect();
+    assert_eq!(flows(None), all);
+    for path in 0..3 {
+        let left: Vec<_> = (all.iter().copied())
+            .filter(|(_, id)| *id != path)
+            .collect();
+        // ports 1 to 3 of one switch and 0 to 2 of the other
+        assert_eq!(flows(Some((0, path + 1))), left);
+        assert_eq!(flows(Some((1, path))), left);
+    }
+}
+
+/// one flow of 400 packets from switch 0 over four switches to the last. each of the four
+/// carries 100, whether the ports of a switch run on their own or share a buffer
+#[test]
+fn packets_take_the_next_hops_in_turn() {
+    for shared in [false, true] {
+        let mut network = Network::new(1);
+        network.multipath(Multipath::RoundRobin);
+        if shared {
+            network.buffer(Buffer {
+                size: 1 << 30,
+                alpha: None,
+                pfc: None,
+            });
+        }
+        let made: Vec<_> = (0..6).map(|_| network.switch(Duration::ZERO)).collect();
+        for middle in &made[1..5] {
+            network.link(made[0], *middle, LINK, &ROOMY).unwrap();
+            network.link(*middle, made[5], LINK, &ROOMY).unwrap();
+        }
+        let hosts = [made[0], made[5]].map(|switch| {
+            let transport = OpenLoop::new(1_000, 64, 0, false);
+            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+            host.unwrap()
+        });
+        let flow = Flow {
+            dst: hosts[1],
+            id: 7,
+            size: 400 * (1_000 - 64),
+        };
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        let built = network.build().unwrap();
+        let mut run = Both::new(built.inputs);
+        run.run(Time::MAX, &mut ()).unwrap();
+        let carried = |port: u32| {
+            let nodes = &built.switches[0];
+            let node = nodes[(port as usize).min(nodes.len() - 1)];
+            run.node(node).port(port).counters().packets
+        };
+        assert_eq!([0, 1, 2, 3].map(carried), [100; 4], "shared: {shared}");
+    }
+}
