@@ -8,7 +8,7 @@ use margay::model::presets::{bbr_2016, dctcp_2010};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
     self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing,
-    Recovery, Reduction, Reno, Segment, Tcp, Window, bbr,
+    Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
@@ -567,9 +567,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "34cb371616765566");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "4cda14552c6e08ba");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "068dfaa1ab58b633");
+    assert_eq!(checksum, "a2b1f041cd685ac7");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "275f4d2e810fa1d8");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "8a5761fd74dfebc9");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -580,7 +580,7 @@ fn marks_do_not_cut_a_window_under_repair() {
         let delay = Duration::from_us(5);
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
-            initial_window: 40,
+            initial_window: 30,
             ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
@@ -1540,4 +1540,225 @@ fn a_switch_tells_a_sender_with_an_ack() {
         let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
         assert_eq!(sender.congestion(0).unwrap().0, Some(Time::ZERO + heard));
     }
+}
+
+/// joins two switches by a wire for each TDN, sends along that of the one in use, and tells
+/// the hosts which it is
+#[derive(Clone)]
+struct Turns(Tdn);
+
+impl Program<Segment> for Turns {
+    type Shim = ();
+    type Message = Tdn;
+    type Timer = Infallible;
+    type Input = Tdn;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn input<X: Asic<Segment, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
+        self.0 = tdn;
+        asic.send_message(2, 0, 40, tdn);
+    }
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        from: u32,
+        packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let to = if from == 2 { self.0.0.into() } else { 2 };
+        asic.send(to, packet);
+    }
+}
+
+/// a window that stays, and that a loss halves
+#[derive(Clone)]
+struct Halves;
+
+impl CongestionControl for Halves {
+    fn on_ack(&mut self, _: &mut Window, _: &Ack) {}
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd / 2
+    }
+}
+
+/// holds the segment that begins at byte `seq` back for `by`, the first time it comes
+#[derive(Clone)]
+struct Holds {
+    seq: u64,
+    by: Duration,
+    held: Vec<PacketOf<Segment, Holds>>,
+}
+
+impl Program<Segment> for Holds {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = ();
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if *seq == self.seq && *ts == Time::ZERO);
+        match packet.header.clone().transport() {
+            Some((header, ())) if first(header) => {
+                self.held.push(packet);
+                asic.timer(self.by, ());
+            }
+            _ => asic.forward(packet),
+        }
+    }
+
+    fn timer<X: Asic<Segment, Self>>(&mut self, (): (), asic: &mut X) {
+        self.held.drain(..).for_each(|packet| asic.forward(packet));
+    }
+}
+
+/// 16 segments leave at once, and a switch holds the fifth back. the ACK of the eighth, the
+/// third of those after it, is back after 30.864 us: the fifth is taken for lost and leaves
+/// again. held for 22.5 us it arrives before its copy, and its ACK is back at 49.764 us with
+/// the time it left at. held for 40 it arrives after its copy, and its ACK says at 67.264 us
+/// that it has arrived twice. both times the window is what it was
+#[test]
+fn a_reduction_for_what_was_only_late_is_taken_back() {
+    let sixteen = 16 * 1_460;
+    for (held, known) in [(22_500, 49_764), (40_000, 67_264)] {
+        let by = Duration::from_ns(held);
+        let mut network = Network::with_program(
+            1,
+            Holds {
+                seq: 4 * 1_460,
+                by,
+                held: Vec::new(),
+            },
+        );
+        let switch = network.switch(Duration::ZERO);
+        let config = Config {
+            initial_window: 16,
+            recovery: Recovery::Rack,
+            ..Config::new(MIN_RTO, None)
+        };
+        for _ in 0..2 {
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            let tcp = Tcp::new(config, Halves);
+            (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
+        }
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 100 * 1_460,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        let (inputs, _) = network.build().unwrap();
+        let mut trace = Trace::new();
+        Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+        let windows = trace.iter().filter_map(|(at, _, record)| match record {
+            Record::Transport(tcp::Record::CwndReduced { cwnd, .. }) => {
+                Some((*at, "reduced", *cwnd))
+            }
+            Record::Transport(tcp::Record::CwndRestored { cwnd, .. }) => {
+                Some((*at, "restored", *cwnd))
+            }
+            _ => None,
+        });
+        let at = |ns| Time::ZERO + Duration::from_ns(ns);
+        assert_eq!(
+            windows.collect::<Vec<_>>(),
+            [
+                (at(30_864), "reduced", sixteen / 2),
+                (at(known), "restored", sixteen)
+            ]
+        );
+        let last = trace.last().map(|(.., record)| record);
+        assert!(matches!(
+            last,
+            Some(Record::Transport(tcp::Record::Done {
+                retransmits: 1,
+                timeouts: 0,
+                ..
+            }))
+        ));
+    }
+}
+
+/// grows by a quarter of what is acknowledged
+#[derive(Clone)]
+struct Slowly;
+
+impl CongestionControl for Slowly {
+    fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
+        window.cwnd += ack.acked / 4;
+    }
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd / 2
+    }
+}
+
+/// 16 segments leave at once and are all on a wire of 20 us when one of 2 us takes its turn.
+/// the ACK of the first is back after 29.7 us and lets 16 more out, which arrive from 37.3 us
+/// on, before the last six of the others. TCP takes that for loss. TDTCP does not: it sends
+/// nothing again. it has a window for each wire, 20 segments for the first once the 16 are
+/// acknowledged, and that is there when the wire is
+#[test]
+fn a_sender_has_a_window_and_losses_for_each_tdn() {
+    let flow = |tdns: u8| {
+        let config = Config {
+            tdns,
+            initial_window: 16,
+            recovery: Recovery::Rack,
+            ..Config::new(MIN_RTO, None)
+        };
+        let mut network = Network::with_program(1, Turns(Tdn(0)));
+        let switches = [(); 2].map(|()| network.switch(Duration::ZERO));
+        for us in [20, 2] {
+            let wire = link(BYTE, Duration::from_us(us));
+            network
+                .link(switches[0], switches[1], wire, &ROOMY)
+                .unwrap();
+        }
+        for switch in switches {
+            let tcp = Tcp::new(config, Slowly);
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            (network.host(switch, link(BYTE, Duration::from_us(1)), queues, tcp, ())).unwrap();
+        }
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 200 * 1_460,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        for (us, tdn) in [(22, 1), (100, 0)] {
+            for switch in switches {
+                let at = Time::ZERO + Duration::from_us(us);
+                network.program_input(at, switch, Tdn(tdn)).unwrap();
+            }
+        }
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Both::new(inputs);
+        let (mut trace, mut windows) = (Trace::new(), Vec::new());
+        // before the first turn and after it, and before the second and after it
+        for us in [22, 35, 100, 105] {
+            run.run(Time::ZERO + Duration::from_us(us), &mut trace)
+                .unwrap();
+            let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
+            windows.push(sender.cwnd(0).unwrap() / 1_460);
+        }
+        run.run(Time::MAX, &mut trace).unwrap();
+        let retransmits = trace.iter().find_map(|(.., record)| match record {
+            Record::Transport(tcp::Record::Done { retransmits, .. }) => Some(*retransmits),
+            _ => None,
+        });
+        (retransmits.unwrap(), windows)
+    };
+    let (retransmits, windows) = flow(2);
+    assert_eq!((retransmits, windows[1], windows[3]), (0, 16, 20));
+    assert!(windows[2] > 20);
+    assert!(flow(1).0 > 0);
 }

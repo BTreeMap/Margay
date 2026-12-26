@@ -1,14 +1,15 @@
 //! the sending end of a flow
 
-use super::board::{Board, News};
-use super::congestion::{Ack, CaState, CongestionControl, Delivery, LostSegment, Window};
-use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Timer};
+use super::board::Board;
+use super::congestion::{
+    Ack, CaState, CongestionControl, Delivery, LostSegment, RateSample, Window,
+};
+use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Tdn, Timer};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
 use crate::model::packet::{Address, Ecn, Packet, Trim};
 use crate::model::rate::Rate;
-use std::ops::Range;
 
 /// names as RFC 793, RFC 5681, RFC 6298, RFC 6582 and RFC 8985 have them
 #[derive(Clone)]
@@ -16,25 +17,17 @@ pub(super) struct Sender<C> {
     pub flow: Flow,
     dst: Address,
     pub began: Time,
-    pub congestion: C,
     pub snd_una: u64,
     /// next to leave. NewReno sets it back to `snd_una` after an RTO. unused with RACK
     snd_nxt: u64,
     /// first byte never sent
     snd_max: u64,
-    pub cwnd: u64,
-    ssthresh: u64,
-    /// the most in flight of late, and what `snd_una` has to reach for that to be long ago
-    peak: (u64, u64),
+    /// of the TDN in use
+    pub path: Path<C>,
+    others: Vec<Path<C>>,
     dupacks: u32,
     /// `SafeACK` of RFC 9937: the last ACK acknowledged new data and showed no loss
     safe_ack: bool,
-    state: State,
-    /// everything sent when the last loss was found. until `snd_una` reaches it there is no
-    /// second reduction
-    recover: u64,
-    /// picoseconds, once there is a sample
-    srtt_rttvar: Option<(u64, u64)>,
     rto: Duration,
     /// when the RTO expires, if anything is unacknowledged
     rto_at: Option<Time>,
@@ -46,9 +39,42 @@ pub(super) struct Sender<C> {
     /// when the next segment may leave by the pace, and whether a timer is pending for it
     paced_until: Time,
     waits: bool,
-    pub dctcp: Alpha,
     pub retransmits: u32,
     pub timeouts: u32,
+}
+
+/// what a sender knows of the path that its segments take in one TDN
+#[derive(Clone)]
+pub(super) struct Path<C> {
+    tdn: Tdn,
+    pub congestion: C,
+    pub cwnd: u64,
+    ssthresh: u64,
+    /// the most in flight of late, and what `snd_una` has to reach for that to be long ago
+    peak: (u64, u64),
+    state: State,
+    /// everything sent when the last loss was found. until `snd_una` reaches it there is no
+    /// second reduction
+    recover: u64,
+    undo: Option<Undo>,
+    /// picoseconds, once there is a sample
+    srtt_rttvar: Option<(u64, u64)>,
+    pub dctcp: Alpha,
+}
+
+/// a reduction for loss, which may turn out to be for nothing
+#[derive(Clone, Copy)]
+struct Undo {
+    /// before it
+    window: Window,
+    /// `snd_una` then. what arrives twice from before it is of an earlier one
+    una: u64,
+    /// when the first segment left again
+    since: Option<Time>,
+    /// segments that left again, without those that arrived twice
+    again: u32,
+    /// the first ACK of new data after `since` has come, and is for one of them
+    lost: bool,
 }
 
 /// of a connection between two flows
@@ -56,20 +82,15 @@ pub(super) struct Sender<C> {
 pub(super) struct Kept<C> {
     pub dst: HostId,
     since: Time,
-    congestion: C,
-    cwnd: u64,
-    ssthresh: u64,
-    srtt_rttvar: Option<(u64, u64)>,
+    path: Path<C>,
+    others: Vec<Path<C>>,
     rto: Duration,
-    alpha: u64,
 }
 
 /// RFC 8985
 #[derive(Clone)]
 struct Rack {
     board: Board,
-    /// when the next segment is due to be taken for lost
-    reorder_at: Option<Time>,
     /// when a tail loss probe is due
     probe_at: Option<Time>,
     /// the probe not yet acknowledged: `snd_max` once it had left, and when it left if it
@@ -122,6 +143,23 @@ struct Prr {
     prr_out: u64,
 }
 
+/// what an ACK says of every path
+#[derive(Clone, Copy)]
+struct Heard {
+    ts_echo: Time,
+    ece: bool,
+    /// a segment has arrived twice, and starts here or after it
+    dsack: Option<u64>,
+    /// in use at the receiver when it left
+    tdn: Tdn,
+    /// `snd_una` has moved
+    advanced: bool,
+    /// a tail loss probe has repaired a loss
+    repaired: bool,
+    prior_in_flight: u64,
+    sample: Option<RateSample>,
+}
+
 const ONE: u64 = 1 << 20;
 
 impl<C: CongestionControl> Sender<C> {
@@ -132,33 +170,24 @@ impl<C: CongestionControl> Sender<C> {
         began: Time,
     ) -> Sender<C> {
         let mss = u64::from(config.mss);
-        let window = Window {
-            cwnd: u64::from(config.initial_window) * mss,
-            ssthresh: u64::MAX,
-        };
+        let path = |tdn| Path::new(config, Tdn(tdn), congestion.clone());
         let mut sender = Sender {
             flow,
             dst,
             began,
-            congestion,
             snd_una: 0,
             snd_nxt: 0,
             snd_max: 0,
-            cwnd: window.cwnd,
-            ssthresh: window.ssthresh,
-            peak: (0, 0),
+            path: path(0),
+            others: (1..config.tdns).map(path).collect(),
             dupacks: 0,
             safe_ack: false,
-            state: State::Open,
-            recover: 0,
-            srtt_rttvar: None,
             rto: config.min_rto,
             rto_at: None,
             timer: None,
             rack: (config.recovery != Recovery::NewReno).then(|| {
                 Box::new(Rack {
-                    board: Board::new(mss, flow.size, began),
-                    reorder_at: None,
+                    board: Board::new(mss, flow.size, began, config.tdns),
                     probe_at: None,
                     probe: None,
                 })
@@ -166,67 +195,88 @@ impl<C: CongestionControl> Sender<C> {
             pacing_rate: None,
             paced_until: began,
             waits: false,
-            dctcp: Alpha {
-                value: config.dctcp.map_or(0, |dctcp| {
-                    u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024
-                }),
-                ..Alpha::default()
-            },
             retransmits: 0,
             timeouts: 0,
         };
-        sender.pacing_rate = sender.congestion.start(began, flow.id, &window);
+        let window = sender.window();
+        sender.pacing_rate = sender.path.congestion.start(began, flow.id, &window);
         assert!(
-            sender.pacing_rate.is_none() || config.recovery == Recovery::Rack,
-            "a congestion control that sets the pacing rate needs Recovery::Rack"
+            sender.pacing_rate.is_none() || config.recovery == Recovery::Rack && config.tdns == 1,
+            "a congestion control that sets the pacing rate needs Recovery::Rack and one TDN"
         );
         sender
     }
 
-    /// what the next flow to the same host begins with
-    pub fn keep(self, now: Time) -> Kept<C> {
-        Kept {
-            dst: self.flow.dst,
-            since: now,
-            congestion: self.congestion,
-            cwnd: self.cwnd,
-            ssthresh: self.ssthresh,
-            srtt_rttvar: self.srtt_rttvar,
-            rto: self.rto,
-            alpha: self.dctcp.value,
+    /// from now on segments leave in `tdn`, and what is asked is about its path
+    pub fn use_tdn(&mut self, tdn: Tdn) {
+        if tdn == self.path.tdn {
+            return;
+        }
+        if let Some(other) = self.others.iter_mut().find(|path| path.tdn == tdn) {
+            std::mem::swap(&mut self.path, other);
+        }
+        if let Some(rack) = &mut self.rack {
+            rack.board.use_tdn(tdn);
         }
     }
 
-    pub fn go_on(&mut self, config: &Config, kept: Kept<C>) {
+    /// `act` with each TDN in use, one after another
+    fn in_each_tdn(&mut self, mut act: impl FnMut(&mut Sender<C>)) {
+        let used = self.path.tdn;
+        for tdn in 0..=self.others.len() as u8 {
+            self.use_tdn(Tdn(tdn));
+            act(self);
+        }
+        self.use_tdn(used);
+    }
+
+    /// the largest of what `of` makes of SRTT and RTTVAR. it is not known by which path an
+    /// ACK will come
+    fn slowest(&self, of: impl Fn(u64, u64) -> u64) -> Duration {
+        let paths = std::iter::once(&self.path).chain(&self.others);
+        let rtts = paths.filter_map(|path| path.srtt_rttvar);
+        let slowest = rtts.map(|(srtt, rttvar)| of(srtt, rttvar)).max();
+        Duration::from_ps(slowest.unwrap_or(0))
+    }
+
+    /// what the next flow to the same host begins with
+    pub fn keep(mut self, now: Time) -> Kept<C> {
+        self.use_tdn(Tdn(0));
+        Kept {
+            dst: self.flow.dst,
+            since: now,
+            path: self.path,
+            others: self.others,
+            rto: self.rto,
+        }
+    }
+
+    pub fn go_on(&mut self, config: &Config, mut kept: Kept<C>) {
         if self.pacing_rate.is_some() {
             return;
         }
         let rested = self.began - kept.since > kept.rto;
         let first = u64::from(config.initial_window) * u64::from(config.mss);
-        self.cwnd = if rested {
-            kept.cwnd.min(first)
-        } else {
-            kept.cwnd
-        };
-        (self.congestion, self.ssthresh) = (kept.congestion, kept.ssthresh);
-        (self.srtt_rttvar, self.rto) = (kept.srtt_rttvar, kept.rto);
-        self.dctcp.value = kept.alpha;
+        let most = if rested { first } else { u64::MAX };
+        kept.path.renew(most);
+        kept.others.iter_mut().for_each(|path| path.renew(most));
+        (self.path, self.others, self.rto) = (kept.path, kept.others, kept.rto);
     }
 
     /// in fast recovery
     pub fn recovers(&self) -> bool {
-        matches!(self.state, State::NewReno { .. } | State::Fast(_))
+        matches!(self.path.state, State::NewReno { .. } | State::Fast(_))
     }
 
     /// a loss is not repaired yet
     fn repairs(&self) -> bool {
-        self.recovers() || matches!(self.state, State::Loss)
+        self.recovers() || matches!(self.path.state, State::Loss)
     }
 
     fn window(&self) -> Window {
         Window {
-            cwnd: self.cwnd,
-            ssthresh: self.ssthresh,
+            cwnd: self.path.cwnd,
+            ssthresh: self.path.ssthresh,
         }
     }
 
@@ -239,7 +289,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     fn srtt(&self) -> Duration {
-        Duration::from_ps(self.srtt_rttvar.map_or(0, |(srtt, _)| srtt))
+        Duration::from_ps(self.path.srtt_rttvar.map_or(0, |(srtt, _)| srtt))
     }
 
     fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Segment> {
@@ -280,7 +330,7 @@ impl<C: CongestionControl> Sender<C> {
             && let Some(seq) = self.next()
         {
             let len = u64::from(config.mss).min(self.flow.size - seq);
-            let window = self.cwnd.min(config.room());
+            let window = self.path.cwnd.min(config.room());
             let room = match &self.rack {
                 Some(rack) => window.saturating_sub(rack.board.in_flight()),
                 None => (self.snd_una + window).saturating_sub(self.snd_nxt),
@@ -292,8 +342,8 @@ impl<C: CongestionControl> Sender<C> {
             burst -= 1;
         }
         let flight = self.flight();
-        if flight > self.peak.0 || self.snd_una >= self.peak.1 {
-            self.peak = (flight, self.snd_max);
+        if flight > self.path.peak.0 || self.snd_una >= self.path.peak.1 {
+            self.path.peak = (flight, self.snd_max);
         }
         if acked || burst < most {
             self.schedule_probe(config, nic.now());
@@ -322,13 +372,20 @@ impl<C: CongestionControl> Sender<C> {
 
     fn send(&mut self, seq: u64, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         let end = (seq + u64::from(config.mss)).min(self.flow.size);
-        let again = match &mut self.rack {
-            Some(rack) => rack.board.leaves(seq, nic.now()),
-            None => seq < self.snd_max,
-        };
-        self.retransmits += u32::from(again);
+        self.retransmits += u32::from(seq < self.snd_max);
+        if let Some(rack) = &mut self.rack
+            && let Some(tdn) = rack.board.leaves(seq, nic.now())
+        {
+            // what it was lost in, whichever it leaves in now
+            let mut paths = std::iter::once(&mut self.path).chain(&mut self.others);
+            let path = paths.find(|path| path.tdn == tdn);
+            if let Some(undo) = path.and_then(|path| path.undo.as_mut()) {
+                undo.since.get_or_insert(nic.now());
+                undo.again += 1;
+            }
+        }
         nic.send(0, self.packet(config, seq, nic));
-        if let State::Prr(prr) | State::Fast(prr) = &mut self.state {
+        if let State::Prr(prr) | State::Fast(prr) = &mut self.path.state {
             prr.prr_out += end - seq;
         }
         if let Some(pace) = self.pacing_rate {
@@ -353,7 +410,7 @@ impl<C: CongestionControl> Sender<C> {
             return;
         };
         if let Some(rack) = &self.rack {
-            let due = [rack.reorder_at, rack.probe_at].into_iter().flatten();
+            let due = [rack.board.due(), rack.probe_at].into_iter().flatten();
             deadline = due.fold(deadline, Time::min);
         }
         if self.timer.is_none_or(|timer| timer > deadline) {
@@ -366,12 +423,12 @@ impl<C: CongestionControl> Sender<C> {
     /// RFC 8985, 7.2: after two RTTs without an ACK a probe will find a loss at the tail
     /// that the RTO would have to
     fn schedule_probe(&mut self, config: &Config, now: Time) {
-        let srtt = self.srtt();
-        let quiet = matches!(self.state, State::Open | State::Cwr | State::Prr(_));
+        let srtt = self.slowest(|srtt, _| srtt);
+        let quiet = matches!(self.path.state, State::Open | State::Cwr | State::Prr(_));
         let Some(rack) = &mut self.rack else {
             return;
         };
-        let in_flight = rack.board.in_flight();
+        let in_flight = rack.board.in_flight_in_all();
         rack.probe_at = None;
         if quiet
             && config.recovery == Recovery::Rack
@@ -394,6 +451,10 @@ impl<C: CongestionControl> Sender<C> {
         };
         let new = self.snd_max < self.flow.size;
         let seq = if new { self.snd_max } else { rack.board.last() };
+        if !new {
+            // that it arrives twice says nothing of the last reduction
+            self.path.undo = None;
+        }
         self.send(seq, config, nic);
         self.rto_at = Some(nic.now() + self.rto);
         if let Some(rack) = &mut self.rack {
@@ -404,12 +465,12 @@ impl<C: CongestionControl> Sender<C> {
 
     /// RFC 6298, in picoseconds
     fn rtt_sample(&mut self, rtt: u64, config: &Config) {
-        let (srtt, rttvar) = match self.srtt_rttvar {
+        let (srtt, rttvar) = match self.path.srtt_rttvar {
             None => (rtt, rtt / 2),
             Some((srtt, rttvar)) => ((srtt * 7 + rtt) / 8, (rttvar * 3 + srtt.abs_diff(rtt)) / 4),
         };
-        self.srtt_rttvar = Some((srtt, rttvar));
-        let rto = Duration::from_ps(srtt + rttvar * 4);
+        self.path.srtt_rttvar = Some((srtt, rttvar));
+        let rto = self.slowest(|srtt, rttvar| srtt + rttvar * 4);
         self.rto = rto.max(config.min_rto).min(config.max_rto);
     }
 
@@ -423,7 +484,7 @@ impl<C: CongestionControl> Sender<C> {
         ece: bool,
         nic: &mut impl Nic<Tcp<C>>,
     ) {
-        let (alpha, shift_g) = (&mut self.dctcp, dctcp.shift_g);
+        let (alpha, shift_g) = (&mut self.path.dctcp, dctcp.shift_g);
         alpha.seen.0 += acked;
         alpha.seen.1 += if ece { acked } else { 0 };
         if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
@@ -432,23 +493,23 @@ impl<C: CongestionControl> Sender<C> {
             (alpha.seen, alpha.window_end) = ((0, 0), self.snd_max);
         }
         if ece && self.snd_una > alpha.cwr_end && !self.repairs() {
-            self.dctcp.cwr_end = self.snd_max;
-            let reduced = self.cwnd - (self.cwnd * self.dctcp.value / ONE) / 2;
+            self.path.dctcp.cwr_end = self.snd_max;
+            let reduced = self.path.cwnd - (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
             let mss = u64::from(config.mss);
             self.reduced(Cause::Ecn, mss);
             let min_cwnd = u64::from(dctcp.min_cwnd.max(1)) * mss;
             if dctcp.reduction == Reduction::Prr {
-                self.ssthresh = reduced.max(min_cwnd);
-                self.state = State::Prr(Prr::new(self.ssthresh, self.cwnd));
+                self.path.ssthresh = reduced.max(min_cwnd);
+                self.path.state = State::Prr(Prr::new(self.path.ssthresh, self.path.cwnd));
                 self.prr(acked, mss);
             } else {
-                self.cwnd = reduced.max(min_cwnd);
-                self.ssthresh = self.cwnd;
+                self.path.cwnd = reduced.max(min_cwnd);
+                self.path.ssthresh = self.path.cwnd;
                 if dctcp.reduction == Reduction::Cwr {
-                    self.state = State::Cwr;
+                    self.path.state = State::Cwr;
                 }
             }
-            self.record(Cause::Ecn, self.ssthresh, nic);
+            self.record(Cause::Ecn, self.path.ssthresh, nic);
         }
     }
 
@@ -456,7 +517,7 @@ impl<C: CongestionControl> Sender<C> {
     /// tcp_cwnd_reduction, in bytes
     fn prr(&mut self, acked: u64, mss: u64) {
         let flight = self.flight();
-        let (State::Prr(prr) | State::Fast(prr)) = &mut self.state else {
+        let (State::Prr(prr) | State::Fast(prr)) = &mut self.path.state else {
             return;
         };
         prr.prr_delivered += acked;
@@ -470,7 +531,7 @@ impl<C: CongestionControl> Sender<C> {
         };
         // the first ACK always lets a segment out
         let may = if prr.prr_out == 0 { may.max(mss) } else { may };
-        self.cwnd = flight + may;
+        self.path.cwnd = flight + may;
     }
 
     /// ssthresh from the congestion control, for congestion found by `cause`
@@ -478,9 +539,11 @@ impl<C: CongestionControl> Sender<C> {
         let mut flight = self.snd_max - self.snd_una;
         // with SACK that also counts what has arrived after a gap
         if self.rack.is_some() {
-            flight = flight.min(self.cwnd);
+            flight = flight.min(self.path.cwnd);
         }
-        self.congestion.reduce(cause, &self.window(), flight, mss)
+        self.path
+            .congestion
+            .reduce(cause, &self.window(), flight, mss)
     }
 
     fn record(&self, cause: Cause, cwnd: u64, nic: &mut impl Nic<Tcp<C>>) {
@@ -499,20 +562,20 @@ impl<C: CongestionControl> Sender<C> {
         let now = nic.now();
         let mss = u64::from(config.mss);
         // everything sent before the reduction for ECN is acknowledged
-        let cwr_done = self.snd_una > self.dctcp.cwr_end;
-        if let (State::Prr(prr), true) = (&self.state, cwr_done) {
-            self.cwnd = prr.ssthresh;
+        let cwr_done = self.snd_una > self.path.dctcp.cwr_end;
+        if let (State::Prr(prr), true) = (&self.path.state, cwr_done) {
+            self.path.cwnd = prr.ssthresh;
         }
-        if cwr_done && !matches!(self.state, State::Loss) {
-            self.state = State::Open;
+        if cwr_done && !matches!(self.path.state, State::Loss) {
+            self.path.state = State::Open;
         }
         self.prr(acked, mss);
         // Linux starts the next reduction before it would grow cwnd
         let uses_prr = |dctcp: Dctcp| dctcp.reduction == Reduction::Prr;
         let reduce_again = ece && cwr_done && config.dctcp.is_some_and(uses_prr);
         // a window that is not half used says nothing about the path (RFC 7661)
-        let used = self.peak.0 * 2 >= self.cwnd;
-        if used && matches!(self.state, State::Open | State::Loss) && !reduce_again {
+        let used = self.path.peak.0 * 2 >= self.path.cwnd;
+        if used && matches!(self.path.state, State::Open | State::Loss) && !reduce_again {
             let mut window = self.window();
             let ack = Ack {
                 now,
@@ -523,8 +586,8 @@ impl<C: CongestionControl> Sender<C> {
                 ece,
                 signal: nic.signal(),
             };
-            self.congestion.on_ack(&mut window, &ack);
-            (self.cwnd, self.ssthresh) = (window.cwnd, window.ssthresh);
+            self.path.congestion.on_ack(&mut window, &ack);
+            (self.path.cwnd, self.path.ssthresh) = (window.cwnd, window.ssthresh);
         }
     }
 
@@ -535,30 +598,25 @@ impl<C: CongestionControl> Sender<C> {
             sack,
             ts_echo,
             ece,
+            tdn,
             ..
         } = header
         else {
             return false;
         };
         if self.rack.is_some() {
-            let first = ack + u64::from(sack.0);
-            self.with_rack(
-                config,
-                (ack, first..first + u64::from(sack.1)),
-                (ts_echo, ece),
-                nic,
-            );
+            self.with_rack(config, (ack, sack), (ts_echo, ece, tdn), nic);
         } else {
             self.with_newreno(config, ack, (ts_echo, ece), nic);
         }
-        if let (Some(pacing), Some((srtt, _))) = (config.pacing, self.srtt_rttvar) {
-            let slow = self.cwnd < self.ssthresh;
+        if let (Some(pacing), Some((srtt, _))) = (config.pacing, self.path.srtt_rttvar) {
+            let slow = self.path.cwnd < self.path.ssthresh;
             let percent = if slow {
                 pacing.slow_start
             } else {
                 pacing.avoidance
             };
-            let window = self.cwnd.min(config.room());
+            let window = self.path.cwnd.min(config.room());
             self.pacing_rate = Some(Rate::per(
                 window * u64::from(percent) / 100,
                 Duration::from_ps(srtt),
@@ -582,42 +640,45 @@ impl<C: CongestionControl> Sender<C> {
             let acked = ack - self.snd_una;
             (self.snd_una, self.snd_nxt) = (ack, self.snd_nxt.max(ack));
             // the RTO starts again, but in a recovery with the first partial ACK alone
-            if !matches!(self.state, State::NewReno { partial: true }) || ack >= self.recover {
+            if !matches!(self.path.state, State::NewReno { partial: true })
+                || ack >= self.path.recover
+            {
                 self.rto_at = None;
             }
             self.rtt_sample((nic.now() - ts_echo).as_ps(), config);
             if !self.recovers() {
                 self.dupacks = 0;
                 self.grow(config, acked, (ts_echo, ece), nic);
-            } else if ack >= self.recover {
+            } else if ack >= self.path.recover {
                 // full ACK: recovery ends
-                self.cwnd = self.ssthresh.min(self.flight().max(mss) + mss);
-                (self.state, self.dupacks) = (State::Open, 0);
+                self.path.cwnd = self.path.ssthresh.min(self.flight().max(mss) + mss);
+                (self.path.state, self.dupacks) = (State::Open, 0);
             } else {
                 // partial ACK: one more segment was lost
-                self.cwnd = self.cwnd.saturating_sub(acked) + mss;
-                self.state = State::NewReno { partial: true };
+                self.path.cwnd = self.path.cwnd.saturating_sub(acked) + mss;
+                self.path.state = State::NewReno { partial: true };
                 self.retransmit(config, nic);
             }
             if let Some(dctcp) = config.dctcp {
-                let counted = acked.min(self.dctcp.ahead);
-                self.dctcp.ahead -= counted;
+                let counted = acked.min(self.path.dctcp.ahead);
+                self.path.dctcp.ahead -= counted;
                 self.ecn_echo(config, dctcp, acked - counted, ece, nic);
             }
         } else if ack == self.snd_una && self.snd_una < self.snd_max {
             // it says that one segment has arrived, and whether with CE, as any ACK does
             if let Some(dctcp) = config.dctcp {
-                self.dctcp.ahead += mss;
+                self.path.dctcp.ahead += mss;
                 self.ecn_echo(config, dctcp, mss, ece, nic);
             }
             self.dupacks += 1;
             if self.recovers() {
-                self.cwnd += mss;
-            } else if self.dupacks == 3 && self.snd_una >= self.recover {
-                self.ssthresh = self.reduced(Cause::DupAcks, mss);
-                self.cwnd = self.ssthresh + 3 * mss;
-                (self.state, self.recover) = (State::NewReno { partial: false }, self.snd_max);
-                self.record(Cause::DupAcks, self.ssthresh, nic);
+                self.path.cwnd += mss;
+            } else if self.dupacks == 3 && self.snd_una >= self.path.recover {
+                self.path.ssthresh = self.reduced(Cause::DupAcks, mss);
+                self.path.cwnd = self.path.ssthresh + 3 * mss;
+                (self.path.state, self.path.recover) =
+                    (State::NewReno { partial: false }, self.snd_max);
+                self.record(Cause::DupAcks, self.path.ssthresh, nic);
                 self.retransmit(config, nic);
             } else if config.limited_transmit
                 && self.dupacks < 3
@@ -632,19 +693,20 @@ impl<C: CongestionControl> Sender<C> {
     fn with_rack(
         &mut self,
         config: &Config,
-        (ack, sack): (u64, Range<u64>),
-        (ts_echo, ece): (Time, bool),
+        (ack, (above, len)): (u64, (u32, u32)),
+        (ts_echo, ece, tdn): (Time, bool, Tdn),
         nic: &mut impl Nic<Tcp<C>>,
     ) {
-        let (now, mss) = (nic.now(), u64::from(config.mss));
         let Some(rack) = &mut self.rack else {
             return;
         };
+        let start = ack + u64::from(above);
+        let (sack, dsack) = match (above, u64::from(len)) {
+            (0, len @ 1..) => (ack..ack, Some((ack + 1).saturating_sub(len))),
+            (_, len) => (start..start + len, None),
+        };
         let prior_in_flight = rack.board.in_flight();
-        let News {
-            delivered: acked,
-            sample,
-        } = rack.board.acknowledge(now, ack, sack, ts_echo);
+        let sample = rack.board.acknowledge(nic.now(), ack, sack, ts_echo);
         // a probe that repeated a segment repaired a loss if the ACK is for it, and not for
         // the time before
         let ended = rack.probe.take_if(|(end, _)| ack >= *end);
@@ -654,54 +716,78 @@ impl<C: CongestionControl> Sender<C> {
             self.snd_una = ack;
             self.rto_at = None;
         }
-        if acked > 0 {
+        let heard = Heard {
+            ts_echo,
+            ece,
+            dsack,
+            tdn,
+            advanced,
+            repaired,
+            prior_in_flight,
+            sample,
+        };
+        self.in_each_tdn(|sender| sender.hears(config, heard, nic));
+    }
+
+    /// what an ACK means for the path in use
+    fn hears(&mut self, config: &Config, heard: Heard, nic: &mut impl Nic<Tcp<C>>) {
+        let (now, mss) = (nic.now(), u64::from(config.mss));
+        let Heard { ts_echo, ece, .. } = heard;
+        let acked = self.rack.as_ref().map_or(0, |rack| rack.board.news());
+        // an ACK that came back in another TDN than its segment left in times neither
+        if acked > 0 && heard.tdn == self.path.tdn {
             self.rtt_sample((now - ts_echo).as_ps(), config);
         }
-        let was_fast = matches!(self.state, State::Fast(_));
-        if self.repairs() && self.snd_una >= self.recover {
-            self.state = State::Open;
+        let was_fast = matches!(self.path.state, State::Fast(_));
+        let undone = self.undo(heard, nic);
+        if self.repairs() && self.snd_una >= self.path.recover {
+            self.path.state = State::Open;
+            if let Some(rack) = &mut self.rack {
+                rack.board.recovered();
+            }
         }
         let lost = match config.recovery {
             Recovery::Rack => self.find_lost(mss, nic),
             _ => 0,
         };
-        self.safe_ack = advanced && lost == 0;
+        self.safe_ack = heard.advanced && lost == 0;
         let delivery = Delivery {
             now,
             mss,
             acked,
             lost,
             delivered: self.rack.as_ref().map_or(0, |rack| rack.board.delivered()),
-            prior_in_flight,
+            prior_in_flight: heard.prior_in_flight,
             in_flight: self.flight(),
             rtt: now - ts_echo,
-            cwnd_limited: self.peak.0 + mss > self.cwnd,
-            sample,
-            ca_state: match self.state {
+            cwnd_limited: self.path.peak.0 + mss > self.path.cwnd,
+            sample: heard.sample,
+            ca_state: match self.path.state {
                 State::Fast(_) => CaState::Recovery,
                 State::Loss => CaState::Loss,
                 _ => CaState::Open,
             },
         };
         let window = self.window();
-        if let Some(control) = self.congestion.on_delivery(&window, &delivery) {
-            (self.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
+        if let Some(control) = self.path.congestion.on_delivery(&window, &delivery) {
+            (self.path.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
             if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
                 rack.board.mark_app_limited();
             }
             return;
         }
-        if was_fast && !matches!(self.state, State::Fast(_)) {
-            self.cwnd = self.ssthresh;
+        if was_fast && !undone && !matches!(self.path.state, State::Fast(_)) {
+            self.path.cwnd = self.path.ssthresh;
         }
-        if repaired && matches!(self.state, State::Open) {
-            self.ssthresh = self.reduced(Cause::Rack, mss);
-            self.cwnd = self.cwnd.min(self.ssthresh);
-            self.record(Cause::Rack, self.cwnd, nic);
-        } else if acked > 0 {
-            match self.state {
-                State::Fast(_) => self.prr(acked, mss),
-                _ => self.grow(config, acked, (ts_echo, ece), nic),
+        if acked > 0 {
+            if heard.repaired && matches!(self.path.state, State::Open) {
+                self.path.ssthresh = self.reduced(Cause::Rack, mss);
+                self.path.cwnd = self.path.cwnd.min(self.path.ssthresh);
+                self.record(Cause::Rack, self.path.cwnd, nic);
+            } else if let State::Fast(_) = self.path.state {
+                self.prr(acked, mss);
+            } else {
+                self.grow(config, acked, (ts_echo, ece), nic);
             }
         }
         if let Some(dctcp) = config.dctcp {
@@ -709,22 +795,58 @@ impl<C: CongestionControl> Sender<C> {
         }
     }
 
+    /// takes the last reduction for loss back if nothing was lost: the first ACK of new data
+    /// after a retransmission is for what left before it, or all that left again have arrived
+    /// twice. returns whether it did
+    fn undo(&mut self, heard: Heard, nic: &mut impl Nic<Tcp<C>>) -> bool {
+        let (Some(rack), Some(undo)) = (&mut self.rack, &mut self.path.undo) else {
+            return false;
+        };
+        let Some(since) = undo.since else {
+            return false;
+        };
+        if heard.dsack.is_some_and(|seq| seq >= undo.una) && undo.again > 0 {
+            undo.again -= 1;
+            rack.board.arrived_twice();
+        }
+        let late = heard.advanced && !undo.lost && heard.ts_echo < since;
+        undo.lost |= heard.advanced;
+        if !late && undo.again > 0 {
+            return false;
+        }
+        rack.board.restore();
+        let Window { cwnd, ssthresh } = undo.window;
+        self.path.undo = None;
+        self.path.cwnd = self.path.cwnd.max(cwnd);
+        self.path.ssthresh = self.path.ssthresh.max(ssthresh);
+        if self.repairs() {
+            self.path.state = State::Open;
+        }
+        let (flow, cwnd) = (self.flow.id, self.path.cwnd);
+        nic.record(|| Record::CwndRestored { flow, cwnd });
+        true
+    }
+
     /// what RACK takes for lost now, in bytes. the first of it begins a fast recovery
     fn find_lost(&mut self, mss: u64, nic: &mut impl Nic<Tcp<C>>) -> u64 {
         let (repairs, srtt, before) = (self.repairs(), self.srtt(), self.window());
+        let overdue = match self.path.srtt_rttvar {
+            Some(_) => self.slowest(|srtt, rttvar| srtt + rttvar * 4),
+            None => self.rto,
+        };
         let Some(rack) = &mut self.rack else {
             return 0;
         };
         let window = rack.board.reordering_window(repairs, srtt);
-        let tell = |lost: &LostSegment| self.congestion.on_loss(&before, lost);
-        let (lost, due) = rack.board.detect(nic.now(), window, tell);
-        rack.reorder_at = due;
+        let tell = |lost: &LostSegment| self.path.congestion.on_loss(&before, lost);
+        let lost = rack.board.detect(nic.now(), (window, overdue), tell);
         if lost > 0 && !repairs {
-            let prior_cwnd = self.cwnd;
-            self.ssthresh = self.reduced(Cause::Rack, mss);
-            self.state = State::Fast(Prr::new(self.ssthresh, prior_cwnd));
-            self.recover = self.snd_max;
-            self.record(Cause::Rack, self.ssthresh.min(prior_cwnd), nic);
+            self.path.undo = Some(Undo::new(before, self.snd_una, &rack.board));
+            let prior_cwnd = self.path.cwnd;
+            self.path.ssthresh = self.reduced(Cause::Rack, mss);
+            self.path.state = State::Fast(Prr::new(self.path.ssthresh, prior_cwnd));
+            self.path.recover = self.snd_max;
+            self.record(Cause::Rack, self.path.ssthresh.min(prior_cwnd), nic);
         }
         lost
     }
@@ -746,34 +868,91 @@ impl<C: CongestionControl> Sender<C> {
         }
         if due(self.rto_at) {
             self.timeouts += 1;
-            self.ssthresh = self.reduced(Cause::Timeout, mss);
-            (self.dupacks, self.recover) = (0, self.snd_max);
+            if config.recovery == Recovery::Rack
+                && !self.repairs()
+                && let Some(rack) = &self.rack
+            {
+                self.path.undo = Some(Undo::new(self.window(), self.snd_una, &rack.board));
+            }
+            self.path.ssthresh = self.reduced(Cause::Timeout, mss);
+            (self.dupacks, self.path.recover) = (0, self.snd_max);
             let (srtt, before) = (self.srtt(), self.window());
             if let Some(rack) = &mut self.rack {
                 let window = rack.board.reordering_window(true, srtt);
                 // with nothing but the RTO to go by, all is lost
                 let spares = config.recovery == Recovery::Rack;
-                let tell = |lost: &LostSegment| self.congestion.on_loss(&before, lost);
+                let tell = |lost: &LostSegment| self.path.congestion.on_loss(&before, lost);
                 rack.board.expire(now, spares.then_some(window), tell);
-                (rack.reorder_at, rack.probe) = (None, None);
-                self.state = State::Loss;
+                rack.probe = None;
+                self.path.state = State::Loss;
             } else {
                 self.snd_nxt = self.snd_una;
-                self.state = State::Open;
+                self.path.state = State::Open;
             }
-            self.cwnd = mss + self.rack.as_ref().map_or(0, |rack| rack.board.in_flight());
+            self.path.cwnd = mss + self.rack.as_ref().map_or(0, |rack| rack.board.in_flight());
             self.rto = (self.rto * 2).min(config.max_rto);
             self.rto_at = None;
-            self.record(Cause::Timeout, self.cwnd, nic);
+            self.record(Cause::Timeout, self.path.cwnd, nic);
         } else if let Some(rack) = &self.rack {
-            let (reorder, probe) = (due(rack.reorder_at), due(rack.probe_at));
-            if reorder && self.find_lost(mss, nic) > 0 {
-                self.prr(mss, mss);
-            } else if probe {
+            let (reorder, probe) = (due(rack.board.due()), due(rack.probe_at));
+            let mut lost = false;
+            if reorder {
+                self.in_each_tdn(|sender| {
+                    if sender.find_lost(mss, nic) > 0 {
+                        sender.prr(mss, mss);
+                        lost = true;
+                    }
+                });
+            }
+            if probe && !lost {
                 self.probe(config, nic);
             }
         }
         self.fill(config, false, nic);
+    }
+}
+
+impl<C> Path<C> {
+    fn new(config: &Config, tdn: Tdn, congestion: C) -> Path<C> {
+        let alpha = |dctcp: Dctcp| u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024;
+        Path {
+            tdn,
+            congestion,
+            cwnd: u64::from(config.initial_window) * u64::from(config.mss),
+            ssthresh: u64::MAX,
+            peak: (0, 0),
+            state: State::Open,
+            recover: 0,
+            undo: None,
+            srtt_rttvar: None,
+            dctcp: Alpha {
+                value: config.dctcp.map_or(0, alpha),
+                ..Alpha::default()
+            },
+        }
+    }
+
+    /// for the next flow, with a cwnd of `most` at most
+    fn renew(&mut self, most: u64) {
+        self.cwnd = self.cwnd.min(most);
+        (self.peak, self.state) = ((0, 0), State::Open);
+        (self.recover, self.undo) = (0, None);
+        self.dctcp = Alpha {
+            value: self.dctcp.value,
+            ..Alpha::default()
+        };
+    }
+}
+
+impl Undo {
+    fn new(window: Window, una: u64, board: &Board) -> Undo {
+        Undo {
+            window,
+            una,
+            since: None,
+            again: board.retransmits_in_flight(),
+            lost: false,
+        }
     }
 }
 
@@ -806,8 +985,8 @@ mod tests {
         };
         let dst = Address { switch: 0, port: 0 };
         let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
-        (sender.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
-        sender.state = State::Prr(Prr::new(7 * SEGMENT, 9 * SEGMENT));
+        (sender.path.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
+        sender.path.state = State::Prr(Prr::new(7 * SEGMENT, 9 * SEGMENT));
         sender.safe_ack = true;
         sender
     }
@@ -816,9 +995,9 @@ mod tests {
     fn acknowledge(sender: &mut Sender<Algorithm>) -> u64 {
         sender.snd_una += SEGMENT;
         sender.prr(SEGMENT, SEGMENT);
-        let sent = (sender.snd_una + sender.cwnd - sender.snd_max) / SEGMENT;
+        let sent = (sender.snd_una + sender.path.cwnd - sender.snd_max) / SEGMENT;
         sender.snd_max += sent * SEGMENT;
-        if let State::Prr(prr) = &mut sender.state {
+        if let State::Prr(prr) = &mut sender.path.state {
             prr.prr_out += sent * SEGMENT;
         }
         sent
@@ -832,14 +1011,14 @@ mod tests {
     fn a_window_comes_down_in_step_with_what_is_acknowledged() {
         let mut sender = nine_to_seven();
         assert_eq!(acknowledge(&mut sender), 1);
-        assert_eq!(sender.cwnd, 9 * SEGMENT);
+        assert_eq!(sender.path.cwnd, 9 * SEGMENT);
         assert_eq!(acknowledge(&mut sender), 0);
-        assert_eq!(sender.cwnd, 8 * SEGMENT + 812);
+        assert_eq!(sender.path.cwnd, 8 * SEGMENT + 812);
         assert_eq!(acknowledge(&mut sender), 0);
-        assert_eq!(sender.cwnd, 7 * SEGMENT);
+        assert_eq!(sender.path.cwnd, 7 * SEGMENT);
         for _ in 0..5 {
             assert_eq!(acknowledge(&mut sender), 1);
-            assert_eq!(sender.cwnd, 7 * SEGMENT);
+            assert_eq!(sender.path.cwnd, 7 * SEGMENT);
         }
     }
 
@@ -853,18 +1032,18 @@ mod tests {
         let mut sender = nine_to_seven();
         sender.snd_una = 5 * SEGMENT;
         sender.prr(5 * SEGMENT, SEGMENT);
-        assert_eq!(sender.cwnd, 7 * SEGMENT);
+        assert_eq!(sender.path.cwnd, 7 * SEGMENT);
         // three unacknowledged, and as much was sent as acknowledged. one more is
         // acknowledged: one for it and one more may leave, not the four it is short, and
         // the one alone if more is lost
         for (safe_ack, segments) in [(true, 2), (false, 1)] {
             let mut sender = nine_to_seven();
             (sender.snd_una, sender.safe_ack) = (6 * SEGMENT, safe_ack);
-            if let State::Prr(prr) = &mut sender.state {
+            if let State::Prr(prr) = &mut sender.path.state {
                 (prr.prr_delivered, prr.prr_out) = (2 * SEGMENT, 3 * SEGMENT);
             }
             sender.prr(SEGMENT, SEGMENT);
-            assert_eq!(sender.cwnd, (3 + segments) * SEGMENT);
+            assert_eq!(sender.path.cwnd, (3 + segments) * SEGMENT);
         }
     }
 }
