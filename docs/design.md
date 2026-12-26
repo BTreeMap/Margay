@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and three transports: TCP with DCTCP, NDP, and an open-loop sender. The UET transport, routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
+The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and three transports: TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. The UET transport, routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
 
 ## Terms
 
@@ -163,6 +163,12 @@ Two applications are written. `Arrivals` is open-loop: it starts each flow at th
 A host with one port on each of two planes sends a flow of eight sprayed packets in three slots where one port takes seven: each port sends four. The entropy value of a packet picks the plane, and what is left of it picks the path within the plane.
 
 What this simplifies. A transport reports a flow as done with once, and the application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back. No transport written so far reacts to a port that fails, as MRC does with a bitmap of port states.
+
+### Congestion control
+
+TCP's congestion control is a trait, `CongestionControl`, with two calls. `on_ack` grows cwnd when new data is acknowledged, and `reduce` gives the ssthresh after a loss. The sender keeps what every algorithm shares: the RTO, fast retransmit and fast recovery, the ACK clock, delayed ACKs and the ECN echo. An algorithm is a value cloned for each flow, so a run can mix algorithms, and `Algorithm` holds the ones that are written, Reno and CUBIC. DCTCP reduces a window by the share of marked bytes whatever grows it, so it is a field of the sender's configuration and not an algorithm.
+
+The trait has what Reno and CUBIC need and no more. An algorithm that sets a pacing rate, or reads a rate sample or the queue length a switch reports, needs calls that are added with the first algorithm that uses them.
 
 ### Events per packet-hop
 

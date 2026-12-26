@@ -4,7 +4,7 @@ A deterministic packet-level network simulator in Rust, for research on datacent
 
 A run is a function of its inputs. The sequential executor defines the order of events, and the parallel executor delivers the same events in the same order on any number of threads. CI checks that a run has one checksum on x86-64 and on ARM64. Each model is compared with a published result before it is relied on.
 
-margay is early: the interfaces change until 0.1.0, and four published results are reproduced so far.
+margay is early: the interfaces change until 0.1.0, and five published results are reproduced so far.
 
 ## Example
 
@@ -14,7 +14,7 @@ Four DCTCP flows of 10 MB cross a leaf-spine fabric at 10 Gb/s, with the marking
 use margay::kernel::{Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| (Tcp::new(dctcp), Arrivals),
+        |_| (Tcp::new(dctcp, Algorithm::RENO), Arrivals),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
@@ -88,6 +88,7 @@ The table gives each published result, what margay gets, and what it was compare
 | DCTCP queue length at 2 to 40 flows (Alizadeh et al., SIGCOMM 2010) | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
 | DCTCP throughput over two bottlenecks (same paper, testbed) | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
 | TCP throughput against loss rate (Mathis et al., 1997) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
+| CUBIC's average window against loss rate (RFC 9438) | follows the RFC's window function from loss to loss within 2%; as Reno, within 4% of margay's Reno | the function and the tables of RFC 9438 |
 | Link utilization with small buffers (Appenzeller et al., SIGCOMM 2004) | within 0.6 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
 
 ## What it models
@@ -97,7 +98,7 @@ The table gives each published result, what margay gets, and what it was compare
 - Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
 - Hosts with one port on each of several planes, as in the multi-plane networks of the MRC paper.
-- Transports: TCP NewReno with the RTO of RFC 6298 and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
+- Transports: TCP NewReno with the RTO of RFC 6298, with Reno or CUBIC (RFC 9438) as its congestion control, and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
 - Applications above any transport: open-loop flow arrivals, and a ring all-reduce whose steps wait for each other.
 - Topologies and workloads: leaf-spine in one plane or several, fat tree, Poisson flow arrivals from published flow size distributions.
 - Presets: every value taken from a paper, a kernel, a standard or a chip is named for its source, such as `dctcp_2010` or `linux_6_18`, with a note that says where it was read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).

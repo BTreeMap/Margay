@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has four so far: NDP against htsim, DCTCP against the analysis and a testbed measurement in its paper and against ns-3, the square root law of Mathis et al. against the constants its paper derives, and the buffer sizing of Appenzeller et al. against its table and ns-2.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has five so far: NDP against htsim, DCTCP against the analysis and a testbed measurement in its paper and against ns-3, the square root law of Mathis et al. against the constants its paper derives, CUBIC against the window function and the tables of RFC 9438, and the buffer sizing of Appenzeller et al. against its table and ns-2.
 
 A reproduction takes a claim that a paper's authors tested on ns-2, ns-3, htsim or OMNeT++. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -38,11 +38,11 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 14. Header: per-hop signals, rank and replies. It carries HPCC's telemetry and NDP's return-to-sender.
 15. Forwarding policy, and routes that change during a run. It carries ECMP, source routing and flowlets, and with a controller trait the sixth test of the optical circuit switch.
 16. Scenario as data: topology, workload and faults apart from the packet-level build.
-17. Transports: UET with NSCC, and DCQCN, beside TCP and NDP. Host latency.
+17. Transports: UET with NSCC, and DCQCN, beside TCP and NDP. Host latency. TCP's congestion control is a trait, done, and carries Reno and CUBIC. Pacing, a rate sample per ACK and SACK, which BBR needs, are not written.
 
 The results:
 
-18. Ten reproductions, four of them done, chosen so that each interface above is exercised against a simulator we can run. htsim has HPCC, DCQCN with PFC, Swift and EQDS beside NDP. uet-htsim has NSCC. The ns-3 code of the HPCC authors has HPCC, DCQCN, TIMELY and DCTCP on one fat tree. The htsim code of the Opera authors has Opera.
+18. Ten reproductions, five of them done, chosen so that each interface above is exercised against a simulator we can run. htsim has HPCC, DCQCN with PFC, Swift and EQDS beside NDP. uet-htsim has NSCC. The ns-3 code of the HPCC authors has HPCC, DCQCN, TIMELY and DCTCP on one fat tree. The htsim code of the Opera authors has Opera.
 19. Every test runs on every executor and compares events, trace and checksum, as today.
 
 The proofs:
@@ -59,8 +59,9 @@ The order: lines 2 to 6 and 11 to 12 first, because they change the interfaces e
 2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
 3. Optical circuit switches, with the same priority as UET. The switch, link state, and five of its six tests are written ([design.md](design.md#optical-circuit-switches)). Next: routes that change during a run, then a controller node. Then the sixth test, Opera against the htsim code of its authors, and results over reconfiguration delays from nanoseconds to seconds.
 4. The classic results, in the order [reproductions.md](reproductions.md#next) gives: incast, then pFabric, Homa, HPCC and PowerTCP. The leaf-spine fabric of pFabric and Poisson flow arrivals from published flow size distributions are written ([workloads.md](workloads.md)). Its queue, its sender and FCT by flow size are not. A first run of web search flows on that fabric showed two things to settle first: DCTCP's initial alpha, and host latency, without which an RTT holds only a few packets.
-5. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper.
-6. ns-3 on a fabric. The comparisons made so far are DCTCP through one link and over two bottlenecks ([reproductions.md](reproductions.md#ns-3-on-the-same-scenario)). HPCC and PowerTCP give the next two, because their authors published the ns-3 code of their results.
-7. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
-8. More models, in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a shared buffer, link layer retry and credit-based flow control, host latency. Then MRC, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
-9. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.
+5. Congestion control for TCP, by the signal each algorithm reads ([reproductions.md](reproductions.md#next)): Vegas, then BBR and BBRv3, and CUBIC against ns-3 and Linux.
+6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper.
+7. ns-3 on a fabric. The comparisons made so far are DCTCP through one link and over two bottlenecks ([reproductions.md](reproductions.md#ns-3-on-the-same-scenario)). HPCC and PowerTCP give the next two, because their authors published the ns-3 code of their results.
+8. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
+9. More models, in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a shared buffer, link layer retry and credit-based flow control, host latency. Then MRC, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
+10. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.
