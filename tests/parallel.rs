@@ -251,11 +251,7 @@ const HOST: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const QUEUES: [Queue; 1] = [Queue {
-    size: 1 << 20,
-    marking: None,
-    trim: None,
-}];
+const QUEUES: [Queue; 1] = [Queue::new(1 << 20)];
 
 /// `leaves` switches of `each` hosts under `spines` switches, every host sending to another
 fn two_tier(

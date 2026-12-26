@@ -2,11 +2,13 @@
 
 use super::app::{Application, Arrivals, Socket};
 use super::directory::{Directory, HostId};
-use super::packet::{Address, Packet};
+use super::packet::{Address, Frame, Packet};
 use super::port::{Admission, Port, WhileDown};
+use super::program::{PayloadOf, Program};
 use super::{Fault, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -50,6 +52,15 @@ pub trait Transport: Sized {
     fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
 }
 
+/// a transport that hears `M`, what the program of a switch tells the host at the far end
+/// of a port. a transport to which it means nothing writes `impl Hears<M> for T {}`
+pub trait Hears<M>: Transport {
+    fn message<N: Nic<Self>>(&mut self, _port: u32, _message: M, _nic: &mut N) {}
+}
+
+/// where no program tells anyone anything
+impl<T: Transport> Hears<Infallible> for T {}
+
 /// what a transport may do during one call. a port number the host does not have panics
 pub trait Nic<T: Transport> {
     fn now(&self) -> Time;
@@ -73,10 +84,13 @@ pub trait Nic<T: Transport> {
     fn received(&mut self, src: HostId, id: u32);
 }
 
+/// a port of a network whose hosts have the transport `T` and whose switches run `S`
+pub(super) type PortIn<T, S> = Port<PayloadOf<<T as Transport>::Header, S>>;
+
 #[derive(Clone)]
-pub struct Host<T: Transport, A: Application = Arrivals> {
+pub struct Host<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
     id: HostId,
-    ports: Ports<T::Header>,
+    ports: Ports<PayloadOf<T::Header, S>>,
     transport: T,
     app: A,
     flows: Flows,
@@ -95,9 +109,9 @@ struct Flows {
 }
 
 #[derive(Clone)]
-struct Attached<H> {
+struct Attached<P> {
     address: Address,
-    port: Port<H>,
+    port: Port<P>,
     /// the transport asked for `port_idle`
     notify: bool,
 }
@@ -105,20 +119,20 @@ struct Attached<H> {
 /// one port is held in the host itself: most hosts have one, and a pointer to follow is
 /// a cache miss
 #[derive(Clone)]
-enum Ports<H> {
-    One(Attached<H>),
-    Many(Box<[Attached<H>]>),
+enum Ports<P> {
+    One(Attached<P>),
+    Many(Box<[Attached<P>]>),
 }
 
-impl<H> Ports<H> {
-    fn all(&self) -> &[Attached<H>] {
+impl<P> Ports<P> {
+    fn all(&self) -> &[Attached<P>] {
         match self {
             Ports::One(port) => std::slice::from_ref(port),
             Ports::Many(ports) => ports,
         }
     }
 
-    fn all_mut(&mut self) -> &mut [Attached<H>] {
+    fn all_mut(&mut self) -> &mut [Attached<P>] {
         match self {
             Ports::One(port) => std::slice::from_mut(port),
             Ports::Many(ports) => ports,
@@ -132,41 +146,49 @@ enum Notice {
     Received(HostId, u32),
 }
 
-type OutOf<T, A> = Outbox<
-    Packet<<T as Transport>::Header>,
-    Timer<<T as Transport>::Timer, <A as Application>::Timer>,
-    Record<<T as Transport>::Record, <A as Application>::Record>,
+type OutOf<T, A, S> = Outbox<
+    Frame<PayloadOf<<T as Transport>::Header, S>>,
+    Timer<
+        <T as Transport>::Timer,
+        <A as Application>::Timer,
+        <S as Program<<T as Transport>::Header>>::Timer,
+    >,
+    Record<
+        <T as Transport>::Record,
+        <A as Application>::Record,
+        <S as Program<<T as Transport>::Header>>::Record,
+    >,
 >;
 
 /// the host below its transport, for one call
-struct Below<'a, T: Transport, A: Application> {
+struct Below<'a, T: Transport, A: Application, S: Program<T::Header>> {
     now: Time,
     id: HostId,
-    ports: &'a mut [Attached<T::Header>],
+    ports: &'a mut [Attached<PayloadOf<T::Header, S>>],
     directory: &'a Directory,
     notices: &'a mut Vec<Notice>,
     /// `notices` got one in this call. kept here so that a call without one reads
     /// nothing more of the host
     told: bool,
-    out: &'a mut OutOf<T, A>,
+    out: &'a mut OutOf<T, A, S>,
 }
 
 /// the host below its application, for one call
-struct Calls<'a, T: Transport, A: Application> {
+struct Calls<'a, T: Transport, A: Application, S: Program<T::Header>> {
     transport: &'a mut T,
     flows: &'a mut Flows,
-    below: Below<'a, T, A>,
+    below: Below<'a, T, A, S>,
 }
 
-impl<T: Transport, A: Application> Host<T, A> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Host<T, A, S> {
     /// each port with the address it attaches at. port `n` sends on outgoing edge `n` and
     /// hears incoming edge `n`
     pub fn new(
         id: HostId,
-        ports: Vec<(Address, Port<T::Header>)>,
+        ports: Vec<(Address, PortIn<T, S>)>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
-    ) -> Host<T, A> {
+    ) -> Host<T, A, S> {
         let numbered = Port::are_numbered(ports.iter().map(|(_, port)| port));
         assert!(numbered, "port n of a host has number n");
         let attached = |(address, port)| Attached {
@@ -206,15 +228,15 @@ impl<T: Transport, A: Application> Host<T, A> {
     }
 
     /// panics if the host has no such port
-    pub fn port(&self, port: u32) -> &Port<T::Header> {
+    pub fn port(&self, port: u32) -> &Port<PayloadOf<T::Header, S>> {
         &self.ports.all()[port as usize].port
     }
 
     fn parts<'a>(
         &'a mut self,
         now: Time,
-        out: &'a mut OutOf<T, A>,
-    ) -> (&'a mut A, Calls<'a, T, A>) {
+        out: &'a mut OutOf<T, A, S>,
+    ) -> (&'a mut A, Calls<'a, T, A, S>) {
         let below = Below {
             now,
             id: self.id,
@@ -233,7 +255,7 @@ impl<T: Transport, A: Application> Host<T, A> {
     }
 
     /// tells the application what the transport reported, and what that led to in turn
-    fn settle(&mut self, now: Time, out: &mut OutOf<T, A>) {
+    fn settle(&mut self, now: Time, out: &mut OutOf<T, A, S>) {
         let mut next = 0;
         while let Some(notice) = self.notices.get(next).copied() {
             next += 1;
@@ -253,14 +275,33 @@ impl<T: Transport, A: Application> Host<T, A> {
         &mut self,
         now: Time,
         port: u32,
-        packet: Packet<T::Header>,
-        out: &mut OutOf<T, A>,
-    ) {
-        if (self.ports.all().get(port as usize)).is_none_or(|at| at.address != packet.dst) {
-            return out.fault(|| Fault::Unroutable { dst: packet.dst });
-        }
+        frame: Frame<PayloadOf<T::Header, S>>,
+        out: &mut OutOf<T, A, S>,
+    ) where
+        T: Hears<S::Message>,
+    {
+        let packet = match frame {
+            Frame::Packet(packet) => packet,
+            Frame::Pause { class, paused } => {
+                let at = &mut self.ports.all_mut()[port as usize];
+                at.port.pause(now, class, paused, out);
+                if at.notify {
+                    at.port.arm(now, out);
+                }
+                return;
+            }
+        };
+        let dst = packet.dst;
         let (_, mut calls) = self.parts(now, out);
-        calls.transport.receive(port, packet, &mut calls.below);
+        match packet.open() {
+            Err(message) => calls.transport.message(port, message, &mut calls.below),
+            Ok(_) if calls.below.ports[port as usize].address != dst => {
+                return calls.below.out.fault(|| Fault::Unroutable { dst });
+            }
+            Ok(packet) => {
+                calls.transport.receive(port, packet, &mut calls.below);
+            }
+        }
         if calls.below.told {
             self.settle(now, out);
         }
@@ -269,13 +310,14 @@ impl<T: Transport, A: Application> Host<T, A> {
     pub(super) fn timer(
         &mut self,
         now: Time,
-        timer: Timer<T::Timer, A::Timer>,
-        out: &mut OutOf<T, A>,
+        timer: Timer<T::Timer, A::Timer, S::Timer>,
+        out: &mut OutOf<T, A, S>,
     ) {
         let (app, mut calls) = self.parts(now, out);
         match timer {
             Timer::Transport(timer) => calls.transport.timer(timer, &mut calls.below),
             Timer::App(timer) => app.timer(timer, &mut calls),
+            Timer::Program(_) => {}
             Timer::TxDone(port) => {
                 let freed = calls.below.ports[port as usize]
                     .port
@@ -288,7 +330,7 @@ impl<T: Transport, A: Application> Host<T, A> {
         }
     }
 
-    pub(super) fn input(&mut self, now: Time, input: A::Input, out: &mut OutOf<T, A>) {
+    pub(super) fn input(&mut self, now: Time, input: A::Input, out: &mut OutOf<T, A, S>) {
         let (app, mut calls) = self.parts(now, out);
         app.input(input, &mut calls);
         if calls.below.told {
@@ -301,7 +343,7 @@ impl<T: Transport, A: Application> Host<T, A> {
         now: Time,
         port: u32,
         down: (Time, WhileDown),
-        out: &mut OutOf<T, A>,
+        out: &mut OutOf<T, A, S>,
     ) {
         let (_, mut calls) = self.parts(now, out);
         let Some(at) = calls.below.ports.get_mut(port as usize) else {
@@ -316,7 +358,7 @@ impl<T: Transport, A: Application> Host<T, A> {
     }
 }
 
-impl<T: Transport, A: Application> Below<'_, T, A> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Below<'_, T, A, S> {
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
         let at = &mut self.ports[port as usize];
         if freed && at.notify && at.port.queue_length() == 0 {
@@ -326,7 +368,7 @@ impl<T: Transport, A: Application> Below<'_, T, A> {
     }
 }
 
-impl<T: Transport, A: Application> Nic<T> for Below<'_, T, A> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T, A, S> {
     fn now(&self) -> Time {
         self.now
     }
@@ -349,7 +391,7 @@ impl<T: Transport, A: Application> Nic<T> for Below<'_, T, A> {
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        (self.ports[port as usize].port).enqueue(self.now, packet, self.out)
+        (self.ports[port as usize].port).enqueue(self.now, packet.seal(), self.out)
     }
 
     fn queue_length(&self, port: u32) -> u64 {
@@ -385,7 +427,7 @@ impl<T: Transport, A: Application> Nic<T> for Below<'_, T, A> {
     }
 }
 
-impl<T: Transport, A: Application> Socket<A> for Calls<'_, T, A> {
+impl<T: Transport, A: Application, S: Program<T::Header>> Socket<A> for Calls<'_, T, A, S> {
     fn now(&self) -> Time {
         self.below.now
     }

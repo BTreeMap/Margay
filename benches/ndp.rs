@@ -21,27 +21,18 @@ const LINK: Link = Link {
     delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// htsim's queues: 15 packets of data that trim, twice that of headers
 const SWITCH: [Queue; 2] = [
+    Queue::new(2 * 15 * 9_000),
     Queue {
-        size: 2 * 15 * 9_000,
-        marking: None,
-        trim: None,
-    },
-    Queue {
-        size: 15 * 9_000,
-        marking: None,
         trim: Some(Trim {
             bytes: 64,
             class: 0,
             newest: true,
             last_hop: false,
         }),
+        ..Queue::new(15 * 9_000)
     },
 ];
 const K: u32 = 12;

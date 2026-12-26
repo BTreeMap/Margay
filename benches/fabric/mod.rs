@@ -18,18 +18,7 @@ pub const TRUNK: Link = Link {
     ..HOST
 };
 pub const LATENCY: Duration = Duration::from_ns(250);
-const QUEUES: [Queue; 2] = [
-    Queue {
-        size: 1 << 20,
-        marking: None,
-        trim: None,
-    },
-    Queue {
-        size: 1 << 30,
-        marking: None,
-        trim: None,
-    },
-];
+const QUEUES: [Queue; 2] = [Queue::new(1 << 20), Queue::new(1 << 30)];
 /// bytes of a packet
 pub const PAYLOAD: u32 = 4_096;
 pub const HEADER: u32 = 64;

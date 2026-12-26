@@ -6,6 +6,7 @@ use super::directory::HostId;
 use super::host::Transport;
 use super::network::{Network, NetworkError};
 use super::port::{Link, Queue};
+use super::program::Program;
 use crate::kernel::Duration;
 
 pub struct FatTree {
@@ -16,8 +17,8 @@ pub struct FatTree {
 impl FatTree {
     /// `k` is even. `stack` makes the transport and the application of each host from its
     /// number. queues: of every switch port, then of every host port
-    pub fn new<T: Transport, A: Application>(
-        network: &mut Network<T, A>,
+    pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
+        network: &mut Network<T, A, S>,
         k: u32,
         (latency, link): (Duration, Link),
         (switch, host): (&[Queue], &[Queue]),

@@ -17,11 +17,7 @@ const LINK: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const ROOMY: [Queue; 1] = [Queue {
-    size: 1 << 30,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
 
 /// the shortest paths from switch 0 to the last of `switches`, by the switches they pass,
 /// found by walking every link of `links` onward. every link leads one hop nearer

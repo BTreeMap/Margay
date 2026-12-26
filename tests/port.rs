@@ -5,8 +5,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Incoming, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::{
-    Address, Ecn, Fault, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record, Speed,
-    Timer, Trim, Trimming, WhileDown,
+    Address, Ecn, Fault, Frame, Link, Loss, MarkAt, Marking, Packet, Port, Queue, Random, Record,
+    Speed, Timer, Trim, Trimming, WhileDown,
 };
 
 /// 800 Gb/s
@@ -17,11 +17,7 @@ const LINK: Link = Link {
     delay: Duration::from_ns(10),
     loss: Loss::None,
 };
-const ROOM: Queue = Queue {
-    size: 1 << 40,
-    marking: None,
-    trim: None,
-};
+const ROOM: Queue = Queue::new(1 << 40);
 
 /// added to the number of a packet that arrives trimmed, or with CE
 const TRIMMED: u32 = 1_000;
@@ -35,7 +31,7 @@ enum End {
     Far,
 }
 
-type Out = Outbox<Packet<()>, Timer<()>, Record<u32>>;
+type Out = Outbox<Frame<()>, Timer<()>, Record<u32>>;
 
 /// given to the near end
 #[derive(Clone, Hash)]
@@ -45,12 +41,15 @@ enum Told {
 }
 
 impl Node for End {
-    type Message = Packet<()>;
+    type Message = Frame<()>;
     type Timer = Timer<()>;
     type Input = Told;
     type Record = Record<u32>;
 
-    fn message(&mut self, _: Time, _: Incoming, packet: Packet<()>, out: &mut Out) {
+    fn message(&mut self, _: Time, _: Incoming, frame: Frame<()>, out: &mut Out) {
+        let Frame::Packet(packet) = frame else {
+            return;
+        };
         let trimmed = match packet.trim {
             Trimming::Never | Trimming::Trimmable => 0,
             Trimming::Trimmed => TRIMMED,
@@ -185,6 +184,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
             src: from,
             bytes: packet.bytes,
             entropy: 0,
+            rank: 0,
             class: 0,
             ecn: Ecn::NotEct,
             trim: Trimming::Never,
@@ -253,6 +253,7 @@ fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
             },
             bytes: 1_000,
             entropy: 0,
+            rank: 0,
             class: 1,
             ecn: Ecn::Ect,
             trim: Trimming::Trimmable,
@@ -277,14 +278,13 @@ fn two_at_once(port: impl Fn(Port<()>) -> Port<()>, data: Queue) -> Vec<u32> {
 fn a_trim_at_the_last_hop_is_told_apart() {
     // room for one: the second is cut to 64 bytes and follows in class 0
     let trimming = |last_hop| Queue {
-        size: 1_000,
-        marking: None,
         trim: Some(Trim {
             bytes: 64,
             class: 0,
             newest: false,
             last_hop,
         }),
+        ..Queue::new(1_000)
     };
     let to_host = two_at_once(Port::facing_host, trimming(true));
     assert_eq!(to_host, [0, 1 + TRIMMED_LAST_HOP]);

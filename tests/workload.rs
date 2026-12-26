@@ -89,11 +89,7 @@ fn nothing_arrives_without_load_or_a_second_host() {
     assert!(two.len() > 600 && two.iter().all(|flow| flow.dst == 1 - flow.src));
 }
 
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 const ACCESS: Link = Link {
     speed: Speed::gbps(10),
     preamble: 0,
@@ -186,7 +182,6 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
 #[test]
 fn a_workload_runs_to_its_end() {
     let marking = [Queue {
-        size: 1_000 * 1_500,
         marking: Some(Marking {
             kmin: 65 * 1_500,
             kmax: 65 * 1_500,
@@ -194,7 +189,7 @@ fn a_workload_runs_to_its_end() {
             at: MarkAt::Enqueue,
             last_hop: true,
         }),
-        trim: None,
+        ..Queue::new(1_000 * 1_500)
     }];
     let until = Time::ZERO + Duration::from_ms(2);
     let flows = workload::poisson(1, HOSTS, HADOOP, (TEN_GIGABITS, 300), until);

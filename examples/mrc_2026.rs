@@ -56,13 +56,8 @@ fn fabric<A: Application>(
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpine), Box<dyn Error>> {
     let bdp = base_rtt(port).as_ps() / port.byte().as_ps();
-    let control = Queue {
-        size: u64::MAX,
-        marking: None,
-        trim: None,
-    };
+    let control = Queue::new(u64::MAX);
     let data = Queue {
-        size: bdp,
         marking: Some(mrc_2026::marking(bdp)),
         trim: Some(Trim {
             bytes: HEADER,
@@ -70,6 +65,7 @@ fn fabric<A: Application>(
             newest: false,
             last_hop: true,
         }),
+        ..Queue::new(bdp)
     };
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);

@@ -22,11 +22,7 @@ const SHORT: Duration = Duration::from_ms(1);
 const STARTS: Duration = Duration::from_s(20);
 const FROM: Duration = Duration::from_s(100);
 const TO: Duration = Duration::from_s(400);
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// the share of the link used from `FROM` to `TO`, and the packets its buffer dropped
 fn run(
@@ -43,11 +39,7 @@ fn run(
         loss: Loss::None,
     };
     // `buffer` packets wait, and one more is on the wire
-    let queue = [Queue {
-        size: (buffer + 1) * PACKET,
-        marking: None,
-        trim: None,
-    }];
+    let queue = [Queue::new((buffer + 1) * PACKET)];
     let config = Config::new(MIN_RTO, None);
     let mut network = Network::new(seed);
     let (near, far) = (

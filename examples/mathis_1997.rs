@@ -19,11 +19,7 @@ use std::num::NonZeroU64;
 /// 100 Gb/s: the link is never the limit
 const BYTE: Duration = Duration::from_ps(80);
 const HEADER: u32 = 40;
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 /// RFC 6298's minimum RTO. above every round trip here
 const MIN_RTO: Duration = Duration::from_s(1);
 /// a lone segment is acknowledged after this long

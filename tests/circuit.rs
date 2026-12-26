@@ -31,18 +31,7 @@ const FIRST: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_000);
 /// from a packet's first bit at the circuit switch to its last at the far host: the packet
 /// on the fiber, the fiber on, the far switch, the packet on the host's link, its cable
 const ONWARD: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_080 + 10_000);
-const QUEUES: [Queue; 2] = [
-    Queue {
-        size: 1 << 20,
-        marking: None,
-        trim: None,
-    },
-    Queue {
-        size: 1 << 30,
-        marking: None,
-        trim: None,
-    },
-];
+const QUEUES: [Queue; 2] = [Queue::new(1 << 20), Queue::new(1 << 30)];
 
 type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 

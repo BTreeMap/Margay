@@ -22,11 +22,7 @@ use std::num::NonZeroU64;
 const BYTE: Duration = Duration::from_ps(80);
 const SEGMENT: u32 = 1_460;
 const HEADER: u32 = 40;
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// what a run measured
 struct Seen {

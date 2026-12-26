@@ -1,0 +1,90 @@
+//! what a switch does beyond forwarding along shortest paths: load balancing, telemetry,
+//! messages from switch to switch. a program is to a switch what a transport is to a host
+
+use super::packet::{Address, Carried, Packet, Payload};
+use super::port::{Port, Speed};
+use super::random::Random;
+use crate::kernel::{Duration, Time};
+use std::convert::Infallible;
+use std::hash::Hash;
+
+/// every switch of a network runs a clone. three ways to tell others what a switch knows:
+/// `Shim` goes with each packet of a transport and is for the switches behind, `Message` is
+/// a packet of its own to the far end of a port, and a program for one kind of header, such
+/// as `Program<hpcc::Header>`, writes what the receiving host reads
+pub trait Program<H>: Clone {
+    type Shim: Hash + Clone + Default;
+    type Message: Hash + Clone;
+    type Timer: Hash + Clone;
+    /// what it is given from outside the run
+    type Input: Hash + Clone;
+    type Record;
+    /// state per port on the sending side, which `departs` keeps
+    type Egress: Clone + Default;
+
+    /// a packet of a transport to forward, from port `from`
+    #[inline(always)]
+    fn packet<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+        asic.forward(packet);
+    }
+    /// a message from the far end of port `from`
+    fn message<X: Asic<H, Self>>(&mut self, _from: u32, _message: Self::Message, _asic: &mut X) {}
+    fn timer<X: Asic<H, Self>>(&mut self, _timer: Self::Timer, _asic: &mut X) {}
+    fn input<X: Asic<H, Self>>(&mut self, _input: Self::Input, _asic: &mut X) {}
+    /// `port` is idle, after `Asic::notify_idle`
+    fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
+    /// the link of `port` has gone down, or up before its time
+    fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
+    /// a packet goes on the wire
+    #[inline(always)]
+    fn departs(_egress: &mut Self::Egress, _hop: &Hop, _packet: &mut Carried<H, Self::Shim>) {}
+}
+
+/// what a packet carries in a network whose switches run `S`
+pub type PayloadOf<H, S> = Payload<Carried<H, <S as Program<H>>::Shim>, <S as Program<H>>::Message>;
+pub type PacketOf<H, S> = Packet<PayloadOf<H, S>>;
+
+/// a port as a packet leaves it
+#[derive(Clone, Copy, Debug)]
+pub struct Hop {
+    pub now: Time,
+    pub port: u32,
+    pub speed: Speed,
+    /// bytes of the packet
+    pub bytes: u32,
+    /// bytes queued behind the packet
+    pub queue: u64,
+    /// bytes the port sent before the packet
+    pub sent: u64,
+}
+
+/// what a program may do during one call. a port number the switch does not have panics
+pub trait Asic<H, S: Program<H>> {
+    fn now(&self) -> Time;
+    /// number of the switch
+    fn number(&self) -> u32;
+    /// the ports on the shortest paths to `dst`. where it attaches here, that port
+    fn next_hops(&self, dst: Address) -> &[u32];
+    fn ports(&self) -> &[Port<PayloadOf<H, S>>];
+    fn egress(&self, port: u32) -> &S::Egress;
+    /// sends `packet` on as a switch without a program does
+    fn forward(&mut self, packet: PacketOf<H, S>);
+    fn send(&mut self, port: u32, packet: PacketOf<H, S>);
+    /// a packet of `bytes` with `message`, to what is at the far end of `port`
+    fn tell(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
+    /// asks for `Program::port_idle` once `port` has sent everything
+    fn notify_idle(&mut self, port: u32);
+    fn timer(&mut self, delay: Duration, timer: S::Timer);
+    fn random(&mut self) -> &mut Random;
+    fn record(&mut self, record: impl Fn() -> S::Record);
+}
+
+/// no program
+impl<H> Program<H> for () {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+}

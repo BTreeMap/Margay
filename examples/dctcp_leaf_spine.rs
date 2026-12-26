@@ -9,9 +9,8 @@ use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let queue = [Queue {
-        size: 1 << 20,
         marking: Some(dctcp_2010::MARKING_10G),
-        trim: None,
+        ..Queue::new(1 << 20)
     }];
     let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);

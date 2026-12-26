@@ -2,7 +2,8 @@
 //! on the wire at a time. simplified: every packet has the same preamble and IFG, where
 //! real ports align packets to 8 bytes and let the IFG vary around 12
 
-use super::packet::{Ecn, Packet, Trimming};
+use super::packet::{Ecn, Frame, Packet, Trimming};
+use super::program::Hop;
 use super::random::Random;
 use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
@@ -93,6 +94,29 @@ pub struct Queue {
     pub marking: Option<Marking>,
     /// without it a packet that does not fit is dropped
     pub trim: Option<Trim>,
+    pub order: Order,
+}
+
+impl Queue {
+    /// drops at its tail, and does nothing else
+    pub const fn new(size: u64) -> Queue {
+        Queue {
+            size,
+            marking: None,
+            trim: None,
+            order: Order::Arrival,
+        }
+    }
+}
+
+/// which packet of a queue is sent next, and which is dropped when it is full
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order {
+    /// first in, first out, and the arrival is dropped
+    Arrival,
+    /// by `Packet::rank`, as pFabric: the packet of least rank names a flow, and the first
+    /// packet here of that flow is sent. the packet of greatest rank is dropped
+    Rank,
 }
 
 /// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet above
@@ -165,18 +189,20 @@ pub struct Counters {
     pub dropped: u64,
     /// packets put on the wire that the link lost
     pub lost: u64,
+    /// pause frames that stopped a class of this port
+    pub pauses: u64,
 }
 
 /// its config, the packets queued, and their bytes
-type Waiting<H> = (Queue, VecDeque<Packet<H>>, u64);
+type Waiting<P> = (Queue, VecDeque<Packet<P>>, u64);
 
 #[derive(Clone)]
-pub struct Port<H> {
+pub struct Port<P> {
     number: u32,
     link: Link,
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
-    queues: Box<[Waiting<H>]>,
+    queues: Box<[Waiting<P>]>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
     /// the far end is a host
@@ -189,6 +215,8 @@ pub struct Port<H> {
     leaving: (Time, u8, u32),
     /// a `Timer::TxDone` is pending
     armed: bool,
+    /// bit `c`: the far end has paused class `c`
+    paused: u32,
     /// the link is down until then
     down: Time,
     while_down: WhileDown,
@@ -196,14 +224,15 @@ pub struct Port<H> {
     counters: Counters,
 }
 
-impl<H> Port<H> {
+impl<P> Port<P> {
     /// port `number` of its node, sending on the outgoing edge of that number
-    pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port<H> {
+    pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port<P> {
         let mut trims = queues.iter().filter_map(|queue| queue.trim);
         assert!(
             trims.all(|trim| usize::from(trim.class) < queues.len()),
             "trimmed packets need a queue of their class"
         );
+        assert!(queues.len() <= 32, "a port has 32 classes at most");
         Port {
             number,
             link,
@@ -216,6 +245,7 @@ impl<H> Port<H> {
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
+            paused: 0,
             down: Time::ZERO,
             while_down: WhileDown::Hold,
             random,
@@ -224,9 +254,9 @@ impl<H> Port<H> {
     }
 
     /// whether `ports`, all of one node, have the numbers of their places
-    pub(super) fn are_numbered<'a>(mut ports: impl Iterator<Item = &'a Port<H>>) -> bool
+    pub(super) fn are_numbered<'a>(mut ports: impl Iterator<Item = &'a Port<P>>) -> bool
     where
-        H: 'a,
+        P: 'a,
     {
         (0..)
             .zip(&mut ports)
@@ -235,24 +265,32 @@ impl<H> Port<H> {
 
     /// the same port to an end that acts on a packet once `bytes` of it have arrived, as a
     /// switch that cuts through does. the end must send no faster than it receives
-    pub fn cut_through(mut self, bytes: u32) -> Port<H> {
+    pub fn cut_through(mut self, bytes: u32) -> Port<P> {
         self.head = bytes;
         self
     }
 
     /// the same port with a host at the far end
-    pub fn facing_host(mut self) -> Port<H> {
+    pub fn facing_host(mut self) -> Port<P> {
         self.faces_host = true;
         self
     }
 
     /// transmits `packet` now if the port is idle, else queues, trims or drops it
     #[inline(always)]
-    pub fn enqueue(
+    pub fn enqueue(&mut self, now: Time, packet: Packet<P>, out: &mut impl Wire<P>) -> Admission {
+        self.admit(now, packet, |_, _| u64::MAX, out)
+    }
+
+    /// `enqueue` where queues share a buffer. `limit`: bytes that a queue of this class,
+    /// which holds this many, may hold now
+    #[inline(always)]
+    pub(super) fn admit(
         &mut self,
         now: Time,
-        mut packet: Packet<H>,
-        out: &mut impl Wire<H>,
+        mut packet: Packet<P>,
+        limit: impl Fn(u8, u64) -> u64,
+        out: &mut impl Wire<P>,
     ) -> Admission {
         // checked while the port is idle too: a class it lacks is a mistake in the set-up,
         // and would otherwise show as drops under load
@@ -261,7 +299,7 @@ impl<H> Port<H> {
             class < self.queues.len(),
             "a packet of a class the port has no queue for"
         );
-        if now >= self.free_at && !self.armed {
+        if now >= self.free_at && !self.armed && !self.is_paused(packet.class) {
             self.transmit(now, packet, out);
             return Admission::Accepted;
         }
@@ -269,7 +307,20 @@ impl<H> Port<H> {
             return self.lose(packet, out);
         }
         let mut offer = Admission::Accepted;
-        if !self.fits(now, &packet) {
+        while self.queues[class].0.order == Order::Rank && !self.fits(now, &packet, &limit) {
+            let queue = &self.queues[class].1;
+            let ranks = queue.iter().map(|packet| packet.rank).enumerate();
+            match ranks.max_by_key(|(_, rank)| *rank) {
+                Some((last, rank)) if rank > packet.rank => {
+                    let (_, queue, held) = &mut self.queues[class];
+                    let out_of_place = queue.remove(last).expect("found");
+                    *held -= u64::from(out_of_place.bytes);
+                    self.lose(out_of_place, out);
+                }
+                _ => return self.lose(packet, out),
+            }
+        }
+        if !self.fits(now, &packet, &limit) {
             let class = self.queues.get_mut(usize::from(packet.class));
             let Some((
                 Queue {
@@ -286,7 +337,7 @@ impl<H> Port<H> {
             }
             let trim = *trim;
             offer = Admission::Trimmed;
-            let fits_in_place = |newest: &Packet<H>| {
+            let fits_in_place = |newest: &Packet<P>| {
                 newest.trim == Trimming::Trimmable && newest.bytes >= packet.bytes
             };
             if trim.newest && self.random.below(2) == 0 && queue.back().is_some_and(fits_in_place) {
@@ -301,7 +352,7 @@ impl<H> Port<H> {
                 true => Trimming::TrimmedLastHop,
                 false => Trimming::Trimmed,
             };
-            if !self.fits(now, &packet) {
+            if !self.fits(now, &packet, &limit) {
                 return self.lose(packet, out);
             }
             self.counters.trimmed += 1;
@@ -320,14 +371,23 @@ impl<H> Port<H> {
     /// on `Timer::TxDone`: transmits the next packet. false if the port may not send yet:
     /// `link_down` has moved that time since the timer was set
     #[inline(always)]
-    pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<H>) -> bool {
+    pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<P>) -> bool {
         if now < self.free_at {
             return false;
         }
         self.armed = false;
-        let waiting = (self.queues.iter_mut()).find(|(_, queue, _)| !queue.is_empty());
-        if let Some((_, queue, held)) = waiting
-            && let Some(mut packet) = queue.pop_front()
+        self.serve(now, out);
+        true
+    }
+
+    /// transmits the next packet of the first class that has one and is not paused
+    #[inline(always)]
+    fn serve(&mut self, now: Time, out: &mut impl Wire<P>) {
+        let paused = self.paused;
+        let mut ready = (self.queues.iter_mut().enumerate())
+            .filter(|(class, (_, queue, _))| !queue.is_empty() && paused >> class & 1 == 0);
+        if let Some((_, (Queue { order, .. }, queue, held))) = ready.next()
+            && let Some(mut packet) = order.next(queue)
         {
             *held -= u64::from(packet.bytes);
             let left = *held;
@@ -337,11 +397,49 @@ impl<H> Port<H> {
                 self.arm(now, out);
             }
         }
-        true
+    }
+
+    /// the far end pauses `class`, or lets it go on. the packet on the wire goes on
+    pub fn pause(&mut self, now: Time, class: u8, paused: bool, out: &mut impl Wire<P>) {
+        let class = 1 << class;
+        if paused {
+            self.paused |= class;
+            self.counters.pauses += 1;
+            return;
+        }
+        self.paused &= !class;
+        if now >= self.free_at && !self.armed {
+            self.serve(now, out);
+        }
+    }
+
+    fn is_paused(&self, class: u8) -> bool {
+        self.paused >> class & 1 != 0
+    }
+
+    /// sends `frame` ahead of every packet queued, once the packet on the wire has left
+    pub(super) fn control(&mut self, now: Time, frame: Frame<P>, out: &mut impl Wire<P>) {
+        if now < self.down {
+            return;
+        }
+        let Link {
+            speed,
+            preamble,
+            ifg,
+            delay,
+            ..
+        } = self.link;
+        let sent = self.free_at.max(now) + speed.time(u64::from(preamble + frame.bytes()));
+        self.free_at = sent + speed.time(ifg.into());
+        if self.armed {
+            // `tx_done` ignores the timer that is set, which now comes too early
+            out.tx_done(self.free_at - now, self.number);
+        }
+        out.send(Outgoing(self.number), sent - now + delay, frame);
     }
 
     /// asks for `Timer::TxDone` when the port may next send
-    pub fn arm(&mut self, now: Time, out: &mut impl Wire<H>) {
+    pub fn arm(&mut self, now: Time, out: &mut impl Wire<P>) {
         if !self.armed && self.free_at > now {
             self.armed = true;
             out.tx_done(self.free_at - now, self.number);
@@ -354,7 +452,7 @@ impl<H> Port<H> {
         &mut self,
         now: Time,
         (until, packets): (Time, WhileDown),
-        out: &mut impl Wire<H>,
+        out: &mut impl Wire<P>,
     ) -> bool {
         let Link { speed, ifg, .. } = self.link;
         let wire = match self.counters.packets {
@@ -387,6 +485,24 @@ impl<H> Port<H> {
         now >= self.down
     }
 
+    pub fn speed(&self) -> Speed {
+        self.link.speed
+    }
+
+    /// whether a host is at the far end
+    pub fn faces_host(&self) -> bool {
+        self.faces_host
+    }
+
+    pub(super) fn classes(&self) -> usize {
+        self.queues.len()
+    }
+
+    /// class of the packet sent last
+    pub(super) fn sent_class(&self) -> u8 {
+        self.leaving.1
+    }
+
     /// bytes queued, the packet on the wire not counted
     pub fn queue_length(&self) -> u64 {
         self.queues.iter().map(|(.., held)| held).sum()
@@ -397,7 +513,17 @@ impl<H> Port<H> {
     }
 
     #[inline(always)]
-    fn transmit(&mut self, now: Time, packet: Packet<H>, out: &mut impl Wire<H>) {
+    fn transmit(&mut self, now: Time, mut packet: Packet<P>, out: &mut impl Wire<P>) {
+        let packet_bytes = packet.bytes;
+        let hop = || Hop {
+            now,
+            port: self.number,
+            speed: self.link.speed,
+            bytes: packet_bytes,
+            queue: self.queue_length(),
+            sent: self.counters.bytes,
+        };
+        out.departs(hop, &mut packet);
         let Link {
             speed,
             preamble,
@@ -429,12 +555,13 @@ impl<H> Port<H> {
             true => speed.time(preamble + u64::from(self.head)),
             false => sent,
         };
-        out.send(Outgoing(self.number), heard + delay, packet);
+        out.send(Outgoing(self.number), heard + delay, Frame::Packet(packet));
     }
 
-    fn fits(&self, now: Time, packet: &Packet<H>) -> bool {
-        (self.queues.get(usize::from(packet.class))).is_some_and(|(class, ..)| {
-            self.found(now, packet.class) + u64::from(packet.bytes) <= class.size
+    fn fits(&self, now: Time, packet: &Packet<P>, limit: &impl Fn(u8, u64) -> u64) -> bool {
+        (self.queues.get(usize::from(packet.class))).is_some_and(|(class, _, held)| {
+            let size = class.size.min(limit(packet.class, *held));
+            self.found(now, packet.class) + u64::from(packet.bytes) <= size
         })
     }
 
@@ -451,7 +578,7 @@ impl<H> Port<H> {
 
     /// marks `packet` if its class marks at this moment and `bytes` are enough
     #[inline(always)]
-    fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<H>) {
+    fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<P>) {
         let (class, ..) = &self.queues[usize::from(packet.class)];
         let Some(marking) = class.marking else {
             return;
@@ -477,7 +604,7 @@ impl<H> Port<H> {
         bytes > kmin && (bytes > kmax || ramp())
     }
 
-    fn lose(&mut self, packet: Packet<H>, out: &mut impl Wire<H>) -> Admission {
+    fn lose(&mut self, packet: Packet<P>, out: &mut impl Wire<P>) -> Admission {
         self.counters.dropped += 1;
         out.fault(|| Fault::Dropped {
             dst: packet.dst,
@@ -485,5 +612,141 @@ impl<H> Port<H> {
             bytes: packet.bytes,
         });
         Admission::Dropped
+    }
+}
+
+impl Order {
+    #[inline(always)]
+    fn next<P>(self, queue: &mut VecDeque<Packet<P>>) -> Option<Packet<P>> {
+        if self == Order::Arrival {
+            return queue.pop_front();
+        }
+        let flow = |packet: &Packet<P>| (packet.src, packet.dst, packet.entropy);
+        let least = flow(queue.iter().min_by_key(|packet| packet.rank)?);
+        let first = queue.iter().position(|packet| flow(packet) == least)?;
+        queue.remove(first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::packet::Address;
+    use super::*;
+
+    /// what a port sent, by the ranks, and the ranks it dropped
+    #[derive(Default)]
+    struct Log {
+        sent: Vec<u32>,
+        dropped: u64,
+        timers: Vec<Duration>,
+    }
+
+    impl Wire<u32> for Log {
+        fn send(&mut self, _: Outgoing, _: Duration, frame: Frame<u32>) {
+            if let Frame::Packet(packet) = frame {
+                self.sent.push(packet.header);
+            }
+        }
+
+        fn tx_done(&mut self, delay: Duration, _: u32) {
+            self.timers.push(delay);
+        }
+
+        fn fault(&mut self, _: impl Fn() -> Fault) {
+            self.dropped += 1;
+        }
+    }
+
+    /// packet `number` of the flow `entropy`
+    fn packet(entropy: u32, rank: u32, number: u32) -> Packet<u32> {
+        let here = Address { switch: 0, port: 0 };
+        Packet {
+            dst: here,
+            src: here,
+            bytes: 1_000,
+            entropy,
+            rank,
+            class: 0,
+            ecn: Ecn::NotEct,
+            trim: Trimming::Never,
+            header: number,
+        }
+    }
+
+    /// 1 ns a byte, no preamble, no gap
+    fn port(size: u64) -> Port<u32> {
+        let link = Link {
+            speed: Speed::gbps(8),
+            preamble: 0,
+            ifg: 0,
+            delay: Duration::from_ns(1),
+            loss: Loss::None,
+        };
+        let queue = Queue {
+            order: Order::Rank,
+            ..Queue::new(size)
+        };
+        Port::new(0, link, &[queue], Random::new(0, 0, 0))
+    }
+
+    /// flow 1 has 5 packets left and flow 2 has 3: the queue serves flow 2 first. a flow whose
+    /// later packet has the least rank sends its earlier one first
+    #[test]
+    fn a_queue_by_rank_serves_the_flow_of_least_rank_in_order() {
+        let (mut port, mut log) = (port(1 << 20), Log::default());
+        for (entropy, rank, number) in [(9, 9, 0), (1, 5, 1), (1, 4, 2), (2, 3, 3), (2, 2, 4)] {
+            port.enqueue(Time::ZERO, packet(entropy, rank, number), &mut log);
+        }
+        for step in 1..=5 {
+            port.tx_done(Time::ZERO + Duration::from_us(step), &mut log);
+        }
+        assert_eq!(log.sent, [0, 3, 4, 1, 2]);
+    }
+
+    /// two packets fit. a third drops the greater rank, itself if that is its own
+    #[test]
+    fn a_full_queue_by_rank_drops_the_greatest_rank() {
+        let (mut port, mut log) = (port(3_000), Log::default());
+        port.enqueue(Time::ZERO, packet(0, 0, 0), &mut log);
+        for (rank, number, admission) in [
+            (7, 1, Admission::Accepted),
+            (5, 2, Admission::Accepted),
+            (6, 3, Admission::Accepted),
+            (6, 4, Admission::Dropped),
+            (1, 5, Admission::Accepted),
+        ] {
+            let packet = packet(number, rank, number);
+            assert_eq!(port.enqueue(Time::ZERO, packet, &mut log), admission);
+        }
+        for step in 1..=3 {
+            port.tx_done(Time::ZERO + Duration::from_us(step), &mut log);
+        }
+        assert_eq!((log.sent, log.dropped), (vec![0, 5, 2], 3));
+    }
+
+    /// a control frame goes ahead of what is queued and moves it back by its own length. a
+    /// paused class waits, and the other goes on
+    #[test]
+    fn a_control_frame_overtakes_and_a_paused_class_waits() {
+        let (mut port, mut log) = (port(1 << 20), Log::default());
+        let us = |us| Time::ZERO + Duration::from_us(us);
+        port.enqueue(us(0), packet(0, 0, 0), &mut log);
+        port.enqueue(us(0), packet(0, 0, 1), &mut log);
+        let pause = Frame::Pause {
+            class: 0,
+            paused: true,
+        };
+        port.control(us(0), pause, &mut log);
+        assert_eq!(log.timers, [Duration::from_us(1), Duration::from_ns(1_064)]);
+        assert!(!port.tx_done(us(1), &mut log));
+        port.pause(us(1), 0, true, &mut log);
+        assert!(port.tx_done(us(1) + Duration::from_ns(64), &mut log));
+        assert_eq!(log.sent, [0]);
+        port.enqueue(us(2), packet(0, 0, 2), &mut log);
+        assert_eq!((log.sent.len(), port.queue_length()), (1, 2_000));
+        port.pause(us(3), 0, false, &mut log);
+        assert!(port.tx_done(us(4), &mut log));
+        assert_eq!(log.sent, [0, 1, 2]);
+        assert_eq!(port.counters().pauses, 1);
     }
 }

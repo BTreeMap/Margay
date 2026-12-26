@@ -1,7 +1,7 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
-use super::packet::Packet;
+use super::packet::Frame;
 use super::port::Speed;
 use super::{Fault, Wire};
 use crate::kernel::{Duration, Outgoing, Time};
@@ -122,21 +122,21 @@ impl Ocs {
         }
     }
 
-    /// a packet whose last bit comes in at `port` now
-    pub(super) fn pass<H>(
+    /// a frame whose last bit comes in at `port` now
+    pub(super) fn pass<P>(
         &mut self,
         now: Time,
         port: u32,
-        packet: Packet<H>,
-        out: &mut impl Wire<H>,
+        frame: Frame<P>,
+        out: &mut impl Wire<P>,
     ) {
-        match self.through(now, port, packet.bytes) {
-            Some(to) => {
+        match (self.through(now, port, frame.bytes()), frame) {
+            (Some(to), frame) => {
                 self.counters.packets += 1;
                 let delay = self.ports[to as usize].fiber.delay;
-                out.send(Outgoing(to), delay, packet);
+                out.send(Outgoing(to), delay, frame);
             }
-            None => {
+            (None, Frame::Packet(packet)) => {
                 self.counters.lost += 1;
                 out.fault(|| Fault::Lost {
                     dst: packet.dst,
@@ -144,6 +144,7 @@ impl Ocs {
                     bytes: packet.bytes,
                 });
             }
+            (None, Frame::Pause { .. }) => {}
         }
     }
 }

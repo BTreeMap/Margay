@@ -32,11 +32,7 @@ const LINK: Link = Link {
     delay: CABLE,
     loss: Loss::None,
 };
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// what the queue toward the receiver did between two times, in packets
 struct Seen {
@@ -64,7 +60,6 @@ type Sender = (Config, Algorithm);
 
 fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn Error>> {
     let marking = [Queue {
-        size: 1_000 * PACKET,
         marking: Some(Marking {
             kmin: MARK_ABOVE * PACKET,
             kmax: MARK_ABOVE * PACKET,
@@ -72,7 +67,7 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Built<Tcp>, Box<dyn E
             at: MarkAt::Enqueue,
             last_hop: true,
         }),
-        trim: None,
+        ..Queue::new(1_000 * PACKET)
     }];
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);

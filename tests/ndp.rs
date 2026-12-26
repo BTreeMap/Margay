@@ -19,11 +19,7 @@ const LINK: Link = Link {
     delay: Duration::from_us(1),
     loss: Loss::None,
 };
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 /// a packet and an ACK on the wire
 const DATA: Duration = Duration::from_ps(80 * 9_064);
 const ANSWER: Duration = Duration::from_ps(80 * 64);
@@ -36,15 +32,10 @@ fn switch(packets: u64) -> [Queue; 2] {
         last_hop: false,
     });
     [
+        Queue::new(2 * packets * 9_000),
         Queue {
-            size: 2 * packets * 9_000,
-            marking: None,
-            trim: None,
-        },
-        Queue {
-            size: packets * 9_000,
-            marking: None,
             trim,
+            ..Queue::new(packets * 9_000)
         },
     ]
 }
@@ -193,7 +184,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "54a1ad509d5b44dd");
+    assert_eq!(checksum(1), "d9229b7646a001b1");
 }
 
 /// the size of the comparison with htsim in docs/reproductions.md: 432 hosts

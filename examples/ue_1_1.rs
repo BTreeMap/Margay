@@ -21,11 +21,7 @@ const PACKET: u64 = (MSS + HEADER) as u64;
 /// links of a longest path in a fat tree
 const DIAMETER: u64 = 6;
 
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
 /// trimmed, dropped and marked by the switches
 fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet>>) -> (u64, u64, u64) {
@@ -87,15 +83,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         last_hop: true,
     });
     let queues = [
+        Queue::new(2 * queue),
         Queue {
-            size: 2 * queue,
-            marking: None,
-            trim: None,
-        },
-        Queue {
-            size: queue,
             marking: Some(marking),
             trim,
+            ..Queue::new(queue)
         },
     ];
     let spraying = match word("spraying") {

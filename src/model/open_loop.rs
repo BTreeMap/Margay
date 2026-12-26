@@ -127,6 +127,7 @@ impl OpenLoop {
                 src: nic.address(port),
                 bytes: self.header + payload,
                 entropy,
+                rank: 0,
                 class: self.class,
                 ecn: Ecn::Ect,
                 trim: Trimming::Trimmable,

@@ -33,18 +33,10 @@ const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
 /// one packet from host to host through one switch: twice its bytes, both cables, the switch
 const ACROSS: Duration = Duration::from_ps(2 * 10 * (8 + 1_000) + 2 * 10_000 + 250_000);
 
-const CONTROL: Queue = Queue {
-    size: 1 << 20,
-    marking: None,
-    trim: None,
-};
+const CONTROL: Queue = Queue::new(1 << 20);
 
 fn data(limit: u64) -> Queue {
-    Queue {
-        size: limit,
-        marking: None,
-        trim: None,
-    }
+    Queue::new(limit)
 }
 
 fn burst(spray: bool) -> OpenLoop {
@@ -628,7 +620,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "e8a8fe2ac8a84386");
+    assert_eq!(checksum(5).to_string(), "68042e8c30a0258e");
 }
 
 #[test]

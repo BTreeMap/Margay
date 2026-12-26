@@ -31,24 +31,15 @@ fn switch(packets: u64) -> [Queue; 2] {
         last_hop: false,
     });
     [
+        Queue::new(2 * packets * 9_000),
         Queue {
-            size: 2 * packets * 9_000,
-            marking: None,
-            trim: None,
-        },
-        Queue {
-            size: packets * 9_000,
-            marking: None,
             trim,
+            ..Queue::new(packets * 9_000)
         },
     ]
 }
 
-const HOST: [Queue; 2] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}; 2];
+const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
 /// packets the switches trimmed, and packets they dropped
 fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> (u64, u64) {

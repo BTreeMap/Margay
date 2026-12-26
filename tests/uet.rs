@@ -39,11 +39,7 @@ const EARLY: EarlyLoss = EarlyLoss {
     reordering_window: BASE_RTT,
     tail_loss_time: Duration::from_ps(2 * BASE_RTT.as_ps()),
 };
-const ROOMY: [Queue; 2] = [Queue {
-    size: 1 << 30,
-    marking: None,
-    trim: None,
-}; 2];
+const ROOMY: [Queue; 2] = [Queue::new(1 << 30); 2];
 
 type Trace = Vec<(Time, NodeId, Record<Done>)>;
 
@@ -158,9 +154,9 @@ fn trimming(last_hop: bool) -> [Queue; 2] {
         last_hop,
     };
     let data = Queue {
-        size: bdp,
         marking: Some(ue_1_1::marking(bdp)),
         trim: Some(trim),
+        ..Queue::new(bdp)
     };
     [ROOMY[0], data]
 }
@@ -194,7 +190,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "6840786ecb0df3d5");
+    assert_eq!(checksum(), "3ed98301a84c2cf0");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -202,9 +198,8 @@ fn a_run_repeats() {
 fn an_incast_without_trimming_times_out_and_ends() {
     let bdp = ue_1_1::bdp(SPEED, BASE_RTT);
     let data = Queue {
-        size: 2 * bdp,
         marking: Some(ue_1_1::marking(bdp)),
-        trim: None,
+        ..Queue::new(2 * bdp)
     };
     let (packets, senders) = (2_000, 8);
     let (_, _, trace) = star(config(false), senders, packets, &[ROOMY[0], data], LINK);

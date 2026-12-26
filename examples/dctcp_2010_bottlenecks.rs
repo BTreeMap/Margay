@@ -31,18 +31,13 @@ const TRUNK: Link = Link {
     speed: Speed::gbps(10),
     ..HOST
 };
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 /// a queue that marks as `mark` says
 fn marking(mark: Marking) -> [Queue; 1] {
     [Queue {
-        size: BUFFER,
         marking: Some(mark),
-        trim: None,
+        ..Queue::new(BUFFER)
     }]
 }
 

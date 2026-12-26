@@ -2,13 +2,15 @@
 //! simplified: routes follow the circuits connected before the run, and stay
 
 use super::app::{Application, Arrivals};
+use super::buffer::{Buffer, Shared};
 use super::directory::{Directory, HostId};
-use super::host::{Host, Transport};
+use super::host::{Hears, Host, PortIn, Transport};
 use super::ocs::{Fiber, Ocs};
 use super::packet::Address;
 use super::port::{Link, Port, Queue, WhileDown};
+use super::program::Program;
 use super::random::Random;
-use super::switch::{Multipath, NextHops, Switch};
+use super::switch::{Made, Multipath, NextHops, Switch};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use std::collections::BTreeMap;
@@ -41,9 +43,12 @@ impl From<(HostId, u32)> for PortOf {
     }
 }
 
-pub struct Network<T: Transport, A: Application = Arrivals> {
+/// `S`: the program every switch runs, none by default
+pub struct Network<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()> {
     seed: u64,
+    program: S,
     multipath: Multipath,
+    buffer: Option<Buffer>,
     /// cut-through: bytes of a packet a switch waits for
     head: Option<u32>,
     /// per switch: its latency, then the far end of each port
@@ -54,6 +59,8 @@ pub struct Network<T: Transport, A: Application = Arrivals> {
     cables: Vec<Cable>,
     optical: Vec<Optical>,
     starts: Vec<(Time, usize, A::Input)>,
+    /// time, switch, input of its program
+    told: Vec<(Time, u32, S::Input)>,
     /// time, optical circuit switch, port, peer
     changes: Vec<(Time, u32, u32, Option<u32>)>,
     /// time, end, port, until, packets meanwhile
@@ -99,8 +106,11 @@ impl Cable {
 }
 
 #[non_exhaustive]
-pub struct Built<T: Transport, A: Application = Arrivals> {
-    pub inputs: Inputs<Device<T, A>>,
+pub struct Built<T: Transport, A: Application = Arrivals, S: Program<T::Header> = ()>
+where
+    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+{
+    pub inputs: Inputs<Device<T, A, S>>,
     /// by switch number
     pub switches: Vec<NodeId>,
     /// by `HostId`
@@ -150,21 +160,33 @@ impl std::fmt::Display for NetworkError {
 
 impl std::error::Error for NetworkError {}
 
-/// purpose of the stream a switch salts its hash with. ports use their numbers
+/// purposes of the streams of a switch: the salt of its hash, and its program. ports use
+/// their numbers
 const SALT: u32 = u32::MAX;
+const PROGRAM: u32 = u32::MAX - 1;
 
 impl<T: Transport, A: Application> Network<T, A> {
     /// `seed` is the one source of its randomness
     pub fn new(seed: u64) -> Network<T, A> {
+        Network::with_program(seed, ())
+    }
+}
+
+impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
+    /// every switch runs a clone of `program`
+    pub fn with_program(seed: u64, program: S) -> Network<T, A, S> {
         Network {
             seed,
+            program,
             multipath: Multipath::Ecmp,
+            buffer: None,
             head: None,
             switches: Vec::new(),
             hosts: Vec::new(),
             cables: Vec::new(),
             optical: Vec::new(),
             starts: Vec::new(),
+            told: Vec::new(),
             changes: Vec::new(),
             downs: Vec::new(),
         }
@@ -173,6 +195,12 @@ impl<T: Transport, A: Application> Network<T, A> {
     /// ECMP unless told
     pub fn multipath(&mut self, multipath: Multipath) {
         self.multipath = multipath;
+    }
+
+    /// the queues of every switch share a buffer like this. without it each queue has its
+    /// own size to itself
+    pub fn buffer(&mut self, buffer: Buffer) {
+        self.buffer = Some(buffer);
     }
 
     /// switches cut through: each acts on a packet once its first `bytes` have arrived, and
@@ -419,6 +447,18 @@ impl<T: Transport, A: Application> Network<T, A> {
         Ok(())
     }
 
+    /// input event for the program of `switch`
+    pub fn tell(
+        &mut self,
+        time: Time,
+        switch: SwitchId,
+        input: S::Input,
+    ) -> Result<(), NetworkError> {
+        self.ports(switch)?;
+        self.told.push((time, switch.0, input));
+        Ok(())
+    }
+
     fn index(&self, host: HostId) -> Result<usize, NetworkError> {
         match (host.0 as usize) < self.hosts.len() {
             true => Ok(host.0 as usize),
@@ -498,7 +538,10 @@ impl<T: Transport, A: Application> Network<T, A> {
 
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number
-    pub fn build(self) -> Result<Built<T, A>, NetworkError> {
+    pub fn build(self) -> Result<Built<T, A, S>, NetworkError>
+    where
+        T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+    {
         let count = self.switches.len();
         let mut route = vec![vec![u32::MAX; count]; count];
         let mut next_hops = vec![BTreeMap::<NextHops, u32>::new(); count];
@@ -547,7 +590,7 @@ impl<T: Transport, A: Application> Network<T, A> {
             End::Host(host) => NodeId(count as u32 + host as u32),
             End::Ocs(ocs, _) => NodeId(ends + ocs),
         };
-        let mut ports: Vec<Vec<Port<T::Header>>> = (0..ends).map(|_| Vec::new()).collect();
+        let mut ports: Vec<Vec<PortIn<T, S>>> = (0..ends).map(|_| Vec::new()).collect();
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
         for cable in &self.cables {
             for (near, far, link, queues) in cable.ways() {
@@ -584,13 +627,20 @@ impl<T: Transport, A: Application> Network<T, A> {
             let mut next_hops: Vec<_> = numbers.into_iter().collect();
             next_hops.sort_unstable_by_key(|(_, number)| *number);
             let next_hops = next_hops.into_iter().map(|(hops, _)| hops).collect();
-            let salt = Random::new(self.seed, number, SALT).next();
-            let switch = Switch::new(
+            let ports = ports.next().unwrap_or_default();
+            let made = Made {
                 number,
-                ports.next().unwrap_or_default(),
-                (route, next_hops),
-                (self.multipath, salt),
-            );
+                route,
+                next_hops,
+                multipath: self.multipath,
+                salt: Random::new(self.seed, number, SALT).next(),
+                buffer: self
+                    .buffer
+                    .map(|buffer| Box::new(Shared::new(buffer, &ports))),
+                random: Random::new(self.seed, number, PROGRAM),
+                ports,
+            };
+            let switch = Switch::new(self.program.clone(), made);
             switches.push(inputs.node(Device::Switch(switch))?);
         }
         let mut hosts = Vec::new();
@@ -638,6 +688,9 @@ impl<T: Transport, A: Application> Network<T, A> {
                 packets,
             };
             inputs.event(time, node(end), down)?;
+        }
+        for (time, switch, input) in self.told {
+            inputs.event(time, switches[switch as usize], Input::Program(input))?;
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {

@@ -57,17 +57,12 @@ fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
         last_hop: true,
     });
     [Queue {
-        size: packets * PACKET,
         marking: mark,
-        trim: None,
+        ..Queue::new(packets * PACKET)
     }]
 }
 
-const ROOMY: [Queue; 1] = [Queue {
-    size: u64::MAX,
-    marking: None,
-    trim: None,
-}];
+const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
 
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
@@ -524,9 +519,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "691178009d4c51ed");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "ed9edc4ad2919f4e");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "f765307eba4dbedf");
+    assert_eq!(checksum, "02d0d72fa28f4c25");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "dca64964556d2281");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "3daf837b53e3f84d");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -1062,11 +1057,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
     use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET};
     let short = Duration::from_ms(1);
     let fast = Duration::from_ps(8_000);
-    let queue = [Queue {
-        size: (buffer + 1) * PACKET,
-        marking: None,
-        trim: None,
-    }];
+    let queue = [Queue::new((buffer + 1) * PACKET)];
     let config = Config::new(MIN_RTO, None);
     let mut network = Network::new(1);
     let (near, far) = (

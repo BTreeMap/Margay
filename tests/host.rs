@@ -34,11 +34,7 @@ const PAYLOAD: u64 = 936;
 const SERIALIZATION: Duration = Duration::from_ps(10 * (8 + 1_000));
 /// from one packet's first bit to the next packet's
 const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
-const ROOMY: [Queue; 2] = [Queue {
-    size: 1 << 30,
-    marking: None,
-    trim: None,
-}; 2];
+const ROOMY: [Queue; 2] = [Queue::new(1 << 30); 2];
 
 type Run<T, A> = (
     Both<Device<T, A>>,
@@ -450,14 +446,13 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement() {
 fn a_ring_over_ndp_ends() {
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let data = Queue {
-        size: 8 * 9_064,
-        marking: None,
         trim: Some(Trim {
             bytes: 64,
             class: 0,
             newest: true,
             last_hop: false,
         }),
+        ..Queue::new(8 * 9_064)
     };
     let queues = [ROOMY[0], data];
     let mut network = Network::new(1);

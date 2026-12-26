@@ -310,6 +310,7 @@ fn send_ack<C: CongestionControl>(
         src: nic.address(0),
         bytes: config.header,
         entropy,
+        rank: 0,
         class: config.class,
         ecn: Ecn::NotEct,
         trim: Trimming::Never,
@@ -439,6 +440,7 @@ impl<C: CongestionControl> Sender<C> {
             src: nic.address(0),
             bytes: len + config.header,
             entropy: self.flow.id,
+            rank: 0,
             class: config.class,
             ecn: match config.dctcp {
                 Some(_) => Ecn::Ect,
@@ -841,11 +843,7 @@ mod tests {
                 delay: Duration::from_ns(10),
                 loss: Loss::None,
             };
-            let queue = [Queue {
-                size: 1 << 20,
-                marking: None,
-                trim: None,
-            }];
+            let queue = [Queue::new(1 << 20)];
             let config = Config {
                 delayed_ack,
                 ..Config::new(Duration::from_ms(1), None)
