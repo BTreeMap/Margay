@@ -15,6 +15,7 @@ pub mod presets;
 mod random;
 mod switch;
 pub mod tcp;
+pub mod uet;
 pub mod workload;
 
 pub use app::{Application, Arrivals, Socket};
@@ -33,6 +34,7 @@ pub use port::{
 pub use random::Random;
 pub use switch::{Multipath, NextHops, Switch};
 pub use tcp::Tcp;
+pub use uet::Uet;
 
 use crate::kernel::{Duration, Incoming, Node, Outbox, OutboxOf, Outgoing, Time};
 use std::convert::Infallible;
