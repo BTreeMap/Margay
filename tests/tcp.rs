@@ -191,6 +191,48 @@ fn a_window_doubles_every_round_trip() {
     assert_eq!(done(&odd.finish().0), [(0, 0, trip + short)]);
 }
 
+/// a first window of ten segments, of which two leave at a time: what is in flight doubles
+/// from two on, as if the window did
+#[test]
+fn a_burst_limit_holds_a_large_window_back() {
+    let delay = Duration::from_us(5);
+    let trip = DATA * 2 + ACK * 2 + delay * 4;
+    let config = Config {
+        initial_window: 10,
+        max_burst: Some(2),
+        ..Config::new(MIN_RTO, None)
+    };
+    let mut network = dumbbell(config, link(BYTE, delay), &ROOMY, delay);
+    network.flow(0, Duration::ZERO, 14 * 1_460);
+    assert_eq!(done(&network.finish().0), [(0, 0, trip * 3 + DATA * 7)]);
+}
+
+/// the third segment of ten is lost, and a queue marks from the fourth on. the first ACK with
+/// an echo is a duplicate, and DCTCP reacts to it before the third duplicate halves cwnd
+#[test]
+fn an_echo_on_a_duplicate_ack_counts() {
+    let delay = Duration::from_us(5);
+    let fast = Link {
+        loss: Loss::Every(NonZeroU64::new(3).unwrap()),
+        ..link(Duration::from_ps(80), delay)
+    };
+    let config = Config {
+        initial_window: 10,
+        ..Config::new(MIN_RTO, sender(Reduction::Cwr, 1))
+    };
+    let mut network = dumbbell(config, fast, &queue(100, Some(1)), delay);
+    network.flow(0, Duration::ZERO, 10 * 1_460);
+    let (trace, ..) = network.finish();
+    let cut = trace.iter().filter_map(|(_, _, record)| match record {
+        Record::Transport(tcp::Record::CwndReduced { cause, cwnd, .. }) => Some((*cause, *cwnd)),
+        _ => None,
+    });
+    let cuts: Vec<_> = cut.collect();
+    // two ACKs have opened it to twelve, and alpha is 0 at first
+    assert_eq!(cuts[0], (Cause::Ecn, 12 * 1_460), "{cuts:?}");
+    assert_eq!(cuts[1].0, Cause::DupAcks, "{cuts:?}");
+}
+
 #[test]
 fn three_repeats_repair_a_loss_without_waiting() {
     // a sender ten times as fast as the link behind a queue of 20 packets: the

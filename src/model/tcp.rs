@@ -36,6 +36,14 @@ pub struct Config {
     /// acknowledges at once when the CE state of arrivals changes (the paper's Figure 10).
     /// `None`: every segment is acknowledged at once
     pub delayed_ack: Option<Duration>,
+    /// new segments that may leave at once, whatever cwnd allows. the next leave with the
+    /// next ACK. `maxburst_` of ns-2
+    pub max_burst: Option<u32>,
+    /// each of the first two duplicate ACKs sends a new segment beyond cwnd (RFC 3042)
+    pub limited_transmit: bool,
+    /// a segment that arrives again is acknowledged again (RFC 9293). such an ACK counts as
+    /// a duplicate, so NewReno sends more after it sent something again in vain
+    pub ack_again: bool,
     /// traffic class of every packet
     pub class: u8,
 }
@@ -206,6 +214,8 @@ struct Alpha {
     value: u64,
     /// bytes acknowledged, and those of them with ECE, since alpha last changed
     seen: (u64, u64),
+    /// bytes counted when a duplicate ACK said that they arrived, not acknowledged yet
+    ahead: u64,
     /// alpha changes when `snd_una` passes this
     window_end: u64,
     /// no reduction for ECN before `snd_una` passes this
@@ -250,6 +260,9 @@ impl Config {
             min_rto,
             dctcp,
             delayed_ack: None,
+            max_burst: None,
+            limited_transmit: false,
+            ack_again: true,
             class: 0,
         }
     }
@@ -350,6 +363,9 @@ impl<C: CongestionControl> Tcp<C> {
             },
         };
         let before = receiver.rcv_nxt;
+        if !config.ack_again && seq + u64::from(len) < before {
+            return;
+        }
         let known = receiver.fin == Some(before);
         if fin {
             receiver.fin = Some(seq + u64::from(len));
@@ -459,19 +475,30 @@ impl<C: CongestionControl> Sender<C> {
 
     /// sends what cwnd allows
     fn fill(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
-        while self.snd_nxt < self.flow.size {
-            let end = (self.snd_nxt + u64::from(config.mss)).min(self.flow.size);
-            if end > self.snd_una + self.cwnd {
-                break;
-            }
-            self.retransmits += u32::from(self.snd_nxt < self.snd_max);
-            nic.send(0, self.packet(config, self.snd_nxt, nic));
-            if let State::Prr(prr) = &mut self.state {
-                prr.prr_out += end - self.snd_nxt;
-            }
-            (self.snd_nxt, self.snd_max) = (end, self.snd_max.max(end));
+        let mut burst = config.max_burst.unwrap_or(u32::MAX);
+        while let Some(end) = self.next_end(config)
+            && end <= self.snd_una + self.cwnd
+            && burst > 0
+        {
+            self.send_until(end, config, nic);
+            burst -= 1;
         }
         self.arm_rto(nic);
+    }
+
+    /// where the segment at `snd_nxt` ends, if there is one
+    fn next_end(&self, config: &Config) -> Option<u64> {
+        let end = (self.snd_nxt + u64::from(config.mss)).min(self.flow.size);
+        (end > self.snd_nxt).then_some(end)
+    }
+
+    fn send_until(&mut self, end: u64, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
+        self.retransmits += u32::from(self.snd_nxt < self.snd_max);
+        nic.send(0, self.packet(config, self.snd_nxt, nic));
+        if let State::Prr(prr) = &mut self.state {
+            prr.prr_out += end - self.snd_nxt;
+        }
+        (self.snd_nxt, self.snd_max) = (end, self.snd_max.max(end));
     }
 
     fn retransmit(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
@@ -507,7 +534,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// DCTCP: counts ECE over a window of data, then updates alpha. reduces cwnd on ECE,
-    /// once per window
+    /// once per window. `acked`: bytes this ACK is the first to tell of
     fn ecn_echo(
         &mut self,
         config: &Config,
@@ -519,7 +546,7 @@ impl<C: CongestionControl> Sender<C> {
         let (alpha, shift_g) = (&mut self.dctcp, dctcp.shift_g);
         alpha.seen.0 += acked;
         alpha.seen.1 += if ece { acked } else { 0 };
-        if self.snd_una > alpha.window_end {
+        if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
             let fraction = alpha.seen.1 * ONE / alpha.seen.0;
             alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
             (alpha.seen, alpha.window_end) = ((0, 0), self.snd_max);
@@ -642,9 +669,16 @@ impl<C: CongestionControl> Sender<C> {
                 }
             }
             if let Some(dctcp) = config.dctcp {
-                self.ecn_echo(config, dctcp, acked, ece, nic);
+                let counted = acked.min(self.dctcp.ahead);
+                self.dctcp.ahead -= counted;
+                self.ecn_echo(config, dctcp, acked - counted, ece, nic);
             }
         } else if ack == self.snd_una && self.snd_una < self.snd_max {
+            // it says that one segment has arrived, and whether with CE, as any ACK does
+            if let Some(dctcp) = config.dctcp {
+                self.dctcp.ahead += mss;
+                self.ecn_echo(config, dctcp, mss, ece, nic);
+            }
             self.dupacks += 1;
             if matches!(self.state, State::Recovery(_)) {
                 self.cwnd += mss;
@@ -655,6 +689,11 @@ impl<C: CongestionControl> Sender<C> {
                 let (flow, cause, cwnd) = (self.flow.id, Cause::DupAcks, self.ssthresh);
                 nic.record(|| Record::CwndReduced { flow, cause, cwnd });
                 self.retransmit(config, nic);
+            } else if config.limited_transmit
+                && self.dupacks < 3
+                && let Some(end) = self.next_end(config)
+            {
+                self.send_until(end, config, nic);
             }
         }
         self.fill(config, nic);
