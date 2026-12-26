@@ -110,12 +110,13 @@ Link layer retry shows why the kernel has no notion of a packet. Its acknowledge
 
 ### What the models must carry
 
-The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it, and HPCC, NDP and Opera were read for their terms. The other rows are from the papers as we know them and were not read again.
+The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim, and the multipath and credit schemes of UET in uet-htsim. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole the abstract or the paper was fetched. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
 
 | Mechanism | From | Needs | State |
 | --- | --- | --- | --- |
 | ECN marking by threshold or with a probability that rises to Pmax, at enqueue or dequeue, off on the last hop | DCTCP, DCQCN, UE 1.1 §3.6.4.1, MRC | a marking profile per queue | written |
 | Packet trimming into a higher traffic class | NDP, UE 1.1 §4.1, MRC | port | written |
+| A trimmed packet that says whether the last hop trimmed it | UE 1.1 §3.6.4.4 | a port that knows a host is at its far end | not written |
 | In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | not written |
 | CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | not written |
 | Service order from the packet: remaining flow size, message priority | pFabric, Homa | a queue ordered by a rank the header gives | not written |
@@ -125,7 +126,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | PFC: pause per priority from ingress occupancy | RoCEv2, DCQCN, HPCC | ingress accounting, control frames to the link peer, a paused class | not written |
 | Credit-based flow control per virtual channel, link layer retry | UE 1.1 §5.2, §5.1 | the same with credits, and a link that retransmits | not written |
 | Per-flow queues with backpressure hop by hop | BFC | queues assigned during the run | not written |
-| Credit packets that switches rate-limit | ExpressPass | a rate limit on a queue | not written |
+| Credit packets that switches rate-limit, and data that returns on the path its credit took | ExpressPass | a rate limit on a queue, and ECMP that picks one path for both directions | not written |
 | ECMP on a flow hash, packet spraying by entropy value | UET, MRC, NDP | switch | written |
 | Static source routes, one segment per switch (SRv6 uSID) | MRC | switch | written, as digits of the entropy value |
 | Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | not written |
