@@ -446,7 +446,8 @@ impl<N: Node> Crew<N> {
                 }
                 _ => {
                     let key = messages.next().expect("it is the least");
-                    let (rank, message) = cells(out).take(place, key).expect("one for each key");
+                    let rank = (key.1 >> 32) as u32;
+                    let message = cells(out).take(place, key).expect("one for each key");
                     note(checksums, at, (time, rank), &message);
                     node.message(now, InEdge(rank - rank::EDGES), message, out);
                 }

@@ -424,10 +424,11 @@ impl<M, T> Cells<M, T> {
         first.map(|set| set.timer)
     }
 
-    /// the message of `key`, and its rank
+    /// the message of a key. alone: with its rank beside it, it was copied twice, by loads
+    /// that cannot be served from the stores before them
     #[inline(always)]
-    pub(super) fn take(&mut self, place: u32, key: Key) -> Option<(u32, M)> {
-        let (_, rank, message) = &mut self.cells[place as usize].messages[key.1 as u32 as usize];
-        Some((*rank, message.take()?))
+    pub(super) fn take(&mut self, place: u32, (_, key): Key) -> Option<M> {
+        let (.., message) = &mut self.cells[place as usize].messages[key as u32 as usize];
+        message.take()
     }
 }
