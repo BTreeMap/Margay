@@ -123,6 +123,8 @@ An NDP event takes 702 instructions on the sequential executor, and 331 of them 
 
 A study should use `Parallel` when a window holds many events of each partition, which is the case for large networks and fast links, and `Sequential` otherwise. The number of partitions and the lookahead are available from `Parallel::partitions` and `Parallel::lookahead`.
 
+Idle partitions cost time as well: each window looks at every partition, for about 1.2 ns each. In the fabric of 8,192 hosts, which has 192 partitions, a single flow takes 85 ns per event in partitions on one thread and 70 ns on the sequential executor, and 64 flows take 123 and 85. In a graph made for it, 8,192 partitions of which three pass one message around with a delay of 1 ps, it takes 9.7 µs against 32 ns.
+
 With every node a partition of its own and a lookahead of 10 ns, the three sizes of the fabric took 22%, 31% and 42% longer than on the sequential executor. This was measured during development with the partitions forced, and it is why a host shares the partition of its switch.
 
 The [cost table](design.md#cost) in the design has rows at 10 ns, 100 ns and 1 µs per packet-hop. On this machine the sequential executor is between the last two and moves toward the last as the network grows, the parallel executor on two threads is at 64 to 110 ns, and the floor is between the first two.
