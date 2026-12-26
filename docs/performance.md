@@ -1,12 +1,12 @@
 # Performance
 
-margay's cost is reported per packet-hop: one packet transmitted on one link. On a leaf-spine fabric of 256 to 8,192 hosts at 800 Gb/s, one thread takes 76 to 118 ns per packet-hop and two threads take 53 to 86 ns. A program written by hand for that one fabric takes 13 to 28 ns. This page gives the measurements, the method and what we think explains them. How long margay takes beside other simulators is on the page of each [reproduction](../reproductions/README.md).
+margay's cost is reported per packet-hop: one packet transmitted on one link. On a leaf-spine fabric of 256 to 8,192 hosts at 800 Gb/s, one thread takes 65 to 114 ns per packet-hop and two threads take 33 to 64 ns. A program written by hand for that one fabric takes 13 to 25 ns. This page gives the measurements, the method and what we think explains them. How long margay takes beside other simulators is on the page of each [reproduction](../reproductions/README.md).
 
 ## Method
 
 The machine is a cloud virtual machine with two cores (Intel Xeon at 2.3 GHz, with 48 KiB of first-level data cache and 2 MiB of second-level cache per core). The build is `cargo bench` with Rust 1.100.1.
 
-Wall-clock times on this machine vary by 10% to 50% between runs of the same program, and for minutes at a time every run takes about 40% longer. What disturbs a run only adds to its time, so a row is the least of three runs, and the rows of one table come from one session. Sessions differ by 10% to 25%, so a row says little about a row of another table.
+Wall-clock times on this machine vary by 10% to 50% between runs of the same program, and for minutes at a time every run takes about 40% longer. What disturbs a run only adds to its time, so a row is the least of three runs or more, and the rows of one table come from one session. Sessions differ by 10% to 25%, so a row says little about a row of another table.
 
 Each benchmark runs on `Parallel` with one thread and with two, and on `Sequential`. The three give the same events in the same order ([design.md](design.md#executors)), so a row differs from its neighbours only in time. `Sequential` is the reference that tests compare with. It is a binary heap and nothing more, and its rows say only what a plain event queue costs.
 
@@ -27,18 +27,18 @@ The table shows the cost per packet-hop for three sizes, about 20 million packet
 
 | Hosts | Switches | Nodes | One thread, ns | Two threads, ns | `Sequential`, ns |
 | --- | --- | --- | --- | --- | --- |
-| 256 | 32 | 1,024 | 76 | 53 | 291 |
-| 2,048 | 96 | 8,192 | 106 | 85 | 689 |
-| 8,192 | 192 | 32,768 | 118 | 86 | 1,386 |
+| 256 | 32 | 1,024 | 65 | 33 | 316 |
+| 2,048 | 96 | 8,192 | 95 | 42 | 843 |
+| 8,192 | 192 | 32,768 | 114 | 64 | 1,693 |
 
 Memory explains the difference. In a pass a port receives 18 packets, and its state is read into the cache once for all of them. A pass goes from leaf to leaf, so three of the four messages a packet needs are read soon after they are written. The table shows what cachegrind counts on one thread, per packet-hop, beside the executor margay had until 0.0.8. That one had an event queue for each leaf with its hosts and for each spine, and advanced them all by the delay of one link.
 
 | Hosts | Executor | Instructions | Misses of 48 KiB | Misses of 2 MiB |
 | --- | --- | --- | --- | --- |
-| 256 | passes over ports | 786 | 4.0 | 2.6 |
-| 2,048 | passes over ports | 776 | 4.0 | 3.0 |
+| 256 | passes over ports | 803 | 4.0 | 2.7 |
+| 2,048 | passes over ports | 796 | 4.1 | 3.0 |
 | | event queues, 0.0.8 | 1,159 | 21.5 | 6.1 |
-| 8,192 | passes over ports | 782 | 4.8 | 3.1 |
+| 8,192 | passes over ports | 797 | 4.6 | 3.1 |
 
 How much a pass holds depends on the delay from host to host. With hosts that act on a packet the moment it arrives, the lookahead is 270 ns and a port receives 6 packets in a pass. One thread then takes 89, 100 and 207 ns, where event queues took 85, 142 and 170.
 
@@ -50,15 +50,17 @@ The table compares it with one thread of margay.
 
 | Hosts | Floor, ns | margay, ns | Ratio | Floor, instructions | margay, instructions |
 | --- | --- | --- | --- | --- | --- |
-| 256 | 12.8 | 76 | 5.9 | 164 | 786 |
-| 2,048 | 17.3 | 106 | 6.1 | 173 | 776 |
-| 8,192 | 28.4 | 118 | 4.1 | 181 | 782 |
+| 256 | 12.6 | 65 | 5.1 | 167 | 803 |
+| 2,048 | 17.0 | 95 | 5.6 | 175 | 796 |
+| 8,192 | 25.0 | 114 | 4.6 | 190 | 797 |
 
-The floor is a program, not a proof of a lower bound. We think three things account for the distance.
+The floor is a program, not a proof of a lower bound. The number of instructions does not explain the distance: a build optimised with a profile of this benchmark has a fifth fewer and takes as long at 256 and 2,048 hosts. We think three things do.
 
-1. A packet is 56 bytes here, and is copied into the queue of a port when it has to wait and out again. A packet in flight in the floor is 24 bytes and is written once.
-2. A packet-hop takes 1.7 events where the floor takes 1.25 steps, because a port sets a timer for a packet that waits.
-3. A port of margay has several traffic classes, marks, trims, drops and counts, and decides each time which of these apply.
+1. Branches that depend on the data. Cachegrind's predictor misses 2.25 per packet-hop at 256 hosts. A third of them choose between the next timer and the next message of a port, and a quarter are in the sort of its messages by time.
+2. A packet is 56 bytes here, and is copied into the queue of a port when it has to wait and out again. A packet in flight in the floor is 24 bytes and is written once.
+3. A packet-hop takes 1.7 events where the floor takes 1.25 steps, because a port sets a timer for a packet that waits. A port with one first-in, first-out queue could send a packet as it arrives, with the delay of its wait. We estimate that this saves such a port a third, and a port with two classes nothing.
+
+Three changes that look right make margay slower on this machine or leave it as it is. With one store for all messages of a thread, and only their keys at the nodes, there are fewer misses of the second cache in cachegrind's model and the runs take longer: messages that lie in a row are prefetched. Packets passed by pointer take more than twice as long. Instructions of the newest processors (`target-cpu=native`) change nothing.
 
 ## A transport
 

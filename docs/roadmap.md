@@ -18,14 +18,14 @@ The kernel:
 
 1. Done: no queue of all events. `Parallel` keeps what is pending for a node with that node and goes over the nodes in passes, and a node without events costs nothing.
 2. Done: one engine on one thread and on many, and `Sequential` as the reference it is tested against.
-3. Fewer events per packet-hop, where there are 1.7 and [the floor](performance.md#the-floor) takes 1.25 steps. A port whose order of departure is known at arrival, with one traffic class and ECN marking at enqueue, needs no timer: it sends the packet with the delay of its wait.
+3. Done: a pass costs what its events cost, however long a link is. A packet that is thousands of passes ahead [waits in a heap](performance.md#a-long-link).
 4. Done: a run is [a value](design.md#a-run-is-a-value) that can be copied, and a copy takes other input events. Skipping a steady state and comparing a state with an earlier one build on that ([acceleration.md](acceleration.md)).
-5. Then `Node`, `Outbox`, `Inputs` and the executors are frozen.
+5. Done: what is frozen, and how a study and margay keep to it ([What stays the same](design.md#what-stays-the-same)).
 
 The cost:
 
 6. Done: a floor, the fabric of `benches/clos` written by hand.
-7. One thread of margay within three times that floor at 256, 2,048 and 8,192 hosts. It is at 5.9, 6.1 and 4.1 times. What remains is traced to its cause. Three is a first figure.
+7. Done: the distance from that floor is measured and [traced](performance.md#the-floor). One thread takes 5.1, 5.6 and 4.6 times as long at 256, 2,048 and 8,192 hosts. The aim is three times, and nothing in an interface stands in its way.
 
 The models. [design.md](design.md#what-the-models-must-carry) lists the mechanisms a study of 2026 expects and the six interfaces that carry them. Each interface carries two unlike things before it is frozen:
 
@@ -34,7 +34,7 @@ The models. [design.md](design.md#what-the-models-must-carry) lists the mechanis
 10. Done: queue, buffer and link-level flow control. Strict priority and deficit round robin between traffic classes, packet trimming, a shared buffer, PFC, the credit-based flow control of UE 1.1, and pFabric's queue.
 11. Done: header. HPCC's telemetry, where a program knows the header of one transport, and CSIG of UE 1.1, which reaches both ends of any transport.
 12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
-13. Scenario as data: topology, workload and faults apart from the packet-level build. A topology and the flows of a run can be read from the files that ASTRA-sim and htsim use. One file for all of it is not written.
+13. Done: scenario as data. A topology and the flows of a run can be read from the files that ASTRA-sim and htsim use. One file for all of a run, faults among it, can follow without a change to an interface.
 14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with six algorithms, NDP, and TCP with Reno, CUBIC, DCTCP, Vegas and BBR.
 
 The results:
@@ -53,6 +53,6 @@ The proofs:
 1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
 2. What is left of Ultra Ethernet and MRC: CSIG's measure of delay and a sender that goes by CSIG, and the collectives of the MRC paper over RoCEv2.
 3. More published results: Homa ([reproductions](../reproductions/README.md#next)).
-4. The engine, line 3, and what [acceleration.md](acceleration.md) finds worth trying on top of it.
+4. The engine: a port with one first-in, first-out queue without a timer for each packet that waits, and what [acceleration.md](acceleration.md) finds worth trying.
 5. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few, and Vegas uses 28 points less of a circuit than there.
 6. More proofs, in the order given under [Proofs](design.md#proofs): every event is delivered once and in order, and every packet a port accepts is accounted for.

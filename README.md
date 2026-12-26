@@ -114,7 +114,7 @@ The table shows how close margay comes to some of the results it has been compar
 
 ## Speed
 
-On a leaf-spine fabric of 8,192 hosts at 800 Gb/s margay takes 118 ns per packet and link on one thread and 86 ns on two, on a cloud machine with two cores. A program written by hand for that one fabric takes 28 ns.
+On a leaf-spine fabric of 8,192 hosts at 800 Gb/s margay takes 114 ns per packet and link on one thread and 64 ns on two, on a cloud machine with two cores. A program written by hand for that one fabric takes 25 ns.
 
 The table shows how many times as long other simulators take for the same flows, with one thread each on one machine.
 
