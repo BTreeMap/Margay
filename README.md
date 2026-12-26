@@ -4,7 +4,7 @@ A deterministic packet-level network simulator in Rust, for research on datacent
 
 A run is a function of its inputs. The sequential executor defines the order of events, and the parallel executor delivers the same events in the same order on any number of threads. CI checks that a run has one checksum on x86-64 and on ARM64. Each model is compared with a published result before it is relied on.
 
-margay is early: the interfaces change until 0.1.0, and five published results are reproduced so far.
+margay is early: the interfaces change until 0.1.0, and seven published results are reproduced so far.
 
 ## Example
 
@@ -84,6 +84,8 @@ The table gives each published result, what margay gets, and what it was compare
 
 | Result | margay | Compared with |
 | --- | --- | --- |
+| Ultra Ethernet with NSCC: flow completion times under incast and permutation (UE 1.1) | ranges over four seeds overlap in twelve cases, in a third to a fifth of the run time | uet-htsim, the consortium's simulator, on the same flows |
+| MRC with failed ports, switches and paths (Araujo et al., 2026) | the same share of throughput lost for each, and none for failures between switches | the measurements in the paper |
 | NDP flow completion times (Handley et al., SIGCOMM 2017) | within 0.5%, in a seventh to a quarter of the run time | htsim on the same flows |
 | DCTCP queue length at 2 to 40 flows (Alizadeh et al., SIGCOMM 2010) | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
 | DCTCP throughput over two bottlenecks (same paper, testbed) | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
@@ -93,12 +95,12 @@ The table gives each published result, what margay gets, and what it was compare
 
 ## What it models
 
-- Links with a speed, a propagation delay, Ethernet preamble and IFG, and loss. A link can go down and come back at set times.
+- Links with a speed, a propagation delay, Ethernet preamble and IFG, and loss. A link or a switch can go down and come back at set times.
 - Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin, Kmax and Pmax at enqueue or at dequeue, tail drop, and packet trimming.
 - Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
 - Hosts with one port on each of several planes, as in the multi-plane networks of the MRC paper.
-- Transports: TCP NewReno with the RTO of RFC 6298, with Reno or CUBIC (RFC 9438) as its congestion control, and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
+- Transports: Ultra Ethernet's with NSCC, which sprays each connection over many paths, and MRC's use of it, which leaves a path or a port that fails. TCP NewReno with the RTO of RFC 6298, with Reno or CUBIC (RFC 9438) as its congestion control, and DCTCP as its paper, Linux 6.18 or ns-3.49 has it. NDP as htsim has it. An open-loop sender.
 - Applications above any transport: open-loop flow arrivals, and a ring all-reduce whose steps wait for each other.
 - Topologies and workloads: leaf-spine in one plane or several, fat tree, Poisson flow arrivals from published flow size distributions.
 - Presets: every value taken from a paper, a kernel, a standard or a chip is named for its source, such as `dctcp_2010` or `linux_6_18`, with a note that says where it was read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
@@ -109,7 +111,7 @@ On a fabric of 8,192 hosts at 800 Gb/s, margay takes 341 ns per packet per hop o
 
 ## Not there yet
 
-- The Ultra Ethernet transport with NSCC, and the other transports studies compare against.
+- Rate-based transports, such as DCQCN, HPCC and Swift, and the telemetry they read.
 - Routes that change during a run, and a controller for optical circuit switches. Until then a design whose paths follow its circuits, such as Opera, cannot run.
 - PFC, credit-based flow control and shared switch buffers.
 - Proofs. The kernel is written to be proved with Verus, and nothing is proved today.

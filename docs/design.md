@@ -2,7 +2,7 @@
 
 margay is a deterministic packet-level network simulator written in Rust. A small kernel orders and delivers events and knows no network protocol. Links, ports, switches, hosts and transports are models written on top of it.
 
-The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and three transports: TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. The UET transport, routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
+The kernel, both executors and the first models are implemented: port, switch, optical circuit switch, host, leaf-spine and fat tree, and four transports: Ultra Ethernet's with NSCC and the path handling of MRC, TCP with Reno, CUBIC and DCTCP, NDP, and an open-loop sender. Routes that change during a run, the C binding and the proofs are not. Measurements are in [performance.md](performance.md) and comparisons with published results in [reproductions.md](reproductions.md).
 
 ## Terms
 
@@ -37,7 +37,7 @@ The second table defines the network terms.
 | Queue size, queue length | The bytes a queue can hold, and the bytes it holds now. |
 | ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, and between them with a probability that rises from 0 to Pmax. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |
 | Packet trimming | A packet that does not fit in its queue is cut to its header and queued in another traffic class, as in NDP and Ultra Ethernet. A packet is trimmable, trimmed, or trimmed at the last hop, which is the port that faces its destination host (UE 1.1 §3.6.4.4). |
-| Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value is the number of a path instead: the numbers below the count of shortest paths name each of them once, on any topology. |
+| Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value is the number of a path instead: the numbers below the count of shortest paths name each of them once, on any topology. A sprayed connection keeps a set of entropy values (EVs) and what it knows of each path. |
 | Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
 | Plane | One of several fabrics side by side that meet at hosts alone. A host has one port on each, as in the multi-plane networks of the MRC paper. |
 | Flow | Payload bytes, one at least, that the application at one host sends to another host. Its size is that payload. Its id names it at its sender for the whole run. |
@@ -110,7 +110,7 @@ Link layer retry shows why the kernel has no notion of a packet. Its acknowledge
 
 ### What the models must carry
 
-The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim. Of uet-htsim, the interfaces of its NIC with several ports, its multipath schemes and its host models were read, and their bodies were not. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole, the abstract and the passages a search returned were read. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
+The table lists the mechanisms a study of 2026 expects to find, where each comes from, and the model interface it needs. The MRC paper and UE 1.1 were searched in full for it. HPCC's telemetry, PFC and the shared buffer were read in the ns-3 code of HPCC's authors and in htsim. Of uet-htsim, its sender and receiver, NSCC and its multipath schemes were read, and its host models were not. For Bolt, BFC, ExpressPass, DRILL, pFabric and Wormhole, the abstract and the passages a search returned were read. The rows for PowerTCP, Homa, Swift, LetFlow, CONGA, Parsimon, m4 and Unison are from the papers as we know them and were not read again.
 
 | Mechanism | From | Needs | State |
 | --- | --- | --- | --- |
@@ -131,11 +131,11 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 | Static source routes, one segment per switch (SRv6 uSID) | MRC | switch | written, as digits of the entropy value |
 | Flowlet switching, and a next hop chosen from queue lengths or feedback | LetFlow, CONGA, DRILL | a forwarding policy with state and a view of the switch's ports | not written |
 | Routes that change: failures, circuits | Opera, Jupiter | routes by message | not written |
-| A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | written. The open-loop sender uses every plane, and none reacts to a port that fails |
-| Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | not written |
+| A host on several parallel planes, 4 or 8 ports, that survives the loss of one | MRC | a host with several ports, named apart from where it attaches | written. Ultra Ethernet's transport uses every plane and leaves one when its port or the peer's fails |
+| Path state per entropy value: ECN echo, retire on loss, probes | MRC, UET | transport | written |
 | Rate pacing, and RTO, probe and delayed-ACK timers per flow | DCQCN, Swift, HPCC, TCP | many cheap timers per host | one event type holds timers and packets |
 | Host latency, and a service time taken out of the RTT | Swift, Homa, UE 1.1 §3.6.4.2 | host | not written |
-| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | NDP written |
+| Receiver-driven credit: PULL, grants, credits | NDP, Homa, EQDS, UET RCCC | transport | NDP's written |
 | Messages and closed-loop applications: a step starts when the last one arrived, after compute time | collectives, Chakra and ASTRA-sim, RPC | an application above the transport | written, with a ring all-reduce. The ASTRA-sim binding is not |
 | One scenario at several fidelities: packet-level, flow-level, a fluid background, a learned model | m4, Parsimon, control variates | topology, workload and faults as data, apart from the packet-level build | not written |
 | Skipping a steady state, exactly where a state repeats | Wormhole | a checkpoint of a run, and a fingerprint of its state relative to the present | not written |
@@ -166,7 +166,9 @@ A flow id is used once. Packets and ACKs can be late, so the id of a flow that h
 
 A flow has arrived when every byte of it has, and the application hears of it then, once. A lost packet that nobody sends again leaves its flow open for ever. `Host::unfinished` counts such flows at their sender once a run has no more events.
 
-What this simplifies. An application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back, so it counts none as unfinished. No transport written so far reacts to a port that fails, as MRC does with a bitmap of port states.
+A transport is told when the link of one of its ports goes down or comes up. Ultra Ethernet's stops using the port, and its ACKs carry a bit for each port of the receiver whose link is down, so the sender stops using that plane as well. TCP and NDP ignore the call.
+
+What this simplifies. An application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back, so it counts none as unfinished.
 
 ### Congestion control
 

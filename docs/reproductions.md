@@ -1,17 +1,156 @@
 # Reproductions
 
-Each section takes a published result, runs its scenario on margay, and gives margay's numbers beside the published ones and beside a new run of the original simulator where it still builds. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Five are here, and the last section lists the next.
+Each section takes a published result, runs its scenario on margay, and gives margay's numbers beside the published ones and beside a new run of the original simulator where it still builds. [roadmap.md](roadmap.md) sets the bar at 30 to 50 papers. Seven are here, and the last section lists the next.
 
 The table gives each result, what margay gets, and what it was compared with.
 
 | Result | margay | Compared with |
 | --- | --- | --- |
+| [Ultra Ethernet](#ultra-ethernet) with NSCC: flow completion times | ranges over four seeds overlap in twelve cases, in a third to a fifth of the run time | uet-htsim on the same flows |
+| [MRC](#mrc) with failed ports, switches and paths | the same share of throughput lost for each, and none for failures between switches | the measurements in the paper |
 | [NDP](#ndp) flow completion times | within 0.5%, in a seventh to a quarter of the wall-clock time | htsim on the same flows |
 | [DCTCP](#dctcp) queue length at 2 to 40 flows | peak within 1 packet of the paper's analysis, within 3 of ns-3 | the analysis, and ns-3.49, which runs 45 to 56 times longer |
 | DCTCP throughput over two bottlenecks | within 2.6% with a minimum cwnd of 2 segments | the testbed figures in the paper |
 | TCP throughput against loss rate, [Mathis et al.](#the-square-root-law) | 1.3% to 2.3% below the paper's constants at a loss rate of 1 in 10,000 | the constants the paper derives |
 | [CUBIC](#cubic)'s average window against loss rate | follows the window function of RFC 9438 from loss to loss within 2%; as Reno, within 4% of margay's Reno | the function and the tables of RFC 9438 |
 | Link utilization with small buffers, [Appenzeller et al.](#buffer-sizing) | within 0.6 points in all 16 rows of the paper's table | the paper's table and ns-2.35 |
+
+## Ultra Ethernet
+
+[Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and holds one window for all of them: its congestion control, NSCC, reads ECN marks and delay. The reference is [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the consortium. On the same flows the median and the last flow completion time (FCT) have ranges over four seeds that overlap in all twelve cases below, and margay takes a third to a fifth of the time.
+
+### What was run
+
+margay is `examples/ue_1_1.rs`. The transport, `src/model/uet.rs`, is written from the text of the standard and runs with uet-htsim's numbers, the preset `uet-htsim-65ea315`. uet-htsim is commit `65ea315`, run as `htsim_uec -sender_cc_only`. Both read the connection matrices that come with uet-htsim.
+
+The network is a fat tree at 100 Gb/s with 1 µs a link. Packets are 4,150 bytes, and a flow has 64 entropy values. Switches mark from 0.2 to 0.8 of a BDP and trim at one. Where they drop instead, a queue holds five.
+
+### Results
+
+The table gives FCT in microseconds and the number of packets sent again, each as its range over four seeds. Every flow is 2 MB. The scheme that picks entropy values is uet-htsim's default, which uses those of unmarked ACKs again, unless the row names another.
+
+| Flows | Simulator | Median FCT | Last FCT | Sent again |
+| --- | --- | --- | --- | --- |
+| One | uet-htsim | 176.2 | 176.2 | 0 |
+| | margay | 176.2 | 176.2 | 0 |
+| 2 to 1 | uet-htsim | 328.9 to 338.5 | 338.9 to 341.7 | 43 to 44 |
+| | margay | 333.4 to 338.5 | 338.9 to 341.3 | 43 to 44 |
+| 15 to 1 | uet-htsim | 2,159 to 2,324 | 2,461 to 2,503 | 780 to 806 |
+| | margay | 2,147 to 2,339 | 2,455 to 2,478 | 824 to 827 |
+| 127 to 1 | uet-htsim | 20,703 to 20,811 | 21,031 to 21,048 | 72,383 to 72,970 |
+| | margay | 20,770 to 20,797 | 21,028 to 21,040 | 72,834 to 73,208 |
+| Permutation of 16 hosts | uet-htsim | 191.0 to 192.4 | 194.4 to 199.2 | 0 |
+| | margay | 189.0 to 191.8 | 192.6 to 199.2 | 0 |
+| Permutation of 128 | uet-htsim | 193.7 to 194.3 | 201.7 to 205.6 | 0 to 5 |
+| | margay | 193.7 to 194.5 | 202.9 to 207.2 | 0 to 4 |
+| Permutation of 1,024 | uet-htsim | 195.8 to 196.1 | 204.0 to 208.2 | 3 to 13 |
+| | margay | 195.6 to 196.1 | 205.8 to 208.5 | 0 to 13 |
+| Permutation of 128, oblivious | uet-htsim | 201.5 to 204.4 | 239.4 to 250.9 | 120 to 342 |
+| | margay | 201.8 to 204.9 | 229.3 to 255.6 | 210 to 298 |
+| Permutation of 128, bitmap | uet-htsim | 193.8 to 195.0 | 203.9 to 207.1 | 0 to 12 |
+| | margay | 193.4 to 194.7 | 202.8 to 210.4 | 0 to 12 |
+| Permutation of 128, switches drop | uet-htsim | 193.7 to 194.3 | 203.2 to 206.4 | 0 |
+| | margay | 193.7 to 194.1 | 202.9 to 207.2 | 0 |
+| 15 to 1, switches drop | uet-htsim | 2,297 to 2,374 | 2,704 to 2,746 | 417 to 435 |
+| | margay | 2,334 to 2,443 | 2,744 to 2,760 | 424 to 434 |
+| The same, losses found early | uet-htsim | 2,049 to 2,149 | 2,448 to 2,469 | 431 to 450 |
+| | margay | 1,954 to 2,184 | 2,468 to 2,477 | 424 to 435 |
+
+In the last row uet-htsim runs with `-sleek`, which counts the packets that arrived out of order, and margay with a reordering window of 18 µs, one and a half base RTTs.
+
+### Differences
+
+- The standard and its simulator differ in one rule that matters here. An ACK for a packet that was sent again more than once has no valid RTT. The standard then leaves the window as it is (Section 3.6.13.5), and uet-htsim goes on with the average delay. The table has uet-htsim's rule on both sides. With the standard's, margay sends 5% more packets again in the incast of 127, 76,099 and 76,169 with two seeds.
+- margay sends 2% to 6% more packets again in the incast of 15. This is not traced.
+- In one run of four of the incast of 127 a packet waited for its RTO. We traced such a packet in another incast. NACKs had cut the window to one packet after it left, so nothing more could leave. It had not asked for an ACK, and too few bytes had arrived to cause one. The standard has no rule for this case.
+- Three rules in which margay differs on purpose are in the notes of the preset ([uet-htsim-65ea315](../src/model/presets/uet-htsim-65ea315.md)).
+- Not compared: receiver credit (RCCC), which margay does not have, and several planes, which this commit of uet-htsim refuses.
+
+### Time taken
+
+The table shows wall time for the whole program on the machine of [performance.md](performance.md), one thread each, the best of three runs.
+
+| Flows | uet-htsim | margay | Ratio |
+| --- | --- | --- | --- |
+| Permutation of 1,024 | 9,493 ms | 1,940 ms | 4.9 |
+| 127 to 1 | 691 ms | 218 ms | 3.2 |
+
+### To run it again
+
+```console
+$ htsim_uec -tm connection_matrices/incast.cm -sender_cc_only -end 30000 -seed 1
+$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1
+$ cargo run --release --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
+$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
+```
+
+The first argument is the number of ports of a switch: 4, 8 and 16 give 16, 128 and 1,024 hosts.
+
+## MRC
+
+[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to four or eight parallel fabrics, sprays every connection over all of them by source routing, and leaves a path as soon as it loses a packet. Its paper measures what failures leave of a transfer. margay loses the same share for every failed port and switch, and nothing for failures between switches. With three timers fitted, it also follows the paper's all-reduce under packet loss.
+
+### What was run
+
+margay is `examples/mrc_2026.rs`, on the Ultra Ethernet transport with what MRC adds: entropy values that are paths, retired on a loss and probed before they return, and ACKs that say which ports of a host are down. The paper gives no table of parameters. The preset [mrc-2026](../src/model/presets/mrc-2026.md) says where each number is from. The header is 138 bytes, and the delays are set so that the two latencies the paper measures hold.
+
+Two hosts of eight ports at 100 Gb/s send to each other without end. What the paper does over seconds is done here over tenths of milliseconds, about seven RTTs each, because a sender reacts within a few RTTs.
+
+### Failures
+
+The table gives each experiment, what the paper reports, and margay's payload throughput in Gb/s. The paper's bandwidths of incast flows are read from the drawing commands of its PDF.
+
+| Experiment | Paper | margay |
+| --- | --- | --- |
+| No failure (Section 5.2.1) | about 770 | 770.3 by the header, 763 with the ACKs of the other direction |
+| Four of eight ports fail, one at a time (Figure 9a) | falls with each | 763, 668, 572, 477, 382 |
+| Four ports fail at once (Figure 9b) | about half, and recovers | 382, then 763 |
+| The T0 switch of one plane fails (Figure 10) | about 100 less | 95 less |
+| 20 links between T0s and T1s fail in turn (Figure 9c) | minimal impact | never below 759 |
+| A T1 switch fails (Figure 11) | no steady loss | never below 761 |
+| One of two paths on a plane drops 20% (Figures 12 and 13) | replaced at once, line rate kept | replaced at once, 762 to 764 from 0.1 ms on |
+| Seven hosts send to one, and an eighth to its neighbour (Figure 18c) | 55.7 for each of the seven, 389 for the eighth | 52 to 57, and 385 |
+
+Each lost port costs 95.4 Gb/s, which is its payload rate less the ACKs. In the last row the paper's testbed has no source routing, so its packets are 40 bytes shorter: 4,096 of 4,214 bytes on the wire is 389 Gb/s of 400, and 4,096 of 4,254 is 385. The seven flows get 378 together, because the headers of trimmed packets take the rest.
+
+### Loss
+
+Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 Gb/s, whose NICs drop packets at random. The table gives its throughput in Gb/s by message size, with the paper's curves read from the PDF.
+
+| Message | No loss: paper | margay | 0.1%: paper | margay | 1%: paper | margay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 MB | 43 | 34 | 12 | 12 | 6 | 5 |
+| 16 MB | 104 | 106 | 31 | 28 | 17 | 12 |
+| 64 MB | 183 | 228 | 81 | 78 | 45 | 39 |
+| 256 MB | 272 | 325 | 131 | 192 | 75 | 113 |
+| 1 GB | 378 | 365 | 220 | 307 | 106 | 154 |
+| 4 GB | 381 | not run | 339 | not run | 146 | not run |
+
+Three timers that the paper leaves open are fitted to these curves: an RTO of 144 µs, a reordering window of 7.2 µs, and a probe of each retired path every 0.58 ms. The table therefore shows that one set of timers explains both loss rates. It is no prediction.
+
+What sets the level at 1% is the rule that only a path without a loss carries data. A retired path returns after three probes, and at 1% losses come about as fast as paths return. During the 1 GB run the median host has 195 to 230 of its 256 paths retired, and in 29 of 30 samples some host has none left. With probes four times as often the same run gives 253 Gb/s. At 0.1% the median is about 30 paths.
+
+margay's ring starts a step when the one before it has ended. We think NCCL overlaps them, which would explain why the paper is ahead at 1 GB without loss.
+
+### A SACK that says things once
+
+The standard gives an example of how a receiver picks the 64 packets its next SACK covers (Section 3.5.12.4.3): from the lowest new arrival up, each once. margay had this rule first. In the experiment of Figure 12 the dropping path also drops ACKs, and what a lost ACK had said was not said again. The sender took arrived packets for lost and retired good paths, and throughput fell to between 415 and 560 Gb/s for half a millisecond. margay's receiver now goes round the packets it holds out of order, so a lost ACK costs one round, and the loss of throughput is gone.
+
+### Differences
+
+- The paper's NICs take seconds to move all connections off a failed port, and margay's sender takes an RTT. Only the steady state is compared.
+- The delay of a NIC, 2.2 µs at each end, is part of the delay of its links.
+- Not run: the comparison with RoCE, which needs DCQCN and PFC, and the all-to-all of Figure 17.
+
+### To run it again
+
+```console
+$ cargo run --release --example mrc_2026 -- ports
+$ cargo run --release --example mrc_2026 -- incast steps=1000
+$ cargo run --release --example mrc_2026 -- ring megabytes=64 permille=10
+```
+
+The other experiments are `cables`, `t0`, `t1` and `path`.
 
 ## NDP
 

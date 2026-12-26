@@ -4,7 +4,7 @@ Nothing here has a date. The order is the order of work. Terms are defined in [d
 
 ## When margay can be relied on
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has five so far: NDP against htsim, DCTCP against the analysis and a testbed measurement in its paper and against ns-3, the square root law of Mathis et al. against the constants its paper derives, CUBIC against the window function and the tables of RFC 9438, and the buffer sizing of Appenzeller et al. against its table and ns-2.
+A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions.md](reproductions.md) has seven so far: Ultra Ethernet with NSCC against uet-htsim, MRC against the measurements in its paper, NDP against htsim, DCTCP against the analysis and a testbed measurement in its paper and against ns-3, the square root law of Mathis et al. against the constants its paper derives, CUBIC against the window function and the tables of RFC 9438, and the buffer sizing of Appenzeller et al. against its table and ns-2.
 
 A reproduction takes a claim that a paper's authors tested on ns-2, ns-3, htsim or OMNeT++. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
 
@@ -32,17 +32,17 @@ The cost:
 
 The models. [design.md](design.md#what-the-models-must-carry) lists the mechanisms a study of 2026 expects and the six interfaces that change for them. Each interface carries two unlike things before it is frozen:
 
-11. Host and address: done. A host has an id and one port per plane, and a directory gives every host the addresses and the path counts. It carries a single-plane fabric and a fabric of several planes, where the open-loop sender uses all of them. A transport that drops a plane when its port fails, as MRC does, is not written.
+11. Host and address: done. A host has an id and one port per plane, and a directory gives every host the addresses and the path counts. It carries a single-plane fabric and a fabric of several planes, where the open-loop sender uses all of them. MRC leaves a plane when a port of either host fails.
 12. Application above the transport: done. It carries open-loop flow arrivals and a ring all-reduce whose steps wait for each other, over the open-loop sender, TCP and NDP alike. The ASTRA-sim binding is not written.
 13. Queue, buffer and link-level flow control. It carries strict priority with packet trimming, PFC with a shared buffer, pFabric's queue, and credit-based flow control as UE 1.1 has it.
 14. Header: per-hop signals, rank and replies. It carries HPCC's telemetry and NDP's return-to-sender.
 15. Forwarding policy, and routes that change during a run. It carries ECMP, source routing and flowlets, and with a controller trait the sixth test of the optical circuit switch.
 16. Scenario as data: topology, workload and faults apart from the packet-level build.
-17. Transports: UET with NSCC, and DCQCN, beside TCP and NDP. Host latency. TCP's congestion control is a trait, done, and carries Reno and CUBIC. Pacing, a rate sample per ACK and SACK, which BBR needs, are not written.
+17. Transports: UET with NSCC and MRC's path handling, done, and DCQCN, beside TCP and NDP. Host latency. TCP's congestion control is a trait, done, and carries Reno and CUBIC. Pacing, a rate sample per ACK and SACK, which BBR needs, are not written.
 
 The results:
 
-18. Ten reproductions, five of them done, chosen so that each interface above is exercised against a simulator we can run. htsim has HPCC, DCQCN with PFC, Swift and EQDS beside NDP. uet-htsim has NSCC. The ns-3 code of the HPCC authors has HPCC, DCQCN, TIMELY and DCTCP on one fat tree. The htsim code of the Opera authors has Opera.
+18. Ten reproductions, seven of them done, chosen so that each interface above is exercised against a simulator we can run. htsim has HPCC, DCQCN with PFC, Swift and EQDS beside NDP. uet-htsim has NSCC. The ns-3 code of the HPCC authors has HPCC, DCQCN, TIMELY and DCTCP on one fat tree. The htsim code of the Opera authors has Opera.
 19. Every test runs on every executor and compares events, trace and checksum, as today.
 
 The proofs:
@@ -56,12 +56,12 @@ The order: lines 2 to 6 and 11 to 12 first, because they change the interfaces e
 ## Order of work
 
 1. The kernel, lines 1 to 10 above, and the host with several ports and the application, lines 11 and 12. Also: partitions dealt to threads by which exchange the most events, and threads that stay between calls of `run`.
-2. UET with NSCC, written from the text of UE 1.1 and compared with uet-htsim. Each difference is traced to the specification.
+2. What is left of Ultra Ethernet: receiver credit (RCCC), CSIG, credit-based flow control and link layer retry. UET with NSCC is done, compared with uet-htsim, and MRC on top of it is compared with the measurements in its paper.
 3. Optical circuit switches, with the same priority as UET. The switch, link state, and five of its six tests are written ([design.md](design.md#optical-circuit-switches)). Next: routes that change during a run, then a controller node. Then the sixth test, Opera against the htsim code of its authors, and results over reconfiguration delays from nanoseconds to seconds.
 4. The classic results, in the order [reproductions.md](reproductions.md#next) gives: incast, then pFabric, Homa, HPCC and PowerTCP. The leaf-spine fabric of pFabric and Poisson flow arrivals from published flow size distributions are written ([workloads.md](workloads.md)). Its queue, its sender and FCT by flow size are not. A first run of web search flows on that fabric showed two things to settle first: DCTCP's initial alpha, and host latency, without which an RTT holds only a few packets.
 5. Congestion control for TCP, by the signal each algorithm reads ([reproductions.md](reproductions.md#next)): Vegas, then BBR and BBRv3, and CUBIC against ns-3 and Linux.
 6. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper.
 7. ns-3 on a fabric. The comparisons made so far are DCTCP through one link and over two bottlenecks ([reproductions.md](reproductions.md#ns-3-on-the-same-scenario)). HPCC and PowerTCP give the next two, because their authors published the ns-3 code of their results.
 8. The C binding and the ASTRA-sim backend, so that a Chakra workload runs on these models.
-9. More models, in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a shared buffer, link layer retry and credit-based flow control, host latency. Then MRC, RCCC, and RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
+9. More models, in the order [hardware.md](hardware.md#what-the-models-leave-out) ranks them: a shared buffer, link layer retry and credit-based flow control, host latency. Then RoCEv2 with DCQCN and PFC, which is the baseline the MRC paper compares against.
 10. Proofs in Verus, in the order given under [Proofs](design.md#proofs), once the kernel's interface has stopped changing.
