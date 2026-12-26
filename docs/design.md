@@ -35,7 +35,7 @@ The second table defines the network terms.
 | Switch latency | From the last bit of a packet in to the egress queue, or from its first bits with cut-through. |
 | Port | The sending end of one direction of a link, with one queue per traffic class served in strict priority, class 0 first. |
 | Queue size, queue length | The bytes a queue can hold, and the bytes it holds now. |
-| ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, in proportion between. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |
+| ECN marking | A packet with ECT is set to CE by queue length: never at Kmin or below, always above Kmax, and between them with a probability that rises from 0 to Pmax. The length is read at enqueue, as DCTCP does, or at dequeue, as Ultra Ethernet does. |
 | Packet trimming | A packet that does not fit in its queue is cut to its header and queued in another traffic class, as in NDP and Ultra Ethernet. |
 | Entropy value | The field of a packet that switches hash, with its addresses, to pick one of several equal-cost next hops (ECMP). A sender that changes it for every packet sprays. With source routing the value names the path instead. |
 | Host, address | A host is named by its number. An address names where one of its ports attaches, a switch and a port there, and is what switches route on. |
@@ -114,7 +114,7 @@ The table lists the mechanisms a study of 2026 expects to find, where each comes
 
 | Mechanism | From | Needs | State |
 | --- | --- | --- | --- |
-| ECN marking by threshold or with a probability that rises to Pmax, at enqueue or dequeue, off on the last hop | DCTCP, DCQCN, UE 1.1 §3.6.4.1, MRC | a marking profile per queue | written, without Pmax |
+| ECN marking by threshold or with a probability that rises to Pmax, at enqueue or dequeue, off on the last hop | DCTCP, DCQCN, UE 1.1 §3.6.4.1, MRC | a marking profile per queue | written |
 | Packet trimming into a higher traffic class | NDP, UE 1.1 §4.1, MRC | port | written |
 | In-band telemetry: each hop adds its queue length, bytes sent, timestamp and link speed | HPCC, PowerTCP | a port offers its state to the header at dequeue | not written |
 | CSIG: the minimum or maximum of a signal along the path in a fixed tag, such as available bandwidth | UE 1.1 §4.2 | the same, and a rate measured per port over an interval | not written |

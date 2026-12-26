@@ -65,6 +65,7 @@ fn network(flows: u32, config: Config) -> Result<Built<Tcp>, Box<dyn Error>> {
         marking: Some(Marking {
             kmin: MARK_ABOVE * PACKET,
             kmax: MARK_ABOVE * PACKET,
+            pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
         }),
         trim: None,

@@ -347,18 +347,22 @@ fn a_full_queue_trims_what_may_be_trimmed() {
 #[test]
 fn a_frame_is_marked_by_what_it_leaves_behind() {
     // marked when more than two packets stay. ten slots fill: the packet leaving in
-    // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark
-    let class = Queue {
-        marking: Some(Marking {
-            kmin: 2_000,
-            kmax: 2_000,
-            at: MarkAt::Dequeue,
-        }),
-        ..data(1 << 20)
-    };
-    let (ran, _) = incast(10, class);
-    let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.packets, port.marked, port.dropped), (20, 6 + 7, 0));
+    // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark.
+    // the same from a ramp that never marks: with a Pmax of 0 only what is above Kmax does
+    for (kmin, pmax) in [(2_000, Marking::ALWAYS), (0, 0)] {
+        let class = Queue {
+            marking: Some(Marking {
+                kmin,
+                kmax: 2_000,
+                pmax,
+                at: MarkAt::Dequeue,
+            }),
+            ..data(1 << 20)
+        };
+        let (ran, _) = incast(10, class);
+        let port = ran.port(SwitchId(0), 2);
+        assert_eq!((port.packets, port.marked, port.dropped), (20, 6 + 7, 0));
+    }
 }
 
 #[test]
@@ -369,6 +373,7 @@ fn a_frame_is_marked_by_what_it_finds() {
         marking: Some(Marking {
             kmin: 2_000,
             kmax: 2_000,
+            pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
         }),
         ..data(1 << 20)
@@ -380,13 +385,14 @@ fn a_frame_is_marked_by_what_it_finds() {
 
 #[test]
 fn marks_between_the_thresholds_follow_the_seed() {
-    let marked = |seed| {
+    let marked = |seed, pmax| {
         let mut network = Network::new(seed);
         let switch = network.switch(LATENCY);
         let class = Queue {
             marking: Some(Marking {
                 kmin: 0,
                 kmax: 1 << 20,
+                pmax,
                 at: MarkAt::Dequeue,
             }),
             ..data(1 << 20)
@@ -415,11 +421,14 @@ fn marks_between_the_thresholds_follow_the_seed() {
         let ran = run(network);
         (ran.port(switch, 2).marked, ran.checksum())
     };
-    let (some, checksum) = marked(1);
+    let (some, checksum) = marked(1, Marking::ALWAYS);
     // the queue reaches 500 packets of the 1,048 that would mark every packet
     assert!((100..400).contains(&some), "{some} marked");
-    assert_eq!(marked(1), (some, checksum));
-    assert_ne!(marked(2).1, checksum);
+    assert_eq!(marked(1, Marking::ALWAYS), (some, checksum));
+    assert_ne!(marked(2, Marking::ALWAYS).1, checksum);
+    // a Pmax of a tenth marks a tenth as often: 24 on average, with a deviation of 5
+    let (fewer, _) = marked(1, Marking::ALWAYS / 10);
+    assert!((8..45).contains(&fewer), "{fewer} marked");
 }
 
 /// two hosts on a switch. the link from the first host to the switch loses packets

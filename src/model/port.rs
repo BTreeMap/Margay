@@ -91,13 +91,20 @@ pub struct Queue {
     pub trim: Option<Trim>,
 }
 
-/// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet
-/// above `kmax`, in proportion between
+/// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet above
+/// `kmax`, and between them with a probability that rises from 0 to `pmax`
 #[derive(Clone, Copy, Debug)]
 pub struct Marking {
     pub kmin: u64,
     pub kmax: u64,
+    /// in parts per million
+    pub pmax: u32,
     pub at: MarkAt,
+}
+
+impl Marking {
+    /// `pmax` of 1: with `kmin == kmax`, the step of DCTCP
+    pub const ALWAYS: u32 = 1_000_000;
 }
 
 /// which queue length decides a mark
@@ -384,13 +391,22 @@ impl<H> Port<H> {
     /// marks `packet` if its class marks at this moment and `bytes` are enough
     fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<H>) {
         let class = self.queues.get(usize::from(packet.class));
-        let Some(Marking { kmin, kmax, .. }) = class
+        let Some(Marking {
+            kmin, kmax, pmax, ..
+        }) = class
             .and_then(|(class, ..)| class.marking)
             .filter(|marking| marking.at == at && packet.ecn == Ecn::Ect)
         else {
             return;
         };
-        if bytes > kmin && (bytes > kmax || self.random.below(kmax - kmin) < bytes - kmin) {
+        // the second number is drawn only below `ALWAYS`: a profile without `pmax` draws
+        // what it drew before there was one
+        let mut ramp = || {
+            self.random.below(kmax - kmin) < bytes - kmin
+                && (pmax >= Marking::ALWAYS
+                    || self.random.below(Marking::ALWAYS.into()) < u64::from(pmax))
+        };
+        if bytes > kmin && (bytes > kmax || ramp()) {
             packet.ecn = Ecn::Ce;
             self.counters.marked += 1;
         }

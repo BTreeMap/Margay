@@ -93,7 +93,7 @@ The table gives each published result, what margay gets, and what it was compare
 ## What it models
 
 - Links with a speed, a propagation delay, Ethernet preamble and IFG, and loss. A link can go down and come back at set times.
-- Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin and Kmax at enqueue or at dequeue, tail drop, and packet trimming.
+- Egress ports with one queue per traffic class, strict priority, ECN marking by Kmin, Kmax and Pmax at enqueue or at dequeue, tail drop, and packet trimming.
 - Switches with ECMP on an entropy value or source routing, store-and-forward or cut-through, and a switch latency.
 - Optical circuit switches with a reconfiguration delay and a receiver lock time. Routes do not yet follow the circuits.
 - Hosts with one port on each of several planes, as in the multi-plane networks of the MRC paper.

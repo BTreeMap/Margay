@@ -190,6 +190,7 @@ fn a_workload_runs_to_its_end() {
         marking: Some(Marking {
             kmin: 65 * 1_500,
             kmax: 65 * 1_500,
+            pmax: Marking::ALWAYS,
             at: MarkAt::Enqueue,
         }),
         trim: None,

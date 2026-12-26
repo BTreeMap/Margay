@@ -52,6 +52,7 @@ fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
     let mark = mark_above.map(|packets| Marking {
         kmin: packets * PACKET,
         kmax: packets * PACKET,
+        pmax: Marking::ALWAYS,
         at: MarkAt::Enqueue,
     });
     [Queue {
