@@ -122,7 +122,7 @@ impl<P> Attached<P> {
     /// the port, and the outbox as it sees it
     #[inline(always)]
     fn parts<'a, O>(&'a mut self, out: &'a mut O) -> (&'a mut Port<P>, Onward<'a, O>) {
-        let far = &self.far;
+        let far = &mut self.far;
         (&mut self.port, Onward { far, out })
     }
 }

@@ -178,6 +178,8 @@ impl std::error::Error for NetworkError {}
 /// their numbers
 const SALT: u32 = u32::MAX;
 const PROGRAM: u32 = u32::MAX - 1;
+/// with the number of a port
+const TURN: u32 = 1 << 31;
 
 impl<T: Transport, A: Application> Network<T, A> {
     /// `seed` is the one source of its randomness
@@ -600,7 +602,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     /// what a table says of `hops`: only source routing looks behind the next hop
     fn weighed(&self, hops: &[(u32, u32)], paths: &[u32]) -> Vec<(u32, u32)> {
         let behind = |next: u32| match self.multipath {
-            Multipath::Ecmp => 1,
+            Multipath::Ecmp | Multipath::RoundRobin => 1,
             Multipath::SourceRouting => paths[next as usize],
         };
         let hops = hops.iter();
@@ -820,7 +822,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                             _ => leaves.hosts[switch as usize],
                         };
                         let (first, count) = span.ports();
-                        let routes = routes[switch as usize].clone();
+                        let mut routes = routes[switch as usize].clone();
+                        let turn = Random::new(self.seed, unit as u32, number ^ TURN).next();
+                        routes.begin(turn as u16);
                         let to = Nodes(node(far, first), count);
                         let beyond = Far::Ports {
                             routes,

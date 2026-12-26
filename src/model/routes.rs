@@ -20,6 +20,10 @@ pub enum Multipath {
     /// its next hop and passes on the rest: with `n` next hops that lead to equally many
     /// paths, `entropy % n` and `entropy / n`
     SourceRouting,
+    /// a packet takes the next hop after that of the packet before it, whatever its flow.
+    /// counted per link into a switch, and per switch where its ports share a buffer or
+    /// run a program
+    RoundRobin,
 }
 
 /// the routes of one switch
@@ -27,6 +31,8 @@ pub enum Multipath {
 pub(super) struct Routes {
     number: u32,
     multipath: Multipath,
+    /// the last pick under `Multipath::RoundRobin`
+    turn: u16,
     salt: u64,
     /// one for all switches it is the same for, as for all spines of a Clos: read for each
     /// packet, it stays in the cache
@@ -101,6 +107,7 @@ impl Routes {
         Routes {
             number,
             multipath,
+            turn: 0,
             salt,
             table,
         }
@@ -118,7 +125,24 @@ impl Routes {
 
     /// the port `packet` leaves at. none if there is no route
     #[inline(always)]
-    pub(super) fn toward<C>(&self, packet: &mut Packet<C>) -> Option<u32> {
+    pub(super) fn toward<C>(&mut self, packet: &mut Packet<C>) -> Option<u32> {
+        let mut turn = self.turn;
+        let port = self.after(packet, &mut turn);
+        // most networks have no turns, and then nothing is written here
+        if turn != self.turn {
+            self.turn = turn;
+        }
+        port
+    }
+
+    /// starts `Multipath::RoundRobin` somewhere else
+    pub(super) fn begin(&mut self, turn: u16) {
+        self.turn = turn;
+    }
+
+    /// `toward`, with the turn kept by the caller
+    #[inline(always)]
+    pub(super) fn after<C>(&self, packet: &mut Packet<C>, turn: &mut u16) -> Option<u32> {
         if packet.dst.switch == self.number {
             return Some(packet.dst.port);
         }
@@ -139,6 +163,10 @@ impl Routes {
                 ((u128::from(hash) * u128::from(count)) >> 64) as usize
             }
             Multipath::SourceRouting => self.follow(packet.dst.switch, &mut packet.entropy),
+            Multipath::RoundRobin => {
+                *turn = (u32::from(*turn) + 1).checked_rem(count).unwrap_or(0) as u16;
+                usize::from(*turn)
+            }
         };
         ports.get(pick).copied()
     }
@@ -175,7 +203,7 @@ pub(super) enum Far {
 
 /// the outbox of a node, for a port that sends to `far`
 pub(super) struct Onward<'a, O> {
-    pub(super) far: &'a Far,
+    pub(super) far: &'a mut Far,
     pub(super) out: &'a mut O,
 }
 
@@ -188,7 +216,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
             routes,
             first,
             count,
-        } = self.far
+        } = &mut *self.far
         else {
             return self.out.send(edge, delay, frame);
         };

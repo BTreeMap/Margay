@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::{
-    Arrivals, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
+    Arrivals, Buffer, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
     open_loop,
 };
 use std::collections::BTreeSet;
@@ -200,5 +200,47 @@ fn a_cut_cable_is_cut_both_ways() {
         // ports 1 to 3 of one switch and 0 to 2 of the other
         assert_eq!(flows(Some((0, path + 1))), left);
         assert_eq!(flows(Some((1, path))), left);
+    }
+}
+
+/// one flow of 400 packets from switch 0 over four switches to the last. each of the four
+/// carries 100, whether the ports of a switch run on their own or share a buffer
+#[test]
+fn packets_take_the_next_hops_in_turn() {
+    for shared in [false, true] {
+        let mut network = Network::new(1);
+        network.multipath(Multipath::RoundRobin);
+        if shared {
+            network.buffer(Buffer {
+                size: 1 << 30,
+                alpha: None,
+                pfc: None,
+            });
+        }
+        let made: Vec<_> = (0..6).map(|_| network.switch(Duration::ZERO)).collect();
+        for middle in &made[1..5] {
+            network.link(made[0], *middle, LINK, &ROOMY).unwrap();
+            network.link(*middle, made[5], LINK, &ROOMY).unwrap();
+        }
+        let hosts = [made[0], made[5]].map(|switch| {
+            let transport = OpenLoop::new(1_000, 64, 0, false);
+            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+            host.unwrap()
+        });
+        let flow = Flow {
+            dst: hosts[1],
+            id: 7,
+            size: 400 * (1_000 - 64),
+        };
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        let built = network.build().unwrap();
+        let mut run = Both::new(built.inputs);
+        run.run(Time::MAX, &mut ()).unwrap();
+        let carried = |port: u32| {
+            let nodes = &built.switches[0];
+            let node = nodes[(port as usize).min(nodes.len() - 1)];
+            run.node(node).port(port).counters().packets
+        };
+        assert_eq!([0, 1, 2, 3].map(carried), [100; 4], "shared: {shared}");
     }
 }

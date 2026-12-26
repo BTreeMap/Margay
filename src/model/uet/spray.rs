@@ -109,7 +109,7 @@ impl Paths {
         };
         let count = evs.saturating_add(spares);
         let (known, count) = match multipath {
-            Multipath::Ecmp => (Evs::From(random.next() as u32), count),
+            Multipath::Ecmp | Multipath::RoundRobin => (Evs::From(random.next() as u32), count),
             Multipath::SourceRouting => {
                 let routed = sample(count.into(), paths.max(1), random);
                 let each = usize::from(count) / routed.len();

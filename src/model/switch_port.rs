@@ -94,7 +94,7 @@ impl<H, S: Program<H>> SwitchPort<H, S> {
             number: self.number,
             state: &mut self.state,
             onward: Onward {
-                far: &self.far,
+                far: &mut self.far,
                 out,
             },
         };

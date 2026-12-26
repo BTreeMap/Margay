@@ -35,9 +35,11 @@ impl Timetable {
         (after.checked_sub(1).unwrap_or(self.parts() - 1)) as u32
     }
 
-    /// the port at which `packet` leaves `switch` by the routes of `part`
+    /// the port at which `packet` leaves `switch` by the routes of `part`. in place of a
+    /// turn under `Multipath::RoundRobin` its entropy value counts
     pub fn port<C>(&self, part: u32, switch: u32, packet: &mut Packet<C>) -> Option<u32> {
-        self.routes[part as usize][switch as usize].toward(packet)
+        let mut turn = packet.entropy as u16;
+        self.routes[part as usize][switch as usize].after(packet, &mut turn)
     }
 }
 
