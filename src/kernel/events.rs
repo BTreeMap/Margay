@@ -2,6 +2,7 @@
 //! each node's messages in the order they were sent to it, with a key for each that is
 //! sorted when the node is visited
 
+use super::bounds::END;
 use super::calendar::Calendar;
 use super::error::Rule;
 use super::inputs::Edge;
@@ -103,7 +104,7 @@ impl Edges {
         delay: Duration,
     ) -> Result<Arrival, Rule> {
         let time = now.saturating_add(delay.as_ps());
-        if time == NEVER {
+        if time >= END {
             return Err(Rule::TimeOverflow);
         }
         let (first, end) = (self.first[place as usize], self.first[place as usize + 1]);
@@ -227,7 +228,7 @@ impl<M, T> Eq for Pending<M, T> {}
 /// in which the node gets them
 pub(super) type Key = (u64, u64);
 
-/// the time of what is not to come. no event is at it
+/// the time of what is not to come, and the pass of a node that is not to be visited
 pub(super) const NEVER: u64 = u64::MAX;
 
 /// what one node has to come

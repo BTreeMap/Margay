@@ -15,7 +15,7 @@ margay targets the fabrics of AI training clusters as [Ultra Ethernet](https://u
 
 The state of a simulation is divided into nodes: hosts, switches or single switch ports, and optical circuit switches. Directed edges connect them. An edge has a minimum delay of at least 1 ps and delivers messages in the order they were sent. A node has a handler for messages, one for timers and one for input events. A handler can change the state of its node, send messages, set timers and write trace records, and nothing else.
 
-Simulated time is a 64-bit count of picoseconds, enough for 213 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
+Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
 
 A node receives its events in timestamp order. Ties are broken by source: input events first, then timers, then edges by number, then the order of sending. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
 

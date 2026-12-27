@@ -1,5 +1,6 @@
-//! simulated time. integer picoseconds: 2^64 ps is 213 days
+//! simulated time. integer picoseconds. a run has 2^63 of them, which is 106 days
 
+use super::bounds::END;
 use std::fmt;
 use std::ops::{Add, Mul, Sub};
 
@@ -13,8 +14,8 @@ pub struct Duration(u64);
 
 impl Time {
     pub const ZERO: Time = Time(0);
-    /// after every event: none can be at it. as a limit, run until no event is left
-    pub const MAX: Time = Time(u64::MAX);
+    /// after every event: none can be at it or later. as a limit, run until no event is left
+    pub const MAX: Time = Time(END);
 
     pub const fn from_ps(ps: u64) -> Time {
         Time(ps)
@@ -24,7 +25,7 @@ impl Time {
         self.0
     }
 
-    /// `None` past the last instant
+    /// `None` past 2^64 - 1 ps. an event past `Time::MAX` is refused where it is sent
     pub const fn checked_add(self, span: Duration) -> Option<Time> {
         match self.0.checked_add(span.0) {
             Some(ps) => Some(Time(ps)),

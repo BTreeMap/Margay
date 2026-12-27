@@ -3,6 +3,7 @@
 //! in the cache for many of them, and no queue holds the events of all nodes. threads
 //! exchange messages between the phases of a pass
 
+use super::bounds::END;
 use super::calendar::Calendar;
 use super::checksum::{Checksum, Checksums};
 use super::error::{InputError, Violation};
@@ -261,7 +262,7 @@ where
         }
         let turn = Turn {
             pass: 0,
-            until: until.as_ps().min(NEVER - 1),
+            until: until.as_ps().min(END - 1),
             over: false,
         };
         let mut report = Report::new();
