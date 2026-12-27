@@ -6,7 +6,10 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::expresspass::{Config, Done};
 use margay::model::presets::ns2_xpass_f4e38bc::{expresspass, queues};
-use margay::model::{ExpressPass, Flow, Link, Loss, Network, Queue, Random, Record, Speed};
+use margay::model::{
+    ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NetworkError, Queue, Random, Record,
+    Speed, SwitchId,
+};
 
 const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(1));
 const EXPRESSPASS: Config = expresspass(LINK.speed);
@@ -88,4 +91,90 @@ fn an_incast_loses_credits_and_no_data() {
     let least = LINK.speed.time((84 + 1_538) * 100 * 100);
     let took = (last - Time::ZERO).as_ps() as f64 / least.as_ps() as f64;
     assert!((1.0..1.1).contains(&took), "{took}");
+}
+
+/// hosts at the first and the last of `switches`, and `links` between these, with their speeds
+fn between(
+    multipath: Multipath,
+    switches: u32,
+    links: &[(usize, usize, u64)],
+) -> (Network<ExpressPass>, [HostId; 2]) {
+    let mut network = Network::new(1);
+    network.multipath(multipath);
+    let made: Vec<_> = (0..switches)
+        .map(|_| network.switch(Duration::ZERO))
+        .collect();
+    let link = |gbps| {
+        let link = Link::new(Speed::gbps(gbps), Duration::from_us(1));
+        (link, queues(link.speed))
+    };
+    for (a, b, gbps) in links {
+        let (link, queues) = link(*gbps);
+        network.link(made[*a], made[*b], link, &queues).unwrap();
+    }
+    let hosts = [0, switches - 1].map(|at| {
+        let (link, queues) = link(100);
+        let own = [queues[0], Queue::new(u64::MAX)];
+        let transport = ExpressPass::new(expresspass(link.speed), Random::new(1, at, 0));
+        let host = network.host(made[at as usize], link, (&queues, &own), transport, ());
+        host.unwrap()
+    });
+    (network, hosts)
+}
+
+/// a flow on a path of 10 Gb/s, beside one of 100 Gb/s. its credits come back over the first,
+/// in whatever order the links were made, so nothing is lost
+#[test]
+fn credits_take_the_path_of_the_data() {
+    let mut fcts = Vec::new();
+    for last in [[(1, 3, 10), (2, 3, 100)], [(2, 3, 100), (1, 3, 10)]] {
+        let links = [[(0, 1, 10), (0, 2, 100)], last].concat();
+        let (mut network, [src, dst]) = between(Multipath::SourceRouting, 4, &links);
+        let (id, size) = (0, 1_000_000);
+        network
+            .start(Time::ZERO, src, Flow { dst, id, size })
+            .unwrap();
+        let mut trace = Vec::new();
+        let mut run = Both::with_checksum(network.build().unwrap().0);
+        run.run(Time::MAX, &mut trace).unwrap();
+        let lost = |(.., record): &&(_, _, Record<Done>)| matches!(record, Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000);
+        assert_eq!(trace.iter().filter(lost).count(), 0);
+        fcts.extend(trace.iter().filter_map(|(.., record)| match record {
+            Record::Transport(Done { fct, .. }) => Some(*fct),
+            _ => None,
+        }));
+    }
+    assert_eq!(fcts.len(), 2);
+    assert_eq!(fcts[0], fcts[1]);
+}
+
+/// ECMP hashes the two directions of a flow on their own. source routing numbers the paths of
+/// the last network, where two next hops lead to unlike numbers of paths, in another order from
+/// each end
+#[test]
+fn a_network_whose_routes_are_not_symmetric_is_not_built() {
+    let line = [(0, 1, 10), (1, 2, 10)];
+    let diamond = [(0, 1, 10), (0, 2, 10), (1, 3, 10), (2, 3, 10)];
+    let odd = [
+        (0, 1, 10),
+        (0, 2, 10),
+        (1, 3, 10),
+        (1, 4, 10),
+        (2, 4, 10),
+        (2, 5, 10),
+        (3, 6, 10),
+        (4, 6, 10),
+        (5, 6, 10),
+    ];
+    let build = |multipath, switches, links: &[_]| {
+        let (network, _) = between(multipath, switches, links);
+        network.build().map(|_| ()).err()
+    };
+    let asymmetric = |last| Some(NetworkError::Asymmetric(SwitchId(0), SwitchId(last)));
+    for multipath in [Multipath::Ecmp, Multipath::RoundRobin] {
+        assert_eq!(build(multipath, 3, &line), None);
+        assert_eq!(build(multipath, 4, &diamond), asymmetric(3));
+    }
+    assert_eq!(build(Multipath::SourceRouting, 4, &diamond), None);
+    assert_eq!(build(Multipath::SourceRouting, 7, &odd), asymmetric(6));
 }

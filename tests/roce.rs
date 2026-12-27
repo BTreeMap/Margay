@@ -748,3 +748,11 @@ fn swift_settles_at_its_target() {
 fn an_ack_takes_its_bytes() {
     assert_eq!(RTT, PACKET.times(2) + ACK.times(2) + Duration::from_us(4));
 }
+
+#[test]
+#[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
+fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
+    let flow = (Duration::ZERO, u64::from(CONFIG.mss) << 32);
+    let plain = (Queue::new(u64::MAX), None, [LossModel::None; 2]);
+    run((CONFIG, FixedRate(LINE)), &[flow], plain, Time::ZERO);
+}

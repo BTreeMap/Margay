@@ -8,7 +8,7 @@ use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, RotorSchedule};
 use super::packet::{Address, CONTROL};
-use super::port::{Link, Outage, Port, Queue, WhileDown};
+use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
@@ -17,7 +17,7 @@ use super::switch::{Made, Switch};
 use super::switch_port::SwitchPort;
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Nodes, Time};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// in the order switches were added
@@ -153,6 +153,16 @@ pub enum NetworkError {
     /// stand for, or a fiber leads from it to one switch now and to another later, which knows
     /// nothing of the first one's pauses and credits
     Lossless(SwitchId),
+    /// a circuit between these ports, whose fibers differ in speed
+    Circuit(OcsId, u32, u32),
+    /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
+    /// links they came on, between these two
+    Asymmetric(SwitchId, SwitchId),
+    /// two hosts attach to the same plane with ports of different numbers. port `p` of a host leads to
+    /// port `p` of another
+    Planes(HostId, HostId),
+    /// `QueueDiscipline::Pfabric` with `Multipath::SourceRouting`
+    Pfabric,
     Input(InputError),
 }
 
@@ -186,6 +196,31 @@ impl std::fmt::Display for NetworkError {
                 )
             }
             NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
+            NetworkError::Circuit(ocs, a, b) => {
+                write!(
+                    f,
+                    "a circuit of optical circuit switch {} between ports {a} and {b}, whose fibers differ in speed",
+                    ocs.0
+                )
+            }
+            NetworkError::Asymmetric(a, b) => {
+                write!(
+                    f,
+                    "asymmetric routes between switches {} and {}: source routing in a Clos wired alike everywhere has none",
+                    a.0, b.0
+                )
+            }
+            NetworkError::Planes(a, b) => {
+                write!(
+                    f,
+                    "hosts {} and {} attach to the same plane with ports of different numbers",
+                    a.0, b.0
+                )
+            }
+            NetworkError::Pfabric => write!(
+                f,
+                "the queues of pFabric tell flows apart by what source routing uses up"
+            ),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -197,6 +232,8 @@ impl std::error::Error for NetworkError {}
 /// their numbers
 const SALT: u32 = u32::MAX;
 const PROGRAM: u32 = u32::MAX - 1;
+/// what fibers lose, by the number of the optical circuit switch
+const FIBER: u32 = u32::MAX - 2;
 /// with the number of a port
 const TURN: u32 = 1 << 31;
 
@@ -671,12 +708,161 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// what a table says of `hops`: only source routing looks behind the next hop
     fn weighed(&self, hops: &[(u32, u32)], paths: &[u32]) -> Vec<(u32, u32)> {
-        let behind = |next: u32| match self.multipath {
-            Multipath::Ecmp | Multipath::RoundRobin => 1,
-            Multipath::SourceRouting => paths[next as usize],
+        if self.multipath != Multipath::SourceRouting {
+            return hops.iter().map(|(port, _)| (*port, 1)).collect();
+        }
+        let mut hops = hops.to_vec();
+        hops.sort_by_key(|(port, next)| (*next, *port));
+        let behind = |(port, next): (u32, u32)| (port, paths[next as usize]);
+        hops.into_iter().map(behind).collect()
+    }
+
+    /// what is at the far end of the cable or circuit of each port of a switch, if that is a
+    /// switch: its number, and the port there
+    fn far_ends(&self) -> Vec<Vec<Option<(u32, u32)>>> {
+        let ports = |(_, ports): &(_, Vec<End>)| vec![None; ports.len()];
+        let mut far: Vec<Vec<_>> = self.switches.iter().map(ports).collect();
+        let mut fibers = vec![Vec::new(); self.optical.len()];
+        let mut next = vec![0; self.switches.len()];
+        let mut join = |a: (u32, u32), b: (u32, u32)| {
+            far[a.0 as usize][a.1 as usize] = Some(b);
+            far[b.0 as usize][b.1 as usize] = Some(a);
         };
-        let hops = hops.iter();
-        hops.map(|(port, next)| (*port, behind(*next))).collect()
+        for cable in &self.cables {
+            let ends = cable.ends.map(|end| match end {
+                End::Switch(switch) => {
+                    let port = &mut next[switch as usize];
+                    *port += 1;
+                    Some((switch, *port - 1))
+                }
+                End::Host(_) | End::Ocs(..) => None,
+            });
+            match (ends, cable.ends[1]) {
+                ([Some(a), Some(b)], _) => join(a, b),
+                ([Some(a), None], End::Ocs(ocs, _)) => fibers[ocs as usize].push(a),
+                _ => {}
+            }
+        }
+        for (optical, fibers) in self.optical.iter().zip(fibers) {
+            for (port, path) in optical.ports.iter().enumerate() {
+                if let Some(peer) = path.peer {
+                    join(fibers[port], fibers[peer as usize]);
+                }
+            }
+        }
+        far
+    }
+
+    /// every path between two switches with hosts is the same in both directions
+    fn check_symmetry(&self, routes: &[Routes], directory: &Directory) -> Result<(), NetworkError> {
+        let far = self.far_ends();
+        let mut edges: Vec<u32> = (self.hosts.iter())
+            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let hop = |at: u32, to: u32, path: u32| {
+            let (port, path) = routes[at as usize].step(to, path)?;
+            Some(((at, port), far[at as usize][port as usize]?, path))
+        };
+        // the hops of path `path` from `a` to `b`, and back
+        let symmetric = |a: u32, b: u32, path: u32| {
+            let (mut at, mut rest, mut hops) = (a, path, Vec::new());
+            while at != b {
+                let Some((near, far, path)) = hop(at, b, rest) else {
+                    return false;
+                };
+                hops.push((near, far));
+                (at, rest) = (far.0, path);
+            }
+            rest = path;
+            hops.into_iter().rev().all(|(near, far)| {
+                let back = hop(far.0, a, rest);
+                back.is_some_and(|(from, to, path)| {
+                    rest = path;
+                    (from, to) == (far, near)
+                })
+            })
+        };
+        for (number, a) in edges.iter().enumerate() {
+            for b in &edges[number + 1..] {
+                let at = |switch| Address { switch, port: 0 };
+                let paths = directory.paths(at(*a), at(*b));
+                let source_routed = self.multipath == Multipath::SourceRouting;
+                if paths > 1 && !source_routed || !(0..paths).all(|path| symmetric(*a, *b, path)) {
+                    return Err(NetworkError::Asymmetric(SwitchId(*a), SwitchId(*b)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// two hosts reach each other from port `p` to port `p`. so where they share a plane, those
+    /// ports of one that are in it have to be so at the other, unless it has fewer there
+    fn check_planes(&self) -> Result<(), NetworkError> {
+        if self.hosts.iter().all(|(addresses, ..)| addresses.len() < 2) {
+            return Ok(());
+        }
+        // by switch: one before it that it is joined to, by cables and circuit switches, or
+        // itself. the end of the chain names the plane
+        let mut before: Vec<u32> = (0..self.switches.len() as u32).collect();
+        let plane_of = |before: &mut [u32], mut switch: u32| {
+            while before[switch as usize] != switch {
+                let next = before[before[switch as usize] as usize];
+                before[switch as usize] = next;
+                switch = next;
+            }
+            switch
+        };
+        let cables = self.cables.iter().filter_map(|cable| match cable.ends {
+            [End::Switch(a), End::Switch(b)] => Some([a, b]),
+            _ => None,
+        });
+        let fibers = self.optical.iter().flat_map(|optical| {
+            let pairs = optical.ports.windows(2);
+            pairs.map(|pair| [pair[0].switch, pair[1].switch])
+        });
+        for pair in cables.chain(fibers) {
+            let [a, b] = pair.map(|switch| plane_of(&mut before, switch));
+            before[a.max(b) as usize] = a.min(b);
+        }
+        let mut planes: BTreeMap<u32, Vec<(Vec<u32>, HostId)>> = BTreeMap::new();
+        for (host, (addresses, ..)) in (0..).map(HostId).zip(&self.hosts) {
+            for (port, address) in (0..).zip(addresses) {
+                let plane = plane_of(&mut before, address.switch);
+                let plane = planes.entry(plane).or_default();
+                match plane.last_mut() {
+                    Some((ports, last)) if *last == host => ports.push(port),
+                    _ => plane.push((vec![port], host)),
+                }
+            }
+        }
+        for plane in planes.values_mut() {
+            plane.sort_by_key(|(ports, _)| ports.len());
+            for pair in plane.windows(2) {
+                let [(few, a), (more, b)] = pair else {
+                    unreachable!("two of them")
+                };
+                if few.iter().any(|port| !more.contains(port)) {
+                    return Err(NetworkError::Planes(*a.min(b), *a.max(b)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// pFabric's queue tells flows apart by entropy values, which source routing uses up
+    fn check_pfabric(&self) -> Result<(), NetworkError> {
+        let mut queues = self
+            .cables
+            .iter()
+            .flat_map(|cable| cable.queues.iter().flatten());
+        match self.multipath == Multipath::SourceRouting
+            && queues.any(|queue| queue.discipline == QueueDiscipline::Pfabric)
+        {
+            true => Err(NetworkError::Pfabric),
+            false => Ok(()),
+        }
     }
 
     fn finish(&self, drafts: Vec<Draft>, tables: &mut BTreeSet<Arc<Table>>) -> Vec<Routes> {
@@ -843,6 +1029,32 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
     }
 
+    /// the circuits known before the run
+    fn check_circuits(&self) -> Result<(), NetworkError> {
+        let mut speeds: Vec<Vec<Speed>> = vec![Vec::new(); self.optical.len()];
+        for cable in &self.cables {
+            if let End::Ocs(ocs, _) = cable.ends[1] {
+                speeds[ocs as usize].push(cable.links[0].speed);
+            }
+        }
+        for (ocs, (optical, speeds)) in (0..).zip(self.optical.iter().zip(speeds)) {
+            let peers = optical.ports.iter().map(|port| port.peer);
+            let matchings = optical.rotation.iter().flat_map(|all| &all.matchings);
+            let changes = self.changes.iter().filter(|change| change.1 == ocs);
+            let pairs = ((0..).zip(peers))
+                .chain(matchings.flat_map(|peers| (0..).zip(peers.iter().copied())))
+                .chain(changes.map(|(_, _, port, peer)| (*port, *peer)));
+            for (port, peer) in pairs {
+                if let Some(peer) = peer
+                    && speeds[port as usize] != speeds[peer as usize]
+                {
+                    return Err(NetworkError::Circuit(OcsId(ocs), port, peer));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number. a switch is one node, or one for each of its ports where they share
     /// nothing
@@ -853,7 +1065,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
         self.check_lossless()?;
+        self.check_circuits()?;
+        self.check_pfabric()?;
+        self.check_planes()?;
         let (routes, directory, leaves) = self.routes();
+        if T::SYMMETRIC_ROUTING {
+            self.check_symmetry(&routes, &directory)?;
+        }
         let directory = Arc::new(directory);
         let mut nodes = 0;
         let mut take = |count: usize| {
@@ -907,12 +1125,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     End::Switch(switch) => switch as usize,
                     End::Host(host) => self.switches.len() + host,
                     End::Ocs(ocs, port) => {
+                        // the light that comes in is that of the switch
+                        let sent = cable.links[0];
                         fibers[ocs as usize].push(Fiber {
-                            speed: link.speed,
-                            preamble: link.preamble,
+                            speed: sent.speed,
+                            preamble: sent.preamble,
                             delay: link.delay,
                             latency: self.latency(far),
                             lock: self.optical[ocs as usize].ports[port as usize].lock,
+                            loss: link.loss,
                         });
                         edges.push((node(near, port), node(far, 0).into(), link.delay));
                         continue;
@@ -1020,15 +1241,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
-        for (optical, fibers) in self.optical.iter().zip(fibers) {
+        for (number, (optical, fibers)) in (0..).zip(self.optical.iter().zip(fibers)) {
             let joined = (0..)
                 .zip(&optical.ports)
                 .filter_map(|(a, port)| Some((a, port.peer?)));
-            let made = joined
-                .filter(|(a, b)| a < b)
-                .fold(Ocs::new(optical.reconfiguration, fibers), |ocs, (a, b)| {
-                    ocs.connected(a, b)
-                });
+            let random = Random::new(self.seed, number, FIBER);
+            let made = joined.filter(|(a, b)| a < b).fold(
+                Ocs::new(optical.reconfiguration, fibers, random),
+                |ocs, (a, b)| ocs.connected(a, b),
+            );
             let made = made
                 .rotating(optical.rotation.clone())
                 .detected(optical.loss_of_signal);

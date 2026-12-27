@@ -48,6 +48,7 @@ pub const SWIFT: roce::Config = roce::Config {
     header: 0,
     ack_size: 40,
     class: 0,
+    classes: 1,
     ack_class: 0,
     ack_every: 1,
     nack_interval: Duration::MAX,

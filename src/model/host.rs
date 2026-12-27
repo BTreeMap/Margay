@@ -42,6 +42,10 @@ pub trait Transport: Sized {
     type Timer: Hash + Clone;
     type Record;
 
+    /// packets between two hosts have to take the same links in both directions, if they have
+    /// the same entropy value. a network where they do not is not built
+    const SYMMETRIC_ROUTING: bool = false;
+
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`
@@ -49,6 +53,8 @@ pub trait Transport: Sized {
     fn timer<N: Nic<Self>>(&mut self, timer: Self::Timer, nic: &mut N);
     /// `port` is idle, after `Nic::notify_idle`
     fn port_idle<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
+    /// the far end of `port` has paused `class`, or lets it go on
+    fn pause_changed<N: Nic<Self>>(&mut self, _port: u32, _class: u8, _nic: &mut N) {}
     /// the link of `port` has gone down, or up before its time. one that comes up at the
     /// end of its time says so to a transport that asked for `port_idle`
     fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
@@ -82,6 +88,10 @@ pub trait Nic<T: Transport> {
     fn queue_length(&self, port: u32) -> u64;
     /// the link of `port` is up, for what the host sends
     fn is_up(&self, port: u32) -> bool;
+    /// the far end of `port` has paused `class`, or has no credits for it
+    fn is_paused(&self, port: u32, class: u8) -> bool;
+    /// a packet would go on the wire of `port` at once
+    fn is_idle(&self, port: u32) -> bool;
     /// asks for `Transport::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);
@@ -322,12 +332,17 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
         let packet = match frame {
             Frame::Packet(packet) => packet,
             Frame::Pause { class, paused } => {
-                let at = &mut self.ports.all_mut()[port as usize];
+                let (_, mut calls) = self.parts(now, out);
+                let at = &mut calls.below.ports[port as usize];
                 let notify = at.notify;
-                let (port, mut wire) = at.parts(out);
-                port.pause(now, class, paused, &mut wire);
+                let (sends, mut wire) = at.parts(calls.below.out);
+                sends.pause(now, class, paused, &mut wire);
                 if notify {
-                    port.arm(now, &mut wire);
+                    sends.arm(now, &mut wire);
+                }
+                (calls.transport).pause_changed(port, class, &mut calls.below);
+                if calls.below.told {
+                    self.settle(now, out);
                 }
                 return;
             }
@@ -552,6 +567,14 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
 
     fn is_up(&self, port: u32) -> bool {
         self.ports[port as usize].port.is_up(self.now)
+    }
+
+    fn is_paused(&self, port: u32, class: u8) -> bool {
+        self.ports[port as usize].port.is_paused(class)
+    }
+
+    fn is_idle(&self, port: u32) -> bool {
+        self.ports[port as usize].port.is_idle(self.now)
     }
 
     fn notify_idle(&mut self, port: u32) {

@@ -176,7 +176,7 @@ fn steady(row: Row, options: &Options) -> Result<(), Fail> {
         .iter()
         .fold((0.0, 0.0), |(sum, squares), x| (sum + x, squares + x * x));
     println!(
-        "{} flows: data take {}% of the link, queue {:.2} KB at most, Jain's index {:.3}",
+        "{} flows: data take {}% of the link, queue {:.2} KB at most, sampled every us, Jain's index {:.3}",
         goodput.len(),
         used.join("% "),
         longest as f64 / 1e3,
@@ -300,18 +300,25 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
             }
         }
     }
-    let mut started = Vec::new();
-    for line in flows.lines() {
+    let flow = |line: &&str| -> Result<_, Fail> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let [src, dst, size, start] = words[..] else {
             return Err(format!("not a flow: {line}").into());
         };
-        let (src, dst): (usize, usize) = (src.parse()?, dst.parse()?);
-        let (size, ps) = (size.parse()?, (start.parse::<f64>()? * 1e6).round() as u64);
-        let id = started.len() as u32;
-        let (dst, at) = (hosts[dst], Time::from_ps(ps));
-        network.start(at, hosts[src], Flow { dst, id, size })?;
-        started.push(line);
+        let host = |word: &str| -> Result<_, Fail> {
+            let host = hosts.get(word.parse::<usize>()?).copied();
+            Ok(host.ok_or_else(|| format!("no such host: {line}"))?)
+        };
+        let ps = (start.parse::<f64>()? * 1e6).round() as u64;
+        Ok((Time::from_ps(ps), host(src)?, host(dst)?, size.parse()?))
+    };
+    // the ids of a host go up with time
+    let mut started: Vec<_> = (flows.lines())
+        .map(|line| Ok((flow(&line)?, line)))
+        .collect::<Result<_, Fail>>()?;
+    started.sort_by_key(|((at, ..), _)| *at);
+    for (id, ((at, src, dst, size), _)) in (0..).zip(started.iter().copied()) {
+        network.start(at, src, Flow { dst, id, size })?;
     }
     let (inputs, nodes) = network.build()?;
     let ports: Vec<_> = (nodes.switches.iter())
@@ -323,7 +330,7 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
     let sampled = options.number("queues", 0)? > 0;
     let mut done = 0;
     // while flows arrive and end
-    while sampled && done < started.len() {
+    while sampled && done < started.len() && run.next_event().is_some() {
         now = now + Duration::from_us(1);
         let seen = trace.len();
         run.run(now, &mut trace)?;
@@ -338,12 +345,13 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
         samples += ports.len();
     }
     run.run(Time::MAX, &mut trace)?;
-    let mut lost = 0;
+    let (mut lost, mut arrived) = (0, 0);
     for (.., record) in &trace {
         match record {
             Record::Transport(done) => {
+                arrived += 1;
                 let fct = done.fct.as_ps() as f64 / 1e6;
-                println!("{} {fct:.3}", started[done.flow as usize]);
+                println!("{} {fct:.3}", started[done.flow as usize].1);
             }
             Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000 => lost += 1,
             _ => {}
@@ -354,12 +362,15 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
     eprintln!("{lost} packets of data lost, {wasted} credits found nothing to send");
     if sampled {
         eprintln!(
-            "queues of switches hold {:.2} KB on average and {:.2} KB at most",
+            "queues of switches, sampled every us, hold {:.2} KB on average and {:.2} KB at most",
             queued as f64 / samples as f64 / 1e3,
             longest as f64 / 1e3
         );
     }
-    Ok(())
+    match started.len() - arrived {
+        0 => Ok(()),
+        missing => Err(format!("{missing} flows did not arrive").into()),
+    }
 }
 
 fn main() -> Result<(), Fail> {

@@ -182,6 +182,7 @@ fn short(options: &Options) -> Result<(), Fail> {
         |host| (Mptcp::new(config(host), congestion), ()),
     )?;
     let until = Time::ZERO + Duration::from_ms(options.number("until", 20_000)?);
+    let mut started = 0;
     for (at, host) in order.iter().enumerate() {
         let (src, to) = (tree.hosts[*host as usize], order[(at + 1) % order.len()]);
         let dst = tree.hosts[to as usize];
@@ -200,6 +201,7 @@ fn short(options: &Options) -> Result<(), Fail> {
             }
             let size = 70_000;
             network.start(start, src, Flow { dst, id, size })?;
+            started += 1;
         }
     }
     let (inputs, nodes) = network.build()?;
@@ -214,7 +216,7 @@ fn short(options: &Options) -> Result<(), Fail> {
     let mean = fcts.iter().sum::<f64>() / fcts.len() as f64;
     let variance = fcts.iter().map(|fct| (fct - mean).powi(2)).sum::<f64>() / fcts.len() as f64;
     println!(
-        "{} short flows completed, FCT {mean:.0} ms on average, standard deviation {:.0} ms",
+        "{} of {started} short flows completed, FCT {mean:.0} ms on average, standard deviation {:.0} ms",
         fcts.len(),
         variance.sqrt()
     );

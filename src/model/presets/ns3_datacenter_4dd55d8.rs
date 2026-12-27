@@ -42,6 +42,7 @@ pub const fn roce(header: u32, ack_size: u32, reschedule: bool) -> Config {
         header,
         ack_size,
         class: 1,
+        classes: 1,
         ack_class: 1,
         ack_every: 1,
         nack_interval: Duration::from_us(500),

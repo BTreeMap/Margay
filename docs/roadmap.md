@@ -4,14 +4,13 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it come mechanisms that may still change an interface: packets that a switch sends back to the sender (Bolt), and queues that are assigned to flows and paused one by one (BFC).
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. What is left is a review of every public trait, type and name.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [30 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [32 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. Bolt and BFC. Neither paper names a public simulator, so we compare with the numbers in the papers.
-2. The collectives of the MRC paper over RoCEv2.
+1. The collectives of the MRC paper over RoCEv2.
 
 ## Models
 

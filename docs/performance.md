@@ -4,7 +4,7 @@ margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the 
 
 ## Method
 
-The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1 and mimalloc 3.7.3. Other simulators run as their authors ship them, in the same session as margay.
+The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1 and mimalloc 3.7.3. Other simulators run as their authors ship them.
 
 Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the minimum of 3 runs. Times that are to be compared come from one session: all rows of margay's own tables, and the 2 times of a row in the table of other simulators. In the longer scenarios the other simulator runs once. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
 
@@ -24,6 +24,7 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 | [Router buffers](../reproductions/appenzeller-2004/README.md) | 400 TCP flows for 400 s at 155 Mb/s | ns-2.35 | 12.2 s | 2.5 s | 4.8x | 4.3x to 5.1x |
 | [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 141 s | 5.9 s | 24x | 24x to 35x |
 | [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 22.3 s | 0.65 s | 34x | 34x to 40x |
+| [BFC](../reproductions/bfc-2022/README.md) | 128 hosts at 60% load for 4 ms | ns-3 | 120 s | 2.27 s | 53x | 37x to 53x |
 | [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 125 s | 1.21 s | 103x | 103x to 115x |
 | [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 136 s | 2.7 s | 50x | 46x to 50x |
 | [DCTCP](../reproductions/dctcp-2010/README.md) | 40 flows for 1 s at 10 Gb/s | ns-3.49 | 14.1 s | 0.20 s | 70x | 61x to 70x |

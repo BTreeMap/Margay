@@ -10,7 +10,7 @@ The reference is [ns2-xpass](https://github.com/kaist-ina/ns2-xpass) at commit `
 
 ## Comparison with the authors' ns-2
 
-In the first scenario long flows share 1 link with an RTT of 100 µs. The table shows the data rate as a share of the link, the max queue and Jain's index of the goodput over 100 ms, after a warm-up of 100 ms.
+In the first scenario long flows share 1 link with an RTT of 100 µs. The table shows the data rate as a share of the link, the max queue in samples 1 µs apart and Jain's index of the goodput over 100 ms, after a warm-up of 100 ms.
 
 | Flows | Data rate, ns-2 | margay | Max queue, ns-2 | margay | Jain's index, ns-2 | margay |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -55,7 +55,7 @@ Table 3 of the paper gives the queue lengths of switches at 10 Gb/s in KB. We ru
 | | 40% | 0.32 | 0.11 | 29.3 | 81.7 |
 | | 60% | 0.41 | 0.16 | 20.8 | 59.1 |
 
-The means grow with the load as in the paper, and most are lower. The paper does not say how it averages. We average over all ports of all switches until the last flow ends. The max agrees in scale except for data mining, which has flows of up to 1 GB.
+The means grow with the load as in the paper, and most are lower. The paper does not say how it averages. We sample every port of every switch each 1 µs until the last flow ends. Samples 100 ns apart raise the max by at most 1 packet in the two runs we tried, web server and web search at 60% load with 10,000 flows. The max agrees in scale except for data mining, which has flows of up to 1 GB.
 
 These flows show a weakness of the credit sizes in the authors' script. Credits have 76 to 92 bytes, and the rate limit is set for their mean of 84. A nearly full queue has room for a short credit more often than for a long one, so the credits that get through are shorter than the mean and trigger up to 96% of the link rate in data. A link that also carries 5% of credits for the data of the other direction is then overloaded by about 1%, and its queue grows as long as the flows last. On the first 3,000 flows at 20% load the queue reaches 351 KB in ns-2. In margay it reaches its limit of 384.5 KB, and 76 data packets are dropped. With credits of one size (`spread=0`) the max is 22 KB. The paper gives credits 84 to 92 bytes, which leaves a reserve.
 

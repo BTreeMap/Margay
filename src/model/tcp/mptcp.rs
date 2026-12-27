@@ -227,6 +227,12 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     fn is_up(&self, _: u32) -> bool {
         self.nic.is_up(self.port)
     }
+    fn is_paused(&self, _: u32, class: u8) -> bool {
+        self.nic.is_paused(self.port, class)
+    }
+    fn is_idle(&self, _: u32) -> bool {
+        self.nic.is_idle(self.port)
+    }
     fn notify_idle(&mut self, _: u32) {
         self.nic.notify_idle(self.port);
     }

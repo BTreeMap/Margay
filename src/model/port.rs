@@ -18,7 +18,7 @@ pub const fn cable(metres: u64) -> Duration {
 }
 
 /// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Speed(Duration);
 
 impl Speed {
@@ -103,6 +103,18 @@ pub enum LossModel {
     LinkLayerRetry { chance: u32, turnaround: Duration },
 }
 
+impl LossModel {
+    /// whether packet number `count` of the link is lost on it
+    #[inline(always)]
+    pub(super) fn corrupts(self, count: u64, random: &mut Random) -> bool {
+        match self {
+            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
+            LossModel::Every(nth) => count.is_multiple_of(nth.get()),
+            LossModel::Bernoulli(chance) => random.below(1 << 32) < u64::from(chance),
+        }
+    }
+}
+
 impl From<Link> for [Link; 2] {
     fn from(link: Link) -> [Link; 2] {
         [link, link]
@@ -148,7 +160,7 @@ pub enum QueueDiscipline {
     Fifo,
     /// by `Packet::rank` (Alizadeh et al., SIGCOMM 2013): the packet of least rank names a
     /// flow, and the first packet here of that flow is sent. the packet of greatest rank is
-    /// dropped
+    /// dropped. packets are of one flow if they have the same addresses and entropy value
     Pfabric,
 }
 
@@ -302,6 +314,9 @@ pub struct Port<P> {
     counters: PortCounters,
 }
 
+/// of a port at most: `held` has a bit for each
+pub(super) const CLASSES: usize = u32::BITS as usize;
+
 /// the first class that has a packet and is not held
 #[inline(always)]
 fn ready<P>(queues: &[Waiting<P>], held: u32) -> Option<usize> {
@@ -326,7 +341,7 @@ impl<P> Port<P> {
             trims.all(|trimming| usize::from(trimming.class) < queues.len()),
             "trimmed packets need a queue of their class"
         );
-        assert!(queues.len() <= 32, "a port has 32 classes at most");
+        assert!(queues.len() <= CLASSES, "a port has 32 classes at most");
         assert!(
             queues.iter().all(|queue| {
                 let strict = queue.quantum.is_none() && queue.shaper.is_none();
@@ -747,6 +762,25 @@ impl<P> Port<P> {
             .map_or(0, |queue| queue.2)
     }
 
+    /// packets of one class that are queued
+    pub(super) fn packets(&self, class: u8) -> usize {
+        self.queues[usize::from(class)].1.len()
+    }
+
+    /// a packet would go on the wire at once
+    pub fn is_idle(&self, now: Time) -> bool {
+        now >= self.free_at && !self.armed
+    }
+
+    /// the far end has paused `class`, or has no credits for it
+    pub fn is_paused(&self, class: u8) -> bool {
+        let paused = match &self.scheduler {
+            Some(scheduler) if scheduler.shapes(class) => scheduler.paused,
+            _ => self.held,
+        };
+        paused >> class & 1 != 0
+    }
+
     pub fn counters(&self) -> PortCounters {
         self.counters
     }
@@ -785,12 +819,7 @@ impl<P> Port<P> {
         self.counters.packets += 1;
         self.counters.bytes += u64::from(packet.bytes);
         // a corrupted packet takes its time on the wire all the same
-        let corrupted = match loss {
-            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
-            LossModel::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
-            LossModel::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
-        };
-        if corrupted {
+        if loss.corrupts(self.counters.packets, &mut self.random) {
             self.counters.corrupted += 1;
             return out.lost(|| Loss::Corrupted {
                 dst: packet.dst,

@@ -48,14 +48,14 @@ impl Path {
 impl Topology {
     /// the first line counts nodes, switches and cables, in some versions with one number more
     /// before the cables. the second lists the switches. then a cable a line: two nodes, the
-    /// speed as `100Gbps` or in bits per second, the delay as `1000ns` or `0.001ms`, and an
-    /// error rate, which has to be 0
+    /// speed as `100Gbps` or in bits per second, in whole Gb/s, the delay as `1000ns` or
+    /// `0.001ms`, and an error rate, which has to be 0
     pub fn read(text: &str) -> Result<Topology, FormatError> {
         let short = || FormatError::whole("fewer lines than the first one says");
         let mut lines = text.lines().enumerate();
         let (at, first) = lines.next().ok_or_else(short)?;
         let counts = numbers(at, first)?;
-        let ([nodes, _, cables] | [nodes, _, _, cables]) = counts[..] else {
+        let ([nodes, counted, cables] | [nodes, counted, _, cables]) = counts[..] else {
             return Err(FormatError::at(at, first));
         };
         let mut switches = vec![false; nodes as usize];
@@ -64,12 +64,18 @@ impl Topology {
             let switch = switches.get_mut(node as usize);
             *switch.ok_or_else(|| FormatError::at(at, &node.to_string()))? = true;
         }
-        let cables: Vec<Cable> = (lines.take(cables as usize))
+        if switches.iter().filter(|is| **is).count() != counted as usize {
+            return Err(FormatError::at(at, second));
+        }
+        let cables: Vec<Cable> = (lines.by_ref().take(cables as usize))
             .map(|(at, line)| cable(at, line, nodes))
             .collect::<Result<_, _>>()?;
-        match counts.last() == Some(&(cables.len() as u32)) {
-            true => Ok(Topology { switches, cables }),
-            false => Err(short()),
+        if counts.last() != Some(&(cables.len() as u32)) {
+            return Err(short());
+        }
+        match lines.find(|(_, line)| !line.trim().is_empty()) {
+            Some((at, line)) => Err(FormatError::at(at, line)),
+            None => Ok(Topology { switches, cables }),
         }
     }
 
@@ -178,9 +184,9 @@ fn cable(at: usize, line: &str, nodes: u32) -> Result<Cable, FormatError> {
         Ok((number * scale).round() as u64)
     };
     let bits = with_unit(speed, &[("Gbps", 1e9), ("Mbps", 1e6), ("bps", 1.0)])?;
-    // what `Speed` can hold: a byte takes whole picoseconds
+    // what `Cable` holds, and `Speed`: a byte takes whole picoseconds
     let gbps = bits / 1_000_000_000;
-    if gbps == 0 || 8_000 % gbps != 0 {
+    if gbps == 0 || bits % 1_000_000_000 != 0 || 8_000 % gbps != 0 {
         return Err(FormatError::at(at, speed));
     }
     let ps = with_unit(delay, &[("ns", 1e3), ("us", 1e6), ("ms", 1e9), ("s", 1e12)])?;
@@ -259,8 +265,17 @@ mod tests {
         );
         stops("5 2 5", "5 2", Some(1), "5 2");
         stops("3 4\n", "3 5\n", Some(2), "5");
+        stops("5 2 5", "5 3 5", Some(2), "3 4");
+        stops("5 2 5", "5 2 4", Some(7), "0 4 100Gbps 9us 0");
         stops("0 3", "0 7", Some(3), "7");
         stops("100Gbps 1000ns", "300Gbps 1000ns", Some(3), "300Gbps");
+        stops("100Gbps 1000ns", "2.5Gbps 1000ns", Some(3), "2.5Gbps");
+        stops(
+            "400000000000.0",
+            "400500000000.0",
+            Some(5),
+            "400500000000.0",
+        );
         stops("1000ns", "-1ns", Some(3), "-1ns");
         stops("1000ns 0", "1000ns 0.1", Some(3), "0.1");
         stops("1000ns 0", "1000ns", Some(3), "0 3 100Gbps 1000ns");

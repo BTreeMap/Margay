@@ -20,7 +20,8 @@ pub enum Multipath {
     /// the entropy value is the number of the path: `0..Directory::paths` name each
     /// shortest path once, and higher ones start over. a switch takes the part that picks
     /// its next hop and passes on the rest: with `n` next hops that lead to equally many
-    /// paths, `entropy % n` and `entropy / n`
+    /// paths, `entropy % n` and `entropy / n`. it numbers next hops by the switch they lead
+    /// to, so that in a Clos wired alike everywhere a number is one path in both directions
     SourceRouting,
     /// a packet takes the next hop after that of the packet before it, whatever its flow.
     /// counted per link into a switch, and per switch where its ports share a buffer or
@@ -175,6 +176,17 @@ impl Routes {
             }
         };
         ports.get(pick).copied()
+    }
+
+    /// the port that path `path` to switch `to` leaves at under source routing, and its
+    /// number from there on
+    pub(super) fn step(&self, to: u32, path: u32) -> Option<(u32, u32)> {
+        let ports = self.next_hops(to);
+        let (pick, path) = match ports.len() {
+            0 | 1 => (0, path),
+            _ => self.follow(to, path),
+        };
+        Some((*ports.get(pick)?, path))
     }
 
     /// which next hop toward `to` path `path` takes, and its number from there on

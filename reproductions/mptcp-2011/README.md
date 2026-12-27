@@ -28,7 +28,7 @@ Three differences between the simulators matter:
 
 ## Short flows beside long ones
 
-In Section 4.3.5 of the paper a third of the hosts of a fat tree with 4:1 oversubscription send for ever, and the others send flows of 70 kB with single-path TCP, one every 200 ms on average. The question is what the long flows do to the short ones. The paper does not say how many hosts there are, and gives neither link speeds nor buffers nor timers. We use 512 hosts, 100 Mb/s and the parameters from above, for 20 s. Ranges are over 5 seeds.
+In Section 4.3.5 of the paper a third of the hosts of a fat tree with 4:1 oversubscription send for ever, and the others send flows of 70 kB with single-path TCP, one every 200 ms on average. The question is what the long flows do to the short ones. The paper does not say how many hosts there are, and gives neither link speeds nor buffers nor timers. We use 512 hosts, 100 Mb/s and the parameters from above, for 20 s. Ranges are over 5 seeds. The FCTs are of the flows that end within the 20 s. With seed 1 that is all but 59 to 140 of 33,858, about as many as are under way at any time.
 
 | Long flows | FCT of short flows, paper | margay | Core utilization, paper | margay |
 | --- | --- | --- | --- | --- |

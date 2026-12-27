@@ -104,10 +104,10 @@ rack to spine       1.4    26.4
 spine to rack       1.4    22.2
 rack to host       10.9    61.0
 $ for flows in 4 16; do expresspass_2017 dumbbell $flows ms=4; done
-4 flows: data take 95.0% of the link, queue 1.54 KB at most, Jain's index 0.933
-16 flows: data take 93.1% of the link, queue 1.54 KB at most, Jain's index 0.906
+4 flows: data take 95.0% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.933
+16 flows: data take 93.1% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.906
 $ expresspass_2017 parking-lot 3 ms=4
-4 flows: data take 94.8% 94.1% 92.5% of the link, queue 6.15 KB at most, Jain's index 0.909
+4 flows: data take 94.8% 94.1% 92.5% of the link, queue 6.15 KB at most, sampled every us, Jain's index 0.909
 $ expresspass_2017 convergence >joins && sed -n '4p;14p;54p' joins
 200 7.94 1.17
 1200 5.84 3.27
@@ -115,7 +115,7 @@ $ expresspass_2017 convergence >joins && sed -n '4p;14p;54p' joins
 $ expresspass_2017 flows us=2000 >flows.txt
 $ expresspass_2017 fat-tree flows.txt queues=1 2>&1 >fcts && awk '{ sum += $5 } END { print NR, sum }' fcts
 0 packets of data lost, 614 credits found nothing to send
-queues of switches hold 0.00 KB on average and 9.23 KB at most
+queues of switches, sampled every us, hold 0.00 KB on average and 9.23 KB at most
 56 145794
 $ pfabric_2013 ms=5
 dropped 0.17% at the last hop and 0.00% before
@@ -234,7 +234,7 @@ of 16 flows 14 get 90% or more, and 0 less than 50%
 goodput, % of a link: mean 95.9, min 83.8, 10% 92.4, median 96.9
 of 16 flows 15 get 90% or more, and 0 less than 50%
 $ mptcp_2011 short until=400
-464 short flows completed, FCT 57 ms on average, standard deviation 59 ms
+464 of 674 short flows completed, FCT 57 ms on average, standard deviation 59 ms
 core utilization 68%
 $ irn_2018 flows us=400 load=70 >flows.txt
 $ for t in irn roce; do irn_2018 leaf-spine $t flows.txt >$t 2>&1; tail -1 $t; awk '{ sum += $5 } END { print NR, sum }' $t; done
@@ -246,3 +246,43 @@ $ for t in irn irn-pfc roce; do irn_2018 fat-tree $t ms=4 load=90; done
 3436 of 3436 flows: mean slowdown 3.52, FCT 0.38 ms, 99th percentile 4.0 ms, 0.8% of the packets lost
 3436 of 3436 flows: mean slowdown 3.74, FCT 0.39 ms, 99th percentile 4.0 ms, 0.0% of the packets lost
 3436 of 3436 flows: mean slowdown 8.12, FCT 0.64 ms, 99th percentile 5.9 ms, 0.0% of the packets lost
+$ bolt_2023 incast
+5000 flows: 99th percentile of the queueing delay 12.01 ms, of the slowdown 4704
+$ bolt_2023 completions runs=5
+proactive ramp-up false, supply matching false: 88.5% (85.3% to 92.2%)
+proactive ramp-up true , supply matching false: 91.5% (89.4% to 94.4%)
+proactive ramp-up false, supply matching true : 89.8% (87.6% to 92.3%)
+proactive ramp-up true , supply matching true : 91.3% (89.3% to 93.4%)
+$ for e in join leave; do for cc in bolt hpcc; do bolt_2023 $e cc=$cc runs=5; done; done
+queue 63.0 (63.0 to 64.5) KB at most and gone 10.7 (10.6 to 11.1) us later, 3.8 (3.5 to 3.9) us of the next 400 idle
+queue 99.0 (99.0 to 99.0) KB at most and gone 16.8 (15.9 to 18.1) us later, 21.9 (21.2 to 21.9) us of the next 400 idle
+95% busy after 7.8 (6.1 to 7.8) us, 3.0 (2.3 to 3.1) us of the next 400 idle
+95% busy after 14.6 (13.9 to 16.0) us, 25.3 (25.2 to 25.5) us of the next 400 idle
+$ for sm in 1 0; do bolt_2023 reroute sm=$sm runs=5; done
+95% busy after 15.2 (14.4 to 15.8) us, 6.4 (5.8 to 6.8) us of the next 400 idle
+95% busy after 220.7 (212.9 to 226.0) us, 60.2 (56.6 to 63.0) us of the next 400 idle
+$ bfc_2022 link ms=30
+the long flow has 64.8% of the link, and the others leave 70.8%. 99th percentile of the queueing delay 0.4 us
+$ bfc_2022 flows load=55 incast=1 us=200 >flows.txt
+$ for cc in bfc bfc-2022 hpcc; do bfc_2022 fabric flows.txt cc=$cc >$cc 2>lost; cat lost; bfc_2022 table $cc warm=0; done
+0 packets lost, 2.1 MB at most in a switch
+up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
+  to 30 kB       8 flows: slowdown   1.03 on average, 95%   1.07, 99%   1.07
+ to 300 kB      77 flows: slowdown   1.40 on average, 95%   1.79, 99%   2.19
+   to 3 MB      36 flows: slowdown   1.59 on average, 95%   2.67, 99%   2.78
+     above       5 flows: slowdown   1.46 on average, 95%   1.92, 99%   1.92
+    incast     100 flows: slowdown  55.67 on average, 95%  65.99, 99%  66.41
+0 packets lost, 1.8 MB at most in a switch
+up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
+  to 30 kB       8 flows: slowdown   1.04 on average, 95%   1.12, 99%   1.12
+ to 300 kB      77 flows: slowdown   1.51 on average, 95%   1.80, 99%   2.05
+   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.65, 99%   2.79
+     above       5 flows: slowdown   1.46 on average, 95%   1.91, 99%   1.91
+    incast     100 flows: slowdown  54.67 on average, 95%  66.04, 99%  66.33
+0 packets lost, 6.3 MB at most in a switch
+up to 3 kB     303 flows: slowdown   7.13 on average, 95%  39.33, 99%  66.13
+  to 30 kB       8 flows: slowdown   1.27 on average, 95%   1.84, 99%   1.84
+ to 300 kB      77 flows: slowdown   3.81 on average, 95%  15.67, 99%  36.60
+   to 3 MB      36 flows: slowdown   2.87 on average, 95%   7.73, 99%   8.11
+     above       5 flows: slowdown   1.60 on average, 95%   1.92, 99%   1.92
+    incast     100 flows: slowdown  68.67 on average, 95%  92.31, 99%  92.56
