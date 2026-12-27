@@ -17,7 +17,7 @@ use super::switch::{Made, Switch};
 use super::switch_port::SwitchPort;
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Nodes, Time};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// in the order switches were added
@@ -158,6 +158,9 @@ pub enum NetworkError {
     /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
     /// links they came on, between these two
     Asymmetric(SwitchId, SwitchId),
+    /// two hosts attach to the same plane with ports of different numbers. port `p` of a host leads to
+    /// port `p` of another
+    Planes(HostId, HostId),
     /// `QueueDiscipline::Pfabric` with `Multipath::SourceRouting`
     Pfabric,
     Input(InputError),
@@ -204,6 +207,13 @@ impl std::fmt::Display for NetworkError {
                 write!(
                     f,
                     "asymmetric routes between switches {} and {}: source routing in a Clos wired alike everywhere has none",
+                    a.0, b.0
+                )
+            }
+            NetworkError::Planes(a, b) => {
+                write!(
+                    f,
+                    "hosts {} and {} attach to the same plane with ports of different numbers",
                     a.0, b.0
                 )
             }
@@ -787,6 +797,60 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         Ok(())
     }
 
+    /// two hosts reach each other from port `p` to port `p`. so where they share a plane, those
+    /// ports of one that are in it have to be so at the other, unless it has fewer there
+    fn check_planes(&self) -> Result<(), NetworkError> {
+        if self.hosts.iter().all(|(addresses, ..)| addresses.len() < 2) {
+            return Ok(());
+        }
+        // by switch: one before it that it is joined to, by cables and circuit switches, or
+        // itself. the end of the chain names the plane
+        let mut before: Vec<u32> = (0..self.switches.len() as u32).collect();
+        let plane_of = |before: &mut [u32], mut switch: u32| {
+            while before[switch as usize] != switch {
+                let next = before[before[switch as usize] as usize];
+                before[switch as usize] = next;
+                switch = next;
+            }
+            switch
+        };
+        let cables = self.cables.iter().filter_map(|cable| match cable.ends {
+            [End::Switch(a), End::Switch(b)] => Some([a, b]),
+            _ => None,
+        });
+        let fibers = self.optical.iter().flat_map(|optical| {
+            let pairs = optical.ports.windows(2);
+            pairs.map(|pair| [pair[0].switch, pair[1].switch])
+        });
+        for pair in cables.chain(fibers) {
+            let [a, b] = pair.map(|switch| plane_of(&mut before, switch));
+            before[a.max(b) as usize] = a.min(b);
+        }
+        let mut planes: BTreeMap<u32, Vec<(Vec<u32>, HostId)>> = BTreeMap::new();
+        for (host, (addresses, ..)) in (0..).map(HostId).zip(&self.hosts) {
+            for (port, address) in (0..).zip(addresses) {
+                let plane = plane_of(&mut before, address.switch);
+                let plane = planes.entry(plane).or_default();
+                match plane.last_mut() {
+                    Some((ports, last)) if *last == host => ports.push(port),
+                    _ => plane.push((vec![port], host)),
+                }
+            }
+        }
+        for plane in planes.values_mut() {
+            plane.sort_by_key(|(ports, _)| ports.len());
+            for pair in plane.windows(2) {
+                let [(few, a), (more, b)] = pair else {
+                    unreachable!("two of them")
+                };
+                if few.iter().any(|port| !more.contains(port)) {
+                    return Err(NetworkError::Planes(*a.min(b), *a.max(b)));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// pFabric's queue tells flows apart by entropy values, which source routing uses up
     fn check_pfabric(&self) -> Result<(), NetworkError> {
         let mut queues = self
@@ -1003,6 +1067,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
+        self.check_planes()?;
         let (routes, directory, leaves) = self.routes();
         if T::SYMMETRIC_ROUTING {
             self.check_symmetry(&routes, &directory)?;

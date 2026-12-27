@@ -153,6 +153,30 @@ fn the_directory_knows_each_plane() {
     assert_eq!(directory.address(fabric.hosts[0], 3), None);
 }
 
+/// two planes of a switch each. hosts attach to them in one order, one host to the first alone,
+/// or to neither with a port that another has there
+#[test]
+fn hosts_meet_in_a_plane_at_ports_of_one_number() {
+    let build = |hosts: [&[usize]; 3]| {
+        let mut network = Network::<OpenLoop>::new(1);
+        let planes = [(); 2].map(|()| network.switch(LATENCY));
+        for ports in hosts {
+            let transport = OpenLoop::new(PACKET, 64, 1, true);
+            let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+            let first = network.host(planes[ports[0]], LINK, queues, transport, ());
+            for port in &ports[1..] {
+                (network.attach(first.unwrap(), planes[*port], LINK, queues)).unwrap();
+            }
+        }
+        network.build().map(|_| ()).err()
+    };
+    let refused = |a, b| Some(NetworkError::Planes(HostId(a), HostId(b)));
+    assert_eq!(build([&[0, 1], &[0, 1], &[0]]), None);
+    assert_eq!(build([&[0, 1, 1], &[0, 1], &[0]]), None);
+    assert_eq!(build([&[0, 1], &[0, 1], &[1, 0]]), refused(1, 2));
+    assert_eq!(build([&[0, 1], &[1], &[0, 1]]), refused(0, 1));
+}
+
 /// Al-Fares et al.: with k = 4, one path under an edge switch, two within a pod, four
 /// between pods
 #[test]
