@@ -479,9 +479,9 @@ impl<C: RateControl> Transport for Roce<C> {
 
 impl<T: TelemetryHeader> TelemetryHeader for Header<T> {
     #[inline(always)]
-    fn add_hop(&mut self, hop: &Hop) {
+    fn add_hop(&mut self, port: u64, hop: &Hop) {
         if let Kind::Data { .. } = self.kind {
-            self.telemetry.add_hop(hop);
+            self.telemetry.add_hop(port, hop);
         }
     }
 }

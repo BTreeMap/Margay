@@ -8,7 +8,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::Hop;
-use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
+use margay::model::program::telemetry::{PathMetadata, Telemetry, TelemetryHeader};
 use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
@@ -422,6 +422,62 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
     assert!(queue < 120_000, "{queue}");
 }
 
+/// an ACK whose packet left `port` of the one switch on its way after `us`, with twice what
+/// the link can do in a base RTT queued behind it. the port had sent `bytes` by then
+fn told<C: RateControl<Telemetry = PathMetadata>>(
+    control: &mut C,
+    (port, us, bytes): (u64, u64, u64),
+) -> Rate {
+    let now = Time::ZERO + Duration::from_us(us);
+    let mut telemetry = PathMetadata::default();
+    let hop = Hop {
+        now,
+        port: 0,
+        speed: LINK.speed,
+        bytes: 1_048,
+        trimmed: false,
+        queue_length: 2 * LINE.bytes(RTT),
+        tx_bytes: bytes,
+    };
+    telemetry.add_hop(port, &hop);
+    control.on_ack(&Feedback {
+        now: now + LINK.delay,
+        acknowledged: us * 1_000,
+        next: us * 1_000,
+        marked: false,
+        rtt: RTT,
+        telemetry: &telemetry,
+    });
+    control.rate(now)
+}
+
+/// what a link did is known from two ACKs of one path, in their order. the counters of
+/// another port say nothing beside those of the first
+fn learns_from_one_path<C: RateControl<Telemetry = PathMetadata>>(mut control: C) {
+    let first = told(&mut control, (1, 100, 1_000_000));
+    for other in [(2, 101, 10), (1, 102, 1_025_000), (2, 103, 25_010)] {
+        assert_eq!(told(&mut control, other), first);
+    }
+    // older than the last of its path
+    assert_eq!(told(&mut control, (2, 102, 12_510)), first);
+    let slower = told(&mut control, (2, 104, 37_510));
+    assert!(slower.0 < first.0, "{first:?} {slower:?}");
+}
+
+#[test]
+fn telemetry_of_two_paths_is_not_compared() {
+    let config = hpcc::Config {
+        base_rtt: RTT,
+        ..preset::hpcc(LINE)
+    };
+    learns_from_one_path(hpcc::Hpcc::new(config));
+    let config = powertcp::Config {
+        base_rtt: RTT,
+        ..preset::powertcp(LINE)
+    };
+    learns_from_one_path(powertcp::PowerTcp::new(config));
+}
+
 /// a target of 20 us and 1 us a switch, packets of 1,000 bytes in 1,048
 const SWIFT: swift::Config = swift::Config {
     line_rate: LINE,
@@ -455,8 +511,8 @@ impl Acks {
     /// `at` and `rtt` in ns. the window after it
     fn ack(&mut self, at: u64, rtt: u64) -> f64 {
         let mut telemetry = Hops::default();
-        for _ in 0..3 {
-            telemetry.add_hop(&Hop {
+        for port in 0..3 {
+            let hop = Hop {
                 now: Time::ZERO,
                 port: 0,
                 speed: LINK.speed,
@@ -464,7 +520,8 @@ impl Acks {
                 trimmed: false,
                 queue_length: 0,
                 tx_bytes: 0,
-            });
+            };
+            telemetry.add_hop(port, &hop);
         }
         self.acknowledged += 1_000;
         self.swift.on_ack(&Feedback {

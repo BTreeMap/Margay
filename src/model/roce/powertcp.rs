@@ -62,8 +62,9 @@ impl PowerTcp {
         }
     }
 
-    /// normalized power of the link that has the most, and the time it was measured over
-    fn measure(&self, ack: &Feedback<PathMetadata>) -> (f64, Duration) {
+    /// normalized power of the link that has the most, and the time it was measured over.
+    /// none with the first ACK on another path
+    fn measure(&self, ack: &Feedback<PathMetadata>) -> Option<(f64, Duration)> {
         let least = self.config.min_current;
         let base = self.base_rtt.as_ps() as f64;
         if self.config.variant == Variant::Delay {
@@ -71,14 +72,20 @@ impl PowerTcp {
             let time = ack.now - at;
             let change = ack.rtt.as_ps() as f64 - before.as_ps() as f64;
             let current = (change / time.as_ps() as f64 + 1.0).max(least);
-            return (current * ack.rtt.as_ps() as f64 / base, time);
+            return Some((current * ack.rtt.as_ps() as f64 / base, time));
         }
         let mut most = (0.0, Duration::ZERO);
-        // a first ACK has nothing to compare with: it takes what the port did since the run
-        // began, as the authors' simulator does
-        let before = (self.last.hops()).map(|hop| (hop.time, hop.tx_bytes, hop.queue_length));
-        let before = before.chain(std::iter::repeat((Time::ZERO, 0, 0)));
-        for (now, (at, sent, queue)) in ack.telemetry.hops().zip(before) {
+        // a flow's first ACK has nothing to compare with: it takes what the port did since the
+        // run began, as the authors' simulator does
+        let first = self.last.hops().next().is_none();
+        let mut since = match first {
+            true => None,
+            false => Some(ack.telemetry.since(&self.last)?),
+        };
+        for now in ack.telemetry.hops() {
+            let before = since.as_mut().and_then(Iterator::next);
+            let before = before.map(|(_, hop)| (hop.time, hop.tx_bytes, hop.queue_length));
+            let (at, sent, queue) = before.unwrap_or((Time::ZERO, 0, 0));
             let speed = Rate::of(now.speed()).0 as f64;
             let time = now.time - at;
             let held = u64::from(now.queue_length);
@@ -89,7 +96,7 @@ impl PowerTcp {
                 most = (current * voltage, time);
             }
         }
-        most
+        Some(most)
     }
 }
 
@@ -104,24 +111,25 @@ impl RateControl for PowerTcp {
         if self.config.variant == Variant::Delay {
             self.base_rtt = self.base_rtt.min(ack.rtt);
         }
-        let (power, time) = self.measure(ack);
-        let rtt = self.base_rtt.as_ps() as f64;
-        let share = (time.as_ps() as f64).min(rtt) / rtt;
-        self.power = self.power * (1.0 - share) + power * share;
-        let Config {
-            gain,
-            target_utilization,
-            additive_increase,
-            min_rate,
-            line_rate,
-            ..
-        } = self.config;
-        let toward = self.reference.times(target_utilization / self.power);
-        let toward = toward.plus(additive_increase);
-        let rate = toward.times(gain).plus(self.reference.times(1.0 - gain));
-        self.rate = rate.clamp(min_rate, line_rate);
-        if ends_round {
-            self.reference = self.rate;
+        if let Some((power, time)) = self.measure(ack) {
+            let rtt = self.base_rtt.as_ps() as f64;
+            let share = (time.as_ps() as f64).min(rtt) / rtt;
+            self.power = self.power * (1.0 - share) + power * share;
+            let Config {
+                gain,
+                target_utilization,
+                additive_increase,
+                min_rate,
+                line_rate,
+                ..
+            } = self.config;
+            let toward = self.reference.times(target_utilization / self.power);
+            let toward = toward.plus(additive_increase);
+            let rate = toward.times(gain).plus(self.reference.times(1.0 - gain));
+            self.rate = rate.clamp(min_rate, line_rate);
+            if ends_round {
+                self.reference = self.rate;
+            }
         }
         (self.last, self.rtt) = (*ack.telemetry, (ack.rtt, ack.now));
     }

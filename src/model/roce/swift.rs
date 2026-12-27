@@ -57,7 +57,7 @@ pub struct Hops(u32);
 
 impl TelemetryHeader for Hops {
     #[inline(always)]
-    fn add_hop(&mut self, _: &Hop) {
+    fn add_hop(&mut self, _: u64, _: &Hop) {
         self.0 += 1;
     }
 }

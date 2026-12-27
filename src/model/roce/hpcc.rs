@@ -1,6 +1,7 @@
 //! HPCC (Li et al., SIGCOMM 2019): each ACK tells how full every link of the path is, and
 //! the sender steers the fullest to `utilization`. algorithm 1 of the paper, in the form of
-//! one rate for the path
+//! one rate for the path. what a link did is the difference between two ACKs, so the first
+//! one on another path only begins again
 
 use super::control::{Feedback, RateControl, window};
 use crate::kernel::{Duration, Time};
@@ -51,7 +52,7 @@ impl Hpcc {
 
     /// the most any link of the path sent and held since the last ACK, as a part of what it
     /// sends in a base RTT, and the time between the two
-    fn measure(&self, path: &PathMetadata) -> (f64, Duration) {
+    fn measure(&self, path: &PathMetadata) -> Option<(f64, Duration)> {
         let Config {
             line_rate,
             base_rtt,
@@ -59,7 +60,7 @@ impl Hpcc {
         } = self.config;
         let held_at_line = line_rate.bytes(base_rtt) as f64;
         let mut most = (0.0, Duration::ZERO);
-        for (now, before) in path.hops().zip(self.last.hops()) {
+        for (now, before) in path.since(&self.last)? {
             let speed = Rate::of(now.speed()).0 as f64;
             let time = now.time - before.time;
             let sent = (now.tx_bytes - before.tx_bytes) as f64 * 8e12 / time.as_ps() as f64;
@@ -70,7 +71,7 @@ impl Hpcc {
                 most = (used, time);
             }
         }
-        most
+        Some(most)
     }
 }
 
@@ -78,10 +79,8 @@ impl RateControl for Hpcc {
     type Telemetry = PathMetadata;
 
     fn on_ack(&mut self, ack: &Feedback<PathMetadata>) {
-        let first = self.round == 0;
         let ends_round = ack.acknowledged > self.round;
-        if !first {
-            let (used, time) = self.measure(ack.telemetry);
+        if let Some((used, time)) = self.measure(ack.telemetry) {
             let rtt = self.config.base_rtt.as_ps() as f64;
             let share = (time.as_ps() as f64).min(rtt) / rtt;
             self.utilization = self.utilization * (1.0 - share) + used * share;
