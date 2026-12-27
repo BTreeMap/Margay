@@ -1,6 +1,6 @@
 # bfc-ns3-nsdi2022-2d3a229
 
-The simulator of the BFC authors, an ns-3, <https://github.com/prateshg/BFC_NS3_NSDI2022> at commit `2d3a229`. Read on 2026-12-27. Its rules differ from those of the paper, [`bfc-2022`](bfc-2022.md), in 4 values.
+The simulator of the BFC authors, an ns-3, <https://github.com/prateshg/BFC_NS3_NSDI2022/tree/2d3a229303a957d9a8b16ec5b63fea6bbf9d657a>. Read on 2026-12-27. Its rules differ from those of the paper, [`bfc-2022`](bfc-2022.md), in 4 values.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
