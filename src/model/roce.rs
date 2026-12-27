@@ -415,7 +415,7 @@ impl<C: RateControl> Roce<C> {
                 flow: flow.id,
                 dst: flow.dst,
                 size: flow.size,
-                retransmits: sent - flow.size.div_ceil(self.config.mss.into()) as u32,
+                retransmits: sent - flow.packets(self.config.mss),
                 timeouts,
                 fct: now - began,
             });
@@ -529,6 +529,8 @@ impl<C: RateControl> Transport for Roce<C> {
     type Record = Record;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
+        // `psn` and `sent` count them
+        let _ = flow.packets(self.config.mss);
         self.ports.resize(nic.ports() as usize, Serving::default());
         let (dst, directory) = (flow.dst, nic.directory());
         let ports = || directory.ports(nic.host(), dst);

@@ -452,7 +452,10 @@ impl Receiver {
         let rcv_nxt = self.rcv_nxt;
         let sack = match block {
             _ if duplicate => dsack(rcv_nxt, seq),
-            Some((start, end)) => ((start - rcv_nxt) as u32, (end - start) as u32),
+            Some((start, end)) => {
+                let short = |bytes| u32::try_from(bytes).expect("a window below 4 GiB");
+                (short(start - rcv_nxt), short(end - start))
+            }
             None => (0, 0),
         };
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
