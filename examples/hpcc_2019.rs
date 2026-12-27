@@ -44,11 +44,12 @@ fn flows(text: &str) -> Result<Vec<Asked>, Fail> {
         let start = (start.parse::<f64>()? * 1e9).round() as u64;
         Ok((from.parse()?, to.parse()?, size.parse()?, start))
     };
-    text.lines()
-        .skip(1)
-        .filter(|line| !line.trim().is_empty())
-        .map(flow)
-        .collect()
+    let lines = text.lines().skip(1);
+    let flows = lines.filter(|line| !line.trim().is_empty()).map(flow);
+    let mut flows: Vec<Asked> = flows.collect::<Result<_, _>>()?;
+    // the ids of a host go up with time
+    flows.sort_by_key(|(.., start)| *start);
+    Ok(flows)
 }
 
 fn run<C: RateControl + Send>(

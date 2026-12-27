@@ -158,7 +158,10 @@ fn read(text: &str) -> Result<Vec<Arrival>, Fail> {
             size: packets.parse::<u64>()? * MSS,
         })
     };
-    text.lines().map(flow).collect()
+    let mut flows: Vec<Arrival> = text.lines().map(flow).collect::<Result<_, _>>()?;
+    // the ids of a host go up with time
+    flows.sort_by_key(|flow| flow.at);
+    Ok(flows)
 }
 
 fn main() -> Result<(), Fail> {
