@@ -12,6 +12,7 @@ mod plan;
 mod sequential;
 mod time;
 mod trace;
+mod wheel;
 
 pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};

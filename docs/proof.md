@@ -16,7 +16,7 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 | Property | Basis |
 | --- | --- |
 | No message arrives late in `Parallel` | proved, for edges that pass a check before the run |
-| A pass covers the time that a message is scheduled for, and no message stays in the heap beyond it | the times are proved, and that no number of a pass overflows. The loops that use them are tested |
+| A pass covers the time that a message is scheduled for, and no message stays in the timing wheel beyond it | the times are proved, and that no number of a pass overflows. The loops that use them are tested, and the wheel against an ordered map |
 | `Parallel` gives the events, trace and checksum of `Sequential` | tested: every test runs on `Sequential` and on `Parallel` with 1, 2 and 3 threads |
 | `Sequential` delivers every event once and in order | by reading its 190 lines |
 | Switch ports that run as nodes behave like a whole switch | tested on 3 networks: every flow, loss and counter |

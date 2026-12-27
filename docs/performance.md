@@ -80,7 +80,7 @@ Packet networks have no such cycles if switches run port by port. If switches sh
 
 ## Long links
 
-`benches/long.rs` connects 2 sites, each a switch with 16 hosts at 800 Gb/s, with one link and sends one flow at line rate. On a link of 1,000 km most packets are thousands of passes ahead of the far end. They wait in a heap until they are 16 passes away, which costs the difference between the rows.
+`benches/long.rs` connects 2 sites, each a switch with 16 hosts at 800 Gb/s, with one link and sends one flow at line rate. On a link of 1,000 km most packets are thousands of passes ahead of the far end. They wait in a timing wheel until they are 16 passes away, which costs the difference between the rows.
 
 | Link, km | Passes ahead | ns per packet-hop |
 | --- | --- | --- |

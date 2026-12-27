@@ -8,6 +8,7 @@ use super::error::Rule;
 use super::inputs::Edge;
 use super::node::{OutEdge, rank};
 use super::time::{Duration, Time};
+use super::wheel::Wheel;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
@@ -317,9 +318,9 @@ pub(super) struct Cells<M, T> {
     thread: u32,
     cells: Vec<Cell<M, T>>,
     pub(super) calendar: Calendar,
-    /// messages past `horizon`. a visit looks at every message of a cell, and thousands are
-    /// under way to the end of a long link
-    far: Queue<M, T>,
+    /// messages past `horizon`, by the pass that sees them. a visit looks at every message of
+    /// a cell, and thousands are under way to the end of a long link
+    far: Wheel<(u32, (u64, Slot<M>))>,
     horizon: u64,
     /// per thread: messages to its nodes
     pub(super) away: Vec<Vec<(Arrival, M)>>,
@@ -345,7 +346,7 @@ impl<M, T> Cells<M, T> {
             thread,
             cells: (0..nodes).map(|_| cell()).collect(),
             calendar,
-            far: Queue::new(),
+            far: Wheel::default(),
             horizon: 0,
             away: (0..threads).map(|_| Vec::new()).collect(),
         }
@@ -358,16 +359,28 @@ impl<M, T> Cells<M, T> {
             place, rank, time, ..
         } = *arrival;
         if time > self.horizon {
-            return self.far.push(time, place, rank, Source::Message(message));
+            return self.put_off(place, (time, Slot::Due(rank, message)));
         }
+        self.keep(place, (time, Slot::Due(rank, message)));
+    }
+
+    #[inline(always)]
+    fn keep(&mut self, place: u32, message: (u64, Slot<M>)) {
+        let time = message.0;
         let cell = &mut self.cells[place as usize];
-        cell.messages.push((time, Slot::Due(rank, message)));
+        cell.messages.push(message);
         if time < cell.next {
             cell.next = time;
             if time < cell.from {
                 self.list(place, time);
             }
         }
+    }
+
+    #[inline(never)]
+    fn put_off(&mut self, place: u32, message: (u64, Slot<M>)) {
+        let pass = self.calendar.bounds.sees(message.0);
+        self.far.put(pass, (place, message));
     }
 
     #[inline(always)]
@@ -389,26 +402,14 @@ impl<M, T> Cells<M, T> {
         self.horizon = self.calendar.bounds.horizon(pass);
         // before this pass sends anything: of two messages that arrive over one edge at one
         // time, the one sent first is in the cell first
-        while let Some((time, _)) = self.far.peek()
-            && time <= self.horizon
-            && let Some(event) = self.far.pop()
-        {
-            let arrival = Arrival {
-                thread: self.thread,
-                place: event.place,
-                rank: event.rank,
-                time,
-            };
-            if let Source::Message(message) = event.source {
-                self.message(&arrival, message);
-            }
-        }
+        let mut far = std::mem::take(&mut self.far);
+        far.take(pass, |_, (place, message)| self.keep(place, message));
+        self.far = far;
     }
 
-    /// the first pass from `pass` on that has something to do
+    /// no pass from `pass` on has something to do before this one
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
-        let far = self.far.peek();
-        let far = far.map(|(time, _)| self.calendar.bounds.sees(time).max(pass));
+        let far = self.far.soonest().map(|far| far.max(pass));
         self.calendar.soonest(pass).into_iter().chain(far).min()
     }
 
@@ -459,6 +460,9 @@ impl<M, T> Cells<M, T> {
     /// starts the calendar anew at `base`, before which nothing is to come
     pub(super) fn restart(&mut self, base: u64) {
         self.calendar.restart(base);
+        for (place, message) in std::mem::take(&mut self.far).into_entries() {
+            self.put_off(place, message);
+        }
         for place in 0..self.cells.len() as u32 {
             let cell = &mut self.cells[place as usize];
             (cell.pass, cell.from) = (NEVER, NEVER);
@@ -486,7 +490,7 @@ impl<M, T> Cells<M, T> {
 
     pub(super) fn least(&self) -> Option<u64> {
         let near = self.cells.iter().map(|cell| cell.next);
-        let far = self.far.peek().map(|(time, _)| time);
+        let far = self.far.iter().map(|(_, (time, _))| *time);
         near.chain(far).min().filter(|time| *time < NEVER)
     }
 

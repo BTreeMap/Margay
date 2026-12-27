@@ -207,22 +207,32 @@ impl Bounds {
         cap(self.base as u128 + self.step as u128 * steps as u128 + self.farthest as u128)
     }
 
-    /// a pass whose horizon is not before `time`, where no node has got past `time` before
+    /// the first pass whose horizon is not before `time`. in none before it has a node got past
+    /// `time`
     #[cfg_attr(verus_keep_ghost, verus_spec(pass =>
         requires self.step >= 1, self.base <= time < END,
         ensures
-            time <= self.horizon_of(pass as int),
+            forall|other: int| other >= 0 ==>
+                (time <= #[trigger] self.horizon_of(other) <==> pass <= other),
             forall|visit: Visit, before: int| visit.reach <= self.farthest && before < pass ==>
                 self.base + #[trigger] run(self.step as int, visit, before + 1) <= time,
     ))]
     pub(super) fn sees(&self, time: u64) -> u64 {
         let past = (time - self.base).saturating_sub(self.farthest);
-        let steps = past / self.step + 1;
+        let Some(last) = past.checked_sub(1) else {
+            return 0;
+        };
+        let steps = last / self.step + 1;
         let pass = steps.saturating_sub(NEAR);
         #[cfg(verus_keep_ghost)]
         proof! {
-            divided(past, self.step);
-            grows(self.step as int, steps as int, pass + NEAR);
+            divided(last, self.step);
+            assert forall|other: int| other >= 0 implies
+                (time <= #[trigger] self.horizon_of(other) <==> pass <= other)
+            by {
+                grows(self.step as int, steps as int, other + NEAR);
+                grows(self.step as int, other + NEAR, steps - 1);
+            }
             assert forall|visit: Visit, before: int|
                 visit.reach <= self.farthest && before < pass implies
                 self.base + #[trigger] run(self.step as int, visit, before + 1) <= time
@@ -342,6 +352,7 @@ mod tests {
                     assert_eq!(bounds.limit(visit, pass), run(visit, pass + 1) - 1);
                     let sees = bounds.sees(time);
                     assert!(time <= bounds.horizon(sees));
+                    assert!(sees == 0 || bounds.horizon(sees - 1) < time);
                     assert!((0..sees).all(|pass| run(visit, pass + 1) <= time));
                 }
                 for pass in 0..40 {

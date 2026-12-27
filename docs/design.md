@@ -35,7 +35,7 @@ This is safe if every cycle of edges passes through a host. A switch that is a s
 
 A switch stays a single node if its queues share a buffer, if it sends PFC pauses, or if its program forwards packets. The lookahead is then about the delay of one link and the run is slower. `tests/port_by_port.rs` runs the same networks both ways and compares every flow, loss and counter.
 
-Within a pass, nodes are visited cluster by cluster: the downlinks of a switch, its hosts, their uplinks. A message is consumed soon after it is sent, while it is still in the cache. Idle nodes are not visited. Threads own clusters, and synchronize once per pass or more often if the order within a pass requires it. Messages more than 16 passes ahead, which only long links produce, wait in a heap.
+Within a pass, nodes are visited cluster by cluster: the downlinks of a switch, its hosts, their uplinks. A message is consumed soon after it is sent, while it is still in the cache. Idle nodes are not visited. Threads own clusters, and synchronize once per pass or more often if the order within a pass requires it. Events more than 16 passes ahead, such as packets on a long or slow link and retransmission timeouts, wait in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost per event does not grow with the number of events.
 
 The bound on each node comes from distances in the graph, as in [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) and Ayani (1989). [proof.md](proof.md#the-argument) has the argument. Optimistic execution would remove the need for lookahead, but every model would have to save and restore its state.
 
