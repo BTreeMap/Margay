@@ -181,6 +181,31 @@ fn write_flows(options: &Options) -> Result<(), Fail> {
     Ok(())
 }
 
+/// what `write_flows` writes, in order of time: source, destination, bytes, and the start in
+/// nanoseconds
+fn read_flows(text: &str, hosts: u32) -> Result<Vec<(u32, u32, u64, u64)>, Fail> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let count: usize = lines.next().ok_or("no flows")?.trim().parse()?;
+    let flow = |line: &str| -> Result<_, Fail> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [src, dst, _, _, size, start] = words[..] else {
+            return Err(format!("not a flow: {line}").into());
+        };
+        let (src, dst): (u32, u32) = (src.parse()?, dst.parse()?);
+        if src.max(dst) >= hosts {
+            return Err(format!("no such host: {line}").into());
+        }
+        let start = (start.parse::<f64>()? * 1e9).round() as u64;
+        Ok((src, dst, size.parse()?, start))
+    };
+    let mut flows = lines.map(flow).collect::<Result<Vec<_>, _>>()?;
+    if flows.len() != count {
+        return Err(format!("{} flows, and the first line says {count}", flows.len()).into());
+    }
+    flows.sort_by_key(|(.., start)| *start);
+    Ok(flows)
+}
+
 /// `EcmpHash` in its `switch-node.cc`, which is MurmurHash3
 fn ecmp_hash(words: [u32; 3], seed: u32) -> u32 {
     let mut hash = seed;
@@ -221,13 +246,7 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
     // it counts the flows from each host and to each for the ports of UDP
     let (mut from, mut to) = (vec![0; hosts as usize], vec![0; hosts as usize]);
     let mut started = Vec::new();
-    for line in flows.lines().skip(1).filter(|line| !line.trim().is_empty()) {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let [src, dst, _, _, size, start] = words[..] else {
-            return Err(format!("not a flow: {line}").into());
-        };
-        let (src, dst): (u32, u32) = (src.parse()?, dst.parse()?);
-        let (size, start) = (size.parse()?, (start.parse::<f64>()? * 1e9).round() as u64);
+    for (src, dst, size, start) in read_flows(flows, hosts)? {
         let (from, to) = (&mut from[src as usize], &mut to[dst as usize]);
         let ports = (10_000 + *from) | (100 + *to) << 16;
         (*from, *to) = (*from + 1, *to + 1);
