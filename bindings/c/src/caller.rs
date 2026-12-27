@@ -32,7 +32,7 @@ impl Call {
     }
 }
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy)]
 pub enum Command {
     Send {
         dst: u32,
@@ -49,10 +49,12 @@ pub enum Command {
 pub struct Desk {
     /// of the call in progress, or the last
     pub now: Time,
-    host: u32,
-    /// what the call in progress has asked for
-    commands: VecDeque<Command>,
-    /// by place: flows that the host has started
+    /// the host whose call is in progress
+    calls: Option<u32>,
+    /// by place: what the host is still to do, as it was asked for. it starts its flows in
+    /// this order, which is that of their numbers
+    commands: Vec<VecDeque<Command>>,
+    /// by place: flows that the host was asked for
     flows: Vec<u32>,
     /// flows of all hosts that are not acknowledged
     pub open: u64,
@@ -73,8 +75,8 @@ impl Desk {
     pub fn new() -> Shared {
         Arc::new(Mutex::new(Desk {
             now: Time::ZERO,
-            host: 0,
-            commands: VecDeque::new(),
+            calls: None,
+            commands: Vec::new(),
             flows: Vec::new(),
             open: 0,
             hosts: Vec::new(),
@@ -85,6 +87,7 @@ impl Desk {
 
     /// once they are known, before the run
     pub fn set_hosts(&mut self, hosts: Vec<HostId>) {
+        self.commands = vec![VecDeque::new(); hosts.len()];
         self.flows = vec![0; hosts.len()];
         self.places = vec![0; hosts.len()];
         for (place, host) in (0..).zip(&hosts) {
@@ -93,20 +96,41 @@ impl Desk {
         self.hosts = hosts;
     }
 
-    pub fn next_flow(&mut self, host: u32) -> Option<u32> {
-        let flows = self.flows.get_mut(host as usize)?;
-        *flows += 1;
-        Some(*flows - 1)
+    /// `host` is to do `command`: once the call in progress returns, or first thing in the
+    /// next run
+    pub fn ask(&mut self, host: u32, command: Command) -> Result<(), String> {
+        if let Some(at) = self.calls.filter(|at| *at != host) {
+            return Err(format!("host {host} asked for in a call at {at}"));
+        }
+        let commands = self.commands.get_mut(host as usize);
+        let commands = commands.ok_or_else(|| format!("no host {host}"))?;
+        commands.push_back(command);
+        Ok(())
     }
 
-    /// what is asked for in a call at `host`
-    pub fn push(desk: &Shared, host: u32, command: Command) -> Result<(), String> {
-        let mut desk = lock(desk);
-        if desk.host != host {
-            return Err(format!("host {host} asked for in a call at {}", desk.host));
-        }
-        desk.commands.push_back(command);
-        Ok(())
+    /// returns the number of the flow at `src`
+    pub fn send(&mut self, src: u32, dst: u32, bytes: u64, call: Call) -> Result<u32, String> {
+        let id = self.flows.get(src as usize).copied();
+        let id = id.ok_or_else(|| format!("no host {src}"))?;
+        let next = id.checked_add(1);
+        let next = next.ok_or_else(|| format!("host {src} has no number for another flow"))?;
+        let send = Command::Send {
+            dst,
+            id,
+            bytes,
+            call,
+        };
+        self.ask(src, send)?;
+        self.flows[src as usize] = next;
+        Ok(id)
+    }
+
+    /// the hosts that have something to do
+    pub fn asked(&self) -> Vec<u32> {
+        let asked = (0..)
+            .zip(&self.commands)
+            .filter(|(_, commands)| !commands.is_empty());
+        asked.map(|(host, _)| host).collect()
     }
 }
 
@@ -125,22 +149,25 @@ impl Caller {
         }
     }
 
-    /// calls `function`, then does what was asked for in the call, and in the calls that
-    /// follow from it at once
+    /// calls `function`, then does what the host was asked for, before the call, in it, and in
+    /// the calls that follow from it at once
     fn call<H: Host<Caller>>(&mut self, host: &mut H, function: impl FnOnce()) {
-        {
+        let place = {
             let mut desk = lock(&self.desk);
-            (desk.now, desk.host) = (host.now(), desk.places[host.id().0 as usize]);
-        }
+            let place = desk.places[host.id().0 as usize];
+            (desk.now, desk.calls) = (host.now(), Some(place));
+            place as usize
+        };
         function();
         loop {
             // not in the condition: the lock would be held for the whole pass
-            let command = lock(&self.desk).commands.pop_front();
+            let command = lock(&self.desk).commands[place].pop_front();
             match command {
                 Some(command) => self.act(host, command),
-                None => return,
+                None => break,
             }
         }
+        lock(&self.desk).calls = None;
     }
 
     fn act<H: Host<Caller>>(&mut self, host: &mut H, command: Command) {
@@ -169,11 +196,11 @@ impl Caller {
 
 impl Application for Caller {
     type Timer = Call;
-    type Input = Command;
+    /// it was asked for something before the run
+    type Input = ();
     type Record = Infallible;
 
-    fn input<H: Host<Caller>>(&mut self, command: Command, host: &mut H) {
-        lock(&self.desk).commands.push_back(command);
+    fn input<H: Host<Caller>>(&mut self, (): (), host: &mut H) {
         self.call(host, || {});
     }
 
