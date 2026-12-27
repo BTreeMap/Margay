@@ -83,6 +83,8 @@ struct Sending<C> {
     /// IRN: packets acknowledged, in order or not, and the recovery that goes on
     acknowledged: PsnSet,
     recovery: Option<Recovery>,
+    /// the first byte of the packet that goes next, if one may: `Roce::schedule` sees to it
+    ready: Option<u64>,
     /// packets sent, and timeouts
     sent: u32,
     timeouts: u32,
@@ -220,7 +222,8 @@ impl<C: RateControl> Roce<C> {
     /// notes when a flow of `port` may send, after an event that may have changed it
     fn schedule(&mut self, id: u32, port: u32, now: Time) {
         let sending = self.sending.get_mut(&id).expect("a flow not done with");
-        let at = match sending.next_packet(&self.config) {
+        sending.ready = sending.next_packet(&self.config);
+        let at = match sending.ready {
             Some(_) => sending.paced(now, self.config.reschedule),
             None => Time::MAX,
         };
@@ -264,7 +267,7 @@ impl<C: RateControl> Roce<C> {
             mss, header, class, ..
         } = self.config;
         let sending = self.sending.get_mut(&id).expect("picked");
-        let at = sending.next_packet(&self.config).expect("it may send");
+        let at = sending.ready.expect("it may send");
         let flow = sending.flow;
         let payload = (flow.size - at).min(mss.into()) as u32;
         let packet = Packet {
@@ -542,6 +545,7 @@ impl<C: RateControl> Transport for Roce<C> {
             next: 0,
             acknowledged: PsnSet::default(),
             recovery: None,
+            ready: None,
             sent: 0,
             timeouts: 0,
             control: self.control.clone(),
