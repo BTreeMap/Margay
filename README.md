@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its results are within a few percent of the simulators that the original papers used, and it is 2.6x to 25x faster than htsim and 24x to 162x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its results are within a few percent of the simulators that the original papers used, and it is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3.
 
 ## Features
 
@@ -35,9 +35,9 @@ The first compares margay with the simulators that the papers used or their auth
 
 | Mechanism | Scenario | Simulator | Agreement | Speedup |
 | --- | --- | --- | --- | --- |
-| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 2.6x to 9.4x |
+| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 2.5x to 13x |
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 24x to 35x |
-| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 5.4x to 6.9x |
+| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 5.2x to 7.2x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 143x |
 | State in switches | CONGA, LetFlow and DRILL, 32 hosts | ns-3 of the Hermes authors | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 | 46x to 50x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.1x to 9.9x |
@@ -55,7 +55,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 59 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 105 ns with 8,192 hosts. On 2 cores it takes 34 and 58 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 1.6 s on 1 core and 0.6 s on 2, and 13.8 s in uet-htsim. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On 1 core of a 2.3 GHz Xeon a packet takes 56 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 107 ns with 8,192 hosts. On 2 cores it takes 34 and 61 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.7 s on 1 core and 0.4 s on 2, and 9.3 s in uet-htsim. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 

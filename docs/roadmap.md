@@ -10,7 +10,7 @@ Items are in order of work, without dates.
 
 ## Reproductions
 
-1. Bolt and BFC, if their simulators still build.
+1. Bolt and BFC. Neither paper names a public simulator, so we compare with the numbers in the papers.
 2. The collectives of the MRC paper over RoCEv2.
 
 ## Models

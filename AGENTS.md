@@ -29,7 +29,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 ## 2. Same inputs, same run
 
-- Handler sees its node and the event, nothing else. Random numbers from given streams only. No float in message or state that decides. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
+- Handler sees its node and the event, nothing else. Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
 - `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
