@@ -2,7 +2,8 @@
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
 use super::packet::Frame;
-use super::port::{Speed, WhileDown};
+use super::port::{LossModel, Speed, WhileDown};
+use super::random::Random;
 use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 
@@ -16,6 +17,9 @@ pub struct Fiber {
     pub latency: Duration,
     /// lock time of the receiver at its far end, once light returns
     pub lock: Duration,
+    /// of what leaves here. the port at the far end sees to the other way.
+    /// simplified: link layer retry goes by the loss of the sender's fiber alone
+    pub loss: LossModel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +33,8 @@ struct Circuit {
 #[derive(Clone, Debug)]
 struct Port {
     fiber: Fiber,
+    /// packets that left here
+    sent: u64,
     /// the fiber is cut until then
     cut: Time,
     circuit: Option<Circuit>,
@@ -43,6 +49,8 @@ pub struct OcsCounters {
     pub packets: u64,
     /// packets that met no circuit, or one not yet lit
     pub no_circuit: u64,
+    /// packets the fiber they left on corrupted
+    pub corrupted: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +60,7 @@ pub struct Ocs {
     rotation: Option<RotorSchedule>,
     /// whether the far ends detect loss of signal, and what their ports do then
     loss_of_signal: Option<WhileDown>,
+    random: Random,
     counters: OcsCounters,
 }
 
@@ -81,9 +90,10 @@ impl RotorSchedule {
 
 impl Ocs {
     /// no port connected
-    pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>) -> Ocs {
+    pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>, random: Random) -> Ocs {
         let port = |fiber| Port {
             fiber,
+            sent: 0,
             cut: Time::ZERO,
             circuit: None,
             was: None,
@@ -93,6 +103,7 @@ impl Ocs {
             ports: fibers.into_iter().map(port).collect(),
             rotation: None,
             loss_of_signal: None,
+            random,
             counters: OcsCounters::default(),
         }
     }
@@ -194,17 +205,13 @@ impl Ocs {
             if port.circuit == *before {
                 continue;
             }
-            let Fiber {
-                delay,
-                latency,
-                lock,
-                ..
-            } = port.fiber;
+            let Fiber { delay, latency, .. } = port.fiber;
             // the link is up again once both receivers have locked
-            let locked = |peer: u32| lock.max(self.ports[peer as usize].fiber.lock);
-            let until = (port.circuit)
-                .and_then(|to| to.lit.checked_add(delay - latency + locked(to.peer)))
-                .unwrap_or(Time::MAX);
+            let up = |Circuit { peer, lit, .. }| {
+                let lock = self.lock(number, peer)?.max(self.lock(peer, number)?);
+                lit.checked_add(delay - latency + lock)
+            };
+            let until = port.circuit.and_then(up).unwrap_or(Time::MAX);
             out.send(
                 OutEdge(number),
                 delay,
@@ -231,14 +238,23 @@ impl Ocs {
         let whole = |port: u32| self.ports[port as usize].cut;
         let lit = lit.map(|lit| lit.max(whole(a)).max(whole(b)));
         for (port, peer) in [(a, b), (b, a)] {
-            let lock = self.ports[peer as usize].fiber.lock;
-            let since = lit.map(|lit| lit.checked_add(lock).unwrap_or(Time::MAX));
+            let since = self.lock(port, peer).and_then(|lock| match lit {
+                Some(lit) => lit.checked_add(lock),
+                None => Some(Time::ZERO),
+            });
             self.ports[port as usize].circuit = Some(Circuit {
                 peer,
                 lit: lit.unwrap_or(Time::ZERO),
-                since: since.unwrap_or(Time::ZERO),
+                since: since.unwrap_or(Time::MAX),
             });
         }
+    }
+
+    /// how long the receiver behind `to` takes to lock onto light from `from`. it never does
+    /// where the two fibers differ in speed
+    fn lock(&self, from: u32, to: u32) -> Option<Duration> {
+        let [from, to] = [from, to].map(|port| self.ports[port as usize].fiber);
+        (from.speed == to.speed).then_some(to.lock)
     }
 
     fn disconnect(&mut self, now: Time, port: u32) {
@@ -280,7 +296,19 @@ impl Ocs {
         match (self.through(now, port, frame.bytes()), frame) {
             (Some(to), frame) => {
                 self.counters.packets += 1;
-                let delay = self.ports[to as usize].fiber.delay;
+                let port = &mut self.ports[to as usize];
+                port.sent += 1;
+                let Fiber { delay, loss, .. } = port.fiber;
+                if loss.corrupts(port.sent, &mut self.random)
+                    && let Frame::Packet(packet) = &frame
+                {
+                    self.counters.corrupted += 1;
+                    return out.lost(|| Loss::Corrupted {
+                        dst: packet.dst,
+                        src: packet.src,
+                        bytes: packet.bytes,
+                    });
+                }
                 out.send(OutEdge(to), delay, frame);
             }
             (None, Frame::Packet(packet)) => {
@@ -308,6 +336,7 @@ mod tests {
         delay: Duration::from_ns(10),
         latency: Duration::ZERO,
         lock: Duration::ZERO,
+        loss: LossModel::None,
     };
     const PACKET: u64 = 10_080;
 
@@ -344,7 +373,7 @@ mod tests {
             lock: Duration::from_us(1),
             ..FIBER
         };
-        let mut ocs = Ocs::new(Duration::from_us(1), vec![locks; 2]);
+        let mut ocs = Ocs::new(Duration::from_us(1), vec![locks; 2], Random::new(0, 0, 0));
         ocs.reconfigure(at(1_000_000), [(0, Some(1))], &mut Log::default());
         assert_eq!(ocs.through(at(3_000_000 + PACKET - 1), 0, 1_000), None);
         assert_eq!(ocs.through(at(3_000_000 + PACKET), 0, 1_000), Some(1));
@@ -354,7 +383,8 @@ mod tests {
     /// a circuit ends at 5 us. a packet whose last bit is at the switch by then has crossed
     #[test]
     fn a_frame_passes_if_it_ends_before_its_circuit_does() {
-        let mut ocs = Ocs::new(Duration::ZERO, vec![FIBER; 3]).connected(0, 1);
+        let mut ocs =
+            Ocs::new(Duration::ZERO, vec![FIBER; 3], Random::new(0, 0, 0)).connected(0, 1);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000), 1, 1_000), Some(0));
@@ -369,7 +399,8 @@ mod tests {
     /// a packet that ends as its own circuit does still passes on it
     #[test]
     fn a_circuit_that_was_never_lit_hides_none_before_it() {
-        let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 4]).connected(0, 1);
+        let mut ocs =
+            Ocs::new(Duration::from_us(1), vec![FIBER; 4], Random::new(0, 0, 0)).connected(0, 1);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(0, Some(3))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(3, None)], &mut Log::default());
@@ -383,7 +414,8 @@ mod tests {
     /// a circuit told to be what it is stays lit, said from either port
     #[test]
     fn joining_what_is_joined_changes_nothing() {
-        let mut ocs = Ocs::new(Duration::from_us(1), vec![FIBER; 2]).connected(0, 1);
+        let mut ocs =
+            Ocs::new(Duration::from_us(1), vec![FIBER; 2], Random::new(0, 0, 0)).connected(0, 1);
         ocs.reconfigure(at(5_000_000), [(0, Some(1))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(1, Some(0))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(1));
@@ -399,7 +431,8 @@ mod tests {
             lock: Duration::from_ns(500),
             ..FIBER
         };
-        let ocs = Ocs::new(Duration::from_us(1), vec![fiber; 3]).connected(0, 1);
+        let ocs =
+            Ocs::new(Duration::from_us(1), vec![fiber; 3], Random::new(0, 0, 0)).connected(0, 1);
         let mut ocs = ocs.detected(Some(WhileDown::Hold));
         let mut log = Log::default();
         ocs.fiber_cut(at(5_000_000), 0, at(8_000_000), &mut log);
@@ -437,7 +470,11 @@ mod tests {
             latency: Duration::from_ns(250),
             ..FIBER
         };
-        let ocs = Ocs::new(Duration::from_us(1), vec![FIBER, FIBER, slow, FIBER, FIBER]);
+        let ocs = Ocs::new(
+            Duration::from_us(1),
+            vec![FIBER, FIBER, slow, FIBER, FIBER],
+            Random::new(0, 0, 0),
+        );
         let mut ocs = ocs.connected(0, 1).connected(2, 3);
         let mut log = Log::default();
         ocs.reconfigure(at(4_000_000), [(4, None)], &mut log);
@@ -449,5 +486,25 @@ mod tests {
         let lost = [(1, 10, gone), (3, 10, gone)];
         let lit = [(0, 10, 6_510), (2, 270, 6_520)];
         assert_eq!(log.0, [lit[0], lost[0], lit[1], lost[1]]);
+    }
+
+    /// 0 is given the light of 1, which has half its speed, by a program that does not know
+    #[test]
+    fn a_receiver_does_not_lock_onto_another_speed() {
+        let slow = Fiber {
+            speed: Speed::gbps(400),
+            ..FIBER
+        };
+        let random = Random::new(0, 0, 0);
+        let ocs = Ocs::new(Duration::from_us(1), vec![FIBER, slow], random);
+        let mut ocs = ocs.detected(Some(WhileDown::Drop));
+        let mut log = Log::default();
+        ocs.reconfigure(at(0), [(0, Some(1))], &mut log);
+        assert_eq!(ocs.peer(0), Some(1));
+        let gone = Time::MAX.as_ps() / 1_000;
+        assert_eq!(log.0, [(0, 10, gone), (1, 10, gone)]);
+        for port in [0, 1] {
+            assert_eq!(ocs.through(at(1 << 60), port, 1_000), None);
+        }
     }
 }

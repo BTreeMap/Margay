@@ -6,9 +6,10 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::{
-    Device, Flow, HostId, Link, Loss, Network, OcsCounters, OcsId, OpenLoop, Queue, Record,
-    RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
+    Device, Flow, HostId, Link, Loss, LossModel, Network, NetworkError, OcsCounters, OcsId,
+    OpenLoop, Queue, Record, RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
 };
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 /// 800 Gb/s
@@ -140,7 +141,7 @@ impl Ran {
         (
             sent.sum(),
             delivered.map(|counters| counters.packets).sum(),
-            gone.sum::<u64>() + self.counters().no_circuit,
+            gone.sum::<u64>() + self.counters().no_circuit + self.counters().corrupted,
         )
     }
 
@@ -201,7 +202,8 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
         ran.counters(),
         OcsCounters {
             packets,
-            no_circuit
+            no_circuit,
+            corrupted: 0,
         }
     );
     let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
@@ -223,7 +225,8 @@ fn a_lit_time_passes_whole_frames_only() {
         ran.counters(),
         OcsCounters {
             packets,
-            no_circuit
+            no_circuit,
+            corrupted: 0,
         }
     );
     ran.conserves();
@@ -276,7 +279,8 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
         ran.counters(),
         OcsCounters {
             packets,
-            no_circuit
+            no_circuit,
+            corrupted: 0,
         }
     );
     let dropped = ran.run.node(ran.switches[0][1]).port(1).counters();
@@ -450,13 +454,105 @@ fn nothing_crosses_a_circuit_that_stays_dark() {
         ran.counters(),
         OcsCounters {
             packets,
-            no_circuit
+            no_circuit,
+            corrupted: 0,
         }
     );
     assert_eq!(ran.received(), []);
     let (_, delivered, _) = ran.packets();
     assert!(by_then < 500 && delivered == 500, "{by_then} {delivered}");
     ran.conserves();
+}
+
+/// the fibers of a circuit lose one packet in 3 and one in 4. of 12 that cross them, 4 are lost
+/// on the first and 2 of the other 8 on the second, or 3 and then 3 of 9 the other way
+#[test]
+fn a_packet_can_be_lost_on_both_fibers_of_its_circuit() {
+    for (from, to, sent) in [(0, 1, 4), (1, 0, 3)] {
+        let mut network = Network::new(1);
+        let ocs = network.ocs(Duration::ZERO);
+        let hosts = [3, 4].map(|nth| {
+            let switch = network.switch(LATENCY);
+            let link = Link {
+                loss: LossModel::Every(NonZeroU64::new(nth).unwrap()),
+                ..LINK
+            };
+            (network.fiber(switch, ocs, link, &QUEUES, Duration::ZERO)).unwrap();
+            let transport = OpenLoop::new(1_000, 64, 1, false);
+            (network.host(switch, LINK, (&QUEUES, &QUEUES), transport, ())).unwrap()
+        });
+        network.connect(ocs, 0, 1).unwrap();
+        let mut fabric = Fabric {
+            network,
+            hosts: hosts.to_vec(),
+            ocs,
+        };
+        fabric.send(from, to, 12);
+        let ran = fabric.run();
+        let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
+            matches!(record, Record::Loss(Loss::Corrupted { bytes: 1_000, .. }))
+        };
+        assert_eq!(ran.trace.iter().filter(lost).count(), 6);
+        let counters = OcsCounters {
+            packets: 12 - sent,
+            no_circuit: 0,
+            corrupted: 6 - sent,
+        };
+        assert_eq!(ran.counters(), counters);
+        let host = ran.run.node(ran.hosts[to]).host().unwrap();
+        let received = host.transport().received(HostId(from as u32), 0);
+        assert_eq!(received.packets, 6);
+    }
+}
+
+/// a receiver does not lock onto light of another speed. a network that asks for that before
+/// the run, in whatever way, is not built
+#[test]
+fn a_circuit_joins_fibers_of_one_speed() {
+    type Asks = fn(&mut Network<OpenLoop>, OcsId);
+    let rotation = |matching: [Option<u32>; 3]| RotorSchedule {
+        first: Time::ZERO + SLOT,
+        slot: SLOT,
+        matchings: vec![vec![Some(1), Some(0), None], matching.to_vec()],
+    };
+    let build = |ask: &dyn Fn(&mut Network<OpenLoop>, OcsId)| {
+        let mut network = Network::new(1);
+        let ocs = network.ocs(Duration::ZERO);
+        for gbps in [800, 800, 400] {
+            let switch = network.switch(LATENCY);
+            let link = Link::new(Speed::gbps(gbps), CABLE);
+            (network.fiber(switch, ocs, link, &QUEUES, Duration::ZERO)).unwrap();
+        }
+        ask(&mut network, ocs);
+        network.build().map(|_| ()).err()
+    };
+    let same: Asks = |network, ocs| {
+        network.connect(ocs, 0, 1).unwrap();
+        network
+            .reconfigure(Time::ZERO + SLOT, ocs, 2, None)
+            .unwrap();
+    };
+    assert_eq!(build(&same), None);
+    assert_eq!(
+        build(&|network, ocs| network.rotate(ocs, rotation([None; 3])).unwrap()),
+        None
+    );
+    let connect: Asks = |network, ocs| network.connect(ocs, 0, 2).unwrap();
+    let change: Asks = |network, ocs| {
+        network
+            .reconfigure(Time::ZERO + SLOT, ocs, 0, Some(2))
+            .unwrap();
+    };
+    let rotate = |network: &mut Network<OpenLoop>, ocs| {
+        network
+            .rotate(ocs, rotation([Some(2), None, Some(0)]))
+            .unwrap();
+    };
+    let error = Some(NetworkError::Circuit(OcsId(0), 0, 2));
+    assert_eq!(
+        [build(&connect), build(&change), build(&rotate)],
+        [error; 3]
+    );
 }
 
 /// a link told to stay down for a second and then, after a millisecond, to come up sends
@@ -523,7 +619,8 @@ fn a_change_said_from_both_ports_is_one_change() {
             ran.counters(),
             OcsCounters {
                 packets,
-                no_circuit
+                no_circuit,
+                corrupted: 0,
             },
             "both: {both}"
         );

@@ -8,7 +8,7 @@ use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, RotorSchedule};
 use super::packet::{Address, CONTROL};
-use super::port::{Link, Outage, Port, Queue, WhileDown};
+use super::port::{Link, Outage, Port, Queue, Speed, WhileDown};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
@@ -153,6 +153,8 @@ pub enum NetworkError {
     /// stand for, or a fiber leads from it to one switch now and to another later, which knows
     /// nothing of the first one's pauses and credits
     Lossless(SwitchId),
+    /// a circuit between these ports, whose fibers differ in speed
+    Circuit(OcsId, u32, u32),
     Input(InputError),
 }
 
@@ -186,6 +188,13 @@ impl std::fmt::Display for NetworkError {
                 )
             }
             NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
+            NetworkError::Circuit(ocs, a, b) => {
+                write!(
+                    f,
+                    "a circuit of optical circuit switch {} between ports {a} and {b}, whose fibers differ in speed",
+                    ocs.0
+                )
+            }
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -197,6 +206,8 @@ impl std::error::Error for NetworkError {}
 /// their numbers
 const SALT: u32 = u32::MAX;
 const PROGRAM: u32 = u32::MAX - 1;
+/// what fibers lose, by the number of the optical circuit switch
+const FIBER: u32 = u32::MAX - 2;
 /// with the number of a port
 const TURN: u32 = 1 << 31;
 
@@ -843,6 +854,32 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
     }
 
+    /// the circuits known before the run
+    fn check_circuits(&self) -> Result<(), NetworkError> {
+        let mut speeds: Vec<Vec<Speed>> = vec![Vec::new(); self.optical.len()];
+        for cable in &self.cables {
+            if let End::Ocs(ocs, _) = cable.ends[1] {
+                speeds[ocs as usize].push(cable.links[0].speed);
+            }
+        }
+        for (ocs, (optical, speeds)) in (0..).zip(self.optical.iter().zip(speeds)) {
+            let peers = optical.ports.iter().map(|port| port.peer);
+            let matchings = optical.rotation.iter().flat_map(|all| &all.matchings);
+            let changes = self.changes.iter().filter(|change| change.1 == ocs);
+            let pairs = ((0..).zip(peers))
+                .chain(matchings.flat_map(|peers| (0..).zip(peers.iter().copied())))
+                .chain(changes.map(|(_, _, port, peer)| (*port, *peer)));
+            for (port, peer) in pairs {
+                if let Some(peer) = peer
+                    && speeds[port as usize] != speeds[peer as usize]
+                {
+                    return Err(NetworkError::Circuit(OcsId(ocs), port, peer));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number. a switch is one node, or one for each of its ports where they share
     /// nothing
@@ -853,6 +890,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
         self.check_lossless()?;
+        self.check_circuits()?;
         let (routes, directory, leaves) = self.routes();
         let directory = Arc::new(directory);
         let mut nodes = 0;
@@ -907,12 +945,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     End::Switch(switch) => switch as usize,
                     End::Host(host) => self.switches.len() + host,
                     End::Ocs(ocs, port) => {
+                        // the light that comes in is that of the switch
+                        let sent = cable.links[0];
                         fibers[ocs as usize].push(Fiber {
-                            speed: link.speed,
-                            preamble: link.preamble,
+                            speed: sent.speed,
+                            preamble: sent.preamble,
                             delay: link.delay,
                             latency: self.latency(far),
                             lock: self.optical[ocs as usize].ports[port as usize].lock,
+                            loss: link.loss,
                         });
                         edges.push((node(near, port), node(far, 0).into(), link.delay));
                         continue;
@@ -1020,15 +1061,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
-        for (optical, fibers) in self.optical.iter().zip(fibers) {
+        for (number, (optical, fibers)) in (0..).zip(self.optical.iter().zip(fibers)) {
             let joined = (0..)
                 .zip(&optical.ports)
                 .filter_map(|(a, port)| Some((a, port.peer?)));
-            let made = joined
-                .filter(|(a, b)| a < b)
-                .fold(Ocs::new(optical.reconfiguration, fibers), |ocs, (a, b)| {
-                    ocs.connected(a, b)
-                });
+            let random = Random::new(self.seed, number, FIBER);
+            let made = joined.filter(|(a, b)| a < b).fold(
+                Ocs::new(optical.reconfiguration, fibers, random),
+                |ocs, (a, b)| ocs.connected(a, b),
+            );
             let made = made
                 .rotating(optical.rotation.clone())
                 .detected(optical.loss_of_signal);

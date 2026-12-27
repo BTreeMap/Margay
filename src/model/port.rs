@@ -103,6 +103,18 @@ pub enum LossModel {
     LinkLayerRetry { chance: u32, turnaround: Duration },
 }
 
+impl LossModel {
+    /// whether packet number `count` of the link is lost on it
+    #[inline(always)]
+    pub(super) fn corrupts(self, count: u64, random: &mut Random) -> bool {
+        match self {
+            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
+            LossModel::Every(nth) => count.is_multiple_of(nth.get()),
+            LossModel::Bernoulli(chance) => random.below(1 << 32) < u64::from(chance),
+        }
+    }
+}
+
 impl From<Link> for [Link; 2] {
     fn from(link: Link) -> [Link; 2] {
         [link, link]
@@ -785,12 +797,7 @@ impl<P> Port<P> {
         self.counters.packets += 1;
         self.counters.bytes += u64::from(packet.bytes);
         // a corrupted packet takes its time on the wire all the same
-        let corrupted = match loss {
-            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
-            LossModel::Every(nth) => self.counters.packets.is_multiple_of(nth.get()),
-            LossModel::Bernoulli(chance) => self.random.below(1 << 32) < u64::from(chance),
-        };
-        if corrupted {
+        if loss.corrupts(self.counters.packets, &mut self.random) {
             self.counters.corrupted += 1;
             return out.lost(|| Loss::Corrupted {
                 dst: packet.dst,
