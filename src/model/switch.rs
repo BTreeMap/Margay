@@ -31,6 +31,8 @@ struct Chassis<H, S: Program<H>> {
     credits: Option<Box<Credits>>,
     /// per port: the program asked for `port_idle`
     notify: Vec<bool>,
+    /// port and class of packets that have left their queues, for `Program::departed`
+    departed: Vec<(u32, u8)>,
     random: Random,
 }
 
@@ -62,6 +64,7 @@ struct Below<'a, H, S: Program<H>, O> {
 /// what a port of a switch needs: the outbox, and the program for a packet that departs
 struct Egress<'a, H, S: Program<H>, O> {
     state: &'a mut [S::Egress],
+    departed: &'a mut Vec<(u32, u8)>,
     out: &'a mut O,
 }
 
@@ -88,6 +91,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
                 egress,
                 here: (0..ports.len() as u32).collect(),
                 notify: vec![false; ports.len()],
+                departed: Vec::new(),
                 ports,
                 routes,
                 buffer,
@@ -145,7 +149,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         let packet = match frame {
             Frame::Packet(packet) => packet,
             Frame::Pause { class, paused } => {
-                return self.chassis.pause(now, from, (class, paused), out);
+                self.chassis.pause(now, from, (class, paused), out);
+                return self.departed(now, out);
             }
             Frame::LossOfSignal { until, packets } => {
                 return self.link_down(now, from, Outage::Disabled { until, packets }, out);
@@ -169,6 +174,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         if credits {
             self.chassis.passed(now, out);
         }
+        self.departed(now, out);
     }
 
     fn credits(
@@ -185,6 +191,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 let port = from - self.chassis.ports.len() as u32;
                 let freed = self.chassis.returned(now, port, counts, out);
                 self.freed(now, port, freed, out);
+                self.departed(now, out);
             }
         }
     }
@@ -202,16 +209,19 @@ impl<H, S: Program<H>> Switch<H, S> {
     pub(super) fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Out<H, S>) {
         let freed = self.chassis.tx_done(now, port, out);
         self.freed(now, port, freed, out);
+        self.departed(now, out);
     }
 
     pub(super) fn timer(&mut self, now: Time, timer: S::Timer, out: &mut impl Out<H, S>) {
         let (program, mut asic) = self.parts(now, NONE, out);
         program.timer(timer, &mut asic);
+        self.departed(now, out);
     }
 
     pub(super) fn input(&mut self, now: Time, input: S::Input, out: &mut impl Out<H, S>) {
         let (program, mut asic) = self.parts(now, NONE, out);
         program.input(input, &mut asic);
+        self.departed(now, out);
     }
 
     pub(super) fn link_down(
@@ -228,6 +238,22 @@ impl<H, S: Program<H>> Switch<H, S> {
         self.freed(now, port, freed || outage.drops(now), out);
         let (program, mut asic) = self.parts(now, NONE, out);
         program.link_changed(port, &mut asic);
+        self.departed(now, out);
+    }
+
+    /// the program hears of what has left, and of what leaves as it does so
+    #[inline(always)]
+    fn departed(&mut self, now: Time, out: &mut impl Out<H, S>) {
+        if !S::DEPARTURES {
+            return;
+        }
+        let mut next = 0;
+        while let Some(&(port, class)) = self.chassis.departed.get(next) {
+            next += 1;
+            let (program, mut asic) = self.parts(now, NONE, out);
+            program.departed(port, class, &mut asic);
+        }
+        self.chassis.departed.clear();
     }
 
     #[inline(always)]
@@ -258,18 +284,18 @@ impl<H, S: Program<H>> Chassis<H, S> {
         (from, to, threshold): (u32, u32, u64),
         packet: Packet<HeadersOf<H, S>>,
         out: &mut impl Wire<HeadersOf<H, S>>,
-    ) {
+    ) -> Admission {
         let port = &mut self.ports[to as usize];
         let wire = &mut Egress::<H, S, _> {
             state: &mut self.egress,
+            departed: &mut self.departed,
             out,
         };
         let (class, bytes) = (packet.class, packet.bytes);
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
         let Some(shared) = &mut self.buffer else {
-            port.admit(now, packet, |class, _| within(class), wire);
-            return;
+            return port.admit(now, packet, |class, _| within(class), wire);
         };
         let before = port.queue_length();
         let limit = |class, held| shared.limit(class, held).min(within(class));
@@ -285,6 +311,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         {
             self.ports[from as usize].control(now, pause, wire);
         }
+        admission
     }
 
     #[inline(always)]
@@ -319,6 +346,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let at = &mut self.ports[port as usize];
         let wire = &mut Egress::<H, S, _> {
             state: &mut self.egress,
+            departed: &mut self.departed,
             out,
         };
         let Some(shared) = &mut self.buffer else {
@@ -411,15 +439,22 @@ impl<H, S: Program<H>> Chassis<H, S> {
             });
         }
         let at = &mut self.ports[port as usize];
-        let wire = &mut Egress::<H, S, _> {
-            state: &mut self.egress,
-            out,
-        };
         if let Some(shared) = &mut self.buffer {
             for class in 0..at.classes() as u8 {
                 shared.changed(class, at.class_queue_length(class), 0);
             }
         }
+        if S::DEPARTURES {
+            for class in 0..at.classes() as u8 {
+                let lost = std::iter::repeat_n((port, class), at.packets(class));
+                self.departed.extend(lost);
+            }
+        }
+        let wire = &mut Egress::<H, S, _> {
+            state: &mut self.egress,
+            departed: &mut self.departed,
+            out,
+        };
         let freed = at.link_down(now, outage, wire);
         if let Some(credits) = &mut self.credits {
             while let Some(freed) = credits.emptied(port) {
@@ -464,6 +499,9 @@ impl<H, S: Program<H>, O: Wire<HeadersOf<H, S>>> Wire<HeadersOf<H, S>> for Egres
         packet: &mut Packet<HeadersOf<H, S>>,
     ) {
         let hop = hop(packet);
+        if S::DEPARTURES {
+            self.departed.push((hop.port, hop.class));
+        }
         if let Some((header, shim)) = packet.header.transport() {
             S::departs(&mut self.state[hop.port as usize], &hop, header, shim);
         }
@@ -499,7 +537,9 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     #[inline(always)]
     fn forward(&mut self, mut packet: PacketOf<H, S>) {
         match self.route(&mut packet) {
-            Some(port) => self.send(port, packet),
+            Some(port) => {
+                self.send(port, packet);
+            }
             None => self.unroutable(packet),
         }
     }
@@ -523,14 +563,19 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     #[inline(always)]
-    fn send(&mut self, port: u32, packet: PacketOf<H, S>) {
-        self.send_within(port, packet, u64::MAX);
+    fn send(&mut self, port: u32, packet: PacketOf<H, S>) -> Admission {
+        self.send_within(port, packet, u64::MAX)
     }
 
     #[inline(always)]
-    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) {
+    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) -> Admission {
         let way = (self.from, port, threshold);
-        (self.chassis).enqueue(self.now, way, packet, self.out);
+        (self.chassis).enqueue(self.now, way, packet, self.out)
+    }
+
+    fn pause(&mut self, port: u32, class: u8, paused: bool) {
+        let port = &mut self.chassis.ports[port as usize];
+        port.control(self.now, Frame::Pause { class, paused }, self.out);
     }
 
     fn free_buffer(&self) -> Option<u64> {

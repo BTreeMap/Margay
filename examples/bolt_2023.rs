@@ -104,6 +104,7 @@ impl Scenario {
             header: HEADER,
             ack_size: ACK,
             class: 1,
+            classes: 1,
             ack_class: 0,
             ack_every: 1,
             nack_interval: self.base_rtt,

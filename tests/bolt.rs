@@ -28,6 +28,7 @@ const CONFIG: Config = Config {
     header: 55,
     ack_size: 64,
     class: 1,
+    classes: 1,
     ack_class: 0,
     ack_every: 1,
     nack_interval: Duration::from_us(5),

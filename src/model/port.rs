@@ -314,6 +314,9 @@ pub struct Port<P> {
     counters: PortCounters,
 }
 
+/// of a port at most: `held` has a bit for each
+pub(super) const CLASSES: usize = u32::BITS as usize;
+
 /// the first class that has a packet and is not held
 #[inline(always)]
 fn ready<P>(queues: &[Waiting<P>], held: u32) -> Option<usize> {
@@ -338,7 +341,7 @@ impl<P> Port<P> {
             trims.all(|trimming| usize::from(trimming.class) < queues.len()),
             "trimmed packets need a queue of their class"
         );
-        assert!(queues.len() <= 32, "a port has 32 classes at most");
+        assert!(queues.len() <= CLASSES, "a port has 32 classes at most");
         assert!(
             queues.iter().all(|queue| {
                 let strict = queue.quantum.is_none() && queue.shaper.is_none();
@@ -757,6 +760,25 @@ impl<P> Port<P> {
         self.queues
             .get(usize::from(class))
             .map_or(0, |queue| queue.2)
+    }
+
+    /// packets of one class that are queued
+    pub(super) fn packets(&self, class: u8) -> usize {
+        self.queues[usize::from(class)].1.len()
+    }
+
+    /// a packet would go on the wire at once
+    pub fn is_idle(&self, now: Time) -> bool {
+        now >= self.free_at && !self.armed
+    }
+
+    /// the far end has paused `class`, or has no credits for it
+    pub fn is_paused(&self, class: u8) -> bool {
+        let paused = match &self.scheduler {
+            Some(scheduler) if scheduler.shapes(class) => scheduler.paused,
+            _ => self.held,
+        };
+        paused >> class & 1 != 0
     }
 
     pub fn counters(&self) -> PortCounters {

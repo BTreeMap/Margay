@@ -89,7 +89,8 @@ impl<H> Program<H> for Routing {
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
         if dst.switch == here {
-            return asic.send(dst.port, packet);
+            asic.send(dst.port, packet);
+            return;
         }
         let Some((_, shim)) = packet.header.transport() else {
             return;
@@ -100,10 +101,13 @@ impl<H> Program<H> for Routing {
                 hop: 0,
             };
             let slice = shim.get_or_insert_with(first).route;
-            return match self.schedule.port(slice, here, &mut packet) {
-                Some(port) => asic.send(port, packet),
+            match self.schedule.port(slice, here, &mut packet) {
+                Some(port) => {
+                    asic.send(port, packet);
+                }
                 None => asic.unroutable(packet),
-            };
+            }
+            return;
         };
         let way = shim.get_or_insert_with(|| {
             let periods = labels.ports.len() as u64 / u64::from(labels.racks).pow(2);

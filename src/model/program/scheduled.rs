@@ -62,7 +62,9 @@ impl<H> Program<H> for ScheduledRouting {
         };
         let slice = *shim.get_or_insert_with(|| schedule.slice(asic.now()));
         match schedule.port(slice, asic.switch(), &mut packet) {
-            Some(port) => asic.send(port, packet),
+            Some(port) => {
+                asic.send(port, packet);
+            }
             None => asic.unroutable(packet),
         }
     }

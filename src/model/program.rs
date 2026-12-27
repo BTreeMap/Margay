@@ -13,7 +13,7 @@ pub mod scheduled;
 pub mod telemetry;
 
 use super::packet::{Address, Connections, Headers, Packet};
-use super::port::{Port, Speed};
+use super::port::{Admission, Port, Speed};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
@@ -45,6 +45,8 @@ pub trait Program<H>: Clone {
     /// it does nothing but `departs`. the ports of a switch then run each on its own, which
     /// is faster
     const PORT_BY_PORT: bool = false;
+    /// `departed` is to be called
+    const DEPARTURES: bool = false;
 
     /// a packet of a transport to forward, from port `from`
     #[inline(always)]
@@ -55,6 +57,10 @@ pub trait Program<H>: Clone {
     fn message<X: Asic<H, Self>>(&mut self, _from: u32, _message: Self::Message, _asic: &mut X) {}
     fn timer<X: Asic<H, Self>>(&mut self, _timer: Self::Timer, _asic: &mut X) {}
     fn input<X: Asic<H, Self>>(&mut self, _input: Self::Input, _asic: &mut X) {}
+    /// a packet of `class` has left the queues of `port`, for the wire or lost with its link.
+    /// those of a class come in the order in which they were sent to the port. a queue by rank
+    /// has no such order, and does not tell what it drops for another packet
+    fn departed<X: Asic<H, Self>>(&mut self, _port: u32, _class: u8, _asic: &mut X) {}
     /// `port` is idle, after `Asic::notify_idle`
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// the link of `port` has gone down, or up before its time
@@ -112,10 +118,12 @@ pub trait Asic<H, S: Program<H>> {
     fn forward(&mut self, packet: PacketOf<H, S>);
     /// the port that `forward` picks for `packet`. a source route loses a step by it
     fn route(&mut self, packet: &mut PacketOf<H, S>) -> Option<u32>;
-    fn send(&mut self, port: u32, packet: PacketOf<H, S>);
+    fn send(&mut self, port: u32, packet: PacketOf<H, S>) -> Admission;
     /// `send`, with a threshold on the queue of the packet's class: a packet with which it
     /// would hold more bytes is trimmed or dropped, as where it is full
-    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64);
+    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) -> Admission;
+    /// pauses `class` at the far end of `port`, or lets it go on
+    fn pause(&mut self, port: u32, class: u8, paused: bool);
     /// bytes left of the buffer that the queues share, if they share one
     fn free_buffer(&self) -> Option<u64>;
     /// the packet ends here: there is no room for it, or no route
