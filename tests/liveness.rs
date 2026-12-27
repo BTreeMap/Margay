@@ -6,9 +6,11 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::expresspass;
 use margay::model::presets::{
     bbr_2016, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
-    ns3_datacenter_4dd55d8 as ns3, ue_1_1, uet_htsim_65ea315 as htsim,
+    ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, ue_1_1,
+    uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
@@ -16,8 +18,8 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, Flow, Host, HostId, Link, LossModel, Network, Program, Queue, Random, Rate,
-    Record, Roce, Speed, Transport, Trimming,
+    Application, ExpressPass, Flow, Host, HostId, Link, LossModel, Network, Program, Queue, Random,
+    Rate, Record, Roce, Speed, Transport, Trimming,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -281,4 +283,19 @@ fn ultra_ethernet_ends_every_flow() {
         }),
         ..config
     });
+}
+
+#[test]
+fn expresspass_ends_every_flow() {
+    for case in (0..24).map(Case::draw) {
+        let config = expresspass::Config {
+            rto: case.base_rtt * 3,
+            ..ns2_xpass::expresspass(case.link.speed)
+        };
+        let [credits, _] = ns2_xpass::queues(case.link.speed);
+        let queues = [credits, Queue::new(case.queue)];
+        case.check("ExpressPass", (), &queues, |number| {
+            ExpressPass::new(config, Random::new(case.seed, number, 2))
+        });
+    }
 }

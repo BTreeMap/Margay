@@ -103,6 +103,20 @@ queues, KiB       mean     max
 rack to spine       1.4    26.4
 spine to rack       1.4    22.2
 rack to host       10.9    61.0
+$ for flows in 4 16; do expresspass_2017 dumbbell $flows ms=4; done
+4 flows: data take 95.0% of the link, queue 1.54 KB at most, Jain's index 0.933
+16 flows: data take 93.1% of the link, queue 1.54 KB at most, Jain's index 0.906
+$ expresspass_2017 parking-lot 3 ms=4
+4 flows: data take 94.8% 94.1% 92.5% of the link, queue 6.15 KB at most, Jain's index 0.909
+$ expresspass_2017 convergence >joins && sed -n '4p;14p;54p' joins
+200 7.94 1.17
+1200 5.84 3.27
+5200 4.91 4.09
+$ expresspass_2017 flows us=2000 >flows.txt
+$ expresspass_2017 fat-tree flows.txt queues=1 2>&1 >fcts && awk '{ sum += $5 } END { print NR, sum }' fcts
+0 packets of data lost, 614 credits found nothing to send
+queues of switches hold 0.00 KB on average and 9.23 KB at most
+56 145794
 $ pfabric_2013 ms=5
 dropped 0.17% at the last hop and 0.00% before
 318 of 318 flows completed, the last at 37.036 ms, normalized FCT: mean 1.103, up to 100 kB mean 1.038 and 99th 1.379, above 10 MB mean 1.266

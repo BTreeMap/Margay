@@ -13,7 +13,7 @@ network.link(tor, spine, ethernet(800, cable(50)), &queues)?;
 let host = network.host(tor, ethernet(800, cable(2)), (&queues, &queues), transport, ())?;
 ```
 
-A `Queue` has a size and optionally ECN marking, trimming, a rank order or a round robin quantum. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and the program `Abm` manages it as ABM does. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
+A `Queue` has a size and optionally ECN marking, trimming, a rank order, a round robin quantum or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and the program `Abm` manages it as ABM does. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
 
 ## Parameters
 

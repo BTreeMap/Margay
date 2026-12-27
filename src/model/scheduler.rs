@@ -1,0 +1,144 @@
+//! which class of a port sends next, where strict priority alone does not say: classes that
+//! take turns, and classes behind a token bucket
+
+use super::port::Queue;
+use super::rate::Rate;
+use super::turns::Turns;
+use crate::kernel::Time;
+
+/// token bucket: a packet leaves once the bucket holds its bytes. it begins full
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shaper {
+    pub rate: Rate,
+    /// bytes the bucket holds. a longer packet panics: it could never leave
+    pub burst: u32,
+}
+
+#[derive(Clone)]
+pub(super) struct Scheduler {
+    turns: Option<Turns>,
+    /// by class
+    buckets: Box<[Option<Bucket>]>,
+    /// bit `c`: the far end has paused class `c`, which has a bucket
+    pub(super) paused: u32,
+    /// when the timer that `wait` asked for last goes off
+    timer: Time,
+}
+
+#[derive(Clone)]
+struct Bucket {
+    shaper: Shaper,
+    /// when the bucket is full if nothing more leaves
+    full_at: Time,
+}
+
+impl Bucket {
+    /// when it holds `bytes`
+    fn holds(&self, bytes: u32) -> Time {
+        let Shaper { rate, burst } = self.shaper;
+        let missing = burst.checked_sub(bytes).unwrap_or_else(|| {
+            panic!("a packet of {bytes} bytes at a shaper with a burst of {burst} bytes")
+        });
+        let before = rate.time(missing.into()).as_ps();
+        Time::from_ps(self.full_at.as_ps().saturating_sub(before))
+    }
+
+    fn take(&mut self, now: Time, bytes: u32) {
+        self.full_at = self.full_at.max(now) + self.shaper.rate.time(bytes.into());
+    }
+}
+
+impl Scheduler {
+    /// `None` if strict priority is all there is
+    pub(super) fn new(queues: &[Queue]) -> Option<Scheduler> {
+        let turns = Turns::new(queues);
+        if turns.is_none() && queues.iter().all(|queue| queue.shaper.is_none()) {
+            return None;
+        }
+        let bucket = |queue: &Queue| {
+            queue.shaper.map(|shaper| Bucket {
+                shaper,
+                full_at: Time::ZERO,
+            })
+        };
+        Some(Scheduler {
+            turns,
+            buckets: queues.iter().map(bucket).collect(),
+            paused: 0,
+            timer: Time::ZERO,
+        })
+    }
+
+    /// classes with a bucket, one bit each
+    pub(super) fn shaped(&self) -> u32 {
+        let bits = (0..).zip(&self.buckets);
+        bits.map(|(class, bucket)| u32::from(bucket.is_some()) << class)
+            .sum()
+    }
+
+    pub(super) fn shapes(&self, class: u8) -> bool {
+        self.buckets[usize::from(class)].is_some()
+    }
+
+    /// the class that sends now, if one can. `first`: bytes of the first packet of a class.
+    /// `held`: classes without a bucket that may not send
+    pub(super) fn pick(
+        &mut self,
+        now: Time,
+        held: u32,
+        first: impl Fn(usize) -> Option<u32>,
+    ) -> Option<usize> {
+        let Scheduler {
+            turns,
+            buckets,
+            paused,
+            ..
+        } = self;
+        let ready = |class: usize| {
+            let (bytes, bit) = (first(class)?, 1 << class);
+            let ready = match &buckets[class] {
+                Some(bucket) => *paused & bit == 0 && bucket.holds(bytes) <= now,
+                None => held & bit == 0,
+            };
+            ready.then_some(bytes)
+        };
+        let mut class = (0..buckets.len()).find(|class| ready(*class).is_some())?;
+        if let Some(turns) = turns {
+            class = turns.pick(class, ready);
+        }
+        if let (Some(bucket), Some(bytes)) = (&mut buckets[class], first(class)) {
+            bucket.take(now, bytes);
+        }
+        Some(class)
+    }
+
+    /// whether a packet goes at once that finds the port idle and its class empty
+    pub(super) fn passes(&mut self, now: Time, class: usize, bytes: u32) -> bool {
+        let Some(bucket) = &mut self.buckets[class] else {
+            return false;
+        };
+        let passes = self.paused >> class & 1 == 0 && bucket.holds(bytes) <= now;
+        if passes {
+            bucket.take(now, bytes);
+        }
+        passes
+    }
+
+    /// the port is idle: when the first of the packets that wait for their buckets may go,
+    /// unless a timer comes by then. `first` as in `pick`
+    #[inline(never)]
+    pub(super) fn wait(&mut self, now: Time, first: impl Fn(usize) -> Option<u32>) -> Option<Time> {
+        let paused = self.paused;
+        let holds = |(class, bucket): (usize, &Option<Bucket>)| {
+            let bucket = bucket.as_ref().filter(|_| paused >> class & 1 == 0)?;
+            first(class).map(|bytes| bucket.holds(bytes))
+        };
+        let next = self.buckets.iter().enumerate().filter_map(holds).min()?;
+        // one that may go now has a timer that is about to come
+        if next <= now || self.timer > now && self.timer <= next {
+            return None;
+        }
+        self.timer = next;
+        Some(next)
+    }
+}
