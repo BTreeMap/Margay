@@ -74,8 +74,9 @@ pub struct Config {
     /// program tells the hosts which is there (`Tdn`), and a sender has a window, an RTT,
     /// losses and an algorithm of its own for each. 1: TCP. more need `Recovery::Rack`
     pub tdns: u8,
-    /// traffic class of every packet
+    /// traffic class of segments, and of ACKs
     pub class: u8,
+    pub ack_class: u8,
     /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
     /// ACK is 0: for `QueueDiscipline::Pfabric`. needs SACK. without it every rank is 0
     pub srpt: bool,
@@ -280,6 +281,7 @@ impl Config {
             ack_duplicates: true,
             tdns: 1,
             class: 0,
+            ack_class: 0,
             srpt: false,
         }
     }
@@ -392,7 +394,7 @@ fn send_ack<C: CongestionControl>(
 ) {
     let packet = Packet {
         entropy,
-        class: config.class,
+        class: config.ack_class,
         ..Packet::new(src, nic.address(0), config.header, ack)
     };
     nic.reply(0, packet);

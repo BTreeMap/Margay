@@ -138,6 +138,7 @@ mod tests {
                 now: Time::ZERO + Duration::from_ns(ns),
                 port: 4,
                 speed: Speed::gbps(8),
+                class: 0,
                 bytes: 300,
                 trimmed,
                 queue_length: 0,

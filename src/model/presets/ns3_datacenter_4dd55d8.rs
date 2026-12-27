@@ -1,16 +1,19 @@
 #![doc = include_str!("ns3-datacenter-4dd55d8.md")]
 
-use super::Source;
+use super::{Source, abm_2022};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
 use crate::model::port::{MarkAt, Marking};
+use crate::model::program::abm;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
+use crate::model::tcp::{self, Recovery, Segment};
+use std::sync::Arc;
 
 /// the simulator
 pub const SOURCE: Source = Source {
     name: "ns3-datacenter-4dd55d8",
-    title: "ns3-datacenter at commit 4dd55d8, src/point-to-point/model/rdma-hw.cc and examples/PowerTCP",
+    title: "ns3-datacenter at commit 4dd55d8, the simulator of PowerTCP and ABM",
     link: "https://github.com/inet-tub/ns3-datacenter/tree/4dd55d8",
     notes: include_str!("ns3-datacenter-4dd55d8.md"),
 };
@@ -152,3 +155,23 @@ pub const fn buffer(headroom: u64) -> Buffer {
         ..Buffer::new((4 << 20) + headroom)
     }
 }
+
+/// `ActiveBufferManagement`, for TCP with ACKs in class 0 and data in class 1
+pub fn abm() -> abm::Config<Segment> {
+    abm::Config {
+        alphas: Arc::new([Alpha(1, 1), Alpha(1, 2)]),
+        unscheduled_alpha: Alpha(1_024, 1),
+        congested: |queued, _| queued.min(28_000) * 1_024 / 28_000,
+        ..abm_2022::abm()
+    }
+}
+
+/// `TcpSocketBase` in `examples/ABM`, for the same classes
+pub const TCP: tcp::Config = tcp::Config {
+    mss: 1_400,
+    header: 66,
+    initial_window: 46,
+    recovery: Recovery::Rack,
+    class: 1,
+    ..tcp::Config::new(Duration::from_ms(10), None)
+};

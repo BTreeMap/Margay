@@ -1,6 +1,7 @@
 //! the sending end of a link: one queue per traffic class, strict priority or deficit round
-//! robin between them, one packet on the wire at a time. simplified: every packet has the same preamble and IFG, where
-//! real ports align packets to 8 bytes and let the IFG vary around 12
+//! robin between them, one packet on the wire at a time.
+//! simplified: every packet has the same preamble and IFG, where real ports align packets to
+//! 8 bytes and let the IFG vary around 12
 
 use super::packet::{Ecn, Frame, Packet, Trim};
 use super::program::Hop;
@@ -667,13 +668,6 @@ impl<P> Port<P> {
         (self.leaving.1, self.leaving.2)
     }
 
-    /// bytes queued of `class`
-    pub(super) fn held(&self, class: u8) -> u64 {
-        self.queues
-            .get(usize::from(class))
-            .map_or(0, |queue| queue.2)
-    }
-
     /// bytes of the packet that `class` sends next, if it is a FIFO
     pub(super) fn next_bytes(&self, class: u8) -> Option<u32> {
         let (_, queue, _) = self.queues.get(usize::from(class))?;
@@ -693,20 +687,26 @@ impl<P> Port<P> {
         self.queues.iter().map(|(.., held)| held).sum()
     }
 
+    /// the same of one traffic class
+    pub fn class_queue_length(&self, class: u8) -> u64 {
+        self.queues
+            .get(usize::from(class))
+            .map_or(0, |queue| queue.2)
+    }
+
     pub fn counters(&self) -> PortCounters {
         self.counters
     }
 
     #[inline(always)]
     fn transmit(&mut self, now: Time, mut packet: Packet<P>, out: &mut impl Wire<P>) {
-        let packet_bytes = packet.bytes;
-        let trimmed = !matches!(packet.trim, Trim::Never | Trim::Trimmable);
-        let hop = || Hop {
+        let hop = |packet: &Packet<P>| Hop {
             now,
             port: self.number,
             speed: self.link.speed,
-            bytes: packet_bytes,
-            trimmed,
+            class: packet.class,
+            bytes: packet.bytes,
+            trimmed: !matches!(packet.trim, Trim::Never | Trim::Trimmable),
             queue_length: self.queue_length(),
             tx_bytes: self.counters.bytes,
         };

@@ -20,7 +20,7 @@ The table lists what margay models.
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift), NDP, Homa, pFabric |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, RACK-TLP, pacing, TDTCP |
 | Switches | ECMP, source routing, packet spraying, cut-through, priorities, deficit round robin, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
-| Switch programs | CONGA, LetFlow, DRILL, in-band telemetry, CSIG |
+| Switch programs | CONGA, LetFlow, DRILL, ABM, in-band telemetry, CSIG |
 | Optical circuit switches | rotor schedules, demand-aware circuits, reconfiguration and lock time |
 | Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
 | Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
@@ -29,7 +29,7 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 ## Validation
 
-We have reproduced results of [26 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [27 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 

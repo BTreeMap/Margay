@@ -49,7 +49,7 @@ Each layer sees the one below it through one interface, so every application run
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, NDP, Homa, open loop |
-| Switch program | `Asic` | forward, hold or drop a packet, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, INT, CSIG, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, ABM, INT, CSIG, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. RoCEv2 algorithms implement `RateControl`. NSCC and RCCC are part of the Ultra Ethernet transport.
 
@@ -63,7 +63,7 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 A packet that finds its output port idle costs 1 event per hop. A packet that has to wait costs a second one, a timer for the moment when the port is free, because priorities and marking at dequeue depend on what arrives in the meantime. Switch latency is added to the delay of the incoming edge. It costs no event and increases the lookahead. The queues see a packet only at the end of that latency.
 
-Queues have a traffic class each. Classes are served by strict priority or deficit round robin. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer with dynamic thresholds, and a class can be lossless with PFC or credit-based flow control.
+Queues have a traffic class each. Classes are served by strict priority or deficit round robin. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control.
 
 A switch program passes on what it knows in 4 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), or in a message to a neighboring switch or host.
 

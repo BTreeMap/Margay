@@ -1,10 +1,112 @@
 SPDX-License-Identifier: GPL-2.0-only
 
-Two switches for ns3-datacenter at commit 4dd55d8. The copyright of the files it changes is in those files.
+Options for ns3-datacenter at commit 4dd55d8. The copyright of the files it changes is in those files.
 
 rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with memory that nothing has written. It is set to zero here, unless KEEP_HOPS is in the environment.
 powertcp-evaluation-burst.cc: with ACKS_FIRST in the environment, switches put ACKs ahead of data. ACK_HIGH_PRIO of the configuration does so at hosts alone.
+abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what a port holds below the shared buffer, where the buffer management does not count it. --fifoHosts gives a host a FIFO queue in place of FQ-CoDel.
 
+--- a/simulator/ns-3.39/examples/ABM/abm-evaluation.cc
++++ b/simulator/ns-3.39/examples/ABM/abm-evaluation.cc
+@@ -315,11 +315,67 @@
+ 
+ 
+ 
++/* the flows of a file, `from to bytes nanoseconds incast` on a line for each. hosts by number.
++   every flow connects long before it sends, as those of an incast above do */
++void install_flows (const std::string &file, NodeContainer* servers, int SERVER_COUNT, double START_TIME, double END_TIME)
++{
++	std::ifstream flows (file);
++	uint32_t from, to, incast;
++	uint64_t bytes, start;
++	long flowCount = 0;
++	while (flows >> from >> to >> bytes >> start >> incast)
++	{
++		uint16_t port = PORT_START[to]++;
++		if (port > PORT_END) {
++			port = 4444;
++			PORT_START[to] = 4444;
++		}
++		Ptr<Node> rxNode = servers[to / SERVER_COUNT].Get (to % SERVER_COUNT);
++		Ipv4Address rxAddress = rxNode->GetObject<Ipv4> ()->GetAddress (1, 0).GetLocal ();
++		Time sendAt = Seconds (START_TIME) + NanoSeconds (start);
++		Time startApp = MilliSeconds (50) + MicroSeconds (10 * flowCount);
++
++		Ptr<BulkSendApplication> bulksend = CreateObject<BulkSendApplication>();
++		bulksend->SetAttribute("Protocol", TypeIdValue(TcpSocketFactory::GetTypeId()));
++		bulksend->SetAttribute ("SendSize", UintegerValue (bytes));
++		bulksend->SetAttribute ("MaxBytes", UintegerValue(bytes));
++		bulksend->SetAttribute("FlowId", UintegerValue(flowCount++));
++		bulksend->SetAttribute("priorityCustom", UintegerValue(1));
++		bulksend->SetAttribute("priority", UintegerValue(1));
++		bulksend->SetAttribute("Remote", AddressValue(InetSocketAddress (rxAddress, port)));
++		bulksend->SetAttribute("InitialCwnd", UintegerValue (incast ? bytes / PACKET_SIZE + 1 : 55));
++		bulksend->SetAttribute("sendAt", TimeValue(sendAt));
++		bulksend->SetStartTime (startApp);
++		bulksend->SetStopTime (Seconds (END_TIME));
++		servers[from / SERVER_COUNT].Get (from % SERVER_COUNT)->AddApplication(bulksend);
++
++		PacketSinkHelper sink ("ns3::TcpSocketFactory", InetSocketAddress (Ipv4Address::GetAny (), port));
++		ApplicationContainer sinkApp = sink.Install (rxNode);
++		sinkApp.Get(0)->SetAttribute("TotalQueryBytes", UintegerValue(bytes));
++		sinkApp.Get(0)->SetAttribute("recvAt", TimeValue(sendAt));
++		sinkApp.Get(0)->SetAttribute("priority", UintegerValue(0));
++		sinkApp.Get(0)->SetAttribute("priorityCustom", UintegerValue(0));
++		sinkApp.Get(0)->SetAttribute("flowId", UintegerValue(flowCount++));
++		// for the output alone
++		sinkApp.Get(0)->SetAttribute("senderPriority", UintegerValue(incast));
++		sinkApp.Start (startApp);
++		sinkApp.Stop (Seconds (END_TIME));
++		sinkApp.Get(0)->TraceConnectWithoutContext("FlowFinish", MakeBoundCallback(&TraceMsgFinish, fctOutput));
++	}
++}
++
+ int
+ main (int argc, char *argv[])
+ {
+ 	CommandLine cmd;
+ 
++	std::string flowFile;
++	cmd.AddValue ("flowFile", "flows: `from to bytes nanoseconds incast` on a line for each", flowFile);
++	std::string deviceQueue = "100p";
++	cmd.AddValue ("deviceQueue", "what a port holds below the shared buffer", deviceQueue);
++	bool fifoHosts = false;
++	cmd.AddValue ("fifoHosts", "hosts have a FIFO queue, not FQ-CoDel", fifoHosts);
++
+ 	double START_TIME = 10;
+ 	double FLOW_LAUNCH_END_TIME = 13;
+ 	double END_TIME = 20;
+@@ -701,6 +757,7 @@
+ 	}
+ 
+ 	PointToPointHelper p2p;
++	p2p.SetQueue ("ns3::DropTailQueue", "MaxSize", StringValue (deviceQueue));
+ 	Ipv4AddressHelper ipv4;
+ 	Ipv4InterfaceContainer serverNics[LEAF_COUNT][SERVER_COUNT];
+ 
+@@ -794,6 +851,10 @@
+ 				return 0;
+ 			}
+ 			serverNics[leaf][server] = ipv4.Assign(netDeviceContainer.Get(1));
++			if (fifoHosts) {
++				tc.Uninstall (netDeviceContainer.Get (1));
++				DynamicCast<PointToPointNetDevice> (netDeviceContainer.Get (1))->GetQueue ()->SetMaxSize (QueueSize ("1000000p"));
++			}
+ 			ipv4.Assign(netDeviceContainer.Get(0));
+ 		}
+ 	}
+@@ -919,7 +980,10 @@
+ 	for (uint32_t i = 0; i < SERVER_COUNT * LEAF_COUNT; i++)
+ 		PORT_START[i] = 4444;
+ 
+-	for (int fromLeafId = 0; fromLeafId < LEAF_COUNT; fromLeafId ++)
++	if (!flowFile.empty ()) {
++		install_flows (flowFile, servers, SERVER_COUNT, START_TIME, END_TIME);
++	}
++	for (int fromLeafId = 0; fromLeafId < LEAF_COUNT && flowFile.empty (); fromLeafId ++)
+ 	{
+ 		install_applications(fromLeafId, servers, requestRate, cdfTable, flowCount, SERVER_COUNT, LEAF_COUNT, START_TIME, END_TIME, FLOW_LAUNCH_END_TIME, nPrior);
+ 		if (queryRequestRate > 0 && requestSize > 0) {
 --- a/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
 +++ b/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
 @@ -1048,6 +1048,8 @@

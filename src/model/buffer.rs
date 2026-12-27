@@ -43,7 +43,7 @@ impl Buffer {
 pub struct Alpha(pub u32, pub u32);
 
 impl Alpha {
-    fn of(self, bytes: u64) -> u64 {
+    pub(super) fn of(self, bytes: u64) -> u64 {
         bytes * u64::from(self.0) / u64::from(self.1)
     }
 }
@@ -134,12 +134,17 @@ impl Shared {
         self.buffer.cbfc.is_some_and(|cbfc| cbfc.is_lossless(class))
     }
 
+    /// bytes that no queue has, of what they share
+    pub(super) fn free(&self) -> u64 {
+        self.size - self.used
+    }
+
     /// bytes a queue of `class` that holds `held` may hold now
     pub(super) fn limit(&self, class: u8, held: u64) -> u64 {
         if self.is_credited(class) {
             return u64::MAX;
         }
-        let free = self.size - self.used;
+        let free = self.free();
         let share = match (self.lossless(class), self.buffer.alpha) {
             (None, Some(alpha)) => alpha.of(free),
             _ => u64::MAX,
@@ -224,7 +229,7 @@ impl Shared {
     fn xoff(&self, pfc: Pfc) -> u64 {
         match pfc.xoff {
             Xoff::Bytes(bytes) => bytes,
-            Xoff::Free(alpha) => alpha.of(self.size - self.used),
+            Xoff::Free(alpha) => alpha.of(self.free()),
         }
     }
 }

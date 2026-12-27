@@ -144,7 +144,7 @@ pub trait Wire<P> {
     fn lost(&mut self, loss: impl Fn() -> Loss);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce() -> Hop, _packet: &mut Packet<P>) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Packet<P>) -> Hop, _packet: &mut Packet<P>) {}
 }
 
 impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>> {

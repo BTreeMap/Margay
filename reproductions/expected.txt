@@ -115,6 +115,32 @@ $ for lb in ecmp letflow conga drill; do conga_2014 flows.txt lb=$lb >$lb; awk '
 200 349557594
 200 353086303
 200 360691497
+$ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
+3157 packets dropped, 138 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.81   19.01  124.49
+up to 100 kB         121    1.02    1.96    8.09
+from 1 MB             62    1.98    2.62    7.42
+3802 packets dropped, 155 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.82   21.04  128.39
+up to 100 kB         121    1.02    2.61    9.50
+from 1 MB             62    2.12    2.63    8.10
+5298 packets dropped, 113 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.87   16.84  122.23
+up to 100 kB         121    1.09    3.18   26.35
+from 1 MB             62    2.18    3.08   11.75
+6064 packets dropped, 16 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    8.32    7.68    9.81
+up to 100 kB         121    0.89    1.14    3.76
+from 1 MB             62    2.61    3.50   12.76
+4593 packets dropped, 1 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.61    7.28   10.45
+up to 100 kB         121    1.00    1.70    6.66
+from 1 MB             62    2.22    2.68    9.32
 $ retcp_2020 cubic 16 16 0 100
 circuit utilization 48.0%, goodput 10.95 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 11, max 14), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
