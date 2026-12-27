@@ -8,7 +8,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::expresspass;
 use margay::model::presets::{
-    bbr_2016, bolt_2023, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
+    bbr_2016, bfc_2022, bolt_2023, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
     ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, ue_1_1,
     uet_htsim_65ea315 as htsim,
 };
@@ -257,6 +257,30 @@ fn rocev2_ends_every_flow() {
         };
         powertcp::PowerTcp::new(config)
     });
+}
+
+/// 3 queues for the flows, which often share one
+#[test]
+fn bfc_ends_every_flow() {
+    for case in (0..24).map(Case::draw) {
+        let config = roce::Config {
+            rto: Some(case.base_rtt * 4 + Duration::from_us(20)),
+            nack_interval: case.base_rtt,
+            classes: 3,
+            ..ns3::roce(48, 60, true)
+        };
+        let switch = program::bfc::Config {
+            threshold: case.base_rtt,
+            pause_single: case.seed % 3 == 0,
+            ..bfc_2022::SWITCH
+        };
+        let mut queues = [Queue::new(case.queue); 4];
+        queues[0].size = 1 << 30;
+        let line = Rate::of(case.link.speed);
+        case.check("BFC", program::bfc::Bfc::new(switch), &queues, |_| {
+            Roce::new(config, roce::control::FixedRate(line))
+        });
+    }
 }
 
 fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {

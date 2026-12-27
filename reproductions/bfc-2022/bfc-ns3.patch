@@ -1,0 +1,98 @@
+Changes for BFC_NS3_NSDI2022 at commit 2d3a229. ns-3 and what its authors add to it are under GPL-2.0.
+
+nsdifinal.cc: flows come from a file, which the second argument names. The program ends with the last of them and does not run its destructors, which crash.
+qbb-net-device.cc: with MIXED_HASH in the environment the place of a flow in the table is a hash of its address and port. As published it is a sum, and flows that run at the same time often share a place.
+
+diff --git a/ns3-backpressure/scratch/nsdifinal.cc b/ns3-backpressure/scratch/nsdifinal.cc
+index 97a6501..5239356 100644
+--- a/ns3-backpressure/scratch/nsdifinal.cc
++++ b/ns3-backpressure/scratch/nsdifinal.cc
+@@ -22,6 +22,7 @@
+ #include <iomanip>
+ #include <limits>
+ #include <time.h> 
++#include <unistd.h>
+ #include <random>
+ #include <math.h>
+ #include "ns3/core-module.h"
+@@ -41,6 +42,8 @@
+ 
+ using namespace ns3;
+ 
++namespace ns3 { extern uint32_t flows_left; }
++
+ NS_LOG_COMPONENT_DEFINE("GENERIC_SIMULATION");
+ 
+ bool use_dynamic_pfc_threshold = true, packet_level_ecmp = false, flow_level_ecmp = true;
+@@ -551,6 +554,23 @@ for (int i = 1; i < enterprise_size.size(); i++) {
+     	std::cout<<"Incast info- "<<"Packet size "<<packet_size_incast<<"Num of sources "<<num_sources<<"\n";
+     }
+     //std::cout<<"StartTime "<<start_time<<" App Start "<<app_start_time<<"\n";
++    // margay: flows of a file, one a line: source, destination, packets, bytes of a packet,
++    // start in ns, and priority group, whose lowest 3 bits pick the path
++    std::ifstream file(argv[2]);
++    uint32_t from, to, count, bytes, group;
++    uint64_t start;
++    while (file >> from >> to >> count >> bytes >> start >> group)
++    {
++        flows_left++;
++        Ptr<Ipv4> receiver = n.Get(to)->GetObject<Ipv4>();
++        UdpClientHelper client(receiver->GetAddress(1, 0).GetLocal(), to+40000, group, qcount, datarate);
++        client.SetAttribute("MaxPackets", UintegerValue(count));
++        client.SetAttribute("Interval", TimeValue(interPacketInterval));
++        client.SetAttribute("PacketSize", UintegerValue(bytes));
++        ApplicationContainer apps = client.Install(n.Get(from));
++        apps.Start(Seconds(app_start_time) + NanoSeconds(start));
++        apps.Stop(Seconds(simulator_stop_time));
++    }
+     while (start_time<app_stop_time)
+     {
+         flownum += 1;
+@@ -679,6 +699,9 @@ for (int i = 1; i < enterprise_size.size(); i++) {
+ 	NS_LOG_INFO("Run Simulation.");
+ 	Simulator::Stop(Seconds(simulator_stop_time));
+ 	Simulator::Run();
++	// margay: applications have destroyed themselves by now, and Destroy would do it again
++	std::cout << std::flush;
++	_exit(0);
+ 	Simulator::Destroy();
+ 	NS_LOG_INFO("Done.");
+ 	//fclose(trace_output);
+diff --git a/ns3-backpressure/src/point-to-point/model/qbb-net-device.cc b/ns3-backpressure/src/point-to-point/model/qbb-net-device.cc
+index 651d58f..4532f53 100644
+--- a/ns3-backpressure/src/point-to-point/model/qbb-net-device.cc
++++ b/ns3-backpressure/src/point-to-point/model/qbb-net-device.cc
+@@ -53,6 +53,9 @@ NS_LOG_COMPONENT_DEFINE("QbbNetDevice");
+ 
+ namespace ns3 {
+ 
++	// margay: flows of the file that have not ended
++	uint32_t flows_left = 0;
++
+ 	NS_OBJECT_ENSURE_REGISTERED(QbbNetDevice);
+ 
+ 	TypeId
+@@ -653,6 +656,7 @@ uint32_t n_int = 10;
+ 	                    available_sending_queues.push(i);
+ 			    NS_ASSERT(egress_physicalQ_head_virtualQ_Index[i].size() == 1);
+ 			    egress_physicalQ_head_virtualQ_Index[i].pop();
++			    if (--flows_left == 0) Simulator::Stop();
+ 	                }
+ 
+ 				}
+@@ -1285,6 +1289,15 @@ uint32_t n_int = 10;
+                 	pCopy->RemoveHeader(sth);
+ 			uint32_t source_int = (ipv4h.GetSource()).Get();
+ 			uint32_t ret = ((source_int*1235 + udph.GetSourcePort() + 13*sth.GetEndSeq())%(hqCnt/pCnt));
++			// margay: MurmurHash3's finalizer over the same flow
++			static const bool mixed = getenv("MIXED_HASH") != NULL;
++			if (mixed)
++			{
++				uint64_t mix = ((uint64_t)source_int << 16) + udph.GetSourcePort();
++				mix = (mix ^ (mix >> 33)) * 0xff51afd7ed558ccdULL;
++				mix = (mix ^ (mix >> 33)) * 0xc4ceb9fe1a85ec53ULL;
++				ret = (mix ^ (mix >> 33)) % (hqCnt/pCnt);
++			}
+ 			ret = ret*pCnt + outDev;
+ 			return ret;
+ 		}

@@ -261,3 +261,28 @@ queue 99.0 (99.0 to 99.0) KB at most and gone 16.8 (15.9 to 18.1) us later, 21.9
 $ for sm in 1 0; do bolt_2023 reroute sm=$sm runs=5; done
 95% busy after 15.2 (14.4 to 15.8) us, 6.4 (5.8 to 6.8) us of the next 400 idle
 95% busy after 220.7 (212.9 to 226.0) us, 60.2 (56.6 to 63.0) us of the next 400 idle
+$ bfc_2022 link ms=30
+the long flow has 64.8% of the link, and the others leave 70.8%. 99th percentile of the queueing delay 0.4 us
+$ bfc_2022 flows load=55 incast=1 us=200 >flows.txt
+$ for cc in bfc bfc-2022 hpcc; do bfc_2022 fabric flows.txt cc=$cc >$cc 2>lost; cat lost; bfc_2022 table $cc warm=0; done
+0 packets lost, 2.1 MB at most in a switch
+up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
+  to 30 kB       8 flows: slowdown   1.03 on average, 95%   1.07, 99%   1.07
+ to 300 kB      77 flows: slowdown   1.40 on average, 95%   1.79, 99%   2.19
+   to 3 MB      36 flows: slowdown   1.59 on average, 95%   2.67, 99%   2.78
+     above       5 flows: slowdown   1.46 on average, 95%   1.92, 99%   1.92
+    incast     100 flows: slowdown  55.67 on average, 95%  65.99, 99%  66.41
+0 packets lost, 1.8 MB at most in a switch
+up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
+  to 30 kB       8 flows: slowdown   1.04 on average, 95%   1.12, 99%   1.12
+ to 300 kB      77 flows: slowdown   1.51 on average, 95%   1.80, 99%   2.05
+   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.65, 99%   2.79
+     above       5 flows: slowdown   1.46 on average, 95%   1.91, 99%   1.91
+    incast     100 flows: slowdown  54.67 on average, 95%  66.04, 99%  66.33
+0 packets lost, 6.3 MB at most in a switch
+up to 3 kB     303 flows: slowdown   7.13 on average, 95%  39.33, 99%  66.13
+  to 30 kB       8 flows: slowdown   1.27 on average, 95%   1.84, 99%   1.84
+ to 300 kB      77 flows: slowdown   3.81 on average, 95%  15.67, 99%  36.60
+   to 3 MB      36 flows: slowdown   2.87 on average, 95%   7.73, 99%   8.11
+     above       5 flows: slowdown   1.60 on average, 95%   1.92, 99%   1.92
+    incast     100 flows: slowdown  68.67 on average, 95%  92.31, 99%  92.56

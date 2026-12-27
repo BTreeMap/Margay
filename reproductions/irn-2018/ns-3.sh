@@ -8,12 +8,11 @@
 #
 # flows: as `examples/irn_2018.rs` writes them. roce is go-back-N with PFC. prints what that
 # example prints. first run fetches the simulator into target/conweave-ns3, with
-# conweave-ns3.patch applied, and compiles it here, since its own build tool does not run on
-# Python 3.12. CONWEAVE_NS3 names another place. AS_PUBLISHED=1 leaves out the patch's sender.
+# conweave-ns3.patch applied, and compiles it. CONWEAVE_NS3 names another place. AS_PUBLISHED=1
+# leaves out the patch's sender.
 set -eu
 
 commit=236a801a00e35de9078635e04acae2f701c21ded
-modules="core network internet applications point-to-point bridge mpi tools stats"
 
 [ $# -ge 2 ] || { sed -n '7p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -28,33 +27,7 @@ esac
 "$root/reproductions/fetch.sh" "$tree" https://github.com/conweave-project/conweave-ns3 "$commit" \
     "$root/reproductions/irn-2018/conweave-ns3.patch"
 
-# files MODULE SUFFIX: without what is for other systems and what its own build leaves out
-files() {
-    for part in model helper utils; do
-        [ ! -d "$tree/src/$1/$part" ] || find "$tree/src/$1/$part" -name "*.$2" \
-            ! -name '*win32*' ! -name '*cairo*' ! -name '*-double.h' ! -name 'nsc-*' \
-            ! -name 'sqlite-*' ! -name '*-node-container.cc' ! -name '*-stream-helper.cc'
-    done
-}
-build=$tree/build
-if [ ! -e "$build/network-load-balance" ]; then
-    mkdir -p "$build/ns3" "$build/objects"
-    for module in $modules; do
-        files "$module" h | while read -r header; do
-            ln -sf "$header" "$build/ns3/"
-            echo "#include \"$(basename "$header")\""
-        done >"$build/ns3/$module-module.h"
-    done
-    for name in INT64X64_USE_128 HAVE___UINT128_T HAVE_STDINT_H HAVE_STDLIB_H HAVE_GETENV \
-        HAVE_PTHREAD_H HAVE_SYS_TYPES_H HAVE_SYS_STAT_H HAVE_DIRENT_H HAVE_SIGNAL_H; do
-        echo "#define $name 1"
-    done >"$build/ns3/core-config.h"
-    { for module in $modules; do files "$module" cc; done; echo "$tree/scratch/network-load-balance.cc"; } |
-        xargs -P "$(nproc)" -I {} sh -c 'g++ -std=gnu++11 -O3 -w -DNS3_BUILD_PROFILE_OPTIMIZED -I"$1" \
-            -c "$2" -o "$1/objects/$(basename "$2").o"' build "$build" {} >"$tree/build.log" 2>&1 &&
-        g++ "$build"/objects/*.o -lpthread -o "$build/network-load-balance" >>"$tree/build.log" 2>&1 ||
-        { echo "g++ failed: $tree/build.log" >&2; exit 1; }
-fi
+"$root/reproductions/compile-ns-3.sh" "$tree" network-load-balance
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -100,6 +73,6 @@ KMAX_MAP 1 100000000000 400
 KMIN_MAP 1 100000000000 100
 PMAX_MAP 1 100000000000 0.2
 END_OF_CONFIG
-(cd "$work" && "$build/network-load-balance" config >out 2>&1) || { tail -5 "$work/out" >&2; exit 1; }
+(cd "$work" && "$tree/build/network-load-balance" config >out 2>&1) || { tail -5 "$work/out" >&2; exit 1; }
 awk '{ print $1, $2, $5, $6, $7, $8 }' "$work/fct"
 sed -n 's/^margay: //p' "$work/out" >&2

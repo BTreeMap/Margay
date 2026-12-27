@@ -23,6 +23,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | the paper, 54 hosts | IRN beats RoCEv2 with PFC by 2.8x to 4.0x at 70% load, and by 2.8x to 3.7x in the paper |
 | [Bolt](bolt-2023/README.md), NSDI 2023 | the paper, 5,000:1 incast | 99th percentile queueing delay 51% below that of HPCC, and 41% in the paper |
 | | the paper, 2 flows | after a flow ends the other fills the link in 8 µs under Bolt and 15 µs under HPCC, and in 1 and 20 µs in the paper |
+| [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap |
+| | the paper | 99th percentile FCT of short flows under HPCC 7x to 10x that under BFC with incast, and 5x to 30x in the paper |
 | [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 1.6% in incasts |
 
 ## Receiver-driven transports and priorities
