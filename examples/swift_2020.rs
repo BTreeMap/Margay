@@ -57,12 +57,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut trace = Vec::new();
     let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
+    let mut ended = 0;
     for (time, _, record) in &trace {
         if let Entry::Transport(Record::Done { flow, .. }) = record {
             let Arrival { src, dst, .. } = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
             println!("swift::Flow swift_{src}_{dst} finished at {micros:.3}");
+            ended += 1;
         }
+    }
+    if ended < flows.len() {
+        return Err(format!("{ended} of {} flows ended", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!("flows {} events {events} checksum {checksum}", flows.len());

@@ -150,6 +150,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
     let (trimmed, dropped, marked) = counted(run.nodes());
+    let mut ended = 0;
     for (time, _, record) in &trace {
         if let Record::Transport(done) = record {
             let Arrival { src, dst, .. } = flows[done.flow as usize];
@@ -159,7 +160,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                  missed {} timeouts {}",
                 done.retransmits, done.trimmed, done.missed, done.timeouts
             );
+            ended += 1;
         }
+    }
+    if ended < flows.len() {
+        return Err(format!("{ended} of {} flows ended", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!(

@@ -88,7 +88,12 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
             took[done.flow as usize] = done.fct.as_ps();
         }
     }
-    Ok((took, run.events()))
+    match took.iter().filter(|took| **took > 0).count() {
+        ended if ended < flows.len() => {
+            Err(format!("{ended} of {} flows ended", flows.len()).into())
+        }
+        _ => Ok((took, run.events())),
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

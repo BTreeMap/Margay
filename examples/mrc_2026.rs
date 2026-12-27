@@ -14,8 +14,8 @@
 //!
 //!   cargo run --release --example mrc_2026 -- ring [megabytes=64] [permille=0] [seed=1]
 //!
-//! an all-reduce over a ring of 64 hosts whose NICs lose `permille` packets in a thousand
-//! (Figure 16)
+//! an all-reduce over a ring of 64 hosts whose NICs drop `permille` in a thousand of the
+//! packets that come in (Figure 16)
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Done;
@@ -23,7 +23,7 @@ use margay::model::presets::mrc_2026::{self, FABRIC_LINK, HEADER, MSS, NIC_LINK,
 use margay::model::uet;
 use margay::model::{
     Application, Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue,
-    Random, Record, RingAllReduce, Speed, Trimming, Uet,
+    Random, Record, RingAllReduce, Speed, SwitchId, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -32,13 +32,11 @@ const STEP: Duration = Duration::from_us(100);
 /// more than any host sends in a run
 const ENDLESS: u64 = 1 << 40;
 
-fn link(speed: Speed, delay: Duration, loss: LossModel) -> Link {
+fn link(speed: Speed, delay: Duration) -> Link {
     Link {
-        speed,
         preamble: 8,
         ifg: 12,
-        delay,
-        loss,
+        ..Link::new(speed, delay)
     }
 }
 
@@ -49,11 +47,10 @@ fn base_rtt(port: Speed) -> Duration {
     wire(MSS + HEADER) + wire(HEADER) + one_way * 2
 }
 
-/// `planes` planes of T0s, T1s and hosts per T0, with source routing. `loss`: on the links
-/// to the hosts
+/// `planes` planes of T0s, T1s and hosts per T0, with source routing
 fn fabric<A: Application>(
     (planes, port, shape): (u32, Speed, (u32, u32, u32)),
-    (config, loss): (uet::Config, LossModel),
+    config: uet::Config,
     seed: u64,
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpine), Box<dyn Error>> {
@@ -75,11 +72,7 @@ fn fabric<A: Application>(
         &mut network,
         planes,
         shape,
-        (
-            SWITCH,
-            link(port, NIC_LINK, loss),
-            link(port, FABRIC_LINK, LossModel::None),
-        ),
+        (SWITCH, link(port, NIC_LINK), link(port, FABRIC_LINK)),
         (&[control, data, data], &[control; 3]),
         |host| (Uet::new(config, Random::new(seed, host, 0)), app(host)),
     )?;
@@ -127,7 +120,7 @@ fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn E
     let mut config = mrc_2026::mrc(8, PORT, base_rtt(PORT));
     config.evs = evs.unwrap_or(config.evs);
     let shape = t1s.map_or((1, 0, 2), |t1s| (2, t1s, 1));
-    let (mut network, fabric) = fabric((8, PORT, shape), (config, LossModel::None), seed, |_| ())?;
+    let (mut network, fabric) = fabric((8, PORT, shape), config, seed, |_| ())?;
     let [a, b] = fabric.hosts[..] else {
         unreachable!("two hosts");
     };
@@ -193,8 +186,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let speed = Speed::gbps(400);
             let config = mrc_2026::mrc(1, speed, base_rtt(speed));
             let shape = (4, 4, 4);
-            let (mut network, fabric) =
-                fabric((1, speed, shape), (config, LossModel::None), seed, |_| ())?;
+            let (mut network, fabric) = fabric((1, speed, shape), config, seed, |_| ())?;
             let hosts = &fabric.hosts;
             let flows = if args[0] == "balance" {
                 (0..8).map(|host| (hosts[host], hosts[host + 8])).collect()
@@ -231,8 +223,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 RingAllReduce::new(HostId(next(host)), chunk, steps, Duration::ZERO)
             };
             let shape = (leaves, spines, per_leaf);
-            let (mut network, fabric) = fabric((4, PORT, shape), (config, loss), seed, ring)?;
+            let (mut network, fabric) = fabric((4, PORT, shape), config, seed, ring)?;
             for host in &fabric.hosts {
+                // what comes in at the NIC, so a packet meets it once, and its ACK once
+                for port in 0..4 {
+                    let leaf = network.address(*host, port).ok_or("no such port")?;
+                    let port = (SwitchId(leaf.switch), leaf.port);
+                    network.link_from(port)?.loss = loss;
+                }
                 network.start(Time::ZERO, *host, ())?;
             }
             let (inputs, _) = network.build()?;
@@ -243,7 +241,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Record::App(Done { took, .. }) => Some(*took),
                 _ => None,
             });
-            let took = took.max().ok_or("no member ended")?;
+            let took: Vec<_> = took.collect();
+            if took.len() != members as usize {
+                return Err(format!("{} of {members} members ended", took.len()).into());
+            }
+            let took = took.into_iter().max().expect("64 members");
             let sent = bytes / u64::from(members) * u64::from(steps);
             println!(
                 "{} MB, {permille} in 1,000 lost: {:.1} Gb/s, {:.3} ms, {} events",

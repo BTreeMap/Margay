@@ -9,10 +9,10 @@
 //! prints the flow completion time (FCT) over that of the flow alone: the mean of all flows,
 //! the mean and the 99th percentile up to 100 kB, and the mean above 10 MB. then the last
 //! FCT in ms, and which part of the packets that hosts sent was dropped at the last hop and
-//! before. `until` ends the run after so many ms, 0 when all flows have ended, and a flow that
-//! has not counts nowhere. `each=1` first prints the FCT of each flow in ns. `write` puts the flows into FILE
-//! and `flows` takes them from there, a line `id seconds 0 0 packets 0 0 from to` per flow,
-//! as YAPS reads them
+//! before. `until` ends the run after so many ms, 0 when all flows have ended, and the numbers
+//! are of the flows that have. `each=1` first prints the FCT of each flow in ns, or 0. `write`
+//! puts the flows into FILE and `flows` takes them from there, a line
+//! `id seconds 0 0 packets 0 0 from to` per flow, as YAPS reads them
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::pfabric_2013::{
@@ -44,11 +44,14 @@ fn alone(flow: &Arrival, host: Duration) -> Duration {
     time
 }
 
+/// by flow. none if it has not ended
+type Fcts = Vec<Option<Duration>>;
+
 /// FCTs when at every moment the flows with the least left have both their hosts' links
-fn ideal(flows: &[Arrival], host: Duration) -> Vec<Duration> {
+fn ideal(flows: &[Arrival], host: Duration) -> Fcts {
     let edge = Speed::gbps(SPEEDS.0);
     let wire = |flow: &Arrival| edge.time(flow.size + flow.size.div_ceil(MSS) * HEADER);
-    let mut fct = vec![Duration::ZERO; flows.len()];
+    let mut fct = vec![None; flows.len()];
     // what is left of each flow, as time at full speed, and its number
     let mut active: Vec<(Duration, usize)> = Vec::new();
     let (mut now, mut next) = (Time::ZERO, 0);
@@ -78,7 +81,7 @@ fn ideal(flows: &[Arrival], host: Duration) -> Vec<Duration> {
         active.retain(|(left, id)| {
             if *left == Duration::ZERO {
                 let flow = &flows[*id];
-                fct[*id] = (now - flow.at) + (alone(flow, host) - wire(flow));
+                fct[*id] = Some((now - flow.at) + (alone(flow, host) - wire(flow)));
             }
             *left > Duration::ZERO
         });
@@ -97,7 +100,7 @@ fn simulate(
     (config, queue): (Config, Queue),
     host: Duration,
     (seed, threads, until): (u64, usize, Time),
-) -> Result<(Vec<Duration>, (f64, f64)), Fail> {
+) -> Result<(Fcts, (f64, f64)), Fail> {
     let link = |gbps, delay| Link::new(Speed::gbps(gbps), delay);
     let links = (
         Duration::ZERO,
@@ -116,12 +119,12 @@ fn simulate(
     }
     let (inputs, _) = network.build()?;
     let mut run = Parallel::new(inputs, threads);
-    let mut fcts = vec![Duration::ZERO; flows.len()];
+    let mut fcts = vec![None; flows.len()];
     let mut trace = Vec::new();
     run.run(until, &mut trace)?;
     for (_, _, record) in trace {
         if let Record::Transport(tcp::Record::Done { flow, fct, .. }) = record {
-            fcts[flow as usize] = fct;
+            fcts[flow as usize] = Some(fct);
         }
     }
     let (mut sent, mut dropped) = (0, (0, 0));
@@ -239,32 +242,42 @@ fn main() -> Result<(), Fail> {
     };
     if option("each", 0)? > 0 {
         for (id, fct) in fcts.iter().enumerate() {
-            println!("{id} {}", fct.as_ps() / 1_000);
+            println!("{id} {}", fct.map_or(0, |fct| fct.as_ps() / 1_000));
         }
     }
+    let ended: Vec<(&Arrival, Duration)> = (flows.iter().zip(&fcts))
+        .filter_map(|(flow, fct)| Some((flow, (*fct)?)))
+        .collect();
+    let of = format!("{} of {} flows ended", ended.len(), flows.len());
+    if ended.is_empty() || until == Time::MAX && ended.len() < flows.len() {
+        return Err(of.into());
+    }
     let slowdown = |least: u64, most: u64| {
-        let mut slowdowns: Vec<f64> = (flows.iter().zip(&fcts))
-            .filter(|(flow, fct)| flow.size > least && flow.size <= most && **fct > Duration::ZERO)
+        let mut slowdowns: Vec<f64> = (ended.iter())
+            .filter(|(flow, _)| flow.size > least && flow.size <= most)
             .map(|(flow, fct)| fct.as_ps() as f64 / alone(flow, host).as_ps() as f64)
             .collect();
         slowdowns.sort_by(f64::total_cmp);
         slowdowns
     };
-    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len().max(1) as f64;
+    // of none it is NaN
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
     let (all, small, large) = (
         slowdown(0, u64::MAX),
         slowdown(0, 100_000),
         slowdown(10_000_000, u64::MAX),
     );
-    let tail = small.get(small.len() * 99 / 100).copied().unwrap_or(0.0);
+    let tail = small
+        .get(small.len() * 99 / 100)
+        .copied()
+        .unwrap_or(f64::NAN);
     println!(
-        "{} flows: mean {:.3}, up to 100 kB mean {:.3} and 99th {tail:.3}, above 10 MB mean {:.3}",
-        flows.len(),
+        "{of}: mean {:.3}, up to 100 kB mean {:.3} and 99th {tail:.3}, above 10 MB mean {:.3}",
         mean(&all),
         mean(&small),
         mean(&large)
     );
-    let ends = flows.iter().zip(&fcts).map(|(flow, fct)| flow.at + *fct);
+    let ends = ended.iter().map(|(flow, fct)| flow.at + *fct);
     let last = ends.max().unwrap_or(Time::ZERO).as_ps() as f64 / 1e9;
     let (last_hop, before) = dropped;
     println!(

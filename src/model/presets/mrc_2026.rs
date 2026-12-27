@@ -45,10 +45,10 @@ pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
         rto: base_rtt.times(10),
         rto_doublings: ue_1_1::MAX_RTO_RETX_CNT,
         early_loss: Some(EarlyLoss {
-            reordering_window: Duration::from_ps(base_rtt.as_ps() / 2),
+            reordering_window: base_rtt.times(5),
             tail_loss_time: base_rtt.times(10),
         }),
-        probe_interval: base_rtt.times(40),
+        probe_interval: base_rtt.times(120),
     }
 }
 

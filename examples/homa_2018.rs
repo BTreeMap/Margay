@@ -365,6 +365,7 @@ fn main() -> Result<(), Fail> {
     }
     slowdowns.sort_unstable_by_key(|(size, _)| *size);
     let tenth = slowdowns.len().div_ceil(10).max(1);
+    println!("{} of {started} messages arrived", slowdowns.len());
     println!("     up to bytes   median     99%");
     for part in slowdowns.chunks(tenth) {
         let mut tail: Vec<f32> = part.iter().map(|(_, slowdown)| *slowdown).collect();

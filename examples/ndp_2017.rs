@@ -91,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
     let (trimmed, dropped) = lost(run.nodes());
+    let mut ended = 0;
     for (time, _, record) in &trace {
         if let Record::Transport(ndp::Done {
             flow,
@@ -101,7 +102,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Arrival { src, dst, .. } = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
             println!("ndp::Flow ndp_{src}_{dst} finished at {micros:.3} sent again {again}");
+            ended += 1;
         }
+    }
+    if ended < flows.len() {
+        return Err(format!("{ended} of {} flows ended", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!(

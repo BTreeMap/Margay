@@ -92,6 +92,7 @@ where
     let mut trace = Vec::new();
     Parallel::new(inputs, threads).run(until, &mut trace)?;
     let mut paths: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+    let mut ended = 0;
     for (_, _, record) in trace {
         let Record::Transport(roce::Record::Done {
             flow, size, fct, ..
@@ -110,7 +111,9 @@ where
             fct.as_ps() / 1_000,
             least.as_ps() / 1_000
         );
+        ended += 1;
     }
+    eprintln!("{ended} of {} flows ended", started.len());
     Ok(())
 }
 
