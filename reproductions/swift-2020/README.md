@@ -4,7 +4,7 @@
 
 ## Comparison with htsim
 
-Both simulate a fat tree with 100 Gb/s links, 1 µs per link, 4,000-byte packets and a base target delay of 20 µs. Flow n takes path n and no queue overflows, so neither run has any randomness. Every flow is 2 MB and starts at time 0 with a window of 15 packets. htsim is [csg-htsim](https://github.com/Broadcom/csg-htsim) at commit `841d9e7` with [htsim.patch](htsim.patch), run by [htsim.sh](htsim.sh). margay is `examples/swift_2020.rs` with the preset [`csg-htsim-841d9e7`](../../src/model/presets/csg-htsim-841d9e7.md).
+Both simulate a fat tree with 100 Gb/s links, 1 µs per link, 4,000-byte packets and a base target delay of 20 µs. Flow n takes path n and no queue overflows, so neither run has any randomness. Every flow is 2 MB and starts at time 0 with a window of 15 packets. htsim is [csg-htsim](https://github.com/Broadcom/csg-htsim) at commit `841d9e7` with [csg-htsim.patch](../csg-htsim.patch), run by [htsim.sh](htsim.sh). margay is `examples/swift_2020.rs` with the preset [`csg-htsim-841d9e7`](../../src/model/presets/csg-htsim-841d9e7.md).
 
 The table shows the FCT difference per flow and the max FCT. Ranges are over 3 sets of flows.
 

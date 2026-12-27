@@ -4,15 +4,14 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it comes a mechanism that may still change an interface: a flow over several subflows (MPTCP).
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it come mechanisms that may still change an interface: a rate limit on a traffic class (ExpressPass), and packets that a switch sends back to the sender (Bolt).
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [27 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [28 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. [MPTCP](https://doi.org/10.1145/2018436.2018467), SIGCOMM 2011, against htsim: with 8 subflows most flows of a permutation on 128 hosts get 90% of their link, where TCP with ECMP gets less than half of the capacity.
-2. IRN and ExpressPass.
-3. The collectives of the MRC paper over RoCEv2.
+1. IRN and ExpressPass.
+2. The collectives of the MRC paper over RoCEv2.
 
 ## Models
 

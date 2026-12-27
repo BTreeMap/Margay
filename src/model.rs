@@ -54,7 +54,7 @@ pub use roce::Roce;
 pub use routes::Multipath;
 pub use switch::Switch;
 pub use switch_port::SwitchPort;
-pub use tcp::Tcp;
+pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 

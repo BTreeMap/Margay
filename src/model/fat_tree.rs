@@ -23,6 +23,18 @@ impl FatTree {
     pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
         network: &mut Network<T, A, S>,
         k: u32,
+        links: (Duration, Link),
+        queues: (&[Queue], &[Queue]),
+        host: impl FnMut(u32) -> (T, A),
+    ) -> Result<FatTree, NetworkError> {
+        FatTree::oversubscribed(network, (k, k / 2), links, queues, host)
+    }
+
+    /// with `rack` hosts at an edge switch, which has `k / 2` links up. more hosts than that
+    /// oversubscribe them
+    pub fn oversubscribed<T: Transport, A: Application, S: Program<T::Header>>(
+        network: &mut Network<T, A, S>,
+        (k, rack): (u32, u32),
         (latency, link): (Duration, Link),
         queues: (&[Queue], &[Queue]),
         mut host: impl FnMut(u32) -> (T, A),
@@ -40,7 +52,7 @@ impl FatTree {
                 for up in &aggregation {
                     network.link(edge, *up, link, queues.0)?;
                 }
-                for _ in 0..half {
+                for _ in 0..rack {
                     let (transport, app) = host(hosts.len() as u32);
                     hosts.push(network.host(edge, link, queues, transport, app)?);
                 }

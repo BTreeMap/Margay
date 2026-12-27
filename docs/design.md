@@ -48,10 +48,10 @@ Each layer sees the one below it through one interface, so every application run
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
-| Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, NDP, Homa, open loop |
+| Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, open loop |
 | Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, ABM, INT, CSIG, circuit schedules, demand-aware circuits |
 
-Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. RoCEv2 algorithms implement `RateControl`. NSCC and RCCC are part of the Ultra Ethernet transport.
+Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`. NSCC and RCCC are part of the Ultra Ethernet transport.
 
 ### Hosts
 

@@ -57,6 +57,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | testbed with 2 bottlenecks | throughput within 2.6% |
 | [BBRv3](draft-ietf-ccwg-bbr-07/README.md) beside CUBIC | testbed with Linux (Zeynali et al., PAM 2024) | Jain's index within 0.07 for 6 buffer sizes and 0.12 for 1 |
 | [BBRv1](bbr-2016/README.md), ACM Queue 2016 | ns-3.49 with a bug fixed | mean queue of 4.0 packets, and 3.1 in ns-3 |
+| [MPTCP](mptcp-2011/README.md), SIGCOMM 2011 | htsim, 128 hosts | mean goodput of a permutation within 2.8 points with 1 to 8 subflows |
+| | the paper | short flows take 25% to 36% longer beside MPTCP than beside TCP, and 24% in the paper |
 | [CUBIC](rfc-9438/README.md), RFC 9438 | the RFC's window function | within 2% in time and 1% in window from loss to loss |
 | [Vegas](low-2000/README.md), Low et al. 2000 | the paper's model | queue of 9.8 packets, and 10 in the model |
 | [Square root law](mathis-1997/README.md), Mathis et al. 1997 | the paper's constants | 1.3% to 2.3% below at a loss rate of 0.01% |

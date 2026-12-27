@@ -211,3 +211,14 @@ $ enachescu_2006 paced 40 100 10 1000 32 100 300 1
 0.923
 $ vasudevan_2009 16 1000 50 33000 1
 915
+$ awk 'BEGIN { print "Nodes 16"; for (s = 0; s < 16; s++) printf "%d->%d start 0 size 1\n", s, (s * 5 + 3) % 16 }' >permutation.cm
+$ for n in 1 2 4; do mptcp_2011 permutation 4 permutation.cm subflows=$n from=200 until=600; done
+goodput, % of a link: mean 88.0, min 0.0, 10% 34.3, median 97.4
+of 16 flows 13 get 90% or more, and 2 less than 50%
+goodput, % of a link: mean 94.1, min 71.0, 10% 81.8, median 97.4
+of 16 flows 14 get 90% or more, and 0 less than 50%
+goodput, % of a link: mean 95.9, min 83.8, 10% 92.4, median 96.9
+of 16 flows 15 get 90% or more, and 0 less than 50%
+$ mptcp_2011 short until=400
+464 short flows completed, FCT 57 ms on average, standard deviation 59 ms
+core utilization 68%

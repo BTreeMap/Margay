@@ -5,12 +5,13 @@ use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::port::Speed;
 use crate::model::roce::swift::FlowScaling;
+use crate::model::tcp::{self, Recovery};
 use crate::model::{ndp, roce};
 
 /// the simulator
 pub const SOURCE: Source = Source {
     name: "csg-htsim-841d9e7",
-    title: "csg-htsim at commit 841d9e7, sim/datacenter/main_ndp.cpp and main_swift.cpp",
+    title: "csg-htsim at commit 841d9e7: NDP, Swift, TCP and MPTCP",
     link: "https://github.com/Broadcom/csg-htsim/tree/841d9e7",
     notes: include_str!("csg-htsim-841d9e7.md"),
 };
@@ -30,6 +31,16 @@ pub const fn ndp(speed: Speed) -> ndp::Config {
         class: 1,
     }
 }
+
+/// NewReno, for MPTCP too. data in class 1 and ACKs in class 0
+pub const TCP: tcp::Config = tcp::Config {
+    mss: 1_460,
+    header: 40,
+    initial_window: 10,
+    recovery: Recovery::NewReno,
+    class: 1,
+    ..tcp::Config::new(Duration::from_ms(250), None)
+};
 
 /// packets of 4,000 bytes in all, an ACK of 40 for each
 pub const SWIFT: roce::Config = roce::Config {

@@ -48,18 +48,10 @@ The paper does not give the flow size of its permutation, and we chose 20 MB.
 ## How to run
 
 ```console
-$ git clone https://github.com/Broadcom/csg-htsim && cd csg-htsim/sim
-$ make
-$ cd datacenter
-$ python3 connection_matrices/gen_permutation.py perm.cm 432 432 2000000 0 1
-$ python3 connection_matrices/gen_incast.py incast.cm 432 431 135000 0 1
-$ ./htsim_ndp -nodes 432 -tm perm.cm -strat perm -end 200000 -seed 13
-$ ./htsim_ndp -nodes 432 -tm perm.cm -strat perm -end 5000000 -linkspeed 10000 -q 8 -cwnd 30
-```
-
-```console
+$ reproductions/csg-htsim.sh htsim_ndp -nodes 432 -tm perm.cm -strat perm -end 200000 -seed 13
+$ reproductions/csg-htsim.sh htsim_ndp -nodes 432 -tm perm.cm -strat perm -end 5000000 -linkspeed 10000 -q 8 -cwnd 30
 $ cargo run --release --features mimalloc --example ndp_2017 -- 12 perm.cm seed=1
 $ cargo run --release --features mimalloc --example ndp_2017 -- 12 perm.cm seed=1 gbps=10 queue=8 window=30
 ```
 
-Both print one line per flow with the time of its last ACK in µs.
+Both print one line per flow with the time of its last ACK in µs. The first run of the script fetches csg-htsim and builds it in `target/`. Its patch leaves `htsim_ndp` as it is. The generators are in `target/csg-htsim/sim/datacenter/connection_matrices`: `python3 gen_permutation.py perm.cm 432 432 2000000 0 1` and `python3 gen_incast.py incast.cm 432 431 135000 0 1`.
