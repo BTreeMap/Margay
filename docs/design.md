@@ -55,7 +55,7 @@ Congestion control has 2 further interfaces. TCP algorithms implement `Congestio
 
 ### Hosts
 
-A host is one node. It has a port on each plane of a multi-plane network and one address per port. The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
+A host is one node. It has a port on each plane of a multi-plane network and one address per port. Port p of one host sends to port p of another, so hosts that attach to the same plane with different port numbers are refused. The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
 
 The flow ids of a host always increase. A packet that arrives after its flow has completed can thus never be taken for a packet of a newer flow. A sender has 2^32 ids.
 

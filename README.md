@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its results are within a few percent of the simulators that the original papers used, and it is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3.
 
 ## Features
 
