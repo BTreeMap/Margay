@@ -516,6 +516,9 @@ impl<P> Port<P> {
         let idle = now >= self.free_at && !self.armed;
         if idle {
             self.serve(now, out);
+        } else if self.queue_length() > 0 {
+            // no timer is set if the packet on the wire left only paused classes behind
+            self.arm(now, out);
         }
         idle
     }
@@ -941,5 +944,27 @@ mod tests {
         assert!(port.tx_done(us(4), &mut log));
         assert_eq!(log.sent, [0, 1, 2]);
         assert_eq!(port.counters().pauses, 1);
+    }
+
+    /// a pause ends while a packet of another class is on the wire: what waited goes next, and
+    /// not whatever comes in once the port is free
+    #[test]
+    fn a_class_goes_on_after_the_packet_of_another() {
+        let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
+        let mut port = Port::new(0, link, &[Queue::new(1 << 20); 2], Random::new(0, 0, 0));
+        let mut log = Log::default();
+        let ns = |ns| Time::ZERO + Duration::from_ns(ns);
+        let data = Packet {
+            class: 1,
+            ..packet(0, 0, 0)
+        };
+        port.pause(ns(0), 1, true, &mut log);
+        port.enqueue(ns(0), data, &mut log);
+        port.enqueue(ns(0), packet(0, 0, 1), &mut log);
+        assert_eq!((log.sent.len(), log.timers.len()), (1, 0));
+        port.pause(ns(400), 1, false, &mut log);
+        assert_eq!(log.timers, [Duration::from_ns(600)]);
+        assert!(port.tx_done(ns(1_000), &mut log));
+        assert_eq!(log.sent, [1, 0]);
     }
 }

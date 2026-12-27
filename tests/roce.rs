@@ -276,6 +276,51 @@ fn a_lossless_class_loses_nothing() {
     assert_eq!(ran.done().len(), 1);
 }
 
+/// two switches with four hosts each. all others send to host 4, which pauses the link between
+/// the switches, and hosts 5 to 7 send the other way, so that ACKs share that link in a class
+/// that is not paused. what waits out a pause leaves before what comes later, also if the
+/// pause ends while an ACK is on the wire, which they often are at the length of a data packet
+#[test]
+fn a_paused_flow_stays_in_order() {
+    let config = Config {
+        ack_class: 0,
+        ack_size: 1_048,
+        ..CONFIG
+    };
+    let mut network = Network::with_program(1, Telemetry);
+    network.buffer(Buffer {
+        pfc: Some(Pfc {
+            classes: 1 << 1,
+            xoff: Xoff::Bytes(20_000),
+            resume: 0,
+        }),
+        ..Buffer::new(1 << 24)
+    });
+    let switches = [(); 2].map(|()| network.switch(Duration::ZERO));
+    let queues = [ROOMY.0; 2];
+    (network.link(switches[0], switches[1], LINK, &queues)).unwrap();
+    for host in 0..8 {
+        let transport = Roce::new(config, FixedRate(LINE));
+        (network.host(switches[host / 4], LINK, (&queues, &queues), transport, ())).unwrap();
+    }
+    let incast = [0, 1, 2, 3, 5, 6, 7].map(|from| (from, 4, 0));
+    for (from, to, id) in incast.into_iter().chain([(5, 0, 1), (6, 1, 1), (7, 2, 1)]) {
+        let (dst, size) = (HostId(to), 500_000);
+        let flow = Flow { dst, id, size };
+        network.start(Time::ZERO, HostId(from), flow).unwrap();
+    }
+    let mut trace = Vec::new();
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    run.run(Time::MAX, &mut trace).unwrap();
+    let went_back = |(_, _, record): &(_, _, model::Record<Record>)| {
+        matches!(record, model::Record::Transport(Record::WentBack { .. }))
+    };
+    assert_eq!(
+        (trace.len(), trace.iter().filter(|r| went_back(r)).count()),
+        (10, 0)
+    );
+}
+
 /// one CNP, 1 us after the start, for a sender that looks every 4 us. alpha begins at 1 and
 /// is updated every microsecond without another. the cut halves the rate by alpha as it is
 /// then, and 900 us later the rate goes half the way back
