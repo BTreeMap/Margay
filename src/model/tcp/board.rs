@@ -158,10 +158,12 @@ impl Board {
         self.lane.in_flight + others.sum::<u64>()
     }
 
-    /// segments. each may arrive twice, if what was taken for lost was not
-    pub fn retransmits_in_flight(&self) -> u32 {
+    /// segments, and when the first of them left. each may arrive twice, if what was taken
+    /// for lost was not
+    pub fn retransmits_in_flight(&self) -> (u32, Option<Time>) {
         let again = |sent: &&Sent| sent.again && sent.fate == Fate::InFlight;
-        self.segments.iter().filter(again).count() as u32
+        let left = || self.segments.iter().filter(again).map(|sent| sent.at);
+        (left().count() as u32, left().min())
     }
 
     /// bytes the last ACK was the first to tell of
