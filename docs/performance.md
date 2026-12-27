@@ -87,7 +87,7 @@ Ultra Ethernet on 1,024 hosts, the largest case of [reproductions/ue-1.1](../rep
 
 A random graph has short cycles everywhere, so a pass covers a few nanoseconds and gives a node one event or none. The event queues of 0.0.8 took 58 and 218 ns here. A packet network whose switches run port by port has no such cycles. One whose switches share a buffer or run a program that forwards is in between: its lookahead is the delay of about one link. The fat tree of [reproductions/hpcc-2019](../reproductions/hpcc-2019/README.md), with 1 µs a link, is of that kind.
 
-A node without events costs nothing. Three messages that go around in rings of four nodes take 27 ns per event among 32 nodes, 28 among 8,192 and 63 among 262,144.
+A node without events is not visited. Three messages that go around in rings of four nodes take 27 ns per event among 32 nodes, 28 among 8,192 and 63 among 262,144, where it takes longer to find the next node that has one.
 
 ## A long link
 

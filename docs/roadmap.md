@@ -16,7 +16,7 @@ Parameters that describe hardware come from sources of 2026 where such sources e
 
 The kernel:
 
-1. Done: no queue of all events. `Parallel` keeps what is pending for a node with that node and goes over the nodes in passes, and a node without events costs nothing.
+1. Done: no queue of all events. `Parallel` keeps what is pending for a node with that node and goes over the nodes in passes, and a node without events is not visited.
 2. Done: one engine on one thread and on many, and `Sequential` as the reference it is tested against.
 3. Done: a pass costs what its events cost, however long a link is. A packet that is thousands of passes ahead [waits in a heap](performance.md#a-long-link).
 4. Done: a run is [a value](design.md#a-run-is-a-value) that can be copied, and a copy takes other input events. Skipping a steady state and comparing a state with an earlier one build on that ([acceleration.md](acceleration.md)).

@@ -17,15 +17,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tree=${CSG_HTSIM:-$root/target/csg-htsim}
 matrix=$1 window=${2:-15}
 
-if [ ! -e "$tree/sim" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/Broadcom/csg-htsim "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-    # some of the files end their lines with CR LF
-    git -C "$tree" apply --ignore-whitespace "$root/reproductions/swift-2020/htsim.patch"
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/Broadcom/csg-htsim "$commit" \
+    "$root/reproductions/swift-2020/htsim.patch"
 
 program=$tree/sim/datacenter/htsim_swift
 if [ ! -e "$program" ]; then

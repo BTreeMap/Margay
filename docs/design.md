@@ -101,7 +101,7 @@ For example, two hosts hang on one switch with 2 m of cable each. The switch lat
 
 This works only if no shorter cycle avoids the hosts, and a switch that is one node makes one: a packet to the next switch, and whatever that switch sends back. But the output ports of a switch have nothing to do with each other as long as queues have a size of their own. So a port is a node, and whoever sends to a switch looks up in the routes of that switch which of its ports a packet leaves at. Along shortest paths in a leaf-spine or a fat tree a packet that has come down does not go up again, so no cycle of ports is left. A switch whose queues share a buffer, that sends PFC pauses, or whose program forwards packets stays one node. The lookahead of such a network is about the delay of one link. `tests/port_by_port.rs` runs networks both ways and compares when each flow ends, each packet lost, trimmed or dropped, and the counters of each port.
 
-A pass visits nodes cluster by cluster: what comes down to a switch, the hosts there, what leaves them for elsewhere. What a node sends inside its cluster is read a moment later, while it is still in the cache. The first part of a cluster is one step behind the rest within a pass, which changes no bound. A node with nothing pending is not visited and costs nothing: a calendar holds the next pass of every node that has events.
+A pass visits nodes cluster by cluster: what comes down to a switch, the hosts there, what leaves them for elsewhere. What a node sends inside its cluster is read a moment later, while it is still in the cache. The first part of a cluster is one step behind the rest within a pass, which changes no bound. A node with nothing pending is not visited: a calendar holds the next pass of every node that has events.
 
 Threads have a share of the clusters each, and all wait for each other once a pass, or more often where an order within the pass demands it. A result can depend on how a model is divided into nodes, which its author chooses. It cannot depend on passes or threads, which the executor chooses.
 
@@ -181,7 +181,7 @@ A flow has arrived when every byte of it has, and the application hears of it th
 
 A transport is told when the link of one of its ports goes down or comes up. Ultra Ethernet's stops using the port, and its ACKs carry a bit for each port of the receiver whose link is down, so the sender stops using that plane as well. TCP and NDP ignore the call.
 
-What this simplifies. An application cannot cancel a flow. The open-loop transport is done with a flow when its last packet is given to a port, since it hears nothing back, so it counts none as unfinished.
+What this simplifies. An application cannot cancel a flow. The open-loop transport and Homa are done with a flow when its last packet is given to a port, so they count none as unfinished: a receiver of Homa asks for what it lacks and never says that it has all.
 
 ### Congestion control
 

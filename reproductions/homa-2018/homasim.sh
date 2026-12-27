@@ -27,14 +27,9 @@ die() {
     exit 1
 }
 
-fetch() {
-    if [ ! -d "$1/.git" ]; then
-        git init -q "$1"
-        git -C "$1" fetch -q --depth 1 "$2" "$3"
-        git -C "$1" checkout -q FETCH_HEAD
-    fi
-    [ "$(git -C "$1" rev-parse HEAD)" = "$3" ] || die "$1 is not at $3"
-}
+"$root/reproductions/fetch.sh" "$omnetpp" https://github.com/omnetpp/omnetpp "$kernel"
+"$root/reproductions/fetch.sh" "$tree" https://github.com/PlatformLab/HomaSimulation "$commit" \
+    "$root/reproductions/homa-2018/homasim.patch"
 
 # what OMNeT++'s setenv does, which is for bash
 export __omnetpp_root_dir="$omnetpp" PATH="$omnetpp/bin:$PATH"
@@ -43,16 +38,15 @@ simulation=$tree/RpcTransportDesign/OMNeT++Simulation
 program=$simulation/homatransport/src/homatransport
 
 if [ ! -e "$omnetpp/built" ]; then
-    fetch "$omnetpp" https://github.com/omnetpp/omnetpp "$kernel"
     sed 's/^WITH_PARSIM=yes/WITH_PARSIM=no/' "$omnetpp/configure.user.dist" >"$omnetpp/configure.user"
     (cd "$omnetpp" && NO_TCL=true ./configure && make -j"$(nproc)" MODE=release base) \
         >"$omnetpp/build.log" 2>&1 || die "build failed: $omnetpp/build.log"
+    # which configure writes over
+    git -C "$omnetpp" checkout -q -- test/core/runtest
     touch "$omnetpp/built"
 fi
 
 if [ ! -e "$tree/built" ]; then
-    fetch "$tree" https://github.com/PlatformLab/HomaSimulation "$commit"
-    git -C "$tree" apply "$root/reproductions/homa-2018/homasim.patch"
     # the parts of INET that it does not use
     without=
     for part in applications/dhcp applications/ethernet applications/generic applications/httptools \
@@ -76,7 +70,11 @@ if [ ! -e "$tree/built" ]; then
     touch "$tree/built"
 fi
 
-cp "$messages" "$simulation/homatransport/sizeDistributions/HostidSizeInterarrival.txt"
+work=$(mktemp -d)
+sizes=$simulation/homatransport/sizeDistributions/HostidSizeInterarrival.txt
+# the repository has such a file
+trap 'rm -rf "$work"; git -C "$tree" checkout -q -- "$sizes"' EXIT
+cp "$messages" "$sizes"
 cd "$simulation/homatransport/src/dcntopo"
 cat >margay.ini <<END
 include homaTransportConfig.ini
@@ -89,8 +87,6 @@ extends = InFileDist
 **.host[*].transportScheme.unschedPrioResolutionMode = "EXPLICIT"
 **.host[*].transportScheme.explicitUnschedPrioCutoff = "$cutoffs"
 END
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 "$program" -u Cmdenv -c Messages -r 0 -n ..:../../simulations:../../../inet/src \
     -l ../../../inet/src/INET --result-dir="$work" margay.ini >"$work/out" 2>&1 ||
     die "$(tail -n 5 "$work/out")"

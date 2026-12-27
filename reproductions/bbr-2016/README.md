@@ -95,7 +95,7 @@ $ cargo run --release --example bbr_2016 -- loss=1000 queue=5000
 $ cargo run --release --example bbr_2016 -- rtt=10 queue=1000 flows=5 apart=1000 from=40 every=10
 $ cargo run --release --example bbr_2016 -- mbps=10 rtt=40 queue=267 others=1 seconds=260 from=60
 $ reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --mbps=10 --rtt=40 --queue=100 --every=10
-$ git -C target/ns-3 apply "$PWD/reproductions/bbr-2016/rate-sample.patch"
+$ export NS3_PATCH=reproductions/bbr-2016/rate-sample.patch
 ```
 
-After the last line the script builds ns-3 again, with the sample corrected.
+After the last line the script runs a second ns-3, with the sample corrected, which it builds first.

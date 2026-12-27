@@ -10,14 +10,26 @@ mod fabric;
 
 use fabric::{network, refuse, sizes, timed};
 use margay::kernel::{Parallel, Sequential, Time};
-use margay::model::{Device, OpenLoop};
+use margay::model::{Device, HostId, OpenLoop};
 
 const USAGE: &str = "clos: want no numbers, or LEAVES EACH PACKETS [THREADS]";
 
-/// packets each port sent
-fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>) -> u64 {
-    let ports = nodes.flat_map(Device::ports);
-    ports.map(|port| port.counters().packets).sum()
+/// packets all ports sent. each of `hosts` has the `packets` of the flow to it
+fn hops<'a>(
+    nodes: impl Iterator<Item = &'a Device<OpenLoop>>,
+    (hosts, packets): (u32, u64),
+) -> u64 {
+    let (mut hops, mut number) = (0, 0);
+    for node in nodes {
+        hops += (node.ports().map(|port| port.counters().packets)).sum::<u64>();
+        if let Some(host) = node.host() {
+            let from = HostId((number + hosts - hosts / 2) % hosts);
+            assert_eq!(host.transport().received(from, 0).packets, packets);
+            number += 1;
+        }
+    }
+    assert_eq!(number, hosts);
+    hops
 }
 
 /// what one run gave
@@ -32,13 +44,13 @@ struct Ran {
 
 /// `threads` of none: the sequential executor
 fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
-    let hosts = u64::from(leaves) * u64::from(each);
+    let flows = (leaves * each, packets);
     let (inputs, _) = network(leaves, each, packets).build().unwrap();
     let ran = match threads {
         None => {
             let mut run = Sequential::new(inputs);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
-            let (hops, events, end) = (hops(run.nodes()), run.events(), run.now());
+            let (hops, events, end) = (hops(run.nodes(), flows), run.events(), run.now());
             Ran {
                 took,
                 parts: 1,
@@ -50,7 +62,7 @@ fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
-            let (hops, events, end) = (hops(run.nodes()), run.events(), run.now());
+            let (hops, events, end) = (hops(run.nodes(), flows), run.events(), run.now());
             Ran {
                 took,
                 parts: run.threads(),
@@ -62,7 +74,7 @@ fn once(leaves: u32, each: u32, packets: u64, threads: Option<usize>) -> Ran {
     };
     assert_eq!(
         ran.hops,
-        4 * packets * hosts,
+        4 * packets * u64::from(flows.0),
         "every packet over four links"
     );
     ran

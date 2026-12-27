@@ -14,13 +14,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tree=${ASTRA_SIM:-$root/target/astra-sim}
 build=$root/target/astra-sim-margay
 
-if [ ! -e "$tree/CMakeLists.txt" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/astra-sim/astra-sim "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/astra-sim/astra-sim "$commit"
 git -C "$tree" submodule --quiet update --init --depth 1 extern/graph_frontend/chakra \
     extern/helper/fmt extern/helper/spdlog extern/remote_memory_backend/analytical
 
