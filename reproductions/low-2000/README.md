@@ -36,7 +36,7 @@ The packet on the wire is not counted in either. ns-3 rounds the window that a f
 ## To run it again
 
 ```console
-$ cargo run --release --example low_2000 -- 220
-$ cargo run --release --example bbr_2016 -- cc=vegas mbps=10 rtt=40 queue=1000 flows=4 seconds=120 from=40 every=200
+$ cargo run --release --features mimalloc --example low_2000 -- 220
+$ cargo run --release --features mimalloc --example bbr_2016 -- cc=vegas mbps=10 rtt=40 queue=1000 flows=4 seconds=120 from=40 every=200
 $ reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --cc=TcpVegas --mbps=10 --rtt=40 --queue=1000 --flows=4 --seconds=120 --from=40 --every=200
 ```

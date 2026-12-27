@@ -36,7 +36,7 @@ With an RTO of 200 ms margay collapses from two servers on, and ns-2 not always.
 ## To run it again
 
 ```console
-$ cargo run --release --example vasudevan_2009
-$ cargo run --release --example vasudevan_2009 -- 16 200000 200 33000 1
+$ cargo run --release --features mimalloc --example vasudevan_2009
+$ cargo run --release --features mimalloc --example vasudevan_2009 -- 16 200000 200 33000 1
 $ ns reproductions/vasudevan-2009/ns-2.tcl 16 0.2 50 21 1
 ```

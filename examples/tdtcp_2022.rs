@@ -1,7 +1,7 @@
 //! TCP over two networks that take turns, a packet network and, for 180 us in every 1.4 ms, a
 //! circuit (Chen et al., Time-division TCP for Reconfigurable Data Center Networks, SIGCOMM
 //! 2022):
-//!   cargo run --release --example tdtcp_2022 [-- congestion networks weeks]
+//!   cargo run --release --features mimalloc --example tdtcp_2022 [-- congestion networks weeks]
 //! 16 hosts of a rack send to 16 of another. `congestion` is cubic, dctcp, retcp, retcpdyn,
 //! where the switch of the rack makes room ahead of the circuit, or tdtcp: CUBIC with a
 //! window for each network, and a switch that says which is there. `networks` is both,

@@ -1,6 +1,6 @@
 //! five Vegas flows with different RTTs share a link, and each keeps two packets queued (Low,
 //! Peterson and Wang, Understanding TCP Vegas, 2000, Section 6.1.1):
-//!   cargo run --release --example low_2000 [-- seconds]
+//!   cargo run --release --features mimalloc --example low_2000 [-- seconds]
 //! prints for each flow its lowest RTT and its mean RTT in ms, its rate in KB/s and its mean
 //! window in packets, and the mean queue in packets, from 20 s on
 

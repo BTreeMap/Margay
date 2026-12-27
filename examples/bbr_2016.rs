@@ -1,6 +1,6 @@
 //! BBR (Cardwell et al., ACM Queue 2016) and its version 3 (draft-ietf-ccwg-bbr) over one
 //! bottleneck, alone, beside their own kind and beside CUBIC or Reno:
-//!   cargo run --release --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
+//!   cargo run --release --features mimalloc --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
 //! `rtt` is the propagation delay both ways in milliseconds and `queue` the room at the
 //! bottleneck in packets. `loss` packets in a million are lost on it at random. there are
 //! `flows` flows under `cc` and then `others` under `other`, and flow `n` starts after

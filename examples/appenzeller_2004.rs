@@ -1,11 +1,11 @@
 //! the buffer a router needs for many long TCP flows (Appenzeller, Keslassy and McKeown,
 //! SIGCOMM 2004, Section 5.2):
-//!   cargo run --release --example appenzeller_2004
+//!   cargo run --release --features mimalloc --example appenzeller_2004
 //! n long flows share a link of 155 Mb/s behind a buffer of 0.5 to 3 times RTT x C / sqrt(n)
 //! packets, where RTT x C is 1,291 packets. the paper gives how much of the link they use,
 //! from its model, from ns-2 and from a router. this prints margay's beside them.
 //! with arguments it prints one run and changes what the paper does not give:
-//!   cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
+//!   cargo run --release --features mimalloc --example appenzeller_2004 -- 100 64 80 120 1
 //! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
 
 use margay::kernel::{Duration, Parallel, Time};

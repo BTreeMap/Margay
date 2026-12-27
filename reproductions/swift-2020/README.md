@@ -60,8 +60,8 @@ The table shows wall time from start to exit on the machine of [performance.md](
 
 ```console
 $ reproductions/swift-2020/htsim.sh incast.cm
-$ cargo run --release --example swift_2020 -- 8 incast.cm
-$ cargo run --release --example swift_2020_incast
+$ cargo run --release --features mimalloc --example swift_2020 -- 8 incast.cm
+$ cargo run --release --features mimalloc --example swift_2020_incast
 ```
 
 The first run of the script fetches csg-htsim and builds it in `target/`. `gen_incast.py` and `gen_permutation.py` in its `sim/datacenter/connection_matrices` make the flows: `python3 gen_incast.py incast.cm 128 127 2000000 0 1` for 127 hosts to one, with seeds 1, 2 and 3. For the 5,080 flows each line of the matrix is `H->0 start S size 80000` with S from 0 to 99, and both programs take the first window as an argument: `htsim.sh many.cm 1` and `8 many.cm initial=1`.

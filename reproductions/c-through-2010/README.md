@@ -32,5 +32,5 @@ What leaves over a new circuit overtakes what the packet switches still hold, an
 ## To run it again
 
 ```console
-$ cargo run --release --example c_through_2010 -- 256 500
+$ cargo run --release --features mimalloc --example c_through_2010 -- 256 500
 ```

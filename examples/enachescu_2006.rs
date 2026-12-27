@@ -1,10 +1,10 @@
 //! a router with a buffer of ten packets (Enachescu et al., INFOCOM 2006):
-//!   cargo run --release --example enachescu_2006 [-- figure]
+//!   cargo run --release --features mimalloc --example enachescu_2006 [-- figure]
 //! long TCP flows with at most 32 packets of 1,000 bytes in flight share a link, with RTTs
 //! evenly from 80 to 120 ms. prints the throughput of the link over its capacity, as Figures 1,
 //! 3, 4 and 5(b) of the paper do, for Reno and for Reno that paces its window over an RTT.
 //! with arguments it prints one run:
-//!   cargo run --release --example enachescu_2006 -- reno 40 100 10 1000 32 100 300 1
+//!   cargo run --release --features mimalloc --example enachescu_2006 -- reno 40 100 10 1000 32 100 300 1
 //! is Reno or `paced`, 40 flows, a link of 100 Mb/s, a buffer of 10 packets, access links of
 //! 1,000 Mb/s, a window of 32 packets, counted from 100 s to 300 s, and seed 1
 

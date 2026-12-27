@@ -48,6 +48,6 @@ The paper has figures and few numbers. margay agrees with these of its statement
 ## To run it again
 
 ```console
-$ cargo run --release --example tdtcp_2022 -- tdtcp both
-$ cargo run --release --example tdtcp_2022 -- cubic both
+$ cargo run --release --features mimalloc --example tdtcp_2022 -- tdtcp both
+$ cargo run --release --features mimalloc --example tdtcp_2022 -- cubic both
 ```

@@ -78,8 +78,8 @@ On the machine of [performance.md](../../docs/performance.md), start to exit, th
 ## To run it again
 
 ```console
-$ cargo run --release --example appenzeller_2004
-$ cargo run --release --example appenzeller_2004 -- 100 64 80 120 1
+$ cargo run --release --features mimalloc --example appenzeller_2004
+$ cargo run --release --features mimalloc --example appenzeller_2004 -- 100 64 80 120 1
 $ sudo apt install ns2
 $ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1
 $ ns reproductions/appenzeller-2004/ns-2.tcl 100 64 80 120 1 Reno 0.2 1 20

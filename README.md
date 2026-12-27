@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 ```
 
 ```console
-$ cargo run --release --example dctcp_leaf_spine
+$ cargo run --release --features mimalloc --example dctcp_leaf_spine
 flow to host 4: FCT 16.452 ms
 flow to host 5: FCT 16.452 ms
 flow to host 6: FCT 16.667 ms

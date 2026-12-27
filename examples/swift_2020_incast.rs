@@ -1,6 +1,6 @@
 //! what a window below one packet and the scaling of the target delay do for Swift (Kumar et
 //! al., SIGCOMM 2020, table 3 and figures 17, 21 and 22):
-//!   cargo run --release --example swift_2020_incast [-- near=50 far=0 flows=100 target=25 min=0.001 flow=1 hop=1 buffer=0 over=100]
+//!   cargo run --release --features mimalloc --example swift_2020_incast [-- near=50 far=0 flows=100 target=25 min=0.001 flow=1 hop=1 buffer=0 over=100]
 //! `near` hosts at the receiver's switch and `far` hosts two switches away send it `flows`
 //! long flows each, all links at 50 Gb/s. `target`: base target in us. `min`: the minimum
 //! window in packets. `flow` and `hop`: flow scaling and topology scaling, on or off.

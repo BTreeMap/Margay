@@ -62,8 +62,8 @@ The draft sets 1% as the loss that version 3 is to bear and 2% as the loss at wh
 ## To run it again
 
 ```console
-$ cargo run --release --example bbr_2016 -- cc=bbr3 rtt=50 queue=333 flows=2 from=10 every=1
-$ cargo run --release --example bbr_2016 -- cc=bbr3 queue=833 others=1 seconds=300
-$ cargo run --release --example bbr_2016 -- cc=bbr3 queue=833 flows=2 apart=15000 seconds=300 from=15
-$ cargo run --release --example bbr_2016 -- cc=bbr3 loss=10000 queue=5000
+$ cargo run --release --features mimalloc --example bbr_2016 -- cc=bbr3 rtt=50 queue=333 flows=2 from=10 every=1
+$ cargo run --release --features mimalloc --example bbr_2016 -- cc=bbr3 queue=833 others=1 seconds=300
+$ cargo run --release --features mimalloc --example bbr_2016 -- cc=bbr3 queue=833 flows=2 apart=15000 seconds=300 from=15
+$ cargo run --release --features mimalloc --example bbr_2016 -- cc=bbr3 loss=10000 queue=5000
 ```

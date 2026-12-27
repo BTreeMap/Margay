@@ -129,15 +129,15 @@ On two threads margay takes 704 ms and 731 ms for the permutation.
 
 ```console
 $ htsim_uec -tm connection_matrices/incast.cm -sender_cc_only -end 30000 -seed 1
-$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1
-$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
-$ cargo run --release --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
-$ cargo run --release --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
-$ cargo run --release --example ue_1_1 -- 16 perm_1024n_1024c_0u_2000000b.cm seed=1 spraying=reps evs=128 ack=4000 slow=8
+$ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1
+$ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
+$ cargo run --release --features mimalloc --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
+$ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
+$ cargo run --release --features mimalloc --example ue_1_1 -- 16 perm_1024n_1024c_0u_2000000b.cm seed=1 spraying=reps evs=128 ack=4000 slow=8
 ```
 
 The first argument is the number of ports of a switch: 4, 8 and 16 give 16, 128 and 1,024 hosts.
 
 ```console
-$ cargo run --release --example ue_1_1_cbfc
+$ cargo run --release --features mimalloc --example ue_1_1_cbfc
 ```

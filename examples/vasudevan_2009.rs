@@ -1,5 +1,5 @@
 //! TCP incast, and what a short RTO does for it (Vasudevan et al., SIGCOMM 2009):
-//!   cargo run --release --example vasudevan_2009 [-- servers rto_us blocks buffer seed]
+//!   cargo run --release --features mimalloc --example vasudevan_2009 [-- servers rto_us blocks buffer seed]
 //! a client asks its servers for equal parts of a block of 1 MB, and for the next block once
 //! all have arrived. all have 1 Gb/s at one switch with 32 kB of buffer a port and an RTT of
 //! 100 us, and a server answers after up to 20 us. prints the goodput in Mb/s over 200 blocks

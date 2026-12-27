@@ -1,5 +1,5 @@
 //! what it costs to leave the core of a sprayed fabric out of a run (docs/acceleration.md):
-//!   cargo run --release --example ue_1_1_core [-- threads]
+//!   cargo run --release --features mimalloc --example ue_1_1_core [-- threads]
 //! 128 hosts at 800 Gb/s, Ultra Ethernet with NSCC as uet-htsim has it. the same flows run on
 //! a fat tree and on its edge switches alone. there each is joined to every other by a fast
 //! link with the delay of the way through the core, so that packets queue at the first and at

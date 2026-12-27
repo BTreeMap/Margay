@@ -47,7 +47,7 @@ The other five algorithms do not read the memory.
 
 ```console
 $ reproductions/powertcp-2022/ns-3.sh powertcp
-$ cargo run --release --example powertcp_2022 -- powertcp
+$ cargo run --release --features mimalloc --example powertcp_2022 -- powertcp
 ```
 
 Both print the time since the burst, the throughput of the port and its queue. The first run of the script fetches ns3-datacenter and builds it in `target/`.

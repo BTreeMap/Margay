@@ -5,7 +5,7 @@
 #
 #   benches/turns.sh TIMES 'SIZE' PROGRAM...
 #
-# PROGRAM: what `cargo bench --bench clos --no-run` names, or the same for ndp.
+# PROGRAM: what `cargo bench --features mimalloc --bench clos --no-run` names, or the same for ndp.
 # SIZE: what it takes to run once, 'LEAVES EACH FRAMES [THREADS]' or 'BYTES [THREADS]'.
 # prints each program's times, least first. in turn, because what disturbs a run on a
 # shared machine only adds to its time, and so every build meets the same machine.

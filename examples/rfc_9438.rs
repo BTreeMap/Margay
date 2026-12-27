@@ -1,5 +1,5 @@
 //! the average window of CUBIC under a loss every so many packets (RFC 9438, section 5):
-//!   cargo run --release --example rfc_9438
+//!   cargo run --release --features mimalloc --example rfc_9438
 //! one long flow crosses a link that loses every n-th packet and is never short of room.
 //! the RFC derives the average window, 1.054 (RTT / p)^0.75 segments, and where Reno's
 //! window is larger CUBIC has Reno's. this prints what margay measures beside both and
@@ -8,7 +8,7 @@
 //! loss before found it. a flow that starts above that window comes down to it slowly,
 //! so the last column follows the RFC's window function from the first window measured,
 //! loss by loss, over the losses measured. with arguments it prints one run:
-//!   cargo run --release --example rfc_9438 -- 100 1000000
+//!   cargo run --release --features mimalloc --example rfc_9438 -- 100 1000000
 //! is a round trip of 100 ms and one packet in 1,000,000 lost
 
 use margay::kernel::{Duration, Parallel, Time};

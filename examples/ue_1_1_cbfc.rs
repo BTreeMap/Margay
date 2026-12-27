@@ -1,6 +1,6 @@
 //! PFC and credit-based flow control on cables longer than the buffers were made for (UE 1.1,
 //! section 5.2.2):
-//!   cargo run --release --example ue_1_1_cbfc [-- kilobytes headroom]
+//!   cargo run --release --features mimalloc --example ue_1_1_cbfc [-- kilobytes headroom]
 //! eight hosts on one switch at 800 Gb/s, whose buffer has `kilobytes` for each port. with PFC
 //! `headroom` of them are for what comes after a pause. prints, for each length: the share of
 //! the link that one sender gets, and the packets dropped of seven senders to one receiver

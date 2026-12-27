@@ -1,6 +1,6 @@
 //! RoCEv2 where the MRC paper (arXiv 2605.04333) sets it beside MRC: one plane of 16 hosts
 //! in 4 racks under 4 spines, all at 400 Gb/s, with ECMP and PFC:
-//!   cargo run --release --example mrc_2026_roce [-- ways ms threads]
+//!   cargo run --release --features mimalloc --example mrc_2026_roce [-- ways ms threads]
 //! - balance: the 8 hosts of two racks each send to one of the other two, which fills the
 //!   links between switches (Figure 20)
 //! - victim: 7 hosts send to one, and an eighth to its neighbour (Figures 18 and 21)

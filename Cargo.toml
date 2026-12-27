@@ -11,29 +11,42 @@ keywords = ["network", "simulator", "discrete-event", "verification"]
 categories = ["simulation"]
 include = ["/src", "/README.md", "/LICENSE"]
 
+[features]
+# the allocator of the whole program, which has one alone: so it is the program's to choose
+mimalloc = ["dep:mimalloc"]
+
+[dependencies]
+mimalloc = { version = "3", optional = true }
+
 [[bench]]
 name = "relay"
 harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "clos"
 harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "floor"
 harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "ndp"
 harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "long"
 harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "mixers"
 harness = false
+required-features = ["mimalloc"]
 
 [lints.rust]
 unsafe_code = "forbid"

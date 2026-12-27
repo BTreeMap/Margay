@@ -13,7 +13,7 @@ Each benchmark runs on `Parallel` with one thread and with two, and on `Sequenti
 The least of a few runs cannot show a change of a few percent, so two builds are compared in two other ways.
 
 - Runs in turn. The two builds run one after the other a dozen times or more, so that both meet the machine in the same state, and the least and the median of each are compared (`benches/turns.sh`).
-- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run, for the caches of one core. The fabric and the transport benchmark run once at a given size on request: `cargo bench --bench clos -- 128 64 600 1` for leaves, hosts per leaf, packets per host and threads, and `cargo bench --bench ndp -- 10000000 1` for bytes per host and threads. Two runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels (`benches/count.sh`).
+- Counts. Cachegrind counts the instructions a program runs and simulates its cache misses, the same on every run, for the caches of one core. The fabric and the transport benchmark run once at a given size on request: `cargo bench --features mimalloc --bench clos -- 128 64 600 1` for leaves, hosts per leaf, packets per host and threads, and `cargo bench --features mimalloc --bench ndp -- 10000000 1` for bytes per host and threads. Two runs that differ only in the length of their traffic differ by the work of that traffic, so the setup cancels (`benches/count.sh`).
 
 Both scripts end with an error and print no number if a run fails or prints anything but one result. `benches/test.sh` checks that.
 
@@ -21,7 +21,7 @@ A count of instructions is not a time. In the table below the instructions per p
 
 ## A fabric
 
-`cargo bench --bench clos` runs `benches/clos.rs`: a leaf-spine fabric at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, a switch latency of 250 ns, and hosts that act on a packet 500 ns after its last bit. The last number is an assumption for a NIC and the bus behind it. Every host sends one flow to the host half the fabric away, in packets of 4 KiB of payload, with a new entropy value for each packet. The transport is `OpenLoop`, which sends at link speed without feedback. A packet-hop takes 1.7 events: the arrival, a timer at the sender for one packet in four links, and a timer for about half the packets because they wait behind another at a port.
+`cargo bench --features mimalloc --bench clos` runs `benches/clos.rs`: a leaf-spine fabric at 800 Gb/s with as many spines as hosts per leaf, 2 m cables to hosts, 50 m cables between switches, a switch latency of 250 ns, and hosts that act on a packet 500 ns after its last bit. The last number is an assumption for a NIC and the bus behind it. Every host sends one flow to the host half the fabric away, in packets of 4 KiB of payload, with a new entropy value for each packet. The transport is `OpenLoop`, which sends at link speed without feedback. A packet-hop takes 1.7 events: the arrival, a timer at the sender for one packet in four links, and a timer for about half the packets because they wait behind another at a port.
 
 The table shows the cost per packet-hop for three sizes, about 20 million packet-hops each. The lookahead is 770 ns, the minimum delay from one host to another.
 
@@ -44,7 +44,7 @@ How much a pass holds depends on the delay from host to host. With hosts that ac
 
 ## The floor
 
-`cargo bench --bench floor` runs `benches/floor.rs`: the fabric of `clos` written by hand, to measure what that workload requires on this machine. It has arrays in place of the kernel, no trait, no trace and no checksum. One direction of a link is the time its port may next transmit and a FIFO queue of the packets in flight, 24 bytes each. A port's queue is first in, first out, so a packet's departure is known when it arrives and no timer is needed: a packet takes one step at each node it meets, 1.25 steps per packet-hop. On every run the program first checks, on three small fabrics, that it delivers each flow's last packet at the picosecond margay does.
+`cargo bench --features mimalloc --bench floor` runs `benches/floor.rs`: the fabric of `clos` written by hand, to measure what that workload requires on this machine. It has arrays in place of the kernel, no trait, no trace and no checksum. One direction of a link is the time its port may next transmit and a FIFO queue of the packets in flight, 24 bytes each. A port's queue is first in, first out, so a packet's departure is known when it arrives and no timer is needed: a packet takes one step at each node it meets, 1.25 steps per packet-hop. On every run the program first checks, on three small fabrics, that it delivers each flow's last packet at the picosecond margay does.
 
 The table compares it with one thread of margay.
 
@@ -64,7 +64,7 @@ Three changes that look right make margay slower on this machine or leave it as 
 
 ## A transport
 
-`cargo bench --bench ndp` runs `benches/ndp.rs`: NDP on a fat tree of 432 hosts with htsim's network, 100 Gb/s and a propagation delay of 1 µs per link with no switch latency. Every host sends 10 MB to the host half the network away, 10.6 million events.
+`cargo bench --features mimalloc --bench ndp` runs `benches/ndp.rs`: NDP on a fat tree of 432 hosts with htsim's network, 100 Gb/s and a propagation delay of 1 µs per link with no switch latency. Every host sends 10 MB to the host half the network away, 10.6 million events.
 
 | Executor | ns per event | Wall-clock time, ms |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ Ultra Ethernet on 1,024 hosts, the largest case of [reproductions/ue-1.1](../rep
 
 ## Where passes do not help
 
-`cargo bench --bench relay` runs `benches/relay.rs`. Nodes in a random graph pass tokens around: each node has eight outgoing edges with delays between 5 and 500 ns, and forwards every token it receives on an edge chosen at random. A handler draws one random number, and a token is 32 bytes.
+`cargo bench --features mimalloc --bench relay` runs `benches/relay.rs`. Nodes in a random graph pass tokens around: each node has eight outgoing edges with delays between 5 and 500 ns, and forwards every token it receives on an edge chosen at random. A handler draws one random number, and a token is 32 bytes.
 
 | Nodes | Pending events | One thread, ns per event | Two threads | `Sequential` |
 | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ A node without events is not visited. Three messages that go around in rings of 
 
 ## A long link
 
-`cargo bench --bench long` runs `benches/long.rs`: two sites, each a switch with 16 hosts at 800 Gb/s, and one flow between them at link speed. A pass covers 770 ns, the delay between two hosts of one site, so most of the packets on a link of 1,000 km are thousands of passes ahead. The far end does not look at them before they are within 16 passes. Until then they wait in a heap, and that is what the longer rows pay for.
+`cargo bench --features mimalloc --bench long` runs `benches/long.rs`: two sites, each a switch with 16 hosts at 800 Gb/s, and one flow between them at link speed. A pass covers 770 ns, the delay between two hosts of one site, so most of the packets on a link of 1,000 km are thousands of passes ahead. The far end does not look at them before they are within 16 passes. Until then they wait in a heap, and that is what the longer rows pay for.
 
 | Link, km | Passes ahead | ns per packet-hop |
 | --- | --- | --- |

@@ -81,7 +81,7 @@ As in the paper throughput rises with the access links until the shared link is 
 ## To run it again
 
 ```console
-$ cargo run --release --example enachescu_2006
-$ cargo run --release --example enachescu_2006 -- reno 40 100 10 1000 32 100 300 1
+$ cargo run --release --features mimalloc --example enachescu_2006
+$ cargo run --release --features mimalloc --example enachescu_2006 -- reno 40 100 10 1000 32 100 300 1
 $ ns reproductions/enachescu-2006/ns-2.tcl 40 100 10 1000 32 100 300 1
 ```

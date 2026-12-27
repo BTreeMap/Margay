@@ -57,6 +57,6 @@ BBR uses the least of the circuit in both, because it sets its window by the rat
 ## To run it again
 
 ```console
-$ cargo run --release --example retcp_2020 -- retcp 16 50 150
-$ cargo run --release --example retcp_2020 -- cubic 16 16 0
+$ cargo run --release --features mimalloc --example retcp_2020 -- retcp 16 50 150
+$ cargo run --release --features mimalloc --example retcp_2020 -- cubic 16 16 0
 ```

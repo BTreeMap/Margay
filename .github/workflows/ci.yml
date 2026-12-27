@@ -19,7 +19,8 @@ defaults:
     shell: bash
 
 jobs:
-  # two instruction sets: a run must give one checksum on both
+  # with mimalloc, as margay is recommended. two instruction sets: a run must give one
+  # checksum on both
   check:
     runs-on: ${{ matrix.machine }}
     strategy:
@@ -33,18 +34,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets --features mimalloc
       # the oldest compiler that Cargo.toml promises
-      - run: rustup toolchain install 1.88.0 --profile minimal && cargo +1.88.0 check --locked --lib
-      - run: cargo test --locked
+      - run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 check --locked --lib --features mimalloc
+      - run: cargo test --locked --features mimalloc
       # as users build it: no overflow checks, no debug assertions
-      - run: cargo test --locked --release
-      - run: cargo doc --locked --no-deps
+      - run: cargo test --locked --release --features mimalloc
+      - run: cargo doc --locked --no-deps --features mimalloc
       # the scripts that measure stop on a run that fails
       - run: benches/test.sh
       - run: bindings/c/test.sh
       # what crates.io gets, built from the packed files alone
-      - run: cargo package --locked
+      - run: cargo package --locked --features mimalloc
+
+  # without mimalloc, for programs with an allocator of their own
+  bare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
 
   # what Verus proves of the code that runs
   proofs:
@@ -70,7 +81,7 @@ jobs:
   # to crates.io, if it lacks the version in Cargo.toml
   publish:
     if: github.repository == 'BTreeMap/Margay' && github.ref == 'refs/heads/main'
-    needs: [check, proofs]
+    needs: [check, bare, proofs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

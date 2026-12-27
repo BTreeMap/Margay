@@ -1,11 +1,11 @@
 //! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
-//!   cargo run --release --example mathis_1997
+//!   cargo run --release --features mimalloc --example mathis_1997
 //! one long flow crosses a link that loses its packets and is never short of room. the
 //! paper says its rate is MSS/RTT times C over the square root of the loss rate, and
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
-//!   cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
+//!   cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30
 //! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
 //! of 1,460 bytes and 30 ms each way
 

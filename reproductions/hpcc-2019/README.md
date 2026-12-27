@@ -73,10 +73,10 @@ The table shows CPU time for the whole program at 50% load, on one core of the m
 ## To run it again
 
 ```console
-$ cargo run --release --example hpcc_2019 -- fat.txt flows load=50 >web50.txt
+$ cargo run --release --features mimalloc --example hpcc_2019 -- fat.txt flows load=50 >web50.txt
 $ reproductions/hpcc-2019/ns-3.sh fat.txt web50.txt hpcc 12
-$ cargo run --release --example hpcc_2019 -- fat.txt web50.txt hpcc until=12000
-$ cargo run --release --example hpcc_2019 -- fat.txt web50.txt dcqcn until=12000 ack=1
+$ cargo run --release --features mimalloc --example hpcc_2019 -- fat.txt web50.txt hpcc until=12000
+$ cargo run --release --features mimalloc --example hpcc_2019 -- fat.txt web50.txt dcqcn until=12000 ack=1
 ```
 
 `fat.txt` is `simulation/mix/fat.txt` of the HPCC repository. Both programs print a line for each flow: source, destination, size, start and FCT in nanoseconds, and the least FCT there can be.

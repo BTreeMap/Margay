@@ -1,6 +1,6 @@
 //! what PFC does to flows without congestion control, and with DCQCN (Zhu et al., SIGCOMM
 //! 2015, Figures 3, 4, 8 and 9):
-//!   cargo run --release --example dcqcn_2015 [-- ways threads]
+//!   cargo run --release --features mimalloc --example dcqcn_2015 [-- ways threads]
 //! four racks of five hosts under a Clos network of three tiers, all at 40 Gb/s. each flow
 //! has all the data it can send. ECMP maps the flows in `ways` ways, one per seed, and a
 //! flow has one throughput in each.

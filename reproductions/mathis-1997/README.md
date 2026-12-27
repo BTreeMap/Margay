@@ -48,8 +48,8 @@ This comparison found one error, which is removed. A window grew by RFC 5681's e
 ## To run it again
 
 ```console
-$ cargo run --release --example mathis_1997
-$ cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
+$ cargo run --release --features mimalloc --example mathis_1997
+$ cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30
 ```
 
 The first prints the table and takes about a minute. The second prints one run: losses by chance of one packet in 1,000, every second packet acknowledged, segments of 1,460 bytes and 30 ms each way.

@@ -1,6 +1,6 @@
 //! web search flows over Opera (Mellette et al., NSDI 2020, figure 9): racks joined by
 //! rotor switches, NDP on the paths that the circuits of the moment make:
-//!   cargo run --release --example opera_2020 -- TOPOLOGY FLOWS [until=100] [window=20] [paths=0] [seed=1] [threads=1]
+//!   cargo run --release --features mimalloc --example opera_2020 -- TOPOLOGY FLOWS [until=100] [window=20] [paths=0] [seed=1] [threads=1]
 //! TOPOLOGY and FLOWS are files of the authors' simulator, `topologies/dynexp_*.txt` and
 //! `Figure9_websearch/opera/traffic_gen/*.htsim`. `paths=1`: every packet takes the path
 //! that the topology file names for its racks. without it the network works out all

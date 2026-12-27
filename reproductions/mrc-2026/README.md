@@ -82,10 +82,10 @@ The standard gives an example of how a receiver picks the 64 packets its next SA
 ## To run it again
 
 ```console
-$ cargo run --release --example mrc_2026 -- ports
-$ cargo run --release --example mrc_2026 -- incast steps=1000
-$ cargo run --release --example mrc_2026 -- ring megabytes=64 permille=10
-$ cargo run --release --example mrc_2026_roce -- 10 40
+$ cargo run --release --features mimalloc --example mrc_2026 -- ports
+$ cargo run --release --features mimalloc --example mrc_2026 -- incast steps=1000
+$ cargo run --release --features mimalloc --example mrc_2026 -- ring megabytes=64 permille=10
+$ cargo run --release --features mimalloc --example mrc_2026_roce -- 10 40
 ```
 
 The other experiments of the first are `cables`, `t0`, `t1`, `path` and `balance`. The last command takes seven minutes, and one with 5 in place of 40 half a minute.

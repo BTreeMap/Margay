@@ -1,7 +1,7 @@
 //! the input files of the HPCC authors' simulator (Li et al., SIGCOMM 2019), and of those
 //! made from it:
-//!   cargo run --release --example hpcc_2019 -- TOPOLOGY FLOWS ALGORITHM [until=20000] [seed=1] [threads=1] [ack=0]
-//!   cargo run --release --example hpcc_2019 -- TOPOLOGY flows [load=50] [us=2000] [seed=1]
+//!   cargo run --release --features mimalloc --example hpcc_2019 -- TOPOLOGY FLOWS ALGORITHM [until=20000] [seed=1] [threads=1] [ack=0]
+//!   cargo run --release --features mimalloc --example hpcc_2019 -- TOPOLOGY flows [load=50] [us=2000] [seed=1]
 //! TOPOLOGY and FLOWS are in the format of its `mix/fat.txt` and `mix/flow.txt`. ALGORITHM
 //! is hpcc, dcqcn, timely or dctcp, with the settings of its `run.py`. `ack=1` puts the ACKs
 //! of DCQCN and TIMELY in the class of data, as switches there do. runs until `until`

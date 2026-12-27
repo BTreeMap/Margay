@@ -36,5 +36,5 @@ The pauses go from the last switch back through the spines to the uplinks of the
 One thread takes 160 s for all of it.
 
 ```console
-$ cargo run --release --example dcqcn_2015 -- 40
+$ cargo run --release --features mimalloc --example dcqcn_2015 -- 40
 ```

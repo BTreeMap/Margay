@@ -67,9 +67,9 @@ A receiver that grants to one message at a time waits whenever the sender of tha
 ```console
 $ git clone https://github.com/PlatformLab/HomaSimulation
 $ SIZES=HomaSimulation/RpcTransportDesign/OMNeT++Simulation/homatransport/sizeDistributions
-$ cargo run --release --example homa_2018 -- $SIZES workload=3 left=1 ms=500 warm=50
-$ cargo run --release --example homa_2018 -- $SIZES workload=4 left=1 ms=300 warm=100 load=1000 scheduled=1
-$ cargo run --release --example homa_2018 -- $SIZES workload=3 left=1 ms=5 write=messages.txt each=1 >margay.txt
+$ cargo run --release --features mimalloc --example homa_2018 -- $SIZES workload=3 left=1 ms=500 warm=50
+$ cargo run --release --features mimalloc --example homa_2018 -- $SIZES workload=4 left=1 ms=300 warm=100 load=1000 scheduled=1
+$ cargo run --release --features mimalloc --example homa_2018 -- $SIZES workload=3 left=1 ms=5 write=messages.txt each=1 >margay.txt
 $ reproductions/homa-2018/homasim.sh messages.txt 4 '512 2637 7294' >homasim.txt
 ```
 

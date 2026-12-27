@@ -1,7 +1,7 @@
 //! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
 //! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014) and DRILL (Ghorbani et al.,
 //! SIGCOMM 2017), as ns3-load-balance has them:
-//!   cargo run --release --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
+//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
 //! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga
 //! or drill, `gap` the pause between flowlets in microseconds. runs until `until`

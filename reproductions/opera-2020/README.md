@@ -60,7 +60,7 @@ The links of a host have no delay here, so the threads of a parallel run have li
 
 ```console
 $ reproductions/opera-2020/opera-sim.sh 10 100 >opera.txt
-$ cargo run --release --example opera_2020 -- target/opera-sim/topologies/dynexp_N=108_k=12_1path.txt \
+$ cargo run --release --features mimalloc --example opera_2020 -- target/opera-sim/topologies/dynexp_N=108_k=12_1path.txt \
       target/opera-sim/Figure9_websearch/opera/traffic_gen/flows_10percLLload_1sec_648hosts.htsim \
       until=100 paths=1 >margay.txt
 ```

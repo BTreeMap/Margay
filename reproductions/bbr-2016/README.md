@@ -90,10 +90,10 @@ One flow for 60 s on one core of the machine of [performance.md](../../docs/perf
 ## To run it again
 
 ```console
-$ cargo run --release --example bbr_2016 -- mbps=10 rtt=40 queue=100 every=10
-$ cargo run --release --example bbr_2016 -- loss=1000 queue=5000
-$ cargo run --release --example bbr_2016 -- rtt=10 queue=1000 flows=5 apart=1000 from=40 every=10
-$ cargo run --release --example bbr_2016 -- mbps=10 rtt=40 queue=267 others=1 seconds=260 from=60
+$ cargo run --release --features mimalloc --example bbr_2016 -- mbps=10 rtt=40 queue=100 every=10
+$ cargo run --release --features mimalloc --example bbr_2016 -- loss=1000 queue=5000
+$ cargo run --release --features mimalloc --example bbr_2016 -- rtt=10 queue=1000 flows=5 apart=1000 from=40 every=10
+$ cargo run --release --features mimalloc --example bbr_2016 -- mbps=10 rtt=40 queue=267 others=1 seconds=260 from=60
 $ reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --mbps=10 --rtt=40 --queue=100 --every=10
 $ export NS3_PATCH=reproductions/bbr-2016/rate-sample.patch
 ```

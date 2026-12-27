@@ -57,7 +57,7 @@ The table shows wall time for the whole program with CONGA, on one core of the m
 
 ```console
 $ reproductions/conga-2014/ns-3.sh Conga 0.4 >flows.txt
-$ cargo run --release --example conga_2014 -- flows.txt lb=conga until=800 seed=1
+$ cargo run --release --features mimalloc --example conga_2014 -- flows.txt lb=conga until=800 seed=1
 $ reproductions/conga-2014/ns-3.sh Conga 0.4 true >flows-slow.txt
-$ cargo run --release --example conga_2014 -- flows-slow.txt lb=conga until=800 seed=1
+$ cargo run --release --features mimalloc --example conga_2014 -- flows-slow.txt lb=conga until=800 seed=1
 ```

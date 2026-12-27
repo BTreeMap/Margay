@@ -1,6 +1,6 @@
 //! message slowdown and queues under Homa (Montazeri et al., SIGCOMM 2018) on the paper's
 //! 144 hosts:
-//!   cargo run --release --example homa_2018 -- SIZES [workload=4] [load=800] [ms=100] [warm=20] [scheduled=N] [left=0] [seed=1] [threads=1] [write=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example homa_2018 -- SIZES [workload=4] [load=800] [ms=100] [warm=20] [scheduled=N] [left=0] [seed=1] [threads=1] [write=FILE] [each=0]
 //! SIZES is the directory `sizeDistributions` of github.com/PlatformLab/HomaSimulation, whose
 //! files have the sizes of workloads W1 to W5. messages start for `ms` milliseconds as a
 //! Poisson process at every host, each to another host, so that data, headers and grants take

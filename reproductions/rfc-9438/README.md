@@ -47,8 +47,8 @@ Unit tests in `cubic.rs` check the arithmetic against the RFC's equations: K for
 ## To run it again
 
 ```console
-$ cargo run --release --example rfc_9438
-$ cargo run --release --example rfc_9438 -- 100 100000
+$ cargo run --release --features mimalloc --example rfc_9438
+$ cargo run --release --features mimalloc --example rfc_9438 -- 100 100000
 ```
 
 The first prints both tables and takes about half a minute. The second prints one run: a round trip of 100 ms and one packet in 100,000 lost.

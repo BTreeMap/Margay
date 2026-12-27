@@ -1,6 +1,6 @@
 //! the Ultra Ethernet transport on a fat tree, with uet-htsim's numbers and its
 //! connection matrices:
-//!   cargo run --release --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] [reordering=0] [threads=1]
+//!   cargo run --release --features mimalloc --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] [reordering=0] [threads=1]
 //! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does. `cc` is
 //! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is oblivious, bitmap or recycle, which is that
 //! simulator's `mixed`, or reps. `evs`: how many entropy values a flow has. `ack`: bytes of

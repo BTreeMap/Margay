@@ -1,5 +1,5 @@
 //! NDP on a fat tree, with htsim's numbers and htsim's connection matrices:
-//!   cargo run --release --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=1]
+//!   cargo run --release --features mimalloc --example ndp_2017 -- 4 perm_16n_16c_2MB.cm [seed=1] [gbps=100] [queue=15] [window=15] [threads=1]
 //! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
 //! any number of threads gives the same lines
 

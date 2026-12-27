@@ -1,5 +1,5 @@
 //! the experiments of the MRC paper (arXiv 2605.04333) on failures, incast and loss:
-//!   cargo run --release --example mrc_2026 -- <experiment> [seed=1]
+//!   cargo run --release --features mimalloc --example mrc_2026 -- <experiment> [seed=1]
 //! - ports: two hosts under one T0 lose four of eight links one by one, then all at once
 //!   (Figures 9a and 9b)
 //! - cables: 20 of 256 links between T0s and T1s go down one after another (Figure 9c)
@@ -12,7 +12,7 @@
 //! prints the payload throughput of each flow in Gb/s for every 0.1 ms, where the paper has
 //! seconds.
 //!
-//!   cargo run --release --example mrc_2026 -- ring [megabytes=64] [permille=0] [seed=1]
+//!   cargo run --release --features mimalloc --example mrc_2026 -- ring [megabytes=64] [permille=0] [seed=1]
 //!
 //! an all-reduce over a ring of 64 hosts whose NICs drop `permille` in a thousand of the
 //! packets that come in (Figure 16)

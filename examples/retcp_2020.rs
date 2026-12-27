@@ -1,6 +1,6 @@
 //! TCP over a packet network and, for 180 us in every 4.8 ms, over a circuit eight times as
 //! fast (Mukerjee et al., Adapting TCP for Reconfigurable Datacenter Networks, NSDI 2020):
-//!   cargo run --release --example retcp_2020 [-- congestion small large ahead weeks]
+//!   cargo run --release --features mimalloc --example retcp_2020 [-- congestion small large ahead weeks]
 //! 16 hosts of a rack send to 16 of another. the switch of a rack holds `small` packets for
 //! the other rack, and `large` from `ahead` us before the circuit until it goes. `congestion`
 //! is cubic, reno, dctcp, vegas, bbr or retcp. prints the share of the circuit in use, the

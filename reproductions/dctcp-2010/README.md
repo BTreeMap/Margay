@@ -126,10 +126,10 @@ ns-3's manual says that with its fixed default seed "each run of the program wil
 ## To run it again
 
 ```console
-$ cargo run --release --example dctcp_2010
-$ cargo run --release --example dctcp_2010 -- 40 1
-$ cargo run --release --example dctcp_2010_bottlenecks
-$ cargo run --release --example dctcp_2010_bottlenecks -- 200 1000
+$ cargo run --release --features mimalloc --example dctcp_2010
+$ cargo run --release --features mimalloc --example dctcp_2010 -- 40 1
+$ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks
+$ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks -- 200 1000
 ```
 
 The first prints three rows for each of five senders. The second times 40 flows for one simulated second. The third prints the rows of the two bottlenecks, and the fourth prints them with every second packet acknowledged: the wait for a lone packet and the least minimum RTO of a sender, in milliseconds. Tests check both in release builds. The tests in `tests/tcp.rs` check the first two rows of the first table on every run of CI, each way to shrink a window against what it does in the round trip after a cut, and the loss recovery of the model against arithmetic done by hand.

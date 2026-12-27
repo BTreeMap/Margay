@@ -84,10 +84,10 @@ The table shows wall time for the whole program, one run each, on one core of th
 ## To run it again
 
 ```console
-$ cargo run --release --example pfabric_2013 -- load=800 ms=200
-$ cargo run --release --example pfabric_2013 -- load=800 ms=200 scheme=ideal
-$ cargo run --release --example pfabric_2013 -- incast=50,2000000
-$ cargo run --release --example pfabric_2013 -- incast=50,1000000000 until=50
-$ cargo run --release --example pfabric_2013 -- ms=20 host=0 write=flows.txt each=1
+$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=200
+$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=200 scheme=ideal
+$ cargo run --release --features mimalloc --example pfabric_2013 -- incast=50,2000000
+$ cargo run --release --features mimalloc --example pfabric_2013 -- incast=50,1000000000 until=50
+$ cargo run --release --features mimalloc --example pfabric_2013 -- ms=20 host=0 write=flows.txt each=1
 $ reproductions/pfabric-2013/yaps.sh flows.txt
 ```

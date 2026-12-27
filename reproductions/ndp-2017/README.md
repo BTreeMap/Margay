@@ -79,8 +79,8 @@ $ ./htsim_ndp -nodes 432 -tm perm.cm -strat perm -end 5000000 -linkspeed 10000 -
 ```
 
 ```console
-$ cargo run --release --example ndp_2017 -- 12 perm.cm seed=1
-$ cargo run --release --example ndp_2017 -- 12 perm.cm seed=1 gbps=10 queue=8 window=30
+$ cargo run --release --features mimalloc --example ndp_2017 -- 12 perm.cm seed=1
+$ cargo run --release --features mimalloc --example ndp_2017 -- 12 perm.cm seed=1 gbps=10 queue=8 window=30
 ```
 
 Both print one line per flow with the time its last acknowledgement arrived, in microseconds. With `threads=2` margay runs in partitions on two threads and prints the same lines.

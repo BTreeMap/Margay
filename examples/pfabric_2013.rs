@@ -1,5 +1,5 @@
 //! flow completion times under pFabric (Alizadeh et al., SIGCOMM 2013) on 144 hosts:
-//!   cargo run --release --example pfabric_2013 -- [workload=web-search] [load=600] [scheme=pfabric] [ms=100] [incast=N,BYTES] [host=2500] [window=15] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example pfabric_2013 -- [workload=web-search] [load=600] [scheme=pfabric] [ms=100] [incast=N,BYTES] [host=2500] [window=15] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
 //! flows of the workload, web-search or data-mining, arrive as a Poisson process at `load`
 //! thousandths of the hosts' links for `ms` milliseconds, and all run to their end. with
 //! `incast` N flows of BYTES go to one host at once in their place. `scheme` is pfabric,
