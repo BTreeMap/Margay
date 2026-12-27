@@ -455,8 +455,12 @@ impl<N: Node> Crew<N> {
             } else if let Some(taken) = key {
                 key = keys.next();
                 let rank = (taken.1 >> 32) as u32;
-                let message = cells(out).cell(place).take(taken);
-                note(checksums, at, (time, rank), &message);
+                let cell = cells(out).cell(place);
+                // where it is: one that is looked at once it is taken is copied field by field
+                if let Some(checksums) = checksums {
+                    checksums.event(at, time, rank, cell.message(taken));
+                }
+                let message = cell.take(taken);
                 node.message(now, InEdge(rank - rank::EDGES), message, out);
             }
             if let Some(rule) = out.broken {

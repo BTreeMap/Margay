@@ -301,6 +301,15 @@ impl<M, T> Cell<M, T> {
         first.map(|set| set.timer)
     }
 
+    /// the message of a key, before it is taken
+    #[inline(always)]
+    pub(super) fn message(&self, (_, key): Key) -> &M {
+        match &self.messages[key as u32 as usize] {
+            (_, Slot::Due(_, message)) => message,
+            (_, Slot::Taken) => unreachable!("a key is taken once"),
+        }
+    }
+
     /// the message of a key. each once
     #[inline(always)]
     pub(super) fn take(&mut self, (_, key): Key) -> M {
