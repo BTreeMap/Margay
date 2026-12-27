@@ -95,7 +95,7 @@ impl Case {
         T: Transport<Header: Send, Timer: Send> + Clone + Send,
         T: Transport<Record: Copy + PartialEq + Debug + Send>,
         S: Program<T::Header, Shim = (), Message = Infallible, Timer = Infallible> + Send,
-        S: Program<T::Header, Input = Infallible, Record = Infallible, Egress = ()>,
+        S: Program<T::Header, Input = Infallible, Record = Infallible, Egress: Send>,
     {
         let mut network = Network::with_program(self.seed, program);
         let switch = network.switch(Duration::ZERO);

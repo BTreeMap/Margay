@@ -292,11 +292,13 @@ where
             (Device::SwitchPort(port), Input::LinkDown { outage, .. }) => {
                 port.link_down(now, outage, out);
             }
-            (Device::Ocs(ocs), Input::LinkDown { port, outage }) => {
-                if let Outage::CableCut { until } = outage {
-                    ocs.fiber_cut(now, port, until, out);
-                }
-            }
+            (
+                Device::Ocs(ocs),
+                Input::LinkDown {
+                    port,
+                    outage: Outage::CableCut { until },
+                },
+            ) => ocs.fiber_cut(now, port, until, out),
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
                 ocs.reconfigure(now, [(port, peer)], out);
             }

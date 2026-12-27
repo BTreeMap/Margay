@@ -148,13 +148,12 @@ fn a_lossless_class_goes_on_after_a_cut() {
             let mut run = Both::with_checksum(inputs);
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace).unwrap();
-            let done = trace.iter().filter_map(|(_, _, record)| match record {
+            let last = trace.iter().rev().find_map(|(_, _, record)| match record {
                 Record::Transport(done) => Some((done.src, done.flow, done.fct)),
                 _ => None,
             });
             let alone = (LATENCY + CABLE * 2) + WIRE * 2 + SLOT * 99;
-            let last = done.last().unwrap();
-            assert_eq!(last, (hosts[1], 1, alone), "cut at {cut:?}");
+            assert_eq!(last, Some((hosts[1], 1, alone)), "cut at {cut:?}");
             let device: &Device<OpenLoop> = run.node(nodes.switches[0][0]);
             assert_eq!(device.port(0).queue_length(), 0);
         }
