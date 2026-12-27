@@ -115,18 +115,18 @@ fn done(trace: &Trace) -> Vec<(u32, Duration)> {
     trace.iter().filter_map(of).collect()
 }
 
-/// ports of 1 and 4 Gb/s: a flow of 100 MB takes the time of 5 Gb/s, and a flow with one
+/// ports of 1 and 4 Gb/s: a flow of 20 MB takes the time of 5 Gb/s, and a flow with one
 /// subflow that of 1 Gb/s
 #[test]
 fn a_flow_fills_all_ports() {
     for (subflows, gbps) in [(2, 5), (4, 5), (1, 1)] {
         let mut network = planes(config(subflows), Algorithm::LIA, &[1, 4], LossModel::None);
-        send(&mut network, (0, 1), 0, 100_000_000);
+        send(&mut network, (0, 1), 0, 20_000_000);
         let trace = run(network, Time::MAX).trace;
         let [(0, fct)] = done(&trace)[..] else {
             panic!("one flow");
         };
-        let least = Duration::from_ns(100_000_000 * 8 / gbps);
+        let least = Duration::from_ns(20_000_000 * 8 / gbps);
         let over = fct.as_ps() as f64 / least.as_ps() as f64;
         assert!((1.0..1.1).contains(&over), "{subflows} subflows: {over}");
     }
@@ -176,7 +176,7 @@ fn linked_subflows_take_what_one_flow_does() {
             network.link_from(port).unwrap().delay = Duration::from_us(200);
         }
         send(&mut network, (0, 1), 0, 1 << 40);
-        let ran = run(network, Time::ZERO + Duration::from_s(20));
+        let ran = run(network, Time::ZERO + Duration::from_s(4));
         ran.host(0).transport().snd_una(0).unwrap() as f64
     };
     let one = rate(1, Algorithm::LIA);
