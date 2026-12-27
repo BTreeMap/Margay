@@ -6,7 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Buffer, Flow, Link, Multipath, Network, OpenLoop, Queue, Random, Record, open_loop,
+    Buffer, Flow, Link, Multipath, Network, NetworkError, OpenLoop, Queue, QueueDiscipline, Random,
+    Record, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -34,6 +35,11 @@ fn walked(switches: u32, links: &[(u32, u32)]) -> BTreeSet<Vec<u32>> {
 /// the switches that a packet with entropy value `entropy` passes from a host at switch 0
 /// to a host at the last one, and the paths the directory counts between them
 fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
+    one_way(switches, links, entropy, false)
+}
+
+/// `taken`, or the same from the last switch to the first: by number all the same
+fn one_way(switches: u32, links: &[(u32, u32)], entropy: u32, back: bool) -> (Vec<u32>, u32) {
     let mut network = Network::new(1);
     network.multipath(Multipath::SourceRouting);
     let made: Vec<_> = (0..switches)
@@ -48,13 +54,14 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
         host.unwrap()
     });
+    let [src, dst] = if back { [hosts[1], hosts[0]] } else { hosts };
     // the open-loop sender gives a flow its id as entropy value
     let flow = Flow {
-        dst: hosts[1],
+        dst,
         id: entropy,
         size: 1,
     };
-    network.start(Time::ZERO, hosts[0], flow).unwrap();
+    network.start(Time::ZERO, src, flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     let ends = [hosts[0], hosts[1]].map(|host| nodes.directory.address(host, 0).unwrap());
     let paths = nodes.directory.paths(ends[0], ends[1]);
@@ -138,6 +145,49 @@ fn random_layers_are_routed_in_full() {
         most = most.max(names_every_path(switches, &links));
     }
     assert!(most > 20, "the largest has {most} paths");
+}
+
+/// a leaf-spine fabric, and a fat tree of 2 pods, whose links were made in any order: a number
+/// names the same path in both directions
+#[test]
+fn a_path_of_a_clos_has_one_number_in_both_directions() {
+    let leaf_spine: Vec<_> = (1..5).flat_map(|spine| [(0, spine), (spine, 5)]).collect();
+    // edge 0, aggregation 1 and 2, cores 3 to 6, aggregation 7 and 8, edge 9
+    let mut fat_tree = vec![(0, 1), (0, 2), (7, 9), (8, 9)];
+    for core in 3..7 {
+        let plane = (core - 3) / 2;
+        fat_tree.extend([(1 + plane, core), (core, 7 + plane)]);
+    }
+    let mut random = Random::new(1, 0, 0);
+    for (switches, links) in [(6, leaf_spine), (10, fat_tree)] {
+        for _ in 0..20 {
+            let mut links = links.clone();
+            links.sort_by_cached_key(|_| random.next());
+            for entropy in 0..4 {
+                let there = one_way(switches, &links, entropy, false);
+                assert_eq!(there.1, 4);
+                assert_eq!(there, one_way(switches, &links, entropy, true), "{links:?}");
+            }
+        }
+    }
+}
+
+/// source routing uses up the entropy value, by which the queue of pFabric knows a flow
+#[test]
+fn the_queue_of_pfabric_is_refused_under_source_routing() {
+    let build = |multipath| {
+        let mut network: Network<OpenLoop> = Network::new(1);
+        network.multipath(multipath);
+        let [a, b] = [(); 2].map(|()| network.switch(Duration::ZERO));
+        let queue = Queue {
+            discipline: QueueDiscipline::Pfabric,
+            ..Queue::new(1 << 20)
+        };
+        network.link(a, b, LINK, &[queue]).unwrap();
+        network.build().map(|_| ()).err()
+    };
+    assert_eq!(build(Multipath::Ecmp), None);
+    assert_eq!(build(Multipath::SourceRouting), Some(NetworkError::Pfabric));
 }
 
 /// three cables between two switches. each cut from either end takes one path of three

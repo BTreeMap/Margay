@@ -3,9 +3,9 @@
 //! credits on every link, so that the data they bring fits the link the other way, and drop
 //! those beyond it. a receiver paces the credits of each flow, and once an RTT sets their rate
 //! by how many were dropped.
-//! credits are to take the path of the data backwards, as they do where there is one path, and
-//! with `Multipath::SourceRouting`: the entropy value of a flow is its id. they go in class 0,
-//! which needs a `Shaper` at every port, at those of hosts too, and all else in class 1.
+//! credits take the path of the data backwards: the entropy value of a flow is its id, and
+//! routes have to be symmetric. credits go in class 0, which needs a `Shaper` at every port,
+//! at those of hosts too, and all else in class 1.
 //! simplified: a receiver confirms that a flow has arrived, which the paper leaves to TCP
 //! above it
 
@@ -478,6 +478,8 @@ impl Transport for ExpressPass {
     type Header = Segment;
     type Timer = Timer;
     type Record = Done;
+
+    const SYMMETRIC_ROUTING: bool = true;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = (nic.directory().address(flow.dst, 0))

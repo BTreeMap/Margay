@@ -42,6 +42,10 @@ pub trait Transport: Sized {
     type Timer: Hash + Clone;
     type Record;
 
+    /// packets between two hosts have to take the same links in both directions, if they have
+    /// the same entropy value. a network where they do not is not built
+    const SYMMETRIC_ROUTING: bool = false;
+
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`

@@ -160,7 +160,7 @@ pub enum QueueDiscipline {
     Fifo,
     /// by `Packet::rank` (Alizadeh et al., SIGCOMM 2013): the packet of least rank names a
     /// flow, and the first packet here of that flow is sent. the packet of greatest rank is
-    /// dropped
+    /// dropped. packets are of one flow if they have the same addresses and entropy value
     Pfabric,
 }
 

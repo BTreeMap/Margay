@@ -8,7 +8,7 @@ use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
 use super::ocs::{Fiber, Ocs, RotorSchedule};
 use super::packet::{Address, CONTROL};
-use super::port::{Link, Outage, Port, Queue, Speed, WhileDown};
+use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
@@ -155,6 +155,11 @@ pub enum NetworkError {
     Lossless(SwitchId),
     /// a circuit between these ports, whose fibers differ in speed
     Circuit(OcsId, u32, u32),
+    /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
+    /// links they came on, between these two
+    Asymmetric(SwitchId, SwitchId),
+    /// `QueueDiscipline::Pfabric` with `Multipath::SourceRouting`
+    Pfabric,
     Input(InputError),
 }
 
@@ -195,6 +200,17 @@ impl std::fmt::Display for NetworkError {
                     ocs.0
                 )
             }
+            NetworkError::Asymmetric(a, b) => {
+                write!(
+                    f,
+                    "asymmetric routes between switches {} and {}: source routing in a Clos wired alike everywhere has none",
+                    a.0, b.0
+                )
+            }
+            NetworkError::Pfabric => write!(
+                f,
+                "the queues of pFabric tell flows apart by what source routing uses up"
+            ),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -682,12 +698,107 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// what a table says of `hops`: only source routing looks behind the next hop
     fn weighed(&self, hops: &[(u32, u32)], paths: &[u32]) -> Vec<(u32, u32)> {
-        let behind = |next: u32| match self.multipath {
-            Multipath::Ecmp | Multipath::RoundRobin => 1,
-            Multipath::SourceRouting => paths[next as usize],
+        if self.multipath != Multipath::SourceRouting {
+            return hops.iter().map(|(port, _)| (*port, 1)).collect();
+        }
+        let mut hops = hops.to_vec();
+        hops.sort_by_key(|(port, next)| (*next, *port));
+        let behind = |(port, next): (u32, u32)| (port, paths[next as usize]);
+        hops.into_iter().map(behind).collect()
+    }
+
+    /// what is at the far end of the cable or circuit of each port of a switch, if that is a
+    /// switch: its number, and the port there
+    fn far_ends(&self) -> Vec<Vec<Option<(u32, u32)>>> {
+        let ports = |(_, ports): &(_, Vec<End>)| vec![None; ports.len()];
+        let mut far: Vec<Vec<_>> = self.switches.iter().map(ports).collect();
+        let mut fibers = vec![Vec::new(); self.optical.len()];
+        let mut next = vec![0; self.switches.len()];
+        let mut join = |a: (u32, u32), b: (u32, u32)| {
+            far[a.0 as usize][a.1 as usize] = Some(b);
+            far[b.0 as usize][b.1 as usize] = Some(a);
         };
-        let hops = hops.iter();
-        hops.map(|(port, next)| (*port, behind(*next))).collect()
+        for cable in &self.cables {
+            let ends = cable.ends.map(|end| match end {
+                End::Switch(switch) => {
+                    let port = &mut next[switch as usize];
+                    *port += 1;
+                    Some((switch, *port - 1))
+                }
+                End::Host(_) | End::Ocs(..) => None,
+            });
+            match (ends, cable.ends[1]) {
+                ([Some(a), Some(b)], _) => join(a, b),
+                ([Some(a), None], End::Ocs(ocs, _)) => fibers[ocs as usize].push(a),
+                _ => {}
+            }
+        }
+        for (optical, fibers) in self.optical.iter().zip(fibers) {
+            for (port, path) in optical.ports.iter().enumerate() {
+                if let Some(peer) = path.peer {
+                    join(fibers[port], fibers[peer as usize]);
+                }
+            }
+        }
+        far
+    }
+
+    /// every path between two switches with hosts is the same in both directions
+    fn check_symmetry(&self, routes: &[Routes], directory: &Directory) -> Result<(), NetworkError> {
+        let far = self.far_ends();
+        let mut edges: Vec<u32> = (self.hosts.iter())
+            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let hop = |at: u32, to: u32, path: u32| {
+            let (port, path) = routes[at as usize].step(to, path)?;
+            Some(((at, port), far[at as usize][port as usize]?, path))
+        };
+        // the hops of path `path` from `a` to `b`, and back
+        let symmetric = |a: u32, b: u32, path: u32| {
+            let (mut at, mut rest, mut hops) = (a, path, Vec::new());
+            while at != b {
+                let Some((near, far, path)) = hop(at, b, rest) else {
+                    return false;
+                };
+                hops.push((near, far));
+                (at, rest) = (far.0, path);
+            }
+            rest = path;
+            hops.into_iter().rev().all(|(near, far)| {
+                let back = hop(far.0, a, rest);
+                back.is_some_and(|(from, to, path)| {
+                    rest = path;
+                    (from, to) == (far, near)
+                })
+            })
+        };
+        for (number, a) in edges.iter().enumerate() {
+            for b in &edges[number + 1..] {
+                let at = |switch| Address { switch, port: 0 };
+                let paths = directory.paths(at(*a), at(*b));
+                let source_routed = self.multipath == Multipath::SourceRouting;
+                if paths > 1 && !source_routed || !(0..paths).all(|path| symmetric(*a, *b, path)) {
+                    return Err(NetworkError::Asymmetric(SwitchId(*a), SwitchId(*b)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// pFabric's queue tells flows apart by entropy values, which source routing uses up
+    fn check_pfabric(&self) -> Result<(), NetworkError> {
+        let mut queues = self
+            .cables
+            .iter()
+            .flat_map(|cable| cable.queues.iter().flatten());
+        match self.multipath == Multipath::SourceRouting
+            && queues.any(|queue| queue.discipline == QueueDiscipline::Pfabric)
+        {
+            true => Err(NetworkError::Pfabric),
+            false => Ok(()),
+        }
     }
 
     fn finish(&self, drafts: Vec<Draft>, tables: &mut BTreeSet<Arc<Table>>) -> Vec<Routes> {
@@ -891,7 +1002,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
         self.check_lossless()?;
         self.check_circuits()?;
+        self.check_pfabric()?;
         let (routes, directory, leaves) = self.routes();
+        if T::SYMMETRIC_ROUTING {
+            self.check_symmetry(&routes, &directory)?;
+        }
         let directory = Arc::new(directory);
         let mut nodes = 0;
         let mut take = |count: usize| {
