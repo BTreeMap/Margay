@@ -19,8 +19,8 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `swift(..).initial_window` | 15 packets | `cwnd` in `main_swift.cpp` |
 | `swift(..).additive_increase`, `.decrease_factor`, `.max_decrease` | 1, 0.8, 0.5 | `_ai`, `_beta` and `_max_mdf` in `swift.cpp`, each a guess by its comment |
 | `swift(..).min_cwnd` and `.max_cwnd` | 0.0025 and 1,000 packets | `_min_cwnd` of 10 bytes and `_max_cwnd` there |
-| `swift(..).base_target` | 20 us, and one `hop_target` | `_base_delay` there. It adds its `_h` for each link, one more than switches |
+| `swift(..).base_target` | 20 µs, and one `hop_target` | `_base_delay` there. It adds its `_h` for each link, one more than switches |
 | `swift(..).hop_target` | 3,053,435 ps | `_h` there, `_base_delay` over 6.55 |
-| `swift(..).flow_scaling` | 100 us from 0.1 to 100 packets | `_fs_range`, `_fs_min_cwnd` and `_fs_max_cwnd` there |
+| `swift(..).flow_scaling` | 100 µs from 0.1 to 100 packets | `_fs_range`, `_fs_min_cwnd` and `_fs_max_cwnd` there |
 
-reproductions/ndp-2017 and reproductions/swift-2020 compare the two simulators with these numbers.
+[reproductions/ndp-2017](../../../reproductions/ndp-2017/README.md) and [reproductions/swift-2020](../../../reproductions/swift-2020/README.md) compare the simulators with these values.

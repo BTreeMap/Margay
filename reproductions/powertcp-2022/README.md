@@ -1,18 +1,18 @@
 # PowerTCP
 
-[PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki) (Addanki, Michel and Schmid, NSDI 2022) sets a flow's window from the product of the queue and its rate of change, which each switch writes into the packets. Figure 4 of the paper sends an incast through one port and compares six algorithms. The authors [published](https://github.com/inet-tub/ns3-datacenter) their ns-3. On the same incast the peak queue in margay is within 3% of theirs for all six, and the queue over the whole time within 2%.
+[PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki) (Addanki, Michel and Schmid, NSDI 2022) sets the window of a flow from the queue length and its gradient, which switches write into the packets. Figure 4 of the paper compares 6 algorithms under a 10:1 incast. We run the same incast in margay and in the ns-3 that the authors [published](https://github.com/inet-tub/ns3-datacenter). For all 6 algorithms the peak queue agrees within 3% and the average queue within 2%.
 
-## What was run
+## Setup
 
-margay is `examples/powertcp_2022.rs` with the preset `ns3-datacenter-4dd55d8`. The reference is the authors' `powertcp-evaluation-burst` at commit `4dd55d8` with their configuration, run by [ns-3.sh](ns-3.sh).
+One host sends to another on the same switch at 25 Gb/s. After 2 ms, 10 more hosts start sending to it at once, and no flow ends. We sample the port to the receiver every 6.96 µs for 2 ms. All flows use RoCEv2 with a window of rate × base RTT, as the authors' script sets it.
 
-One host sends to another on the same switch at 25 Gb/s. 2 ms later ten more hosts begin to send to it at once, each with a flow that does not end. The port to the receiver is sampled every 6.96 µs for 2 ms. All flows use RoCEv2 with a window of what their rate sends in a base RTT, as the authors' script sets it.
+The reference is the authors' `powertcp-evaluation-burst` at commit `4dd55d8` with their configuration, run by [ns-3.sh](ns-3.sh). margay is `examples/powertcp_2022.rs` with the preset [`ns3-datacenter-4dd55d8`](../../src/model/presets/ns3-datacenter-4dd55d8.md).
 
 ## Results
 
-The table gives the largest queue at the port, the area under the queue, its mean in the second millisecond, and the bytes the port could have sent from 20 µs on and did not.
+The table shows the peak queue, the integral of the queue over time, the mean queue in the second millisecond, and the bytes the port could have sent after the first 20 µs but did not.
 
-| Algorithm | Simulator | Peak queue, kB | Queue over time, B·s | Mean after 1 ms, kB | Not sent, kB |
+| Algorithm | Simulator | Peak queue, kB | Queue integral, B·s | Mean after 1 ms, kB | Lost throughput, kB |
 | --- | --- | --- | --- | --- | --- |
 | HPCC | ns-3 | 543.9 | 61.9 | 1.6 | 354 |
 | | margay | 540.6 | 61.3 | 1.4 | 368 |
@@ -27,27 +27,23 @@ The table gives the largest queue at the port, the area under the queue, its mea
 | DCTCP | ns-3 | 600.5 | 453.7 | 160.8 | 50 |
 | | margay | 591.1 | 447.9 | 161.5 | 55 |
 
-Both give the paper's result. PowerTCP and θ-PowerTCP have the smallest queue and lose the least throughput after it. HPCC drains the queue as well but leaves the port idle for a while, and TIMELY and DCQCN neither hold the queue down nor keep the port busy.
-
-A run takes 0.44 s in ns-3 and 7 ms in margay, one thread each.
+Both reproduce the paper's result. PowerTCP and θ-PowerTCP have the smallest queues and lose little throughput. HPCC drains the queue too, but leaves the link idle for a while. DCTCP keeps the link busy with a longer queue, and TIMELY and DCQCN neither control the queue nor keep the link busy.
 
 ## The first ACK of a flow
 
-PowerTCP takes the change of a queue from two ACKs. In the published code the first ACK of a flow is compared with memory that nothing has written, so what a flow does first depends on what was there. Three runs with one configuration gave a peak queue of 225.6, 240.9 and 243.1 kB. [ns3-datacenter.patch](../ns3-datacenter.patch) sets that memory to zero, and every run then gives 312.8 kB. The table has the patched runs. `KEEP_HOPS=1` runs the code as it was published.
-
-The other five algorithms do not read the memory.
+PowerTCP needs 2 ACKs to compute the gradient of a queue. The published code compares the first ACK of a flow with uninitialized memory, so the start of a flow is not deterministic: 3 runs with one configuration had a peak queue of 225.6, 240.9 and 243.1 kB. [ns3-datacenter.patch](../ns3-datacenter.patch) initializes that memory to 0, and every run then has 312.8 kB. The table shows the patched code. `KEEP_HOPS=1` runs it as published. The other 5 algorithms do not read this memory.
 
 ## Differences
 
-- DCQCN and DCTCP peak 1.5% lower in margay. Both read random marks, and margay draws other numbers.
-- margay's telemetry is exact. The header of the reference rounds a queue to 80 bytes, bytes sent to 128 and time to 1 ns.
-- Figure 4 also has an incast of 255 flows, which was not run.
+- DCQCN and DCTCP have a 1.5% lower peak in margay. Both react to random ECN marks, and the random numbers differ.
+- margay's telemetry is exact. The INT header of the reference has units of 80 bytes for the queue, 128 bytes for bytes sent and 1 ns for time.
+- Not run: the 255:1 incast of Figure 4.
 
-## To run it again
+## How to run
 
 ```console
 $ reproductions/powertcp-2022/ns-3.sh powertcp
 $ cargo run --release --features mimalloc --example powertcp_2022 -- powertcp
 ```
 
-Both print the time since the burst, the throughput of the port and its queue. The first run of the script fetches ns3-datacenter and builds it in `target/`.
+Both print the time since the start of the incast, the throughput of the port and its queue. The first run of the script fetches ns3-datacenter and builds it in `target/`.

@@ -2,26 +2,72 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-A run gives the same events in the same order on any number of threads, which CI checks on x86-64 and on ARM64. One part of that is [proved](https://github.com/BTreeMap/Margay/blob/main/docs/design.md#proofs), of the code that runs: with several threads or one, no message comes late for its node. A run can be copied at any time, so a network is warmed up once for many cases that differ in what follows. The models have been compared with twenty-six papers and standards so far, where possible against the simulators of their authors on the same flows.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its results are within a few percent of the simulators that the original papers used, and it is 2.6x to 25x faster than htsim and 24x to 162x faster than ns-3.
 
-margay is early: the interfaces change until 0.1.0.
+## Features
 
-## What it models
+- The same seed gives the same events on 1 thread or many, on x86-64 and on ARM64. CI checks this on every commit.
+- Every packet is simulated on every link. There is no global event queue: each switch port runs ahead by the minimum delay from host to host, which makes a run faster on 1 thread as well.
+- A run can be copied at any time. Warm up a network once, then fail a link, add a flow or reconfigure a circuit in each copy.
+- Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state and message its neighbors.
+- Presets hold the parameters of papers, standards, kernels and other simulators, with a note that says where each value was read.
+- [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
 
-- Ultra Ethernet's transport (UE 1.1) with NSCC and with receiver credit (RCCC), packet trimming, and packet spraying by entropy value, REPS among the ways to do it. MRC, which leaves a path or a port that fails.
-- RoCEv2 with go-back-N and with HPCC, DCQCN, TIMELY, DCTCP, PowerTCP or Swift. NDP and Homa.
-- TCP with Reno, CUBIC, DCTCP, Vegas or BBR in versions 1 and 3, with NewReno or with SACK and RACK-TLP, with pacing, and with pFabric's priorities. TDTCP, with a window for each of several networks that take turns.
-- Switches with ECMP, source routing or packet spraying, store-and-forward or cut-through. Ports with traffic classes by strict priority or deficit round robin, ECN, trimming and queues by rank. Shared buffers with dynamic thresholds, PFC, and the credit-based flow control of UE 1.1. Links with random loss, and link layer retry.
-- Programs in switches: telemetry in packets, CSIG of UE 1.1, which reaches the sender with the ACK, forwarding with state such as CONGA, LetFlow and DRILL, packets held back, and messages from switch to switch.
-- Optical circuit switches with a reconfiguration delay and a receiver lock time: over a schedule, with routes that follow it as in Opera, or by demand, with a controller that racks report to, beside packet switches or without.
-- Hosts with a port on each of several planes, and links and switches that fail.
-- Leaf-spine fabrics in one plane or several, fat trees, and topologies from the files of the HPCC authors' simulator. Flow arrivals from published size distributions, connection matrices as htsim reads them, and a ring all-reduce.
-- Training workloads: [ASTRA-sim](https://github.com/astra-sim/astra-sim) runs on margay through its [interface in C](https://github.com/BTreeMap/Margay/tree/main/bindings).
-- Presets for all of these: each is named for the paper, standard, kernel or chip its values come from, with a note that says where they were read ([presets](https://github.com/BTreeMap/Margay/tree/main/src/model/presets)).
+The table lists what margay models.
+
+| Area | Included |
+| --- | --- |
+| Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift), NDP, Homa, pFabric |
+| TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, RACK-TLP, pacing, TDTCP |
+| Switches | ECMP, source routing, packet spraying, cut-through, priorities, deficit round robin, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
+| Switch programs | CONGA, LetFlow, DRILL, in-band telemetry, CSIG |
+| Optical circuit switches | rotor schedules, demand-aware circuits, reconfiguration and lock time |
+| Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
+| Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
+
+margay is early: interfaces can change until 0.1.0. [limits.md](https://github.com/BTreeMap/Margay/blob/main/docs/limits.md) lists what is not modeled.
+
+## Validation
+
+We have reproduced results of [26 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+
+The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
+
+| Mechanism | Scenario | Simulator | Agreement | Speedup |
+| --- | --- | --- | --- | --- |
+| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 2.6x to 9.4x |
+| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 24x to 35x |
+| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 5.4x to 6.9x |
+| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 143x |
+| State in switches | CONGA, LetFlow and DRILL, 32 hosts | ns-3 of the Hermes authors | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 | 46x to 50x |
+| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.1x to 9.9x |
+
+Two simulators can share an error, so the second compares margay with hardware and with analysis.
+
+| Mechanism | Scenario | Reference | Agreement |
+| --- | --- | --- | --- |
+| Failures | MRC at 800 Gb/s with failed ports, paths and switches | hardware in the MRC paper | a failed port or ToR switch costs 12.5% of the throughput, a failure in the core nothing |
+| TCP over circuits | TDTCP and CUBIC on a hybrid network | testbed in the TDTCP paper | TDTCP has 26% more throughput, and 24% on the testbed |
+| Queue dynamics | DCTCP with 2, 10 and 40 flows | analysis in the DCTCP paper | max queue within 1 packet |
+| Model-based TCP | BBRv3 beside CUBIC, 7 buffer sizes | Linux on a testbed | Jain's index within 0.07 for 6 sizes, 0.12 for the other |
+
+Each reproduction has a page with the setup, the results, the differences and their causes, and the commands.
+
+## Performance
+
+On 1 core of a 2.3 GHz Xeon a packet takes 59 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 105 ns with 8,192 hosts. On 2 cores it takes 34 and 58 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 1.6 s on 1 core and 0.6 s on 2, and 13.8 s in uet-htsim. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+
+## Installation
+
+```console
+$ cargo add margay --features mimalloc
+```
+
+mimalloc makes runs 1% to 14% faster in our benchmarks. Leave it out if your program sets its own allocator.
 
 ## Example
 
-Four DCTCP flows of 10 MB cross a leaf-spine fabric at 10 Gb/s, with the marking threshold and the sender of the DCTCP paper.
+In this example 4 DCTCP flows cross a leaf-spine fabric at 10 Gb/s. [usage.md](https://github.com/BTreeMap/Margay/blob/main/docs/usage.md) goes on from here.
 
 ```rust
 use margay::kernel::{Parallel, Time};
@@ -32,49 +78,34 @@ use margay::model::{Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // 2 leaves, 2 spines and 4 hosts per leaf
     let queue = [Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(1 << 20) }];
     let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+    let latency = tomahawk_ultra_bcm78920::LATENCY;
     let mut network = Network::new(1);
-    let (leaves, spines, hosts_per_leaf) = (2, 2, 4);
     let fabric = LeafSpine::new(
         &mut network,
-        (leaves, spines, hosts_per_leaf),
-        (
-            tomahawk_ultra_bcm78920::LATENCY,
-            ethernet(10, cable(2)),
-            ethernet(10, cable(50)),
-        ),
+        (2, 2, 4),
+        (latency, ethernet(10, cable(2)), ethernet(10, cable(50))),
         (&queue, &queue),
-        // DCTCP at every host, and no application above it
         |_| (Tcp::new(dctcp, Algorithm::RENO), ()),
     )?;
-    // each host of the first leaf sends 10 MB to a host of the second
+    // every host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
-        // the id of a TCP flow is its entropy value: what the leaf hashes to pick a spine
-        let flow = Flow {
-            dst: fabric.hosts[4 + host],
-            id: host as u32,
-            size: 10_000_000,
-        };
+        let flow = Flow { dst: fabric.hosts[4 + host], id: host as u32, size: 10_000_000 };
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 
-    // on one thread. more give the same run
+    // on 2 threads
     let (inputs, _) = network.build()?;
-    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
-    run.run(Time::MAX, &mut trace)?;
+    Parallel::new(inputs, 2).run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {
-        match record {
-            Record::Transport(tcp::Record::Done { dst, fct, .. }) => {
-                let ms = fct.as_ps() as f64 / 1e9;
-                println!("flow to host {}: FCT {ms:.3} ms", dst.0);
-            }
-            Record::Transport(tcp::Record::CwndReduced { .. }) => {}
-            other => println!("{other:?}"),
+        if let Record::Transport(tcp::Record::Done { dst, fct, .. }) = record {
+            let ms = fct.as_ps() as f64 / 1e9;
+            println!("flow to host {}: FCT {ms:.3} ms", dst.0);
         }
     }
-    println!("{} events", run.events());
     Ok(())
 }
 ```
@@ -85,62 +116,19 @@ flow to host 4: FCT 16.452 ms
 flow to host 5: FCT 16.452 ms
 flow to host 6: FCT 16.667 ms
 flow to host 7: FCT 16.667 ms
-253546 events
 ```
 
-ECMP puts two flows on each uplink, so each gets 5 Gb/s.
+ECMP maps 2 flows to each uplink, so each gets 5 Gb/s.
 
-## Results reproduced
+## Documentation
 
-The table shows how close margay comes to some of the results it has been compared with. [reproductions](https://github.com/BTreeMap/Margay/tree/main/reproductions) has all of them, with the scenarios, the commands and the differences traced to their causes.
-
-| Result | Difference | Compared with |
-| --- | --- | --- |
-| Ultra Ethernet with NSCC, flow completion times (FCT) under incast and permutation | none beyond that between seeds, in twelve cases | uet-htsim |
-| Ultra Ethernet with RCCC, median and last FCT | less than 1% between the ranges over four seeds, in nine cases | uet-htsim |
-| REPS around slow links, median FCT on 1,024 hosts | 0.3% | uet-htsim |
-| MRC with failed ports, switches and paths | the same share of throughput lost | the measurements in its paper |
-| HPCC, DCQCN, TIMELY and DCTCP over RoCEv2, mean FCT slowdown on 320 hosts | 3% | the ns-3 of the HPCC authors |
-| A victim flow under PFC at 40 Gb/s, median throughput | 9.3 Gb/s for 10, and 4.7 Gb/s for 4.5 | the testbed of the DCQCN paper |
-| Opera, mean FCT on 648 hosts | 3% | the simulator of its authors |
-| CUBIC, and reTCP with room made ahead, on a circuit of 180 us in every 4.8 ms: share of the circuit in use | 6 points in nineteen cases, 11 at most in five | the testbed of the reTCP paper |
-| TDTCP, a window for each of two networks: throughput over that of CUBIC | 26% for 24% | the testbed of its paper |
-| CONGA, LetFlow and DRILL, mean FCT | 4% in twelve cases of fourteen, 9% in two | the ns-3 of the Hermes authors |
-| pFabric, mean FCT on 144 hosts | 0.2% | the simulator of the pHost authors |
-| NDP, FCT | 0.5% | htsim |
-| Homa, mean completion time of the messages of five workloads on 144 hosts | 0.5% in three, 1.2% in two | the simulator of its authors |
-| Swift, FCT of each flow, on average over a permutation of 1,024 hosts and over incasts | 0.3%, and 1.6% | htsim with two errors corrected |
-| DCTCP, peak queue | 1 packet, and 3 | the analysis in its paper, and ns-3.49 |
-| BBR version 3 beside CUBIC, Jain's index for seven buffer sizes | 0.08 for six, 0.12 for one | a testbed with Linux (Zeynali et al., PAM 2024) |
-
-## Speed
-
-On a leaf-spine fabric of 8,192 hosts at 800 Gb/s margay takes 114 ns per packet and link on one thread and 64 ns on two, on a cloud machine with two cores. A program written by hand for that one fabric takes 25 ns.
-
-The table shows how many times as long other simulators take for the same flows, with one thread each on one machine.
-
-| Simulator | Scenario | Its time over margay's |
-| --- | --- | --- |
-| uet-htsim | Ultra Ethernet with NSCC on up to 1,024 hosts | 4 to 6 |
-| htsim | NDP on 432 hosts | 4 to 7 |
-| htsim | Swift on up to 1,024 hosts | 3 to 17 |
-| the ns-3 of the HPCC authors | RoCEv2 on 320 hosts | 16 to 24 |
-| the ns-3 of the Hermes authors | DCTCP with CONGA, LetFlow, DRILL or ECMP | 40 to 47 |
-| ns-3.49 | DCTCP through one link | 50 to 57 |
-| the simulator of the Opera authors | Opera on 648 hosts | 2 to 10 |
-| the simulator of the pHost authors | pFabric on 144 hosts | 2 to 3 |
-| the simulator of the Homa authors, on OMNeT++ | Homa on 144 hosts | 75 to 94 |
-| ns-2.35 | hundreds of TCP flows through one link | 3 to 4 |
-| the ns-3 of ASTRA-sim | collectives of 1 MB on 4 to 16 of 128 hosts | 67 to 89 |
-
-[performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and the other sizes.
-
-## Not there yet
-
-- MPTCP, IRN and ExpressPass.
-- Proofs of the rest of the kernel. That every event is delivered once and in order is tested.
-
-[design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md) defines the terms and says what is built and why. [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md) says what 0.1.0 means.
+- [usage.md](https://github.com/BTreeMap/Margay/blob/main/docs/usage.md): networks, traffic, failures, your own protocol, definitions
+- [design.md](https://github.com/BTreeMap/Margay/blob/main/docs/design.md): the kernel, the parallel executor and the models
+- [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md): what is proved, tested and assumed
+- [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md): cost per packet and link, other simulators
+- [acceleration.md](https://github.com/BTreeMap/Margay/blob/main/docs/acceleration.md): approximate simulators, and what spraying means for them
+- [limits.md](https://github.com/BTreeMap/Margay/blob/main/docs/limits.md): what is not modeled
+- [roadmap.md](https://github.com/BTreeMap/Margay/blob/main/docs/roadmap.md): what comes next
 
 ## License
 

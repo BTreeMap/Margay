@@ -5,10 +5,10 @@
 | Preset | Value | Where it stands |
 | --- | --- | --- |
 | `SLOTS` | 7 | Section 5.1, one configuration in seven is a circuit. `NUM_RACKS_FAKE` in `sigcomm22.py` |
-| `DAY`, `NIGHT` | 180 us, 20 us | Section 5.1, `sigcomm22.py` |
+| `DAY`, `NIGHT` | 180 µs, 20 µs | Section 5.1, `sigcomm22.py` |
 | `HOSTS_PER_RACK` | 16 | Section 5.1 |
 | `HOST` | 40 Gb/s | Section 5.1, `DATA_RATE_Gbps_TDF` in `python_config.py` |
 | `BOTH`, `BANDWIDTH`, `DELAY_FAST`, `DELAY_SLOW` | rates of a circuit and of the packet network, and the delay across a circuit and across each of the two links of the packet network | `bw-lat`, `bw-only`, `lat-only-fast` and `lat-only-slow` in `click_startup.sh` |
-| `SMALL`, `LARGE`, `AHEAD` | 16 packets, and 50 from 150 us before a circuit | Section 5.1, `sigcomm22.py` |
+| `SMALL`, `LARGE`, `AHEAD` | 16 packets, and 50 from 150 µs before a circuit | Section 5.1, `sigcomm22.py` |
 | `MARK` | 10 packets | `DCTCP_THRESH` in `python_config.py` |
 | `TCP` | as [`retcp-2020`](retcp-2020.md) | the same testbed, two years later |

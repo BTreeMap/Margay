@@ -1,39 +1,29 @@
 # Releases
 
-A release is one version of the `margay` crate on crates.io, and a GitHub release whose tag `v<version>` is on the commit the crate was packed from. CI makes it when a commit on `main` of `BTreeMap/Margay` passes and carries a version that crates.io does not have.
+A release is a version of the `margay` crate on crates.io and a GitHub release with the tag `v<version>` on the same commit. CI makes both when a commit on `main` of `BTreeMap/Margay` passes and its version is not on crates.io yet.
 
 ## Making a release
 
-Raise `version` in `Cargo.toml` and in `Cargo.lock`. `cargo check` writes the second, and CI fails if the two differ. When CI passes for that commit on `main`, the run publishes the version and makes the GitHub release. Runs of `main` go one after another, so two runs cannot publish one version.
+Raise `version` in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`. CI fails if the two differ. A published version is final: crates.io takes each version once, and GitHub locks the tag of an immutable release. A mistake is fixed by the next version.
 
-A published version is final. crates.io takes each version number once, and a yanked version keeps its number, so a mistake is fixed by the next version. With immutable releases on, GitHub locks the tag to its commit and signs an attestation of both, which `gh release verify` checks, by GitHub's documentation. A tag name that a release used cannot be used again.
+## CI jobs
 
-## What each job may do
-
-This table lists the jobs of `.github/workflows/ci.yml` and the permission each holds.
+The table shows the jobs of `.github/workflows/ci.yml` and the one permission each has.
 
 | Job | Permission | What it does |
 | --- | --- | --- |
-| `check` | Read the repository | Formats, lints, tests, builds the documentation, and builds the crate from its packed files |
-| `proofs` | Read the repository | Runs Verus on the part of the kernel that is proved |
-| `astra-sim` | Read the repository | Builds ASTRA-sim with margay and runs a collective. No other job waits for it |
-| `publish` | Ask GitHub for an identity token | Trades the token at crates.io for a publish token, packs the commit and uploads it |
-| `release` | Write repository contents | Makes the GitHub release, and with it the tag, at the run's commit |
+| `check` | read the repository | formats, lints, tests, runs short cases of the reproductions, builds the documentation and the packed crate, with mimalloc, on x86-64 and ARM64 |
+| `bare` | read the repository | tests the crate without mimalloc |
+| `proofs` | read the repository | runs Verus |
+| `astra-sim` | read the repository | builds ASTRA-sim with margay and runs a collective. No other job waits for it |
+| `publish` | request an identity token | exchanges the token for a publish token at crates.io and uploads the crate |
+| `release` | write contents | creates the GitHub release and its tag |
 
-The first three run code from elsewhere: Verus, ASTRA-sim, and tests. They hold no secret and cannot write.
+The first 4 run code from elsewhere. They have no secret and cannot write. `publish` and `release` run only on `main` of `BTreeMap/Margay` after `check`, `bare` and `proofs` have passed, and they compile nothing: `cargo publish --no-verify` packs the files that `check` has built. Runs on `main` are serialized, so a version cannot be published twice.
 
-`publish` and `release` run only for `main` of `BTreeMap/Margay`, after `check` and `proofs` passed. They compile nothing and run no test. `cargo publish --no-verify` packs the files of the commit that `check` built. `publish` uses one action, `rust-lang/crates-io-auth-action` from the crates.io team, pinned by commit, because GitHub gives the identity token to actions only. `release` uses `gh` as the runner has it.
+## Settings
 
-The GitHub release has notes and no files. The crate is on crates.io, and it names its commit in `.cargo_vcs_info.json`.
+The repository has no crates.io token. crates.io trusts `ci.yml` of `BTreeMap/Margay` as publisher. GitHub signs an identity token for the run, and crates.io exchanges it for a token that expires with the job. crates.io checks the repository and the workflow file but not the branch, so whoever can push a branch to `BTreeMap/Margay` can publish.
 
-## How crates.io knows the workflow
-
-The repository stores no crates.io token. crates.io lists `BTreeMap/Margay` with `ci.yml` as a trusted publisher of the crate. In a run, GitHub signs an identity token that names the repository and the workflow file, crates.io ACKs it with a publish token for this crate, and the action revokes that token when the job ends.
-
-crates.io checks the repository and the workflow file, not the branch. Whoever can push a branch to `BTreeMap/Margay` can therefore publish.
-
-## Settings outside the workflow
-
-- On crates.io, under the crate's settings, the trusted publisher is owner `BTreeMap`, repository `Margay`, workflow `ci.yml`, with no environment.
-- On the same page, the option that requires trusted publishing makes crates.io refuse an upload made with an API token.
-- On GitHub, immutable releases are turned on in the repository's settings and apply to releases made afterwards.
+- crates.io, trusted publisher: owner `BTreeMap`, repository `Margay`, workflow `ci.yml`, no environment. Uploads with an API token are disabled.
+- GitHub: immutable releases are on.

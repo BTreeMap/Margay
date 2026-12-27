@@ -4,9 +4,9 @@ Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, 
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `CSIG_INTERVAL` | 102.4 us | Section 4.2.8, the interval a switch should support and start with |
+| `CSIG_INTERVAL` | 102.4 µs | Section 4.2.8, the interval a switch should support and start with |
 | `cbfc(..).cf_min_timer` | 1,600 bytes | Section 5.2.11.2: about that much between two control ordered sets. Table 5-27 has 800 as the minimum |
-| `cbfc(..).cc_msg_timer` | 10 us | Table 5-27 allows 1 us to 250 ms. margay's choice |
+| `cbfc(..).cc_msg_timer` | 10 µs | Table 5-27 allows 1 µs to 250 ms. margay's choice |
 | `cbfc(..).overhead` | 0 | `PktOvhd`, which the buffer decides: -16 to 12 bytes in Table 5-27 |
 | `ACK_GEN_TRIGGER` | 16 KB | Section 3.5.12.4.1, informative text: `ACK_Gen_Trigger` defaults to 16 KB |
 | `ACK_GEN_MIN_PKT_ADD` | 1 KB | The same text: `ACK_Gen_Min_Pkt_Add` defaults to 1 KB |

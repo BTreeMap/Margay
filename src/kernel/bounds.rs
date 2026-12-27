@@ -1,6 +1,6 @@
 //! how far the passes of `Parallel` take each node, and over which edges no message can come
 //! late then. the functions are what runs. Verus proves what stands beside them, and other
-//! compilers skip that (`proofs`, and docs/design.md, Proofs)
+//! compilers skip that (docs/proof.md)
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

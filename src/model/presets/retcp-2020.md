@@ -4,12 +4,12 @@
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `RACKS` | 25 | Section 4, a week of 4,800 us. `NUM_RACKS_FAKE` in `nsdi2020_graphs.py` |
+| `RACKS` | 25 | Section 4, a week of 4,800 µs. `NUM_RACKS_FAKE` in `nsdi2020_graphs.py` |
 | `HOSTS_PER_RACK` | 16 | Section 4 |
 | `HOST` | 40 Gb/s | `DATA_RATE_Gbps_TDF` in `python_config.py`, the rate that `common.py` gives to `netem` for each host. Section 4.4 has 10 Gb/s |
-| `PACKET`, `PACKET_DELAY` | 10 Gb/s, 5 us for each of two links | Section 4, `PACKET_BW_Gbps` and `PACKET_LATENCY_us` in `python_config.py` |
-| `CIRCUIT`, `CIRCUIT_DELAY` | 80 Gb/s, 30 us | Section 4, `CIRCUIT_BW_Gbps` and `CIRCUIT_LATENCY_us` |
-| `DAY`, `NIGHT` | 180 us, 20 us | Section 4, `nsdi2020.py` |
+| `PACKET`, `PACKET_DELAY` | 10 Gb/s, 5 µs for each of two links | Section 4, `PACKET_BW_Gbps` and `PACKET_LATENCY_us` in `python_config.py` |
+| `CIRCUIT`, `CIRCUIT_DELAY` | 80 Gb/s, 30 µs | Section 4, `CIRCUIT_BW_Gbps` and `CIRCUIT_LATENCY_us` |
+| `DAY`, `NIGHT` | 180 µs, 20 µs | Section 4, `nsdi2020.py` |
 | `SMALL`, `LARGE` | 16 and 50 packets | Section 5.2, `SMALL_QUEUE_CAP` and `BIG_QUEUE_CAP` in `nsdi2020.py` |
 | `MARKS` | 10 and 31 packets | Section 6.2 |
 | `TCP` | 9,000-byte packets | Section 4. `DEFAULT_REQUEST_SIZE` is 8,948 bytes of payload |

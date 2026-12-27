@@ -1,35 +1,35 @@
 # MRC
 
-[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to four or eight parallel fabrics, sprays every connection over all of them by source routing, and leaves a path as soon as it loses a packet. Its paper measures what failures leave of a transfer. margay loses the same share for every failed port and switch, and nothing for failures between switches. With three timers fitted, it also follows the paper's all-reduce under packet loss. RoCEv2 beside it suffers from collisions and pauses as it does on the paper's testbed.
+[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to 4 or 8 parallel fabrics, sprays every connection over all of them by source routing, and stops using a path as soon as it loses a packet. The paper measures on hardware what failures cost. margay loses the same share of throughput for each failed port and T0 switch, and nothing for failures between switches. With 3 timers fitted it also follows the paper's all-reduce under packet loss. RoCEv2 on the same network suffers from ECMP collisions and PFC as it does on the paper's testbed.
 
-## What was run
+## Setup
 
-margay is `examples/mrc_2026.rs`, on the Ultra Ethernet transport with what MRC adds: entropy values that are paths, retired on a loss and probed before they return, and ACKs that say which ports of a host are down. The paper gives no table of parameters. The preset [mrc-2026](../../src/model/presets/mrc-2026.md) says where each number is from. The header is 138 bytes, and the delays are set so that the two latencies the paper measures hold.
+margay is `examples/mrc_2026.rs`: the Ultra Ethernet transport with MRC's path handling. An entropy value (EV) is a path. It is retired on a loss, probed, and used again after 3 probes in a row succeed, and ACKs carry a bitmap of the ports that are down. The paper has no table of parameters, so the preset [`mrc-2026`](../../src/model/presets/mrc-2026.md) says where each value comes from. Headers are 138 bytes, and delays are set to match the 2 latencies that the paper measures.
 
-Two hosts of eight ports at 100 Gb/s send to each other without end. What the paper does over seconds is done here over tenths of milliseconds, about seven RTTs each, because a sender reacts within a few RTTs.
+We connect 2 hosts with 8 ports of 100 Gb/s each, and they send to each other for as long as the run lasts. The paper's experiments take seconds. Here each phase is some tenths of a millisecond, about 7 RTTs, because the sender reacts within a few RTTs.
 
 ## Failures
 
-The table gives each experiment, what the paper reports, and margay's payload throughput in Gb/s. The paper's bandwidths of incast flows are read from the drawing commands of its PDF.
+The table shows payload throughput in Gb/s. For the incast flows we read the paper's values from the drawing commands in its PDF.
 
 | Experiment | Paper | margay |
 | --- | --- | --- |
-| No failure (Section 5.2.1) | about 770 | 770.3 by the header, 763 with the ACKs of the other direction |
-| Four of eight ports fail, one at a time (Figure 9a) | falls with each | 763, 668, 572, 477, 382 |
-| Four ports fail at once (Figure 9b) | about half, and recovers | 382, then 763 |
+| No failure (Section 5.2.1) | about 770 | 763, or 770.3 without the ACKs of the other direction |
+| 4 of 8 ports fail, one at a time (Figure 9a) | falls with each port | 763, 668, 572, 477, 382 |
+| 4 ports fail at once (Figure 9b) | about half, then recovers | 382, then 763 |
 | The T0 switch of one plane fails (Figure 10) | about 100 less | 95 less |
-| 20 links between T0s and T1s fail in turn (Figure 9c) | minimal impact | never below 751 |
-| A T1 switch fails (Figure 11) | no steady loss | never below 757 |
-| One of two paths on a plane drops 20% (Figures 12 and 13) | replaced at once, line rate kept | replaced within 0.2 ms, 762 to 764 from then on |
-| Seven hosts send to one, and an eighth to its neighbour (Figure 18c) | 55.7 for each of the seven, 389 for the eighth | 52 to 57, and 385 |
+| 20 T0-T1 links fail one after another (Figure 9c) | minimal impact | at least 751 |
+| A T1 switch fails (Figure 11) | no steady loss | at least 757 |
+| 1 of 2 paths on a plane drops 20% (Figures 12 and 13) | replaced immediately, line rate kept | replaced within 0.2 ms, then 762 to 764 |
+| 7:1 incast, and an eighth host sends to a neighbor of the receiver (Figure 18c) | 55.7 for each of the 7, 389 for the eighth | 51 to 56, and 385 |
 
-Each lost port costs 95.4 Gb/s, which is its payload rate less the ACKs. In the last row the paper's testbed has no source routing, so its packets are 40 bytes shorter: 4,096 of 4,214 bytes on the wire is 389 Gb/s of 400, and 4,096 of 4,254 is 385. The seven flows get 378 together, because the headers of trimmed packets take the rest.
+A failed port costs 95.4 Gb/s, its payload rate minus the ACKs. In the last row the testbed runs without source routing, so its headers are 40 bytes shorter, which explains 389 against 385. The 7 flows get 378 Gb/s together, since headers of trimmed packets take the rest.
 
-## Loss
+## Packet loss
 
-Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 Gb/s, whose NICs drop incoming packets at random, data and ACKs alike. The table gives its throughput in Gb/s by message size, with the paper's curves read from the PDF.
+In Figure 16 of the paper, 64 hosts with 4 ports of 100 Gb/s run a ring all-reduce while every NIC drops incoming packets at random, data and ACKs alike. The table shows throughput in Gb/s. The paper's curves are read from its PDF.
 
-| Message | No loss: paper | margay | 0.1%: paper | margay | 1%: paper | margay |
+| Message size | No loss, paper | margay | 0.1% loss, paper | margay | 1% loss, paper | margay |
 | --- | --- | --- | --- | --- | --- | --- |
 | 4 MB | 43 | 34 | 12 | 15 | 6 | 6 |
 | 16 MB | 104 | 106 | 31 | 33 | 17 | 13 |
@@ -38,48 +38,48 @@ Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 G
 | 1 GB | 378 | 365 | 220 | 278 | 106 | 100 |
 | 4 GB | 381 | 377 | 339 | 350 | 146 | 158 |
 
-Three timers that the paper leaves open are fitted to the curves with loss up to 1 GB: an RTO of 144 µs, a reordering window of 72 µs, and a probe of each retired path every 1.73 ms. So the table shows that one set of timers explains both loss rates, within 26%. It is a prediction for 4 GB alone, which was not part of the fit and is 1%, 3% and 8% off. The window matters little: with any from 22 to 144 µs the typical error up to 256 MB is 15% to 20%.
+The paper leaves 3 timers open: the RTO, the reordering window and the probe interval of retired paths. We fitted them to the points with loss up to 1 GB, which gives 144 µs, 72 µs and 1.73 ms. One set of values explains both loss rates within 26%. The 4 GB row was not part of the fit, so it is a prediction: 1%, 3% and 8% off. The fit does not pin down the reordering window: any value from 22 to 144 µs gives a typical error of 15% to 20% up to 256 MB.
 
-What sets the level at 1% is the rule that only a path without a loss carries data. A retired path returns after three probes, and at 1% losses come about as fast as paths return. During the 1 GB run the median host has 196 to 256 of its 256 paths retired, and in 33 of 35 samples some host has none left. With probes four times as often the same run gives 240 Gb/s. At 0.1% the median is about 40 paths.
+At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has 196 to 256 of its 256 paths retired, against about 40 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 240 Gb/s.
 
-margay's ring starts a step when the one before it has ended. We think NCCL overlaps them, which would explain why the paper is ahead at 1 GB without loss.
+margay's ring starts a step when the previous one has ended. We think that NCCL overlaps steps, which would explain why the paper is ahead at 1 GB without loss.
 
 ## Beside RoCEv2
 
-The paper sets RoCEv2 with ECMP, PFC and DCQCN beside MRC on a testbed of 16 hosts in four racks under four spines, all at 400 Gb/s (Figures 18, 20 and 21). `examples/mrc_2026_roce.rs` runs it. The paper gives no parameters, so the buffer is a Tomahawk 5's, a port pauses when it holds an eighth of what is free, and DCQCN has the timers of its paper with thresholds and steps scaled to 400 Gb/s. ECMP maps the queue pairs (QPs) in ten ways. Throughput is payload in Gb/s, of which a link carries 389.
+The paper compares MRC with RoCEv2 (ECMP, PFC and DCQCN) on 16 hosts in 4 racks under 4 spines, all at 400 Gb/s (Figures 18, 20 and 21). `examples/mrc_2026_roce.rs` runs the same network. The paper gives no RoCEv2 parameters. We use the buffer of a Tomahawk 5, a dynamic PFC threshold with α = 1/8, and DCQCN with the timers of its paper and with thresholds and steps scaled to 400 Gb/s. Each row covers 10 ECMP hash seeds. Throughput is payload in Gb/s, and line rate is 389.
 
-In the first experiment the hosts of two racks each send to a host of the other two, which fills the links between the switches.
+In the first experiment the hosts of 2 racks each send to a host in the other 2 racks, which fills all uplinks.
 
-| QPs, congestion control | The paper | margay |
+| QPs, congestion control | Paper | margay |
 | --- | --- | --- |
-| 1, PFC alone or with DCQCN | line rate for some, a half or a third for others, and other numbers in each run | of 80 transfers 23 at line rate, 34 at a half, 15 at a third and 8 at a quarter, with either |
-| 8, PFC alone | only marginally better, because a paused NIC slows all its QPs | 130 to 389, mean 309, against a mean of 228 with one QP |
-| 8, DCQCN | avoids this | 331 to 389, mean 382 |
-| MRC with 1 QP | 390 for all | 385 for all |
+| 1 QP, PFC alone or with DCQCN | line rate for some, 50% or 33% for others, different in each run | of 80 transfers, 23 at line rate, 34 at 50%, 15 at 33% and 8 at 25%, with and without DCQCN |
+| 8 QPs, PFC alone | only marginally better: a paused NIC slows all its QPs | 130 to 389, mean 309, up from a mean of 228 with 1 QP |
+| 8 QPs, DCQCN | avoids this | 331 to 389, mean 382 |
+| MRC, 1 QP | 390 for all | 385 for all |
 
-In the second, seven hosts send to one, and an eighth sends to a neighbour of that one, where nothing is full.
+In the second, 7 hosts send to one, and an eighth host sends to a neighbor of the receiver over links that are not congested.
 
-| QPs, congestion control | The eighth host, the paper | margay |
+| QPs, congestion control | Victim flow, paper | margay |
 | --- | --- | --- |
-| 1, PFC alone | 30 to 100 | 26 to 129, median 43 |
-| 8, PFC alone | not in the text | 39 to 350, median 75 |
-| 1, DCQCN | about 25% below line rate | 188 to 339, mean 272, which is 30% below |
-| 8, DCQCN | a smaller loss on average, with seconds at 100 | 389, no loss after the first 40 ms, and 26 to 61 between 5 and 10 ms |
-| MRC with 1 QP | no loss | 385, no loss |
+| 1 QP, PFC alone | 30 to 100 | 26 to 129, median 43 |
+| 8 QPs, PFC alone | not in the text | 39 to 350, median 75 |
+| 1 QP, DCQCN | about 25% below line rate | 188 to 339, mean 272, 30% below |
+| 8 QPs, DCQCN | smaller loss on average, with seconds at 100 | 389 after the first 40 ms, and 26 to 61 between 5 and 10 ms |
+| MRC, 1 QP | no loss | 385, no loss |
 
-The one row that differs is the last with DCQCN. In margay the 56 QPs of the incast settle at their share, and then no port pauses. On the testbed DCQCN never keeps the queue short enough to do without pauses, and the authors call its tuning very hard.
+The result differs with 8 QPs and DCQCN. In margay the 56 QPs of the incast converge to their fair share, and after that no port sends a pause. On the testbed DCQCN never keeps the queue short enough to avoid PFC, and the authors call its tuning very hard.
 
-## A SACK that says things once
+## Which packets a SACK covers
 
-The standard gives an example of how a receiver picks the 64 packets its next SACK covers (Section 3.5.12.4.3): from the lowest new arrival up, each once. margay had this rule first. In the experiment of Figure 12 the dropping path also drops ACKs, and what a lost ACK had said was not said again. The sender took arrived packets for lost and retired good paths, and throughput fell to between 415 and 560 Gb/s for half a millisecond. margay's receiver now goes round the packets it holds out of order, so a lost ACK costs one round, and the loss of throughput is gone.
+The standard's example lets a receiver report each arrival once, from the lowest new one up (Section 3.5.12.4.3). That does not work when a path drops ACKs as well, as in Figure 12. What a lost ACK reported is never repeated, so the sender retires good paths, and throughput drops to 415 to 560 Gb/s for 0.5 ms. margay's receiver cycles through all packets it holds out of order instead. A lost ACK then costs one round, and the loss of throughput disappears.
 
 ## Differences
 
-- The paper's NICs take seconds to move all connections off a failed port, and margay's sender takes an RTT. Only the steady state is compared.
-- The delay of a NIC, 2.2 µs at each end, is part of the delay of its links.
+- The NICs of the paper take seconds to move all connections off a failed port. margay's sender takes 1 RTT. Only the steady state is compared.
+- The latency of a NIC, 2.2 µs at each end, is part of the delay of its links.
 - Not run: the ring and the all-to-all over RoCEv2 (Figures 16 and 17).
 
-## To run it again
+## How to run
 
 ```console
 $ cargo run --release --features mimalloc --example mrc_2026 -- ports
@@ -88,4 +88,4 @@ $ cargo run --release --features mimalloc --example mrc_2026 -- ring megabytes=6
 $ cargo run --release --features mimalloc --example mrc_2026_roce -- 10 40
 ```
 
-The other experiments of the first are `cables`, `t0`, `t1`, `path` and `balance`. The last command takes seven minutes, and one with 5 in place of 40 half a minute.
+`mrc_2026` also has the experiments `cables`, `t0`, `t1`, `path` and `balance`. The last command takes 3 minutes.

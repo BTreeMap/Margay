@@ -15,4 +15,4 @@ The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18
 | `RENO` | `Increase::PerWindow`, the count starting again at a cut | `tcp_cong_avoid_ai` adds a packet once `snd_cwnd_cnt` reaches the window, and `tcp_init_cwnd_reduction` and `tcp_enter_loss` set that count to 0 (`tcp_input.c`) |
 | `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not Linux's: margay's packet of 1,500 bytes |
 
-`Reduction::Prr` is written from `tcp_cwnd_reduction` in bytes, where Linux counts packets. Linux has selective acknowledgements and more that margay's TCP does not model. No preset here was compared with a run of Linux.
+`Reduction::Prr` is written from `tcp_cwnd_reduction` in bytes, where Linux counts packets. Loss recovery is NewReno, where Linux has SACK and RACK-TLP: `Recovery::Rack` is the choice for those. No preset here has been compared with a running kernel.

@@ -1,38 +1,32 @@
 # BBR
 
-[BBR](https://doi.org/10.1145/3012426.3022184) (Cardwell et al., ACM Queue 2016) paces at the highest rate at which the path has delivered of late, and keeps about two BDPs in flight. It reads two signals that Reno and CUBIC do not, the rate of delivery and the lowest RTT. margay's version 1 fills a link of 10 Mb/s with a queue of 4 packets on average, where the paper reports essentially none, and its goodput under random loss is what its gains say within 2%. ns-3.49 keeps 27 packets in the same queue. That comes from one comparison in its rate samples, and with it corrected ns-3 keeps 3.
+[BBR](https://doi.org/10.1145/3012426.3022184) (Cardwell et al., ACM Queue 2016) models its path by the maximum delivery rate and the minimum RTT, paces at the former and keeps about 2 BDPs in flight. This page is about version 1. [BBR version 3](../draft-ietf-ccwg-bbr-07/README.md) has its own. margay's BBR fills a 10 Mb/s link with a mean queue of 4 packets, where the paper reports essentially none, and its goodput under random loss is within 2% of what its gains predict. ns-3.49 keeps a queue of 27 packets in the same scenario because of a bug in its rate samples. With the bug fixed it has 3.
 
-## What was run
+## Setup
 
-margay is `examples/bbr_2016.rs`. The algorithm, `src/model/tcp/bbr.rs`, is written from the paper and the authors' Linux code, and its values are the preset `bbr-2016`. It runs over the sender with SACK, `Recovery::Rack`: losses are found by time (RFC 8985), and each ACK gives a sample of the delivery rate. ns-3 is [ns-3.cc](ns-3.cc), the same path with `TcpBbr` of ns-3.49.
-
-Every flow has a host of its own at each end, at 1 Gb/s. Between them is one link with a drop-tail queue. Segments carry 1,448 bytes, and every segment is acknowledged.
+Each flow has a host of its own at each end, connected at 1 Gb/s to a bottleneck link with a drop-tail queue. Segments carry 1,448 bytes and every segment is acknowledged. margay is `examples/bbr_2016.rs` with the preset [`bbr-2016`](../../src/model/presets/bbr-2016.md), over a sender with SACK and RACK-TLP. The algorithm is written from the paper and from `tcp_bbr.c` of Linux. ns-3 is [ns-3.cc](ns-3.cc), the same scenario with `TcpBbr` of ns-3.49.
 
 ## One flow
 
-The link has 10 Mb/s, the RTT is 40 ms, and the queue holds 100 packets, as in the paper's Figure 5 and the example of ns-3. The BDP is 34.5 segments. The run lasts 60 s, and the queue is sampled every 10 ms.
+The bottleneck has 10 Mb/s, an RTT of 40 ms and a queue of 100 packets, as in the paper's Figure 5 and ns-3's example. The BDP is 34.5 segments. A run takes 60 s.
 
-| | margay | ns-3.49 | ns-3.49, corrected |
+| | margay | ns-3.49 | ns-3.49, fixed |
 | --- | --- | --- | --- |
 | Goodput, Mb/s | 9.460 | 9.447 | 9.446 |
-| Highest queue in Startup, packets | 69 | 68 | 65 |
-| Mean queue after the first second | 4.0 | 27.3 | 3.1 |
-| Highest queue after the first second | 13 | 41 | 12 |
-| First ProbeRTT, and how long it lasts | 10.16 s, 0.25 s | 10.05 s, 0.28 s | 10.05 s, 0.24 s |
+| Max queue in Startup, packets | 69 | 68 | 65 |
+| Mean queue after 1 s | 4.0 | 27.3 | 3.1 |
+| Max queue after 1 s | 13 | 41 | 12 |
+| First ProbeRTT, and its length | 10.16 s, 0.25 s | 10.05 s, 0.28 s | 10.05 s, 0.24 s |
 
-Startup leaves a queue of two BDPs, which the paper gives as its limit. Drain empties it, and from then on each cycle of eight phases fills it by a quarter of a BDP and empties it again.
+Startup builds a queue of 2 BDPs, the bound that the paper gives. Drain empties it, and then each cycle of 8 phases adds 0.25 BDP and removes it again.
 
-## The rate sample of ns-3.49
+A rate sample is the bytes delivered while a segment was in flight, over the time that took. In ns-3 2 segments that leave between 2 ACKs have the same count of delivered bytes, and for the second `TcpRateLinux::SkbDelivered` keeps the time of the first, because it compares the counts with `>`. The sample is then 3% too high. BBR paces only 1% below its estimate, so the queue grows until cwnd limits it. [rate-sample.patch](rate-sample.patch) changes the comparison to `>=`.
 
-The estimate of the bandwidth in ns-3 is 9.95 Mb/s, 3% above the 9.64 at which segments get through, one segment in a window of 33. BBR paces 1% below its estimate, so ns-3 sends faster than the link carries, and the queue grows until cwnd stops it.
+## Goodput under random loss
 
-A sample is the bytes delivered while a segment was on its way over the time they took. When two segments leave between two ACKs, they saw the same count of bytes delivered. For the second of them `TcpRateLinux::SkbDelivered` keeps the time of the first, because it compares the counts with `>`, while the bytes include the second. [rate-sample.patch](rate-sample.patch) makes it `>=`. The pace is then 9.544 Mb/s, 99% of the link to four digits, and the queue is margay's.
+The bottleneck has 100 Mb/s and an RTT of 100 ms and drops packets at random, as in the paper's Figure 8. The table shows the goodput in Mb/s over 60 s, as ranges over 3 seeds.
 
-## Goodput against random loss
-
-The link has 100 Mb/s, the RTT is 100 ms, packets are lost on the link at random, and a flow lasts 60 s, as in the paper's Figure 8. Goodput is in Mb/s, over three seeds.
-
-| Loss rate | Most that can arrive | BBR | CUBIC |
+| Loss rate | Upper bound | BBR | CUBIC |
 | --- | --- | --- | --- |
 | 0.001% | 96.5 | 94.8 | 95.5 |
 | 0.01% | 96.5 | 94.8 | 22.5 to 46.8 |
@@ -40,54 +34,46 @@ The link has 100 Mb/s, the RTT is 100 ms, packets are lost on the link at random
 | 1% | 95.6 | 92.0 to 92.5 | 1.5 to 1.8 |
 | 2% | 94.6 | 89.9 to 90.1 | 1.1 to 1.2 |
 | 5% | 91.7 | 83.9 to 84.3 | 0.6 to 0.7 |
-| 10% | 86.9 | 74.1 to 74.3 | 0.4 |
-| 15% | 82.1 | 4.3 to 61.3 | 0.3 |
-| 20% | 77.2 | 21.7 to 28.6 | 0.2 to 0.3 |
-| 30% | 67.6 | 0.9 to 9.6 | 0.1 to 0.2 |
+| 10% | 86.9 | 74.0 to 75.2 | 0.4 to 0.5 |
+| 15% | 82.1 | 3.9 to 61.3 | 0.3 to 0.4 |
+| 20% | 77.2 | 21.7 to 28.6 | 0.3 |
+| 30% | 67.6 | 0.9 to 9.6 | 0.2 |
 
-In the paper CUBIC loses nine tenths of its goodput at 0.1% loss and stalls above 1%, and BBR is at the most that can arrive up to 5% and close to it up to 15%. margay agrees on CUBIC. Its BBR is below that limit by 8% at 5% loss and by 14% at 10%, and that follows from the gains. The phase that probes at 1.25 fills the link, so the estimate is the link rate times 1 − p. The six phases at a gain of 1 pace at 99% of that and lose p again. With the time spent in ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10%, within 2% of what margay measures. Above p = 1 − 1/(1.25 × 0.99), which is 19%, even that phase delivers less than the estimate it began with, and the estimate falls from round to round. Close below it, at 15%, a flow whose Startup ended early may not recover in 60 s, which is the 4.3.
+As in the paper, CUBIC loses 90% of its goodput at 0.1% loss. The paper's BBR stays at the upper bound up to 5% loss and close to it up to 15%. margay's BBR is 8% below the bound at 5% loss and 14% at 10%, which follows from its gains. Probing at 1.25 fills the link, so the estimate is the link rate times 1 - p. The 6 phases with a gain of 1 pace at 99% of that and lose p again. Together with ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10% loss, within 2% of margay. Above a loss rate of 19%, 1 - 1/(1.25 × 0.99), even the probing phase delivers less than the estimate, and the estimate collapses.
 
-At 1% loss ns-3 reaches 87.5 Mb/s. It has no RACK, so a segment lost twice waits for the RTO.
+ns-3 has 87.5 Mb/s at 1% loss. It has no RACK, so a segment that is lost twice waits for the RTO.
 
 ## Several flows
 
-| BBR flows, 100 Mb/s and 10 ms | Median queue, BDPs | Jain's index |
+The table shows the last 20 of 60 s for flows that start 1 s apart on a link with 100 Mb/s and an RTT of 10 ms.
+
+| Flows | Median queue, BDPs | Jain's index |
 | --- | --- | --- |
 | 1 | 0.02 | 1 |
 | 2 | 1.06 | 1.000 |
 | 5 | 1.19 | 0.999 |
-| 10 | 1.44 | 0.999 |
+| 10 | 1.45 | 0.999 |
 
-The table shows the last 20 of 60 s. Flows that start apart enter ProbeRTT together after the first and have equal shares a few cycles later, as in the paper's Figure 6. The queue of a BDP and more comes from the estimates: each is the best of ten rounds, together they are more than the link has, and cwnd, at two BDPs, is what holds the flows back.
+As in the paper's Figure 6, the flows synchronize their ProbeRTT and converge to equal shares after a few cycles. The queue comes from the max filter: each flow takes the best of 10 rounds, the estimates add up to more than the link rate, and cwnd limits the flows at 2 BDPs.
 
 ## Beside CUBIC
 
-The table shows the share of a link of 10 Mb/s and 40 ms that one BBR flow takes from one CUBIC flow, between 60 and 260 s. The model is equations 9 to 11 of [Ware et al.](https://par.nsf.gov/servlets/purl/10121285), IMC 2019, who report a median error of 5% against measurements with Linux.
+The table shows the share of a 10 Mb/s link with an RTT of 40 ms that a BBR flow gets beside a CUBIC flow, between 60 and 260 s. The model is that of [Ware et al.](https://par.nsf.gov/servlets/purl/10121285) (IMC 2019), who report a median error of 5% against Linux.
 
-| Buffer, BDPs | margay | ns-3.49 | ns-3.49, corrected | Model |
+| Buffer, BDPs | margay | ns-3.49 | ns-3.49, fixed | Model |
 | --- | --- | --- | --- | --- |
-| 2 | 0.41 to 0.44 | 0.62 | 0.51 | 0.78 |
-| 8 | 0.45 | 0.26 | 0.39 | 0.55 |
-| 64 | 0.04 to 0.06 | 0.08 | 0.15 | 0.37 |
+| 2 | 0.44 to 0.47 | 0.62 | 0.51 | 0.78 |
+| 8 | 0.44 to 0.46 | 0.26 | 0.39 | 0.55 |
+| 64 | 0.04 to 0.07 | 0.08 | 0.15 | 0.37 |
 
-margay and the corrected ns-3 are nearer to each other than to the model. The model takes the lowest RTT to be that of the queue CUBIC keeps while BBR is in ProbeRTT. In both simulators CUBIC backs off within the ten seconds that BBR remembers, the lowest RTT is that of a shorter queue, and BBR's window is smaller. We did not reproduce the testbed.
+BBR gets less than in the model in both simulators. The model takes the minimum RTT to include the queue that CUBIC keeps during ProbeRTT. In the simulators CUBIC backs off within the 10 s that BBR remembers, so the minimum RTT and with it BBR's window are smaller. We did not reproduce the testbed.
 
-## Not here
+## Differences
 
-- The paper's Figure 3, a link whose rate changes under a flow: the rate of a link is fixed in margay.
-- Left out of version 1: the estimate for policers, and the allowance for ACKs that come in bunches, which Linux and ns-3 have.
+- Not run: the paper's Figure 3, where the link rate changes during a flow. margay's link rates are constant.
+- Not implemented: the policer estimate and the allowance for aggregated ACKs, which Linux and ns-3 have.
 
-## Time taken
-
-One flow for 60 s on one core of the machine of [performance.md](../../docs/performance.md). At 100 Mb/s with loss, ns-3 spends its time on the scoreboard.
-
-| Path | Loss rate | ns-3.49 | margay |
-| --- | --- | --- | --- |
-| 10 Mb/s, 40 ms | 0 | 2.0 s | 0.03 s |
-| 100 Mb/s, 100 ms | 0.01% | 21.9 s | 0.15 s |
-| | 1% | 503 s | 0.15 s |
-
-## To run it again
+## How to run
 
 ```console
 $ cargo run --release --features mimalloc --example bbr_2016 -- mbps=10 rtt=40 queue=100 every=10
@@ -98,4 +84,4 @@ $ reproductions/ns-3.sh reproductions/bbr-2016/ns-3.cc --mbps=10 --rtt=40 --queu
 $ export NS3_PATCH=reproductions/bbr-2016/rate-sample.patch
 ```
 
-After the last line the script runs a second ns-3, with the sample corrected, which it builds first.
+With the last line set, the script builds and runs a second ns-3 with the fix.

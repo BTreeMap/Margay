@@ -1,51 +1,50 @@
-# TCP with a window for each of two networks
+# TDTCP
 
-Racks with a packet network and circuits have two networks that take turns. [Chen et al.](https://doi.org/10.1145/3544216.3544254) (SIGCOMM 2022) give a TCP connection a congestion window, an RTT and a loss recovery for each, which they call a time-division network (TDN). The switch of a rack tells its hosts which of the two is there, and a segment is judged by what its own TDN delivers. On their testbed this sender, TDTCP, has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with room made ahead of a circuit. margay has 25%, and 2% more than that reTCP.
+In a hybrid network the packet network and the circuits take turns. [TDTCP](https://doi.org/10.1145/3544216.3544254) (Chen et al., SIGCOMM 2022) treats each of them as a time-division network (TDN) and keeps a congestion window, an RTT and a loss recovery per TDN. The ToR notifies its hosts of a TDN change, and a segment is only declared lost by ACKs for its own TDN. On the paper's testbed TDTCP has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with dynamic buffer resizing. In margay it has 26% more than CUBIC and DCTCP, and 3% more than that reTCP.
 
-## What was run
+## Setup
 
-margay is `examples/tdtcp_2022.rs` with the preset [`tdtcp-2022`](../../src/model/presets/tdtcp-2022.md). The testbed is that of [reTCP](../retcp-2020/README.md), with other numbers. 16 hosts of a rack send without end to 16 of another, for 3,000 weeks of 1.4 ms. In the last 180 us of a week there is a circuit, and in the 20 us before it nothing leaves. The switch of the rack holds 16 packets of 9,000 bytes for the other rack. The paper runs four pairs of networks:
+The testbed is that of [reTCP](../retcp-2020/README.md) with other parameters: 16 hosts of a rack send to 16 of another without pause for 3,000 weeks of 1.4 ms. A week ends with 20 µs without light and a circuit of 180 µs. The ToR queue holds 16 packets of 9,000 bytes. The paper runs 4 combinations:
 
-| | Circuit | Each of the two links of the packet network |
+| Scenario | Circuit | Packet network, per link of 2 |
 | --- | --- | --- |
-| Both differ | 100 Gb/s, 10 us | 10 Gb/s, 20 us |
-| Bandwidth differs | 100 Gb/s, 10 us | 10 Gb/s, 5 us |
-| Delay differs, fast | 100 Gb/s, 10 us | 100 Gb/s, 20 us |
-| Delay differs, slow | 10 Gb/s, 10 us | 10 Gb/s, 20 us |
+| Bandwidth and latency differ | 100 Gb/s, 10 µs | 10 Gb/s, 20 µs |
+| Bandwidth differs | 100 Gb/s, 10 µs | 10 Gb/s, 5 µs |
+| Latency differs, fast | 100 Gb/s, 10 µs | 100 Gb/s, 20 µs |
+| Latency differs, slow | 10 Gb/s, 10 µs | 10 Gb/s, 20 µs |
 
-TDTCP is part of margay's TCP: `Config::tdns` says how many networks there are, and a switch's program sends its hosts a `Tdn` when another one comes. As in the authors' kernel, a sender goes over to the window of that network with its next ACK.
+margay is `examples/tdtcp_2022.rs` with the preset [`tdtcp-2022`](../../src/model/presets/tdtcp-2022.md). TDTCP is part of margay's TCP: `Config::tdns` sets the number of TDNs, and the switch program sends `Tdn` messages to its hosts. As in the authors' kernel, a sender switches to the window of the new TDN with its next ACK.
 
 ## Results
 
-The table shows the goodput of all flows in Gb/s. reTCPdyn is reTCP with room for 50 packets from 150 us before a circuit. The last column is what the two networks can carry.
+The table shows the total goodput in Gb/s. reTCPdyn is reTCP with a queue that is resized to 50 packets 150 µs before a circuit. The last column is the capacity.
 
-| | CUBIC | DCTCP | reTCP | reTCPdyn | TDTCP | At most |
+| Scenario | CUBIC | DCTCP | reTCP | reTCPdyn | TDTCP | Capacity |
 | --- | --- | --- | --- | --- | --- | --- |
-| Both differ | 13.7 | 13.7 | 15.9 | 16.8 | 17.2 | 21.3 |
-| Bandwidth differs | 18.1 | 19.1 | 20.3 | 21.2 | 20.3 | 21.3 |
-| Delay differs, fast | 82.6 | 73.4 | 79.0 | 83.1 | 81.8 | 98.0 |
-| Delay differs, slow | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 |
+| Bandwidth and latency differ | 13.7 | 13.7 | 15.9 | 16.8 | 17.3 | 21.3 |
+| Bandwidth differs | 18.1 | 19.1 | 20.3 | 21.2 | 20.4 | 21.3 |
+| Latency differs, fast | 81.3 | 73.4 | 79.0 | 83.1 | 80.3 | 98.0 |
+| Latency differs, slow | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 |
 
-The paper has figures and few numbers. margay agrees with these of its statements:
+The paper mostly has figures. margay agrees with these statements in its text:
 
-- Where both differ, TDTCP has 24% more than CUBIC and DCTCP and as much as reTCPdyn. In margay it has 26% and 25% more, and 2% more than reTCPdyn.
-- Where bandwidth differs, CUBIC and DCTCP are slightly below TDTCP, and reTCPdyn is close to the most there is. In margay CUBIC and DCTCP are 11% and 6% below, and reTCPdyn has 99.5% of the most.
-- Where delay differs, TDTCP and CUBIC are the same and DCTCP is below them. In margay TDTCP is 1% below CUBIC, and DCTCP 11%.
-- TDTCP keeps the shortest queue at the switch of the rack. Where both differ, the median time from switch to switch is 55 us in margay. It is 150 us with CUBIC, 137 with DCTCP and 114 with reTCPdyn.
+- If only bandwidth differs, CUBIC and DCTCP are slightly below TDTCP, and reTCPdyn is close to the capacity. In margay they are 11% and 6% below, and reTCPdyn has 99.5% of the capacity.
+- If only latency differs, TDTCP equals CUBIC and DCTCP is below. In margay TDTCP is 1% below CUBIC, and DCTCP 10%.
+- TDTCP keeps the shortest ToR queue. If both differ, the median latency between the ToRs is 55 µs in margay, against 150 µs with CUBIC, 137 with DCTCP and 115 with reTCPdyn.
 
-## What this found
+## What the gain depends on
 
-- What is lost at the end of a circuit has no later segment of its own network after it until the next circuit, 1.2 ms on. At first margay waited for that one, and TDTCP had 21% more than CUBIC. The paper leaves such a tail to RACK. In margay a segment is now also lost if one that left later has arrived over the other network and the longest RTT has passed.
-- The gain needs senders that go over one after another. If each does so as soon as it is told, and not with its next ACK, TDTCP has 12.2 Gb/s, 11% less than CUBIC: 16 hosts then send the window of a circuit at one moment to a switch with room for 16 packets.
+- Tail losses. A segment lost at the end of a circuit is followed by nothing in its own TDN until the next circuit, 1.2 ms later. The paper leaves such a tail to RACK. margay also declares a segment lost if one sent later over the other TDN has arrived and the longest RTT has passed. Without this rule the gain over CUBIC is 21%.
+- Desynchronized senders. If every sender switches its window as soon as it is notified, and not with its next ACK, 16 hosts burst into a ToR queue of 16 packets, and TDTCP has 12.2 Gb/s, 11% less than CUBIC.
 
-## What differs
+## Differences
 
-- reTCP without more room has as much as CUBIC in the paper, and 16% more in margay. The page of [reTCP](../retcp-2020/README.md#what-differs) has the same difference, and its cause is not known.
-- In the paper a circuit makes TDTCP send at most 7 segments again in nine weeks of ten and 54 in the worst, and CUBIC 15 and 133. margay counts what is sent again while the circuit is there, by all flows: 14 and 103 for TDTCP, 10 and 43 for CUBIC. The paper does not say what it counts. TDTCP sends more again than CUBIC in margay, and less in the paper.
-- The paper gives mean RTTs of 100 us and 40 us. The delays above are those in the scripts of its testbed.
-- The paper also has MPTCP, which margay does not. TDTCP has 41% more than MPTCP there.
+- reTCP without resizing equals CUBIC in the paper and has 17% more in margay. [The page of reTCP](../retcp-2020/README.md#differences) has the same difference, and we do not know its cause.
+- In the paper TDTCP has at most 7 retransmissions per circuit in 90% of weeks and 54 in the worst, and CUBIC 15 and 133. margay has 15 and 91 for TDTCP, and 10 and 43 for CUBIC. It counts the retransmissions of all flows during the circuit, and the paper does not say what it counts.
+- The paper gives mean RTTs of 100 and 40 µs. We use the delays in the scripts of its testbed.
+- margay has no MPTCP, which TDTCP outperforms by 41% in the paper.
 
-## To run it again
+## How to run
 
 ```console
 $ cargo run --release --features mimalloc --example tdtcp_2022 -- tdtcp both
