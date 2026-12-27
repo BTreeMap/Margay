@@ -74,8 +74,8 @@ impl fmt::Display for Outcome {
         let again = |percent| at(&self.retransmits, percent);
         write!(
             f,
-            "{:.1}% of the circuit, {:.2} Gb/s, {:.0} us, {:.0} us, sent again in a day: \
-             {} {} {}, {} met no circuit",
+            "circuit utilization {:.1}%, goodput {:.2} Gb/s, latency {:.0} us and 99th percentile \
+             {:.0} us, retransmissions per circuit {} (90th percentile {}, max {}), {} met no circuit",
             self.circuit_in_use * 100.0,
             self.gbps,
             us(50),

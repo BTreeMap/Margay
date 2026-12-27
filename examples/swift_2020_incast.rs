@@ -1,6 +1,6 @@
 //! what a window below one packet and the scaling of the target delay do for Swift (Kumar et
 //! al., SIGCOMM 2020, table 3 and figures 17, 21 and 22):
-//!   cargo run --release --example swift_2020_incast [-- near=50 far=0 flows=100 target=25 min=0.001 flow=1 hop=1 buffer=0 over=100]
+//!   cargo run --release --features mimalloc --example swift_2020_incast [-- near=50 far=0 flows=100 target=25 min=0.001 flow=1 hop=1 buffer=0 over=100]
 //! `near` hosts at the receiver's switch and `far` hosts two switches away send it `flows`
 //! long flows each, all links at 50 Gb/s. `target`: base target in us. `min`: the minimum
 //! window in packets. `flow` and `hop`: flow scaling and topology scaling, on or off.
@@ -161,7 +161,7 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
         100.0 * lost as f64 / (sent + lost) as f64
     );
     match goodputs[..] {
-        [near, far] => println!("near {near:.2} far {far:.2}"),
+        [near, far] => println!("intra-rack {near:.2}, inter-rack {far:.2} Gb/s"),
         _ => println!("Jain's index {jain:.3}"),
     }
     Ok(())
@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             over: number("over", 100)?,
         });
     }
-    println!("figure 17, 100 flows, no scaling");
+    println!("Figure 17: 100 flows, no scaling");
     for target in (15..=70).step_by(5) {
         let case = Case {
             near: 10,
@@ -200,16 +200,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         print!("base target {target} us: ");
         run(case)?;
     }
-    println!("table 3, 5,000 flows and a buffer of 12.5 MB");
+    println!("Table 3: 5,000 flows, buffer of 12.5 MB");
     for min in [0.001, 1.0] {
-        print!("windows from {min} packets: ");
+        print!("minimum window {min}: ");
         run(Case {
             min,
             buffer: 12_500,
             ..INCAST
         })?;
     }
-    println!("figure 21, 5,000 flows over 2 s");
+    println!("Figure 21: 5,000 flows, 2 s");
     for flow in [true, false] {
         print!("flow scaling {flow}: ");
         run(Case {
@@ -218,7 +218,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..INCAST
         })?;
     }
-    println!("figure 22, a near flow and a far one");
+    println!("Figure 22: an intra-rack and an inter-rack flow");
     for hop in [true, false] {
         let case = Case {
             near: 1,

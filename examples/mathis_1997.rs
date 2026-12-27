@@ -1,11 +1,11 @@
 //! the constant of TCP's square root law (Mathis, Semke, Mahdavi and Ott, CCR 1997):
-//!   cargo run --release --example mathis_1997
+//!   cargo run --release --features mimalloc --example mathis_1997
 //! one long flow crosses a link that loses its packets and is never short of room. the
 //! paper says its rate is MSS/RTT times C over the square root of the loss rate, and
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
-//!   cargo run --release --example mathis_1997 -- chance 1000 2 1460 30
+//!   cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30
 //! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
 //! of 1,460 bytes and 30 ms each way
 
@@ -137,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let seen = run(case, 2_000)?;
         println!(
-            "C {:.3}, one packet in {:.0} lost, {} waits in vain",
+            "C {:.3}, loss rate 1 in {:.0}, {} timeouts",
             seen.c, seen.one_in, seen.waits
         );
         return Ok(());
@@ -145,10 +145,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // acknowledgements: every packet, every second, and every second counted for two
     let ways = [(1, 1), (2, 1), (2, 2)];
     for (chance, cycles, derived) in [(false, 400, PERIODIC), (true, 4_000, RANDOM)] {
-        let kind = if chance { "by chance" } else { "every so many" };
-        println!("losses {kind}");
-        println!("  C, and waits in vain, with acknowledgements for:");
-        println!("  one lost in | every packet | every second | every second, counted for two");
+        let kind = if chance { "random" } else { "periodic" };
+        println!("{kind} loss: C and timeouts, by when ACKs are sent");
+        println!("  loss 1 in   | every packet |  delayed ACK | delayed ACK, byte counting");
         println!("  the paper   | {:>12} | {:>12} |", derived.0, derived.1);
         for one_in in [100, 300, 1_000, 3_000, 10_000] {
             let mut row = format!("  {one_in:>11} |");
@@ -183,9 +182,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             (least, most) = (least.min(c), most.max(c));
         }
     }
-    println!("segments of 536, 1,460 and 4,312 bytes, 3, 30 and 300 ms each way,");
+    println!("segments of 536, 1,460 and 4,312 bytes, one-way delays of 3, 30 and 300 ms,");
     println!(
-        "a loss every 1,000 packets, every packet acknowledged: C from {least:.4} to {most:.4}"
+        "periodic loss of 1 in 1,000, an ACK for every packet: C from {least:.4} to {most:.4}"
     );
     Ok(())
 }

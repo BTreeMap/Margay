@@ -1,0 +1,70 @@
+# AGENTS.md
+
+margay = deterministic packet-level network simulator. One Rust crate, no unsafe. Kernel orders events, knows no protocol. Links, switches, hosts, transports = models. Goal: number a researcher can defend, at least cost per packet-hop.
+
+## How to use this file
+
+- Principle = who relies on margay, for what, and why they cannot guard it themselves. Ranked by how hard harm is to undo: earlier wins.
+- Line under it = what principle already decided here, or fact code cannot show.
+- Case without line: ask principle's question, decide. Rule seems wrong for case: say so.
+- Fact changed = edit line in place. No history: git keeps it.
+
+## Principles
+
+1. Result is right, or its error is written down. Paper is built on a number, and its reader cannot see a wrong model. Ask: what outside margay says so, and did I compare?
+2. Same inputs, same run. Everyone compares runs: across threads, machines, years. Ask: can anything but the inputs change an event?
+3. No change makes a path slower. Cost is paid on every packet-hop, and small loss is never found later. Ask: where is the measurement?
+4. Word means what a networks researcher takes it to mean. Ask: which paper of the last 10 years uses it this way?
+5. Study built today builds tomorrow. Ask: what does this break in a program that is not here?
+6. Nothing without need. Every line and word is read and kept up while it exists. Second copy of a fact goes stale. Ask: does the problem exist, is this the simplest answer, where else is it said?
+
+## 1. Result is right
+
+- Model is written from text of standard, paper, or code of its authors. Value stands in a preset, note beside it says where it was read. No source = margay's choice, note says so.
+- Compare on same flows with simulator that authors used. It runs as they ship it: fixed commit, patch beside script, `reproductions/fetch.sh`. Fix in it = named on the page.
+- Difference: trace to cause, or list as not traced. Never tune until numbers match.
+- Test against arithmetic, or against second model written another way. Checksum in a test pins repeatability, says nothing about right.
+- Model changed = `reproductions/check.sh` names the cases that moved. Run their pages again, change pages and `expected.txt` in same commit.
+- New mechanism = what does it leave out? `docs/limits.md`.
+
+## 2. Same inputs, same run
+
+- Handler sees its node and the event, nothing else. Random numbers from given streams only. No float in message or state that decides. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
+- Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
+- Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
+- `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
+
+## 3. No slower
+
+- Shared machine lies. Two builds: in turn, median (`benches/turns.sh`), or instructions (`benches/count.sh`).
+- Every reported speed = built with `--features mimalloc`, one session per table, others beside it as shipped.
+- Event exists only where outcome is not decided yet. Idle port = 1 event per hop.
+
+## 4. Words
+
+- One concept, one name, in code, trace, docs.
+- Docs: what is true now, as an evaluation section would say it. Short sentences, numerals, `µs`. No dash but hyphen, no bold, no curly quotes.
+- Speeds only in `docs/performance.md` and README. Missing features only in `docs/limits.md` and on page of protocol.
+- Comment says what code cannot: unit, source, hazard, simplification. Nothing else.
+
+## 5. Study builds tomorrow
+
+- Config, queue, buffer, link, packet may get a field. Enum is `#[non_exhaustive]` unless a standard closes it. Trait a study implements gets a method only with a default.
+- Preset name = name its authors gave it + year, release or commit. Same name for module, note, example, directory of reproduction.
+
+## 6. Nothing without need
+
+- Crate's contents are MIT. Ported algorithm = name its author. Patch of other program keeps that program's license.
+- One dependency, optional: mimalloc. Library must not choose allocator for a program.
+- Script: fails loudly, non-zero exit, no number from a failed run.
+
+## Commands
+
+```console
+$ cargo fmt --check && cargo clippy --locked --all-targets --features mimalloc
+$ cargo test --locked --features mimalloc && cargo test --locked --release --features mimalloc
+$ cargo test --locked
+$ reproductions/check.sh && benches/test.sh && bindings/c/test.sh && proofs/verify.sh
+```
+
+CI publishes when `main` of `BTreeMap/Margay` has a version that crates.io lacks. Packed files changed = raise version, `docs/release.md`.

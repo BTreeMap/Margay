@@ -11,7 +11,7 @@ name = "margay_c"
 crate-type = ["staticlib", "lib"]
 
 [dependencies]
-margay = { path = "../.." }
+margay = { path = "../..", features = ["mimalloc"] }
 
 [profile.release]
 lto = "fat"

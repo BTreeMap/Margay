@@ -1681,6 +1681,64 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
     }
 }
 
+/// a window that nothing changes
+#[derive(Clone)]
+struct Stays;
+
+impl CongestionControl for Stays {
+    fn on_ack(&mut self, _: &mut Window, _: &Ack) {}
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd
+    }
+}
+
+/// a link that keeps the order of segments loses 1 in 50 at random, two in a window of 100,
+/// so many a recovery begins while a retransmission of the one before is on its way. nothing
+/// is late: no reduction is taken back, and what leaves again is what was lost
+#[test]
+fn a_loss_is_not_taken_for_a_late_segment() {
+    for seed in 1..=4 {
+        let mut network = Network::new(seed);
+        let switch = network.switch(Duration::ZERO);
+        let config = Config {
+            initial_window: 100,
+            recovery: Recovery::Rack,
+            ..Config::new(MIN_RTO, None)
+        };
+        for _ in 0..2 {
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            let tcp = Tcp::new(config, Stays);
+            (network.host(switch, link(BYTE, Duration::from_us(25)), queues, tcp, ())).unwrap();
+        }
+        network.link_from((HostId(0), 0)).unwrap().loss = LossModel::Bernoulli(u32::MAX / 50);
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 5_000 * 1_460,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        let (inputs, _) = network.build().unwrap();
+        let mut trace = Trace::new();
+        Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+        let (mut reduced, mut lost, mut ended) = (0, 0, None);
+        for (.., record) in &trace {
+            match record {
+                Record::Transport(tcp::Record::CwndReduced { .. }) => reduced += 1,
+                Record::Transport(tcp::Record::Done {
+                    retransmits,
+                    timeouts,
+                    ..
+                }) => ended = Some((*retransmits, *timeouts)),
+                Record::Loss(_) => lost += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(reduced > 20, "{reduced} reductions");
+        assert_eq!(ended, Some((lost, 0)));
+    }
+}
+
 /// grows by a quarter of what is acknowledged
 #[derive(Clone)]
 struct Slowly;

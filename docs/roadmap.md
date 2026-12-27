@@ -1,58 +1,42 @@
 # Roadmap
 
-Nothing here has a date. The order is the order of work. Terms are defined in [design.md](design.md#terms).
+Items are in order of work, without dates.
 
-## When margay can be relied on
+## Versions
 
-A simulator can be relied on when it gives the results that are already known. The bar is 30 to 50 results from papers that others build on, each reproduced on margay. [reproductions](../reproductions/README.md) has results of twenty-six papers and standards so far.
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it come the 2 mechanisms that may still change an interface: buffer management by a switch program (ABM), and a flow over several subflows (MPTCP).
 
-A reproduction takes a claim that a paper's authors tested on a simulator or a testbed. It runs the paper's scenario on margay and reports margay's numbers beside the published ones. Where the original simulator still builds, it also reports a new run of that simulator on the same scenario. A difference is traced to its cause, and the cause is written down with the result.
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [26 are done](../reproductions/README.md).
 
-Parameters that describe hardware come from sources of 2026 where such sources exist ([hardware.md](hardware.md)). The code has the values by name, and a user can replace every one.
+## Reproductions
 
-## What 0.1.0 means
+1. [ABM](https://doi.org/10.1145/3544216.3544252), SIGCOMM 2022, against the authors' ns-3: active buffer management on 256 hosts, 4:1 oversubscribed.
+2. [MPTCP](https://doi.org/10.1145/2018436.2018467), SIGCOMM 2011, against htsim: with 8 subflows most flows of a permutation on 128 hosts get 90% of their link, where TCP with ECMP gets less than half of the capacity.
+3. IRN and ExpressPass.
+4. The collectives of the MRC paper over RoCEv2.
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1, and its numbers can be defended. Three things have to be true by then. The architecture is the one margay keeps. Its cost is close to what the problem requires, and the distance is measured. Its results agree with what is known, for each kind of model a study of 2026 needs. Each line below can be checked.
+## Models
 
-The kernel:
+1. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+2. CSIG's delay signal, and a sender that reacts to CSIG.
+3. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
-1. Done: no queue of all events. `Parallel` keeps what is pending for a node with that node and goes over the nodes in passes, and a node without events is not visited.
-2. Done: one engine on one thread and on many, and `Sequential` as the reference it is tested against.
-3. Done: a pass costs what its events cost, however long a link is. A packet that is thousands of passes ahead [waits in a heap](performance.md#a-long-link).
-4. Done: a run is [a value](design.md#a-run-is-a-value) that can be copied, and a copy takes other input events. Skipping a steady state and comparing a state with an earlier one build on that ([acceleration.md](acceleration.md)).
-5. Done: what is frozen, and how a study and margay keep to it ([What stays the same](design.md#what-stays-the-same)).
+## Performance
 
-The cost:
+1. A port with a single FIFO queue that needs no timer for a packet that waits. We estimate that this saves 33% of the time at such a port.
+2. The target is 3x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is about 5x.
+3. The candidates in [acceleration.md](acceleration.md#open-questions).
 
-6. Done: a floor, the fabric of `benches/clos` written by hand.
-7. Done: the distance from that floor is measured and [traced](performance.md#the-floor). One thread takes 5.1, 5.6 and 4.6 times as long at 256, 2,048 and 8,192 hosts. The aim is three times, and nothing in an interface stands in its way.
+## Proofs
 
-The models. [design.md](design.md#what-the-models-must-carry) lists the mechanisms a study of 2026 expects and the six interfaces that carry them. Each interface carries two unlike things before it is frozen:
+1. Every event is delivered once, in the order of `Sequential`.
+2. Every packet that a port accepts is transmitted, dropped with a record, or still queued.
 
-8. Done: host and address, with a fabric of one plane and one of several.
-9. Done: application above the transport. Flow arrivals and a ring all-reduce run over every transport, and [ASTRA-sim](../bindings/README.md#astra-sim) over those of Ultra Ethernet and RoCEv2.
-10. Done: queue, buffer and link-level flow control. Strict priority and deficit round robin between traffic classes, packet trimming, a shared buffer, PFC, the credit-based flow control of UE 1.1, and pFabric's queue.
-11. Done: header. HPCC's telemetry, where a program knows the header of one transport, and CSIG of UE 1.1, which reaches both ends of any transport.
-12. Done: forwarding. ECMP, source routing, packet spraying, LetFlow, CONGA, DRILL, the schedule of a rotor network, and racks whose circuits a controller chooses by demand. All tests of the [optical circuit switch](design.md#optical-circuit-switches) hold.
-13. Done: scenario as data. A topology and the flows of a run can be read from the files that ASTRA-sim and htsim use. One file for all of a run, faults among it, can follow without a change to an interface.
-14. Done: transports. Ultra Ethernet's with NSCC, RCCC and MRC's path handling, RoCEv2 with six algorithms, NDP, Homa, and TCP with Reno, CUBIC, DCTCP, Vegas and BBR.
+## Differences not traced
 
-The results:
-
-15. Done: ten reproductions, chosen so that each interface above is exercised against a simulator we can run.
-16. Every test runs on every executor and compares events, trace and checksum, as today.
-
-The proofs:
-
-17. Done: in `Parallel` no message comes late for its node. Verus proves it of the code that runs and CI checks the proof. [design.md](design.md#proofs) says for every other step of the argument what stands in for a proof.
-
-30 to 50 reproductions remain the bar for calling margay reliable. That is 1.0.
-
-## Order of work
-
-1. Optical circuit switches, with the same priority as Ultra Ethernet: several circuit switches side by side, and packets that cross more than one circuit. Then results over reconfiguration delays from nanoseconds to seconds.
-2. What is left of Ultra Ethernet and MRC: CSIG's measure of delay and a sender that goes by CSIG, and the collectives of the MRC paper over RoCEv2.
-3. More published results: [reproductions](../reproductions/README.md#next) lists those chosen.
-4. The engine: a port with one first-in, first-out queue without a timer for each packet that waits, and what [acceleration.md](acceleration.md) finds worth trying.
-5. Open differences in what is reproduced. NDP: return-to-sender, and the cause of the 3% difference in retransmissions. CUBIC: the 1.4% to 2.4% between margay and the function of RFC 9438. DCTCP: the 7% to 8% between margay and ns-3 in the period of the queue's sawtooth at 2 and 40 flows. The square root law: the 3% to 5% between margay and the fits in its paper. DRILL: small flows end 9% to 16% sooner than in ns-3. reTCP: without more room in the switch it gains 26 points at 16 packets, where the testbed of its paper gains few, and Vegas uses 28 points less of a circuit than there.
-6. More proofs, in the order given under [Proofs](design.md#proofs): every event is delivered once and in order, and every packet a port accepts is accounted for.
+- DCTCP: the period of the queue oscillations is 7% to 8% from ns-3 with PRR at 2 and 40 flows.
+- Ultra Ethernet: 2% to 6% more retransmissions than uet-htsim in the 15:1 incast.
+- NDP: 2% to 3% fewer retransmissions than htsim at 10 Gb/s.
+- CONGA and DRILL: at 70% load flows up to 100 kB take 7% to 17% longer than in ns-3 under CONGA and 14% to 16% less under DRILL.
+- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas utilizes the circuit 28 points less than on the testbed.
+- CUBIC: 1.4% to 2.4% below the function of RFC 9438. Square root law: 3% to 5% below the fits in its paper.

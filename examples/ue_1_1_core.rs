@@ -1,5 +1,5 @@
 //! what it costs to leave the core of a sprayed fabric out of a run (docs/acceleration.md):
-//!   cargo run --release --example ue_1_1_core [-- threads]
+//!   cargo run --release --features mimalloc --example ue_1_1_core [-- threads]
 //! 128 hosts at 800 Gb/s, Ultra Ethernet with NSCC as uet-htsim has it. the same flows run on
 //! a fat tree and on its edge switches alone. there each is joined to every other by a fast
 //! link with the delay of the way through the core, so that packets queue at the first and at
@@ -90,7 +90,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     }
     match took.iter().filter(|took| **took > 0).count() {
         ended if ended < flows.len() => {
-            Err(format!("{ended} of {} flows ended", flows.len()).into())
+            Err(format!("{ended} of {} flows completed", flows.len()).into())
         }
         _ => Ok((took, run.events())),
     }
@@ -137,8 +137,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         errors.sort_by(f64::total_cmp);
         println!(
-            "{name}: {} flows, mean FCT {:+.2}%, 99th percentile {:+.2}%, a flow {:+.2}% to \
-             {:+.2}% in nine of ten, {:.2} of the events",
+            "{name}: {} flows, mean FCT {:+.2}%, 99th percentile {:+.2}%, 90% of flows {:+.2}% to \
+             {:+.2}%, {:.2} of the events",
             flows.len(),
             100.0 * (mean(&bare) / mean(&full) - 1.0),
             100.0 * (tail(&bare) / tail(&full) - 1.0),

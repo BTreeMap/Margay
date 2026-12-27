@@ -1,6 +1,6 @@
 //! Swift (Kumar et al., SIGCOMM 2020) on a fat tree, with htsim's numbers and htsim's
 //! connection matrices:
-//!   cargo run --release --example swift_2020 -- 4 incast.cm [gbps=100] [initial=15] [threads=1]
+//!   cargo run --release --features mimalloc --example swift_2020 -- 4 incast.cm [gbps=100] [initial=15] [threads=1]
 //! prints when each flow was acknowledged in full, as htsim's htsim_swift does. flow n of the
 //! matrix takes path n, and no queue is ever full
 
@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if ended < flows.len() {
-        return Err(format!("{ended} of {} flows ended", flows.len()).into());
+        return Err(format!("{ended} of {} flows completed", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!("flows {} events {events} checksum {checksum}", flows.len());

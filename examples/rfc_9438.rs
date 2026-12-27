@@ -1,5 +1,5 @@
 //! the average window of CUBIC under a loss every so many packets (RFC 9438, section 5):
-//!   cargo run --release --example rfc_9438
+//!   cargo run --release --features mimalloc --example rfc_9438
 //! one long flow crosses a link that loses every n-th packet and is never short of room.
 //! the RFC derives the average window, 1.054 (RTT / p)^0.75 segments, and where Reno's
 //! window is larger CUBIC has Reno's. this prints what margay measures beside both and
@@ -8,7 +8,7 @@
 //! loss before found it. a flow that starts above that window comes down to it slowly,
 //! so the last column follows the RFC's window function from the first window measured,
 //! loss by loss, over the losses measured. with arguments it prints one run:
-//!   cargo run --release --example rfc_9438 -- 100 1000000
+//!   cargo run --release --features mimalloc --example rfc_9438 -- 100 1000000
 //! is a round trip of 100 ms and one packet in 1,000,000 lost
 
 use margay::kernel::{Duration, Parallel, Time};
@@ -155,7 +155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let seen = run(CUBIC_ALONE, rtt, one_in.parse()?, 200)?;
         let (cubic, reno) = derived(rtt, seen.one_in);
         println!(
-            "{:.1} segments, {:.1} derived, one packet in {:.0} lost, {} timeouts",
+            "average window {:.1} segments, {:.1} derived, loss rate 1 in {:.0}, {} timeouts",
             seen.window,
             cubic.max(reno),
             seen.one_in,
@@ -165,9 +165,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for (ms, table) in [(100, TABLE_1), (10, TABLE_2)] {
         let rtt = Duration::from_ms(ms);
-        println!("a round trip of {ms} ms: average window in segments");
+        println!("RTT of {ms} ms: average window in segments");
         println!(
-            "  one lost in |  margay | function followed | derived: cubic | as Reno | RFC 9438 | fast convergence"
+            "    loss 1 in |  margay |    cubic function | derived: cubic |    Reno | RFC 9438 | fast convergence"
         );
         for (one_in, published) in table.into_iter().take(4) {
             let seen = run(CUBIC_ALONE, rtt, one_in, 200)?;

@@ -1,0 +1,187 @@
+$ dctcp_leaf_spine
+flow to host 4: FCT 16.452 ms
+flow to host 5: FCT 16.452 ms
+flow to host 6: FCT 16.667 ms
+flow to host 7: FCT 16.667 ms
+$ awk 'BEGIN { print "Nodes 16\nConnections 15"; for (i = 1; i < 16; i++) printf "%d->0 start 0 size 200000\n", i }' >incast.cm
+$ ue_1_1 4 incast.cm >nscc && tail -n 2 nscc
+uet::Flow uet_8_0 finished at 278.008 retransmissions 54 trimmed 54 missed 0 timeouts 0
+flows 15 trimmed 762 dropped 0 marked 835 events 22584 checksum 74bc07b5ad9e11a6
+$ ue_1_1 4 incast.cm cc=rccc >rccc && tail -n 2 rccc
+uet::Flow uet_15_0 finished at 258.178 retransmissions 55 trimmed 55 missed 0 timeouts 0
+flows 15 trimmed 607 dropped 0 marked 375 events 27858 checksum c5a6418935aa451f
+$ ue_1_1 4 incast.cm trim=0 reordering=18 spraying=reps >reps && tail -n 2 reps
+uet::Flow uet_5_0 finished at 305.270 retransmissions 13 trimmed 0 missed 13 timeouts 0
+flows 15 trimmed 0 dropped 170 marked 739 events 14909 checksum 3e77ce8fddc13317
+$ ue_1_1_core
+permutation of 100 kB: 128 flows, mean FCT -1.25%, 99th percentile -2.67%, 90% of flows -2.32% to -0.49%, 0.50 of the events
+permutation of 2 MB: 128 flows, mean FCT -10.85%, 99th percentile -16.33%, 90% of flows -14.74% to -6.04%, 0.48 of the events
+permutation of 20 MB: 128 flows, mean FCT -4.94%, 99th percentile -8.52%, 90% of flows -6.75% to -3.61%, 0.44 of the events
+8 to 1 of 1 MB: 64 flows, mean FCT -8.54%, 99th percentile -4.31%, 90% of flows -31.44% to +1.60%, 0.57 of the events
+web search at 40%: 1486 flows, mean FCT +0.03%, 99th percentile +0.75%, 90% of flows -2.28% to +1.68%, 0.53 of the events
+web search at 80%: 3026 flows, mean FCT -0.40%, 99th percentile -0.37%, 90% of flows -13.32% to +8.37%, 0.50 of the events
+$ ue_1_1_cbfc
+meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1
+     2         100.0%             0          100.0%             0
+    50         100.0%             0          100.0%             0
+   100         100.0%             0          100.0%             0
+   150         100.0%             0          100.0%             0
+   200         100.0%            22          100.0%             0
+   300         100.0%        113593           73.7%             0
+   500         100.0%        174204           45.8%             0
+$ mrc_2026 ports >ports && tail -n 6 ports
+2.1 ms   381.4  381.4  EVs retired 0
+2.2 ms   381.4  382.1  EVs retired 0
+2.3 ms   742.5  720.6  EVs retired 0
+2.4 ms   763.2  762.2  EVs retired 0
+2.5 ms   763.2  763.8  EVs retired 0
+2.6 ms   763.2  763.2  EVs retired 0
+$ mrc_2026 ring megabytes=4 permille=10
+4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.704 ms, 855293 events
+$ mrc_2026_roce 1 2
+balance, 1 queue pairs, PFC alone:
+  194 389 389 194 194 194 389 389
+balance, 1 queue pairs, DCQCN:
+  200 389 389 188 195 194 389 389
+balance, 8 queue pairs, PFC alone:
+  298 298 298 292 196 136 378 267
+balance, 8 queue pairs, DCQCN:
+  389 389 389 384 373 348 382 388
+victim, 1 queue pairs, PFC alone:
+  26 38 130 38 65 26 26 65
+victim, 1 queue pairs, DCQCN:
+  123 49 24 69 30 77 72 26
+victim, 8 queue pairs, PFC alone:
+  65 52 58 52 50 51 59 67
+victim, 8 queue pairs, DCQCN:
+  36 46 52 53 50 59 60 71
+$ ndp_2017 4 incast.cm gbps=10 queue=8 window=30 >ndp && tail -n 2 ndp
+ndp::Flow ndp_15_0 finished at 2568.935 retransmissions 25
+flows 15 trimmed 336 dropped 0 events 11928 checksum 4409fb16185b7586
+$ swift_2020 4 incast.cm >swift && tail -n 2 swift
+swift::Flow swift_12_0 finished at 248.339
+flows 15 events 10171 checksum aec0c4cedc3a9e76
+$ swift_2020_incast near=1 far=1 flows=1
+50.00 Gb/s, RTT 37.1 us, lost 0.0000%, intra-rack 24.19, inter-rack 25.81 Gb/s
+$ hpcc_2019 $root/bindings/astra-sim/8-hosts-400g.txt flows load=50 >flows.txt
+$ for cc in hpcc dctcp dcqcn timely; do hpcc_2019 $root/bindings/astra-sim/8-hosts-400g.txt flows.txt $cc until=4000 >$cc; awk '{ sum += $5 } END { print NR, sum }' $cc; done
+225 25178506
+225 23848388
+224 27061783
+225 24678345
+$ for cc in powertcp theta-powertcp; do powertcp_2022 $cc >$cc; awk -F , '{ sum += $3; if ($3 + 0 > max) max = $3 } END { print NR, sum, max }' $cc; done
+291 6870270 315010
+291 2400180 210370
+$ dcqcn_2015 1
+unfairness: min, median and max throughput in Gb/s
+      PFC alone           with DCQCN
+  H1   12.3  12.3  12.3     8.4   8.4   8.4
+  H2    6.2   6.2   6.2     9.3   9.3   9.3
+  H3    6.2   6.2   6.2     9.7   9.7   9.7
+  H4   12.3  12.3  12.3     9.6   9.6   9.6
+victim flow: the same, by the number of senders in rack 3
+  0     9.3   9.3   9.3    29.0  29.0  29.0
+  1     6.2   6.2   6.2    30.1  30.1  30.1
+  2     6.2   6.2   6.2    30.5  30.5  30.5
+$ printf '2929\n36 0.1\n110 0.3\n313 0.6\n1755 0.9\n100000 1\n' >Google_AllRPC.txt
+$ homa_2018 . workload=3 ms=2 warm=1
+W3: mean 10646 bytes, 0.890 of the load is payload, cutoffs [313, 1755, 100000]
+utilization of the links to hosts 74.4%, 532 of 24045 messages in flight
+24045 of 24045 messages completed
+slowdown up to bytes   median     99%
+                 110     1.44    2.20
+                 110     1.40    2.10
+                 313     1.42    2.13
+                 313     1.34    1.96
+                 313     1.38    1.98
+                1755     1.37    1.96
+                1755     1.19    1.60
+                1755     1.19    1.58
+                1755     1.19    1.57
+              100000     3.34   11.49
+queues, KiB       mean     max
+rack to spine       1.4    26.4
+spine to rack       1.4    22.2
+rack to host       10.9    61.0
+$ pfabric_2013 ms=5
+dropped 0.17% at the last hop and 0.00% before
+318 of 318 flows completed, the last at 37.036 ms, normalized FCT: mean 1.103, up to 100 kB mean 1.038 and 99th 1.379, above 10 MB mean 1.266
+$ pfabric_2013 incast=50,200000 scheme=dctcp
+dropped 3.21% at the last hop and 0.00% before
+50 of 50 flows completed, the last at 8.244 ms, normalized FCT: mean 45.068, up to 100 kB mean NaN and 99th NaN, above 10 MB mean NaN
+$ awk 'BEGIN { for (i = 0; i < 200; i++) print "FLOW", i * 7 % 32, (i * 7 + 8 + i % 16) % 32, 1000 * 2 ^ (i % 11), i * 10000 }' >flows.txt
+$ for lb in ecmp letflow conga drill; do conga_2014 flows.txt lb=$lb >$lb; awk '{ sum += $6 } END { print NR, sum }' $lb; done
+200 359245120
+200 349557594
+200 353086303
+200 360691497
+$ retcp_2020 cubic 16 16 0 100
+circuit utilization 48.0%, goodput 10.95 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 11, max 14), 0 met no circuit
+$ retcp_2020 retcp 16 50 150 100
+circuit utilization 86.9%, goodput 12.09 Gb/s, latency 118 us and 99th percentile 159 us, retransmissions per circuit 2 (90th percentile 6, max 12), 0 met no circuit
+$ tdtcp_2022 tdtcp both 100
+circuit utilization 68.1%, goodput 16.84 Gb/s, latency 59 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 14, max 91), 0 met no circuit
+$ tdtcp_2022 cubic both 100
+circuit utilization 40.2%, goodput 13.59 Gb/s, latency 148 us and 99th percentile 168 us, retransmissions per circuit 6 (90th percentile 11, max 43), 0 met no circuit
+$ c_through_2010 128 500 3 10 >voq && tail -n 1 voq
+10 ms to 900 Mb/s, 290 ms back to 90 Mb/s, 2032 packets dropped
+$ dctcp_2010
+flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)
+dctcp-2010:
+    2         43 ( 42)              10 (11.1)           5.32 (5.55)
+   10         51 ( 50)              23 (24.8)           2.49 (2.48)
+   40         81 ( 80)              43 (49.7)           1.44 (1.24)
+ns-3.49, immediate reduction:
+    2         43 ( 42)               9 (11.1)           5.80 (5.55)
+   10         51 ( 50)              29 (24.8)           3.05 (2.48)
+   40         79 ( 80)              61 (49.7)           1.92 (1.24)
+ns-3.49:
+    2         43 ( 42)              14 (11.1)           4.59 (5.55)
+   10         51 ( 50)              32 (24.8)           2.87 (2.48)
+   40         80 ( 80)              69 (49.7)           2.05 (1.24)
+linux-6.18:
+    2         43 ( 42)              15 (11.1)           4.69 (5.55)
+   10         51 ( 50)              30 (24.8)           3.22 (2.48)
+   40         81 ( 80)              75 (49.7)           2.22 (1.24)
+dctcp-2010, no growth for an RTT after a reduction:
+    2         43 ( 42)               9 (11.1)           5.91 (5.55)
+   10         51 ( 50)              29 (24.8)           3.09 (2.48)
+   40         80 ( 80)              62 (49.7)           1.93 (1.24)
+$ dctcp_2010_bottlenecks
+Mb/s per sender: mean (min to max)         S1 (paper 46)     S3 (paper 54)    S2 (paper 475)
+dctcp-2010                                44.8 (44.8 to 44.9)  55.2 (55.1 to 55.2) 477.6 (455.4 to 502.4)
+dctcp-2010, minimum window of 2           44.9 (44.9 to 44.9)  55.1 (55.1 to 55.1) 477.6 (453.8 to 502.2)
+linux-6.18                                45.3 (45.3 to 45.3)  54.7 (54.7 to 54.7) 477.3 (463.7 to 488.9)
+$ bbr_2016 loss=10000 queue=5000 seconds=20
+flow 0: 88.324 Mb/s
+Jain's index: 1.000
+dropped: 0.000%
+$ bbr_2016 cc=bbr3 queue=833 others=1 seconds=60
+flow 0: 71.814 Mb/s
+flow 1: 23.082 Mb/s
+Jain's index: 0.791
+dropped: 0.887%
+$ bbr_2016 cc=vegas mbps=10 rtt=40 queue=1000 flows=4 seconds=60 from=20
+flow 0: 2.212 Mb/s
+flow 1: 2.414 Mb/s
+flow 2: 2.413 Mb/s
+flow 3: 2.614 Mb/s
+Jain's index: 0.997
+dropped: 0.000%
+$ rfc_9438 100 1000
+average window 37.9 segments, 38.8 derived, loss rate 1 in 1001, 0 timeouts
+$ low_2000 40
+propagation delay 15.34 ms, RTT 17.2 ms, 1194 KB/s, window 20.6 packets
+propagation delay 15.34 ms, RTT 17.2 ms, 1168 KB/s, window 20.1 packets
+propagation delay 20.34 ms, RTT 22.5 ms, 1165 KB/s, window 26.3 packets
+propagation delay 30.34 ms, RTT 32.8 ms, 1183 KB/s, window 38.8 packets
+propagation delay 40.34 ms, RTT 42.0 ms, 1290 KB/s, window 54.2 packets
+mean queue 9.9 packets
+$ mathis_1997 chance 1000 2 1460 30
+C 0.879, loss rate 1 in 991, 1 timeouts
+$ appenzeller_2004 100 64 80 120 1
+utilization 89.82%, 65572 dropped
+$ enachescu_2006 paced 40 100 10 1000 32 100 300 1
+0.923
+$ vasudevan_2009 16 1000 50 33000 1
+915

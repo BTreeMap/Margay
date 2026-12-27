@@ -1,6 +1,6 @@
 //! message slowdown and queues under Homa (Montazeri et al., SIGCOMM 2018) on the paper's
 //! 144 hosts:
-//!   cargo run --release --example homa_2018 -- SIZES [workload=4] [load=800] [ms=100] [warm=20] [scheduled=N] [left=0] [seed=1] [threads=1] [write=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example homa_2018 -- SIZES [workload=4] [load=800] [ms=100] [warm=20] [scheduled=N] [left=0] [seed=1] [threads=1] [write=FILE] [each=0]
 //! SIZES is the directory `sizeDistributions` of github.com/PlatformLab/HomaSimulation, whose
 //! files have the sizes of workloads W1 to W5. messages start for `ms` milliseconds as a
 //! Poisson process at every host, each to another host, so that data, headers and grants take
@@ -352,7 +352,7 @@ fn main() -> Result<(), Fail> {
     let (hosts, open) = (|| run.nodes().filter_map(Device::host), slowdowns.len());
     let started: u32 = hosts().map(|host| host.app().messages).sum();
     println!(
-        "links to hosts are used {:.1}%, and {} of {started} messages are on their way",
+        "utilization of the links to hosts {:.1}%, {} of {started} messages in flight",
         100.0 * used,
         started as usize - open,
     );
@@ -365,13 +365,13 @@ fn main() -> Result<(), Fail> {
     }
     slowdowns.sort_unstable_by_key(|(size, _)| *size);
     let tenth = slowdowns.len().div_ceil(10).max(1);
-    println!("{} of {started} messages arrived", slowdowns.len());
-    println!("     up to bytes   median     99%");
+    println!("{} of {started} messages completed", slowdowns.len());
+    println!("slowdown up to bytes   median     99%");
     for part in slowdowns.chunks(tenth) {
         let mut tail: Vec<f32> = part.iter().map(|(_, slowdown)| *slowdown).collect();
         tail.sort_unstable_by(f32::total_cmp);
         println!(
-            "{:16} {:8.2} {:7.2}",
+            "{:20} {:8.2} {:7.2}",
             part[part.len() - 1].0,
             tail[tail.len() / 2],
             tail[tail.len() * 99 / 100]

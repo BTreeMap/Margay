@@ -1,5 +1,5 @@
 //! DCTCP over two bottlenecks (Alizadeh et al., SIGCOMM 2010, Section 4.1, Figure 17):
-//!   cargo run --release --example dctcp_2010_bottlenecks
+//!   cargo run --release --features mimalloc --example dctcp_2010_bottlenecks
 //! two switches with a 10 Gb/s link between them, every host on 1 Gb/s. 10 senders at the first switch
 //! (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at
 //! the first (S2) each send to a receiver of their own at the second (R2). the link
@@ -7,7 +7,7 @@
 //! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
 //! one of S3 and about 475 for one of S2, on a testbed.
 //! with two arguments receivers acknowledge every second segment, as the testbed's did:
-//!   cargo run --release --example dctcp_2010_bottlenecks -- 1 10
+//!   cargo run --release --features mimalloc --example dctcp_2010_bottlenecks -- 1 10
 //! is a wait of 1 ms for a lone segment, and a RTO of 10 ms at least
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
@@ -133,11 +133,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let senders = [
         ((paper(1), pairs), "dctcp-2010"),
-        ((paper(2), pairs), "dctcp-2010, two segments kept"),
+        ((paper(2), pairs), "dctcp-2010, minimum window of 2"),
         ((linux_6_18::TCP_DCTCP, linux_6_18::RENO), "linux-6.18"),
     ];
     println!(
-        "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
+        "Mb/s per sender: mean (min to max)         S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
     );
     for (sender, name) in senders {
         let [s1, s2, s3] = run(sender, timers)?;

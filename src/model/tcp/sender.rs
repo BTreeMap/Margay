@@ -69,7 +69,8 @@ struct Undo {
     window: Window,
     /// `snd_una` then. what arrives twice from before it is of an earlier one
     una: u64,
-    /// when the first segment left again
+    /// when the first segment left again, of all whose ACK may still come: one from an
+    /// earlier recovery too
     since: Option<Time>,
     /// segments that left again, without those that arrived twice
     again: u32,
@@ -946,11 +947,12 @@ impl<C> Path<C> {
 
 impl Undo {
     fn new(window: Window, una: u64, board: &Board) -> Undo {
+        let (again, since) = board.retransmits_in_flight();
         Undo {
             window,
             una,
-            since: None,
-            again: board.retransmits_in_flight(),
+            since,
+            again,
             lost: false,
         }
     }

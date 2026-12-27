@@ -1,6 +1,6 @@
 //! a TCP flow between two racks that a circuit joins every other second (Wang et al.,
 //! c-Through, SIGCOMM 2010, Figure 5):
-//!   cargo run --release --example c_through_2010 [-- voq window seconds every]
+//!   cargo run --release --features mimalloc --example c_through_2010 [-- voq window seconds every]
 //! CUBIC from a host at 1 Gb/s. the packet switches between the racks have 100 Mb/s, and a
 //! circuit has 1 Gb/s after 10 ms without light. a ToR queues `voq` kB for the other rack,
 //! and the receiver has a window of `window` kB. prints the goodput of every `every` ms, in

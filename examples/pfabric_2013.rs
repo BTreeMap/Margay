@@ -1,16 +1,16 @@
 //! flow completion times under pFabric (Alizadeh et al., SIGCOMM 2013) on 144 hosts:
-//!   cargo run --release --example pfabric_2013 -- [workload=web-search] [load=600] [scheme=pfabric] [ms=100] [incast=N,BYTES] [host=2500] [window=15] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example pfabric_2013 -- [workload=web-search] [load=600] [scheme=pfabric] [ms=100] [incast=N,BYTES] [host=2500] [window=15] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
 //! flows of the workload, web-search or data-mining, arrive as a Poisson process at `load`
 //! thousandths of the hosts' links for `ms` milliseconds, and all run to their end. with
 //! `incast` N flows of BYTES go to one host at once in their place. `scheme` is pfabric,
 //! dctcp, or ideal: a central scheduler that gives both ends of a flow to the one with the
 //! least left (the paper's Algorithm 1). `host` is the delay in a host, in ns each time a
 //! packet enters or leaves it, and `window` the most packets in flight, 0 for no limit.
-//! prints the flow completion time (FCT) over that of the flow alone: the mean of all flows,
-//! the mean and the 99th percentile up to 100 kB, and the mean above 10 MB. then the last
-//! FCT in ms, and which part of the packets that hosts sent was dropped at the last hop and
-//! before. `until` ends the run after so many ms, 0 when all flows have ended, and the numbers
-//! are of the flows that have. `each=1` first prints the FCT of each flow in ns, or 0. `write`
+//! prints which part of the packets that hosts sent was dropped at the last hop and before,
+//! and when the last flow ended. then the flow completion time (FCT) over that of the flow
+//! alone: the mean of all flows, the mean and the 99th percentile up to 100 kB, and the mean
+//! above 10 MB. `until` ends the run after so many ms, 0 when all flows have ended, and the
+//! numbers are of the flows that have. `each=1` first prints the FCT of each flow in ns, or 0. `write`
 //! puts the flows into FILE and `flows` takes them from there, a line
 //! `id seconds 0 0 packets 0 0 from to` per flow, as YAPS reads them
 
@@ -248,10 +248,18 @@ fn main() -> Result<(), Fail> {
     let ended: Vec<(&Arrival, Duration)> = (flows.iter().zip(&fcts))
         .filter_map(|(flow, fct)| Some((flow, (*fct)?)))
         .collect();
-    let of = format!("{} of {} flows ended", ended.len(), flows.len());
-    if ended.is_empty() || until == Time::MAX && ended.len() < flows.len() {
+    let of = format!("{} of {} flows completed", ended.len(), flows.len());
+    if until == Time::MAX && ended.len() < flows.len() {
         return Err(of.into());
     }
+    println!(
+        "dropped {:.2}% at the last hop and {:.2}% before",
+        dropped.0, dropped.1
+    );
+    let Some(last) = ended.iter().map(|(flow, fct)| flow.at + *fct).max() else {
+        println!("{of}");
+        return Ok(());
+    };
     let slowdown = |least: u64, most: u64| {
         let mut slowdowns: Vec<f64> = (ended.iter())
             .filter(|(flow, _)| flow.size > least && flow.size <= most)
@@ -272,16 +280,11 @@ fn main() -> Result<(), Fail> {
         .copied()
         .unwrap_or(f64::NAN);
     println!(
-        "{of}: mean {:.3}, up to 100 kB mean {:.3} and 99th {tail:.3}, above 10 MB mean {:.3}",
+        "{of}, the last at {:.3} ms, normalized FCT: mean {:.3}, up to 100 kB mean {:.3} and 99th {tail:.3}, above 10 MB mean {:.3}",
+        last.as_ps() as f64 / 1e9,
         mean(&all),
         mean(&small),
         mean(&large)
-    );
-    let ends = ended.iter().map(|(flow, fct)| flow.at + *fct);
-    let last = ends.max().unwrap_or(Time::ZERO).as_ps() as f64 / 1e9;
-    let (last_hop, before) = dropped;
-    println!(
-        "the last ends at {last:.3} ms, dropped {last_hop:.2}% at the last hop and {before:.2}% before"
     );
     Ok(())
 }

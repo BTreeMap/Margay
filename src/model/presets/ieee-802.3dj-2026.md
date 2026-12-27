@@ -9,4 +9,4 @@ IEEE Std 802.3, Ethernet, with its amendment 802.3dj-2026. The standard itself w
 | `ethernet(..).ifg` | 12 bytes | The frame's layout: 12 idle bytes between packets |
 | `ethernet(..).speed` | 8,000 ps over the speed in Gb/s | Arithmetic. A real link also spends bits on its coding and on error correction, which margay does not count |
 
-docs/hardware.md has the cables and the switch chips of the same date.
+[usage.md](../../../docs/usage.md#typical-hardware) has the reach of cables.

@@ -1,7 +1,7 @@
 //! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
 //! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014) and DRILL (Ghorbani et al.,
 //! SIGCOMM 2017), as ns3-load-balance has them:
-//!   cargo run --release --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
+//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
 //! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga
 //! or drill, `gap` the pause between flowlets in microseconds. runs until `until`
@@ -112,7 +112,7 @@ impl Scenario {
         }
         let ended = fct.iter().filter(|fct| **fct > 0).count();
         let (flows, events) = (self.flows.len(), run.events());
-        eprintln!("{ended} of {flows} flows ended, {losses} packets dropped, {events} events");
+        eprintln!("{ended} of {flows} flows completed, {losses} packets dropped, {events} events");
         Ok(())
     }
 }
@@ -144,6 +144,8 @@ fn main() -> Result<(), Fail> {
             _ => return Err(format!("{line}: neither a flow nor a slow link").into()),
         }
     }
+    // the file is in no order, and the ids of a host go up with time
+    flows.sort_by_key(|[.., start]| *start);
     let scenario = Scenario {
         leaves: option("leaves", 4)? as u32,
         spines: option("spines", 4)? as u32,

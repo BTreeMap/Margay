@@ -1,6 +1,6 @@
 //! five Vegas flows with different RTTs share a link, and each keeps two packets queued (Low,
 //! Peterson and Wang, Understanding TCP Vegas, 2000, Section 6.1.1):
-//!   cargo run --release --example low_2000 [-- seconds]
+//!   cargo run --release --features mimalloc --example low_2000 [-- seconds]
 //! prints for each flow its lowest RTT and its mean RTT in ms, its rate in KB/s and its mean
 //! window in packets, and the mean queue in packets, from 20 s on
 
@@ -80,10 +80,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         let rate = sent / 1e3 * SAMPLES as f64 / (until - from) as f64;
         let window = windows[flow] as f64 / samples / f64::from(TCP.mss);
         let rtt = window * PACKET as f64 / rate;
-        println!("{base:.2} ms, {rtt:.1} ms, {rate:.0} KB/s, {window:.1} packets");
+        println!(
+            "propagation delay {base:.2} ms, RTT {rtt:.1} ms, {rate:.0} KB/s, window {window:.1} packets"
+        );
     }
     println!(
-        "{:.1} packets queued",
+        "mean queue {:.1} packets",
         queued as f64 / samples / PACKET as f64
     );
     Ok(())

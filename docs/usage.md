@@ -1,0 +1,143 @@
+# Usage
+
+This page shows how to build a network, give it traffic, run it, and add a protocol of your own. The [example in the README](../README.md#example) is a complete program. Every snippet below continues from it. [docs.rs](https://docs.rs/margay) has the reference of every type.
+
+## Networks
+
+A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` build the common topologies, `LeafSpine::multi_plane` builds several fabrics side by side with a port of every host on each, and `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+
+```rust
+let tor = network.switch(Duration::from_ns(250));
+let spine = network.switch(Duration::from_ns(250));
+network.link(tor, spine, ethernet(800, cable(50)), &queues)?;
+let host = network.host(tor, ethernet(800, cable(2)), (&queues, &queues), transport, ())?;
+```
+
+A `Queue` has a size and optionally ECN marking, trimming, a rank order or a round robin quantum. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
+
+## Parameters
+
+Take parameters from a preset and change fields as needed. `margay::model::presets` has one module per source, and the notes beside it say where in the source each value stands.
+
+```rust
+use margay::model::presets::{dctcp_2010, hpcc_2019, ue_1_1};
+
+let deep = Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(4 << 20) };
+```
+
+Name the presets in a paper, and every field you changed.
+
+### Typical hardware
+
+The table shows what was in production or newly standardized at the end of 2026, as read on 25 December 2026.
+
+| Component | Value | Source |
+| --- | --- | --- |
+| Link speed | up to 1.6 Tb/s, with lanes of 200 Gb/s (IEEE 802.3dj-2026) | [IEEE ComSoc](https://techblog.comsoc.org/2026/12/12/what-the-ieee-802-3dj-standard-and-1-6tbe-mean-for-high-speed-lans-and-infiniband/) |
+| Passive copper | 2.5 to 3 m with lanes of 100 Gb/s, about 1 m with 200 Gb/s | [Marvell](https://www.marvell.com/content/dam/marvell/en/public-collateral/dsp/marvell-800g-aec-product-brief.pdf), [NVIDIA](https://www.nvidia.com/en-us/networking/ethernet/cable-accessories/) |
+| Active copper | up to 9 m with lanes of 100 Gb/s, 2.5 to 6 m with 200 Gb/s | [Marvell](https://www.marvell.com/content/dam/marvell/en/public-collateral/dsp/marvell-1-6t-aec-product-brief.pdf), [NVIDIA](https://www.nvidia.com/en-us/networking/ethernet/direct-attach-copper-cables/) |
+| Fiber | 50 to 100 m multimode, 500 m or 2 km single-mode | [NVIDIA](https://docs.nvidia.com/networking/display/cableovdev/dacs,+laccs,+aocs,+and+transceiver+interconnects) |
+| Switch capacity | 51.2 Tb/s (Tomahawk 5 and Ultra) to 102.4 Tb/s (Tomahawk 6), as 64 ports of 800 Gb/s or 1.6 Tb/s | [Broadcom](https://www.broadcom.com/company/news/product-releases/63146) |
+| Switch latency | 250 ns first bit to first bit (Tomahawk Ultra). Broadcom calls 600 to 1,000 ns typical for cloud switches | [Broadcom](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up) |
+| Shared buffer | 165.2 MB (Tomahawk 5) | [a third party](https://port-buffers.forwardingplane.net/concepts/broadcom-tomahawk5/) |
+
+`cable(meters)` is 5 ns per meter, so a cable in a rack has 5 to 45 ns and a fiber between racks 250 ns to 10 µs. The latency of a host is not a property of the link, but it is modeled as part of the delay toward the host. Hosts that respond later also make a run faster, because the lookahead grows.
+
+## Traffic
+
+`Network::start` starts a flow at a host. Generators produce lists of arrivals:
+
+```rust
+use margay::model::workload::{connection_matrix, poisson};
+
+// web search flows at 50% load on 100 Gb/s links for 2 ms
+let until = Time::ZERO + Duration::from_ms(2);
+let flows = poisson(seed, hosts, hpcc_2019::WEB_SEARCH, (100_000_000_000, 500), until);
+// or a connection matrix of htsim
+let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
+```
+
+| Flow sizes | Measured at | Mean | Max |
+| --- | --- | --- | --- |
+| `hpcc_2019::WEB_SEARCH` | a web search cluster, for the DCTCP paper | 1.7 MB | 30 MB |
+| `hpcc_2019::HADOOP` | a Hadoop cluster at Facebook | 120 kB | 10 MB |
+| `trafficgenerator_8e7c516::DATA_MINING` | a data mining cluster, for the VL2 paper | 12.7 MB | 1 GB |
+
+`FlowSizeCdf::new` takes a distribution of your own. Sizes between 2 points of a CDF are interpolated linearly, as in HPCC's generator.
+
+A flow that depends on earlier ones needs an `Application`. `RingAllReduce` is one: a member starts a step when the previous one has completed. An application sees its `Host`, which starts flows and sets timers, and hears when a flow it sent is acknowledged and when a flow for it has arrived.
+
+## Running
+
+`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
+
+- The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
+- `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops and pauses.
+- `HostNode::unfinished_flows` counts flows that did not complete.
+- `Parallel::with_checksum` computes a checksum over all events, to compare 2 runs.
+
+A run can be copied at any time. This starts a burst in a copy of a warm network:
+
+```rust
+let (inputs, map) = network.build()?;
+let mut run = Parallel::new(inputs, 2);
+run.run(warm, &mut ())?;
+
+let mut burst = run.clone();
+burst.event(later, map.hosts[5], Input::App(flow))?;
+run.run(end, &mut without)?;
+burst.run(end, &mut with)?;
+```
+
+## Failures
+
+```rust
+// a cable, a whole switch, and a port that holds its packets
+network.cable_down(at, (tor, 0), until)?;
+network.switch_down(at, spine, until)?;
+network.link_down(at, (host, 0), until, WhileDown::Hold)?;
+// 1 packet in 1,000 lost at random
+network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
+```
+
+Routes do not change after a failure. Ultra Ethernet and MRC stop using a path on their own.
+
+## Your own protocol
+
+| To add | Implement | Start from |
+| --- | --- | --- |
+| a congestion control for TCP | `tcp::CongestionControl` | `src/model/tcp/reno.rs`, or `examples/etalon` for one outside the crate |
+| one for RoCEv2 | `roce::RateControl` | `src/model/roce/dctcp.rs` |
+| a transport | `Transport` | `src/model/open_loop.rs` |
+| load balancing, telemetry or in-network state | `Program` | `src/model/program/drill.rs` |
+| an application | `Application` | `src/model/app.rs` |
+
+`Network::with_program` gives every switch a program. Draw random numbers only from the streams that the interface provides, and keep state in types with a fixed order such as `BTreeMap`. Then the result does not depend on the number of threads.
+
+C, C++ and ASTRA-sim use margay through its [bindings](../bindings/README.md).
+
+## Conventions
+
+Simulators differ in what they count. margay uses these definitions.
+
+| Quantity | Definition |
+| --- | --- |
+| Packet size | the Ethernet frame from destination address to FCS. On the wire a packet takes 8 bytes of preamble and 12 of inter-frame gap more |
+| Flow size | payload bytes |
+| FCT | from the start of a flow to the last ACK at its sender. Without ACKs, to the arrival of its last packet |
+| Load | offered traffic over the link speed of a host |
+| Switch latency | from the last bit of a packet in to its output queue, or from the first bit with cut-through |
+| Queue size | bytes, including the packet on the wire until its last bit has left |
+| ECN marking | never up to Kmin, always above Kmax, and in between with a probability that rises to Pmax. By the queue at enqueue as in DCTCP, or at dequeue as in Ultra Ethernet |
+| Entropy value (EV) | the packet field that ECMP hashes together with the addresses. With source routing it is the number of a path |
+| Plane | one of several parallel fabrics that share only the hosts |
+
+## Compatibility
+
+From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1 if it follows 3 rules.
+
+- Configurations start from a preset or a constructor and name what they change: `Queue { marking, ..Queue::new(size) }`. A new version may add a field.
+- A `match` on one of margay's enums has an arm for new variants.
+- A pattern for a record ends in `..`.
+
+Results can change when a model is corrected, and the release notes say so. To repeat a result, give the version and pin it with `margay = "=0.1.0"`.

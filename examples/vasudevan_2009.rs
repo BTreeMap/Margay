@@ -1,5 +1,5 @@
 //! TCP incast, and what a short RTO does for it (Vasudevan et al., SIGCOMM 2009):
-//!   cargo run --release --example vasudevan_2009 [-- servers rto_us blocks buffer seed]
+//!   cargo run --release --features mimalloc --example vasudevan_2009 [-- servers rto_us blocks buffer seed]
 //! a client asks its servers for equal parts of a block of 1 MB, and for the next block once
 //! all have arrived. all have 1 Gb/s at one switch with 32 kB of buffer a port and an RTT of
 //! 100 us, and a server answers after up to 20 us. prints the goodput in Mb/s over 200 blocks
@@ -151,7 +151,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    println!("servers  RTO of 200 ms, 10 ms, 1 ms and 200 us at least");
+    println!("servers  goodput in Mb/s with a minimum RTO of 200 ms, 10 ms, 1 ms and 200 us");
     for servers in [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128] {
         print!("{servers:>7}");
         for rto in [200_000, 10_000, 1_000, 200] {

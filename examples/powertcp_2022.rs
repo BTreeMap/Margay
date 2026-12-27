@@ -1,6 +1,6 @@
 //! PowerTCP and the algorithms it is compared with, in the settings of its authors'
 //! simulator (Addanki et al., NSDI 2022, figure 4):
-//!   cargo run --release --example powertcp_2022 -- ALGORITHM [senders=10] [each=0]
+//!   cargo run --release --features mimalloc --example powertcp_2022 -- ALGORITHM [senders=10] [each=0]
 //! one host sends to another on the same switch, at 25 Gb/s. 2 ms later so many others join
 //! in at once, each with a long flow, or with `each` bytes. prints the throughput of the
 //! receiver's port and its queue every 6.96 us, as that simulator does.

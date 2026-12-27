@@ -1,6 +1,6 @@
 //! BBR (Cardwell et al., ACM Queue 2016) and its version 3 (draft-ietf-ccwg-bbr) over one
 //! bottleneck, alone, beside their own kind and beside CUBIC or Reno:
-//!   cargo run --release --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
+//!   cargo run --release --features mimalloc --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
 //! `rtt` is the propagation delay both ways in milliseconds and `queue` the room at the
 //! bottleneck in packets. `loss` packets in a million are lost on it at random. there are
 //! `flows` flows under `cc` and then `others` under `other`, and flow `n` starts after
@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .fold((0.0, 0.0), |(sum, squares), x| (sum + x, squares + x * x));
     println!(
-        "fairness: {:.3}",
+        "Jain's index: {:.3}",
         sum * sum / (squares * goodputs.len() as f64)
     );
     let (_, counters) = bottleneck(&run);
@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let bdp = (option("mbps", 100)? * option("rtt", 100)? * 125) as f64;
         let [median, late, most] = [last / 2, last * 99 / 100, last].map(|at| queues[at]);
         println!(
-            "queue: median {:.2}, 99th percentile {:.2}, highest {:.2} RTTs",
+            "queue: median {:.2}, 99th percentile {:.2}, max {:.2} RTTs",
             median as f64 / bdp,
             late as f64 / bdp,
             most as f64 / bdp

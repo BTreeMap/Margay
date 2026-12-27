@@ -1,62 +1,62 @@
-# TCP over circuits that last four round trips
+# reTCP
 
-[Mukerjee et al.](https://www.usenix.org/conference/nsdi20/presentation/mukerjee) (NSDI 2020) give two racks a circuit of 80 Gb/s for 180 us in every 4.8 ms, and a packet network of 10 Gb/s for the rest of the time. TCP's window does not grow to eight times the rate in four round trips, so CUBIC uses half of the circuit. The paper has two remedies. The switch of a rack makes room for more packets some time before the circuit comes, and a sender doubles its window when the switch says so in its ACKs, which is reTCP. With both, a testbed uses 1.91 times as much of the circuit, and the 99th percentile of the time in the network grows 1.20 times. margay has 1.86 and 1.14.
+[Mukerjee et al.](https://www.usenix.org/conference/nsdi20/presentation/mukerjee) (NSDI 2020) connect 2 racks with an 80 Gb/s circuit for 180 µs in every 4.8 ms, and with a 10 Gb/s packet network the rest of the time. A circuit lasts about 4 RTTs, which is too short for CUBIC to grow its window by 8x, so CUBIC uses half of the circuit. The paper has 2 remedies: the ToR enlarges its queue some time before the circuit (dynamic buffer resizing), and a sender doubles its window when the ToR signals the circuit in ACKs (reTCP). With both, circuit utilization on their testbed grows 1.91x and the 99th percentile latency 1.20x. In margay it is 1.85x and 1.14x.
 
-## What was run
+## Setup
 
-margay is `examples/retcp_2020.rs` with the preset [`retcp-2020`](../../src/model/presets/retcp-2020.md). 16 hosts of a rack send without end to 16 of another for 3,000 weeks of 4.8 ms, as in the paper. The switch of the rack holds 16 packets of 9,000 bytes for the other rack. With room made ahead it holds 50, from some time before the circuit until the circuit goes. In the 20 us before a circuit nothing leaves. ACKs come back over the packet network while the circuit is there and over a circuit at other times, as on the testbed, so the RTT without queues is 40 us at all times.
+As in the paper, 16 hosts of a rack send to 16 of another without pause for 3,000 weeks of 4.8 ms. The ToR queue holds 16 packets of 9,000 bytes. With resizing it holds 50, from some time before the circuit until the circuit ends. For 20 µs before a circuit the network is dark. ACKs use the packet network during a circuit and a circuit otherwise, as on the testbed, so the base RTT is always 40 µs.
 
-The switch and the sender of the paper are written in `examples/etalon`, against the interfaces `Program` and `CongestionControl`. The switch sets ECE in the ACKs on their way to the senders while it has room for 50 packets.
+margay is `examples/retcp_2020.rs` with the preset [`retcp-2020`](../../src/model/presets/retcp-2020.md). The ToR and the sender of the paper are written in `examples/etalon` against the interfaces `Program` and `CongestionControl`. The ToR sets ECE in ACKs while its queue is enlarged.
 
 ## Results
 
-The first table shows how much of the circuit CUBIC uses by the number of packets that the switch holds at all times. The arithmetic takes a window that does not grow at all during a circuit: what the switch holds and what the packet network has in flight in an RTT, 5.6 packets, over what the circuit has in flight, 44.4.
+The first table shows the circuit utilization of CUBIC with a static queue. The arithmetic assumes that the window does not grow during a circuit: the queue plus the 5.6 packets that the packet network has in flight, over the BDP of the circuit, 44.4 packets.
 
-| Packets held | 4 | 8 | 16 | 32 | 64 | 128 |
+| Queue, packets | 4 | 8 | 16 | 32 | 64 | 128 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Paper | 21% | 31% | 49% | 77% | 100% | 100% |
-| margay | 20% | 30% | 47% | 82% | 100% | 100% |
+| margay | 20% | 29% | 48% | 82% | 100% | 100% |
 | Arithmetic | 22% | 31% | 49% | 85% | 100% | 100% |
 
-The 99th percentile of the time from switch to switch is 139 us with 16 packets and 485 us with 64. The paper has 123 and 484.
+The 99th percentile latency between the ToRs is 139 µs with 16 packets and 485 µs with 64. The paper has 123 and 484 µs.
 
-The second table shows CUBIC when the switch makes room for 50 packets some time before the circuit.
+The second table shows CUBIC with a queue that is resized to 50 packets some time before the circuit.
 
-| us before the circuit | 0 | 300 | 600 | 900 | 1,200 | 1,500 | 1,800 | 2,100 | 2,400 | 2,700 | 3,000 |
+| Time before the circuit, µs | 0 | 300 | 600 | 900 | 1,200 | 1,500 | 1,800 | 2,100 | 2,400 | 2,700 | 3,000 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Paper | 49% | 60% | 65% | 72% | 79% | 86% | 91% | 96% | 98% | 97% | 97% |
-| margay | 47% | 64% | 76% | 82% | 89% | 94% | 99% | 97% | 96% | 97% | 98% |
+| margay | 48% | 64% | 75% | 82% | 89% | 95% | 99% | 97% | 96% | 97% | 98% |
 
-margay's CUBIC fills the room faster, by 11 points at most, at 600 us. At 1,800 us the 99th percentile is 362 us, and 286 us in the paper. The median stays between 132 and 139 us.
+margay's CUBIC fills the larger queue faster, which gives it up to 10 points more utilization. At 1,800 µs its 99th percentile latency is 362 µs, against 286 µs in the paper.
 
-The third table shows reTCP with the same room.
+The third table shows reTCP with the same resizing.
 
-| us before the circuit | 0 | 50 | 100 | 150 | 200 | 250 | 300 |
+| Time before the circuit, µs | 0 | 50 | 100 | 150 | 200 | 250 | 300 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Paper | 80% | 87% | 91% | 93% | 94% | 93% | 93% |
-| margay | 74% | 85% | 88% | 88% | 90% | 89% | 89% |
+| margay | 74% | 85% | 88% | 88% | 89% | 89% | 91% |
 
-At 150 us the 99th percentile is 159 us, and 147 us in the paper.
+At 150 µs the 99th percentile latency is 159 µs, against 147 µs in the paper.
 
-The last table shows other algorithms with room made 1,200 us ahead.
+The last table shows other algorithms with a queue that is resized 1,200 µs ahead.
 
-| | Reno | CUBIC | DCTCP | Vegas | BBR version 1 |
+| | Reno | CUBIC | DCTCP | Vegas | BBRv1 |
 | --- | --- | --- | --- | --- | --- |
 | Paper | 95% | 79% | 88% | 92% | 43% |
-| margay | 93% | 89% | 73% | 64% | 40% |
+| margay | 92% | 89% | 73% | 64% | 40% |
 
-BBR uses the least of the circuit in both, because it sets its window by the rate it has measured and not by the room it finds.
+BBR has the lowest utilization in both, because it sets its window from the bandwidth it has measured and ignores the larger queue.
 
-## What differs
+## Differences
 
-- reTCP without more room gains little in the paper: 6 points with 32 packets and 2.65% on average over all sizes. In margay it goes from 47% to 73% with 16 packets and from 82% to 94% with 32. The burst of a doubled window finds more room in margay's switch than in the testbed's, and why is not known. ACKs that leave the receivers' rack in batches do not explain it: with one batch every 20 us reTCP still gains 20 points.
-- Vegas and DCTCP leave more of the circuit unused in margay, by 28 and 15 points. The causes are not known.
-- The speed of the hosts' links decides much. The paper gives 10 Gb/s, and the authors' code sets 40 Gb/s, which margay uses. At 10 Gb/s a host cannot send faster than the packet network, so packets wait at the host and not at the switch. CUBIC with 16 packets then has 38% in margay, and reTCP with room 150 us ahead has 69%.
-- The testbed slows the network down 20 times and lets the kernel keep its own time, as far as the paper and the code show. margay therefore takes an RTO of at least 10 ms where Linux has 200 ms. With 200 ms, CUBIC has 44% with 16 packets, and reTCP has 85%.
+- reTCP without resizing gains little in the paper: 6 points with 32 packets, and 2.65% on average over all queue sizes. In margay it goes from 48% to 73% with 16 packets and from 82% to 94% with 32. The burst of a doubled window finds more room in margay's queue than on the testbed, and we do not know why. ACK aggregation at the receiving rack does not explain it: with one batch of ACKs every 20 µs reTCP still gains 20 points.
+- Vegas and DCTCP utilize the circuit less in margay, by 28 and 15 points. We do not know why.
+- The speed of the host links matters. The paper says 10 Gb/s. The authors' code sets 40 Gb/s, which we use. At 10 Gb/s hosts cannot send faster than the packet network, so packets queue at the hosts instead of the ToR. CUBIC with 16 packets then has 38%, and reTCP with resizing 150 µs ahead has 67%.
+- The testbed slows the network down 20x while kernel timers keep real time, as far as the paper and the code show. We therefore use a minimum RTO of 10 ms for Linux's 200 ms. With 200 ms, CUBIC has 44% with 16 packets and reTCP 85%.
 
-## To run it again
+## How to run
 
 ```console
-$ cargo run --release --example retcp_2020 -- retcp 16 50 150
-$ cargo run --release --example retcp_2020 -- cubic 16 16 0
+$ cargo run --release --features mimalloc --example retcp_2020 -- retcp 16 50 150
+$ cargo run --release --features mimalloc --example retcp_2020 -- cubic 16 16 0
 ```
