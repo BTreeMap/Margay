@@ -1,12 +1,12 @@
 # Performance
 
-margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 56 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 107 ns with 8,192 hosts on 1 thread. On 2 threads it takes 34 and 61 ns. A program written by hand for this one fabric takes 12 to 18 ns.
+margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 61 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 102 ns with 8,192 hosts on 1 thread. On 2 threads it takes 35 and 56 ns. A program written by hand for this one fabric takes 12 to 17 ns.
 
 ## Method
 
 The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1 and mimalloc 3.7.3. Other simulators run as their authors ship them, in the same session as margay.
 
-Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the minimum of 3 runs, and the rows of a table come from one session. The table of other simulators comes from 2: one for Ultra Ethernet, NDP, Swift, MPTCP, ExpressPass, IRN and ABM, and one for the others. In the longer scenarios the other simulator runs once. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
+Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the minimum of 3 runs. Times that are to be compared come from one session: all rows of margay's own tables, and the 2 times of a row in the table of other simulators. In the longer scenarios the other simulator runs once. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
 
 ## Beside other simulators
 
@@ -43,15 +43,15 @@ On 2 threads the first 2 rows take 0.40 s and 1.04 s. The run of Opera takes 34 
 
 | Hosts | Switches | 1 thread, ns per packet-hop | 2 threads | `Sequential` |
 | --- | --- | --- | --- | --- |
-| 256 | 32 | 56 | 34 | 264 |
-| 2,048 | 96 | 62 | 36 | 579 |
-| 8,192 | 192 | 107 | 61 | 1,225 |
+| 256 | 32 | 61 | 35 | 251 |
+| 2,048 | 96 | 59 | 36 | 709 |
+| 8,192 | 192 | 102 | 56 | 1,236 |
 
 `Sequential` is the reference that tests compare with, a plain binary heap of all events.
 
-Neither instructions nor cache misses per packet-hop grow with the network: about 800 instructions with 4.0 L1 misses and 2.6 to 3.0 L2 misses at all 3 sizes. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2.
+Neither instructions nor cache misses per packet-hop grow with the network: about 800 instructions with 4.0 L1 misses and 2.5 to 3.0 L2 misses at all 3 sizes. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2.
 
-The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes 65, 67 and 111 ns.
+The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes 63, 65 and 99 ns.
 
 At 100 ns per packet-hop a study of 100,000 endpoints that send 1 GB each, in packets of 4 KiB over 4 links, takes 2.7 core-hours for its 9.8 × 10^10 packet-hops. One simulated second of those endpoints at 800 Gb/s is 100 times as much. We have measured up to 8,192 hosts and 2 threads.
 
@@ -61,9 +61,9 @@ How fast could a simulator be? `benches/floor.rs` is the same leaf-spine fabric 
 
 | Hosts | Floor, ns | margay, ns | Ratio | Floor, instructions | margay, instructions |
 | --- | --- | --- | --- | --- | --- |
-| 256 | 12 | 56 | 4.6 | 166 | 799 |
-| 2,048 | 15 | 62 | 4.0 | 174 | 794 |
-| 8,192 | 18 | 107 | 5.9 | 180 | 789 |
+| 256 | 12 | 61 | 5.2 | 166 | 795 |
+| 2,048 | 15 | 59 | 4.0 | 174 | 790 |
+| 8,192 | 17 | 102 | 6.2 | 180 | 784 |
 
 We think that 3 things explain most of the distance:
 
@@ -73,12 +73,12 @@ We think that 3 things explain most of the distance:
 
 ## Short cycles
 
-Passes only pay off if the lookahead is much longer than the time between the events of a node. `benches/relay.rs` is the opposite: a random graph in which every node forwards tokens on 8 edges with delays of 5 to 500 ns. A node then has 1 event per pass or none, and on 1 thread `Parallel` is 1.1x to 1.9x faster than `Sequential`, where it is 4.7x to 11x faster on the leaf-spine fabric.
+Passes only pay off if the lookahead is much longer than the time between the events of a node. `benches/relay.rs` is the opposite: a random graph in which every node forwards tokens on 8 edges with delays of 5 to 500 ns. A node then has 1 event per pass or none, and on 1 thread `Parallel` is 1.3x to 1.8x faster than `Sequential`, where it is 4.1x to 12x faster on the leaf-spine fabric.
 
 | Nodes | Pending events | 1 thread, ns per event | 2 threads | `Sequential` |
 | --- | --- | --- | --- | --- |
-| 1,000 | 100,000 | 169 | 114 | 187 |
-| 100,000 | 1,000,000 | 439 | 270 | 832 |
+| 1,000 | 100,000 | 147 | 118 | 190 |
+| 100,000 | 1,000,000 | 426 | 317 | 745 |
 
 Packet networks have no such cycles if switches run port by port. If switches share a buffer or run a program that forwards, the lookahead is the delay of one link, and the cost is in between. The run of Opera above is such a case.
 
@@ -88,8 +88,8 @@ Packet networks have no such cycles if switches run port by port. If switches sh
 
 | Link, km | Passes ahead | ns per packet-hop |
 | --- | --- | --- |
-| 0 | 0 | 37 |
-| 1 | 6 | 41 |
-| 10 | 64 | 55 |
-| 100 | 649 | 63 |
-| 1,000 | 6,493 | 68 |
+| 0 | 0 | 31 |
+| 1 | 6 | 33 |
+| 10 | 64 | 48 |
+| 100 | 649 | 52 |
+| 1,000 | 6,493 | 56 |

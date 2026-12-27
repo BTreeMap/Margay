@@ -37,7 +37,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 ## 3. No slower
 
 - Shared machine lies. Two builds: in turn, median (`benches/turns.sh`), or instructions (`benches/count.sh`).
-- Every reported speed = built with `--features mimalloc`, one session per table, others beside it as shipped.
+- Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
 - Event exists only where outcome is not decided yet. Idle port = 1 event per hop.
 
 ## 4. Words
