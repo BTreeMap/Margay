@@ -114,7 +114,9 @@ impl Case {
             network.cable_down(from, (host, 0), until).unwrap();
         }
         let mut want = BTreeMap::new();
-        for id in 0..FLOWS {
+        let mut starts: Vec<u64> = (0..FLOWS).map(|_| 20 * dice.below(10)).collect();
+        starts.sort_unstable();
+        for (id, us) in (0..).zip(starts) {
             let from = dice.below(HOSTS.into()) as u32;
             let to = (from + 1 + dice.below(u64::from(HOSTS) - 1) as u32) % HOSTS;
             let size = match dice.below(4) {
@@ -123,7 +125,7 @@ impl Case {
                 2 => 1 + dice.below(40_000),
                 _ => 1 + dice.below(300_000),
             };
-            let at = Time::ZERO + Duration::from_us(20 * dice.below(10));
+            let at = Time::ZERO + Duration::from_us(us);
             let dst = HostId(to);
             network
                 .start(at, HostId(from), Flow { dst, id, size })

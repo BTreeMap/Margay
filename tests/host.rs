@@ -301,7 +301,7 @@ fn tcp() -> Tcp {
 
 /// the id of a flow is not free again when the flow has ended
 #[test]
-#[should_panic(expected = "host 0 starts a second flow 7")]
+#[should_panic(expected = "host 0 starts flow 7 after flow 7, and ids go up")]
 fn a_flow_id_is_used_once() {
     let flows = [(Duration::ZERO, 7, 1_000), (Duration::from_ms(5), 7, 2_000)];
     let (inputs, _) = pair(|_| tcp(), LINK, &flows).build().unwrap();

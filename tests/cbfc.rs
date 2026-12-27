@@ -330,7 +330,9 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
             |host| (OpenLoop::new(PACKET, HEADER, host as u8 % 3, true), ()),
         )
         .unwrap();
-        for id in 0..200 {
+        let mut times: Vec<u64> = (0..200).map(|_| random.below(20_000_000)).collect();
+        times.sort_unstable();
+        for (id, time) in (0..).zip(times) {
             let from = random.below(8) as usize;
             let to = (from + 1 + random.below(7) as usize) % 8;
             let flow = Flow {
@@ -338,8 +340,7 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
                 id,
                 size: 1 + random.below(20 * PAYLOAD),
             };
-            let time = Time::from_ps(random.below(20_000_000));
-            network.start(time, fabric.hosts[from], flow).unwrap();
+            (network.start(Time::from_ps(time), fabric.hosts[from], flow)).unwrap();
         }
         let ran = finish(network);
         assert_eq!((ran.done.len(), ran.lost), (200, (0, 0)), "seed {seed}");

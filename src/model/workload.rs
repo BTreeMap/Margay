@@ -167,9 +167,9 @@ pub fn poisson(
     arrivals
 }
 
-/// the flows of a connection matrix, htsim's file format, in the order of the file:
-/// `7->5 id 1 start 0 size 2000000`, with the start in us. an id is read and not kept.
-/// anything else on a line, a trigger for one, is an error
+/// the flows of a connection matrix, htsim's file format, by their starts and then in the order
+/// of the file: `7->5 id 1 start 0 size 2000000`, with the start in us. an id is read and not
+/// kept. anything else on a line, a trigger for one, is an error
 pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
     let (mut arrivals, mut nodes, mut connections) = (Vec::new(), None, None);
     for (number, line) in text.lines().enumerate() {
@@ -219,6 +219,7 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
         let word = format!("{} connections, not as many as it says", arrivals.len());
         return Err(FormatError::whole(&word));
     }
+    arrivals.sort_by_key(|arrival| arrival.at);
     Ok(arrivals)
 }
 

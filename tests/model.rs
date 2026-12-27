@@ -780,6 +780,18 @@ fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
 }
 
 /// at the first packet, while the port is idle
+/// said as the flow starts, and not after 2^32 - 1 packets
+#[test]
+#[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
+fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
+    let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
+    let (dst, size) = (hosts[1], PAYLOAD << 32);
+    network
+        .start(Time::ZERO, hosts[0], Flow { dst, id: 0, size })
+        .unwrap();
+    run(network);
+}
+
 #[test]
 #[should_panic(expected = "a packet of a class the port has no queue for")]
 fn a_class_needs_a_queue() {

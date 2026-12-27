@@ -32,6 +32,7 @@ pub struct OpenLoop {
 #[derive(Clone, Copy)]
 struct Waiting {
     flow: Flow,
+    packets: u32,
     /// payload bytes not yet sent
     left: u64,
     began: Time,
@@ -106,7 +107,11 @@ impl OpenLoop {
     /// gives each port that is free its next packet
     fn fill<N: Nic<OpenLoop>>(&mut self, nic: &mut N) {
         while let Some(Waiting {
-            flow, began, first, ..
+            flow,
+            packets,
+            began,
+            first,
+            ..
         }) = self.waiting.front().copied()
         {
             let (entropy, port) = self.pick(&flow, nic.ports());
@@ -135,7 +140,7 @@ impl OpenLoop {
                     src: nic.host(),
                     flow: flow.id,
                     payload,
-                    packets: if last { flow.packets(mss) } else { 0 },
+                    packets: if last { packets } else { 0 },
                     began,
                 },
             };
@@ -174,6 +179,7 @@ impl Transport for OpenLoop {
         assert!(nic.ports() <= 64, "at most 64 ports");
         self.waiting.push_back(Waiting {
             flow,
+            packets: flow.packets(self.packet - self.header),
             left: flow.size,
             began: nic.now(),
             first: resolve(flow.dst, 0, nic),

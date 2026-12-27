@@ -9,7 +9,6 @@ use super::program::{HeadersOf, Program, Signal};
 use super::routes::{Far, Onward};
 use super::{Loss, Record, Timer, Wire};
 use crate::kernel::{Duration, Outbox, Time};
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -19,7 +18,8 @@ use std::sync::Arc;
 pub struct Flow {
     pub dst: HostId,
     /// names it at its sender for the whole run, long after it has ended: late packets
-    /// still carry the name. a host that starts a second flow with it panics
+    /// still carry the name. each flow a host starts has a higher id than the one before,
+    /// or the host panics
     pub id: u32,
     /// payload bytes, 1 at least
     pub size: u64,
@@ -112,8 +112,9 @@ pub struct HostNode<T: Transport, A: Application = (), S: Program<T::Header> = (
 /// the flows the application has started
 #[derive(Clone, Default)]
 struct Flows {
-    /// their ids
-    started: BTreeSet<u32>,
+    /// the id of the latest
+    last: Option<u32>,
+    started: usize,
     /// how many of them the transport is done with
     sent: usize,
 }
@@ -256,7 +257,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     /// when a run has no more events never ends: its packets were lost and nothing sends
     /// them again
     pub fn unfinished_flows(&self) -> usize {
-        self.flows.started.len() - self.flows.sent
+        self.flows.started - self.flows.sent
     }
 
     /// panics if the host has no such port
@@ -594,10 +595,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<A> for Calls<'_, 
             flow.size > 0,
             "host {host} starts flow {id}, which has no bytes"
         );
-        assert!(
-            self.flows.started.insert(id),
-            "host {host} starts a second flow {id}"
-        );
+        if let Some(last) = self.flows.last.replace(id).filter(|last| id <= *last) {
+            panic!("host {host} starts flow {id} after flow {last}, and ids go up");
+        }
+        self.flows.started += 1;
         self.transport.start(flow, &mut self.below);
     }
 
