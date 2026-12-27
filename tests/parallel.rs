@@ -266,22 +266,29 @@ impl Node for Alone {
     }
 }
 
+/// one pass where no node hears of another, and 2^64 of them around a cycle of 1 ps
 #[test]
-fn nodes_without_edges_run_to_the_end_of_time() {
-    let mut inputs = Inputs::new();
-    for node in 0..5 {
-        let id = inputs.node(Alone).unwrap();
-        inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
+fn a_run_goes_to_the_end_of_time() {
+    let ps = Duration::from_ps;
+    for (cycle, step) in [(None, ps(u64::MAX)), (Some(ps(1)), ps(1))] {
+        let mut inputs = Inputs::new();
+        for node in 0..5 {
+            let id = inputs.node(Alone).unwrap();
+            inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
+        }
+        if let Some(cycle) = cycle {
+            inputs.edge(NodeId(3), NodeId(3), cycle).unwrap();
+        }
+        let last = Time::from_ps(u64::MAX - 1);
+        inputs.event(last, NodeId(3), 0).unwrap();
+        let mut run = Both::on(inputs, &[1, 2, 3]);
+        assert_eq!(run.pass().1, step);
+        let mut trace = Vec::new();
+        run.run(Time::from_ps(40), &mut trace).unwrap();
+        run.run(Time::MAX, &mut trace).unwrap();
+        assert_eq!((run.now(), run.next_event()), (last, None));
+        assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
     }
-    let last = Time::from_ps(u64::MAX - 1);
-    inputs.event(last, NodeId(3), 0).unwrap();
-    let mut run = Both::on(inputs, &[1, 2, 3]);
-    assert_eq!(run.pass(), (1, Duration::from_ps(u64::MAX)));
-    let mut trace = Vec::new();
-    run.run(Time::from_ps(40), &mut trace).unwrap();
-    run.run(Time::MAX, &mut trace).unwrap();
-    assert_eq!((run.now(), run.next_event()), (last, None));
-    assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 
 const HOST: Link = ethernet(800, Duration::from_ns(10));
