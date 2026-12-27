@@ -222,3 +222,13 @@ of 16 flows 15 get 90% or more, and 0 less than 50%
 $ mptcp_2011 short until=400
 464 short flows completed, FCT 57 ms on average, standard deviation 59 ms
 core utilization 68%
+$ irn_2018 flows us=400 load=70 >flows.txt
+$ for t in irn roce; do irn_2018 leaf-spine $t flows.txt >$t 2>&1; tail -1 $t; awk '{ sum += $5 } END { print NR, sum }' $t; done
+211 packets lost, 211 sent again, 3 timeouts
+251 61033691
+0 packets lost, 0 sent again, 0 timeouts
+251 66036261
+$ for t in irn irn-pfc roce; do irn_2018 fat-tree $t ms=4 load=90; done
+3436 of 3436 flows: mean slowdown 3.52, FCT 0.38 ms, 99th percentile 4.0 ms, 0.8% of the packets lost
+3436 of 3436 flows: mean slowdown 3.74, FCT 0.39 ms, 99th percentile 4.0 ms, 0.0% of the packets lost
+3436 of 3436 flows: mean slowdown 8.12, FCT 0.64 ms, 99th percentile 5.9 ms, 0.0% of the packets lost

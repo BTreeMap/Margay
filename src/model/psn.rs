@@ -1,4 +1,4 @@
-//! the packet sequence numbers one end of a PDC has seen, a bit each
+//! the packet sequence numbers one end of a connection has seen, a bit each
 
 use std::collections::VecDeque;
 
@@ -49,6 +49,14 @@ impl PsnSet {
         true
     }
 
+    /// one past the highest PSN in the set
+    pub fn end(&self) -> u32 {
+        match self.words.back() {
+            Some(word) => self.last_word() * 64 + word.ilog2() + 1,
+            None => self.next,
+        }
+    }
+
     /// the word with the highest PSN in the set
     pub fn last_word(&self) -> u32 {
         self.next / 64 + (self.words.len() as u32).saturating_sub(1)
@@ -85,6 +93,7 @@ mod tests {
                 let highest = *plain.last().unwrap();
                 assert_eq!(set.next(), next);
                 assert_eq!(set.has_gaps(), highest > next);
+                assert_eq!(set.end(), highest + 1);
                 assert_eq!(set.last_word(), highest.max(next) / 64);
                 assert!((0..400).all(|psn| set.has(psn) == plain.contains(&psn)));
             }

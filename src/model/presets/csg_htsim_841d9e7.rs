@@ -52,6 +52,7 @@ pub const SWIFT: roce::Config = roce::Config {
     ack_every: 1,
     nack_interval: Duration::MAX,
     rto: None,
+    irn: None,
     reschedule: true,
 };
 

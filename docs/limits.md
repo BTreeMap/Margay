@@ -34,7 +34,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - Ultra Ethernet: RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
 - MPTCP: a flow has all its subflows from the start. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
-- IRN and ExpressPass are not implemented.
+- ExpressPass is not implemented.
 
 ## Scale
 
