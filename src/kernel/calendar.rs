@@ -75,7 +75,7 @@ impl Calendar {
         *word |= bit;
     }
 
-    /// no pass from `pass` on visits a node before this one
+    /// the first pass from `pass` on that visits a node
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
         let visits = |pass: &u64| {
             let first = self.slot(*pass, 0);
@@ -88,9 +88,12 @@ impl Calendar {
     /// goes on to `pass`. there is nothing to visit in the passes before it
     pub(super) fn turn(&mut self, pass: u64) {
         self.pass = pass;
-        let mut far = std::mem::take(&mut self.far);
-        far.take(pass + NEAR - 1, |pass, place| self.add(place, pass));
-        self.far = far;
+        let last = pass + NEAR - 1;
+        if !self.far.skips(last) {
+            let mut far = std::mem::take(&mut self.far);
+            far.take(last, |pass, place| self.add(place, pass));
+            self.far = far;
+        }
     }
 
     /// takes the first place from `from` on that the pass in progress visits in `phase`. a

@@ -411,12 +411,14 @@ impl<M, T> Cells<M, T> {
         self.horizon = self.calendar.bounds.horizon(pass);
         // before this pass sends anything: of two messages that arrive over one edge at one
         // time, the one sent first is in the cell first
-        let mut far = std::mem::take(&mut self.far);
-        far.take(pass, |_, (place, message)| self.keep(place, message));
-        self.far = far;
+        if !self.far.skips(pass) {
+            let mut far = std::mem::take(&mut self.far);
+            far.take(pass, |_, (place, message)| self.keep(place, message));
+            self.far = far;
+        }
     }
 
-    /// no pass from `pass` on has something to do before this one
+    /// the first pass from `pass` on that has something to do
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
         let far = self.far.soonest().map(|far| far.max(pass));
         self.calendar.soonest(pass).into_iter().chain(far).min()
