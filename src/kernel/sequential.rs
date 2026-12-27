@@ -2,23 +2,23 @@
 //! tested against, and slower
 
 use super::checksum::{Checksum, Checksums};
-use super::error::Violation;
-use super::events::{Events, Payload, Queue, Wires};
-use super::inputs::Inputs;
-use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
+use super::error::{InputError, Violation};
+use super::events::{Edges, Events, Queue, Source};
+use super::inputs::{Inputs, instant};
+use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::time::Time;
 use super::trace::Sink;
-use std::vec::IntoIter;
+use std::collections::VecDeque;
 
 /// delivers events one at a time, in order of time, node, source, sending
 pub struct Sequential<N: Node> {
     nodes: Vec<N>,
     out: OutboxOf<N>,
-    /// input events not yet delivered
-    inputs: IntoIter<(u64, u32, N::Input)>,
+    /// input events not yet delivered, in order of time and node
+    inputs: VecDeque<(u64, u32, N::Input)>,
     checksums: Option<Checksums>,
     now: u64,
-    delivered: u64,
+    events: u64,
     stopped: Option<Violation>,
 }
 
@@ -34,17 +34,17 @@ impl<N: Node> Sequential<N> {
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
         let nodes = sealed.nodes.len() as u32;
-        let mut wires = Wires::new((0..nodes).map(|node| (0, node)).collect());
+        let mut edges = Edges::new((0..nodes).map(|node| (0, node)).collect());
         for node in 0..sealed.nodes.len() as u32 {
-            wires.node(sealed.from(node));
+            edges.node(sealed.from(node));
         }
         Sequential {
             checksums: checksum.then(|| Checksums::new(sealed.nodes.len())),
             nodes: sealed.nodes,
-            out: Outbox::new(wires, Events::Queue(Queue::new())),
-            inputs: sealed.events.into_iter(),
+            out: Outbox::new(edges, Events::Queue(Queue::new())),
+            inputs: sealed.events.into(),
             now: 0,
-            delivered: 0,
+            events: 0,
             stopped: None,
         }
     }
@@ -70,7 +70,7 @@ impl<N: Node> Sequential<N> {
         let Events::Queue(queue) = &self.out.events else {
             unreachable!("made with a queue");
         };
-        let input = self.inputs.as_slice().first();
+        let input = self.inputs.front();
         let input = input.map(|(time, node, _)| (*time, *node, true));
         let other = queue.peek().map(|(time, node)| (time, node, false));
         let first = |event: &(u64, u32, bool)| (event.0, event.1, !event.2);
@@ -80,7 +80,7 @@ impl<N: Node> Sequential<N> {
     fn deliver(&mut self, time: u64, node: u32, input: bool) {
         let now = Time::from_ps(time);
         self.now = time;
-        self.delivered += 1;
+        self.events += 1;
         self.out.begin(time, NodeId(node), node);
         let (state, out) = (&mut self.nodes[node as usize], &mut self.out);
         let mut hash = |rank, event: &dyn Fn(&mut Checksums, u32)| {
@@ -90,7 +90,7 @@ impl<N: Node> Sequential<N> {
         };
         let at = node as usize;
         if input {
-            let (.., input) = self.inputs.next().expect("peeked");
+            let (.., input) = self.inputs.pop_front().expect("peeked");
             hash(rank::INPUT, &|sums, rank| {
                 sums.event(at, time, rank, &input)
             });
@@ -100,14 +100,14 @@ impl<N: Node> Sequential<N> {
                 unreachable!("made with a queue");
             };
             let event = queue.pop().expect("peeked");
-            match event.payload {
-                Payload::Message(message) => {
+            match event.source {
+                Source::Message(message) => {
                     hash(event.rank, &|sums, rank| {
                         sums.event(at, time, rank, &message)
                     });
-                    state.message(now, Incoming(event.rank - rank::EDGES), message, out);
+                    state.message(now, InEdge(event.rank - rank::EDGES), message, out);
                 }
-                Payload::Timer(timer) => {
+                Source::Timer(timer) => {
                     hash(event.rank, &|sums, rank| sums.event(at, time, rank, &timer));
                     state.timer(now, timer, out);
                 }
@@ -124,18 +124,33 @@ impl<N: Node> Sequential<N> {
         }
     }
 
+    /// one more input event, later than all that has happened. the same as if it had been
+    /// given at the start, after the others of its node at that time
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        if node.0 as usize >= self.nodes.len() {
+            return Err(InputError::NoSuchNode(node));
+        }
+        if self.events > 0 && time <= self.now() {
+            return Err(InputError::Past(time));
+        }
+        let key = (instant(time)?, node.0);
+        let at = (self.inputs).partition_point(|(time, node, _)| (*time, *node) <= key);
+        self.inputs.insert(at, (key.0, key.1, input));
+        Ok(())
+    }
+
     /// time of the last event delivered
     pub fn now(&self) -> Time {
         Time::from_ps(self.now)
     }
 
     /// time of the next event
-    pub fn next(&self) -> Option<Time> {
+    pub fn next_event(&self) -> Option<Time> {
         self.least().map(|(time, ..)| Time::from_ps(time))
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.delivered
+    pub fn events(&self) -> u64 {
+        self.events
     }
 
     pub fn node(&self, id: NodeId) -> &N {
@@ -151,5 +166,25 @@ impl<N: Node> Sequential<N> {
     pub fn checksum(&self) -> Option<Checksum> {
         let checksums = self.checksums.as_ref()?;
         Some(Checksums::total(checksums.chains().iter().copied()))
+    }
+}
+
+/// a copy goes on as the run would
+impl<N: Node + Clone> Clone for Sequential<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Sequential<N> {
+        Sequential {
+            nodes: self.nodes.clone(),
+            out: self.out.copy(),
+            inputs: self.inputs.clone(),
+            checksums: self.checksums.clone(),
+            now: self.now,
+            events: self.events,
+            stopped: self.stopped,
+        }
     }
 }

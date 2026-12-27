@@ -7,8 +7,8 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Arrivals, Built, Counters, Device, FatTree, Fault, Flow, HostId, Link, Loss, MarkAt,
-    Marking, Network, NetworkError, OpenLoop, Queue, Record, Speed, SwitchId, Trim, cable,
+    Address, Device, FatTree, Flow, HostId, Link, Loss, LossModel, MarkAt, Marking, Network,
+    NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId, Trimming, cable,
     open_loop,
 };
 use std::num::NonZeroU64;
@@ -19,11 +19,9 @@ const BYTE: Duration = Duration::from_ps(10);
 const CABLE: Duration = Duration::from_ns(10);
 const LATENCY: Duration = Duration::from_ns(250);
 const LINK: Link = Link {
-    speed: Speed::per_byte(BYTE),
     preamble: 8,
     ifg: 12,
-    delay: CABLE,
-    loss: Loss::None,
+    ..Link::new(Speed::per_byte(BYTE), CABLE)
 };
 /// a full packet: 64 bytes of headers, 936 of payload
 const PACKET: u32 = 1_000;
@@ -47,36 +45,27 @@ type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    built: (Vec<Vec<NodeId>>, Vec<NodeId>),
+    nodes: NodeMap,
     trace: Trace,
 }
 
 fn run(network: Network<OpenLoop>) -> Ran {
-    let Built {
-        inputs,
-        switches,
-        hosts,
-        ..
-    } = network.build().unwrap();
+    let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    Ran {
-        run,
-        built: (switches, hosts),
-        trace,
-    }
+    Ran { run, nodes, trace }
 }
 
 impl Ran {
-    fn port(&self, switch: SwitchId, port: u32) -> Counters {
-        let node = self.built.0[switch.0 as usize][port as usize];
+    fn port(&self, switch: SwitchId, port: u32) -> PortCounters {
+        let node = self.nodes.switches[switch.0 as usize][port as usize];
         self.run.node(node).port(port).counters()
     }
 
     fn host(&self, host: usize) -> &OpenLoop {
         self.run
-            .node(self.built.1[host])
+            .node(self.nodes.hosts[host])
             .host()
             .unwrap()
             .transport()
@@ -102,7 +91,7 @@ fn star(hosts: u32, queues: &[Queue]) -> (Network<OpenLoop>, Vec<HostId>) {
     let hosts = (0..hosts)
         .map(|_| {
             network
-                .host(switch, LINK, (queues, queues), burst(false), Arrivals)
+                .host(switch, LINK, (queues, queues), burst(false), ())
                 .unwrap()
         })
         .collect();
@@ -161,6 +150,54 @@ fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     assert_eq!(run(network).received()[0].0, Time::ZERO + took + BYTE * 64);
 }
 
+/// host, two switches that cut through at 64 bytes, host, over links of 100 or 400 Gb/s. the
+/// last bit is there no sooner than the slowest link lets it, and where the link into a
+/// switch is as fast as any out of it, the packet waits there for 64 bytes alone
+#[test]
+fn no_bit_leaves_a_switch_before_it_has_come() {
+    let queues = [CONTROL, data(1 << 20)];
+    let link = |gbps| Link {
+        speed: Speed::gbps(gbps),
+        ..LINK
+    };
+    for speeds in 0..8 {
+        let speeds = [0, 1, 2].map(|at| if speeds >> at & 1 == 0 { 100 } else { 400 });
+        let crosses = |head: Option<u32>| {
+            let mut network = Network::new(1);
+            head.inspect(|bytes| network.cut_through(*bytes));
+            let [a, b] = [(); 2].map(|()| network.switch(LATENCY));
+            network.link(a, b, link(speeds[1]), &queues).unwrap();
+            let mut host = |at, gbps| {
+                let queues = (&queues[..], &queues[..]);
+                (network.host(at, link(gbps), queues, burst(false), ())).unwrap()
+            };
+            let (from, dst) = (host(a, speeds[0]), host(b, speeds[2]));
+            let (id, size) = (0, PAYLOAD);
+            network
+                .start(Time::ZERO, from, Flow { dst, id, size })
+                .unwrap();
+            run(network).received()[0].0 - Time::ZERO
+        };
+        let wire = |gbps, bytes: u32| Speed::gbps(gbps).time(u64::from(bytes) + 8);
+        let on_the_way = CABLE * 3 + LATENCY * 2;
+        let whole = speeds.map(|gbps| wire(gbps, PACKET));
+        let forward = on_the_way + whole[0] + whole[1] + whole[2];
+        assert_eq!(crosses(None), forward, "{speeds:?}");
+        let took = crosses(Some(64));
+        assert!(
+            took >= on_the_way + *whole.iter().max().unwrap(),
+            "{speeds:?}"
+        );
+        // each switch has a port on the cable between them and one to its host
+        let waits = |link: u64, other: u64| match link >= other {
+            true => wire(link, 64),
+            false => wire(link, PACKET),
+        };
+        let want = waits(speeds[0], speeds[1]) + waits(speeds[1], speeds[2]) + whole[2];
+        assert_eq!(took, on_the_way + want, "{speeds:?}");
+    }
+}
+
 #[test]
 fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     // 800 Gb/s over 2 m to a switch whose 250 ns are first bit in to first bit out
@@ -172,7 +209,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
     let host = |network: &mut Network<OpenLoop>| {
         let burst = burst(false);
         network
-            .host(switch, link, (&queues, &queues), burst, Arrivals)
+            .host(switch, link, (&queues, &queues), burst, ())
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
@@ -228,7 +265,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
     assert_eq!(ran.received(), [(begin + took, want)]);
     assert_eq!(ran.port(SwitchId(0), 1).packets, 10);
     // the start, nine timers at the sender for the next packet, an arrival at each of two hops
-    assert_eq!(ran.run.delivered(), 1 + 9 + 2 * 10);
+    assert_eq!(ran.run.events(), 1 + 9 + 2 * 10);
 }
 
 #[test]
@@ -252,7 +289,7 @@ fn a_short_frame_waits_behind_a_long_one() {
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
     assert_eq!(ran.received()[0].1.fct, took);
-    assert_eq!(ran.run.delivered(), 1 + 1 + 2 * 2 + 1);
+    assert_eq!(ran.run.events(), 1 + 1 + 2 * 2 + 1);
 }
 
 /// two senders at full rate into one port. each slot two packets come and one leaves
@@ -270,8 +307,8 @@ fn incast(packets: u64, class: Queue) -> (Ran, Vec<HostId>) {
 }
 
 /// packets that came whole and trimmed, and when the latest of them came
-fn arrived(packets: u64, trimmed: u64, latest: Duration) -> open_loop::Arrived {
-    open_loop::Arrived {
+fn arrived(packets: u64, trimmed: u64, latest: Duration) -> open_loop::Received {
+    open_loop::Received {
         bytes: packets * PAYLOAD,
         packets,
         trimmed,
@@ -289,23 +326,23 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
     // the port sends without pause: the two senders in turn four times, then the first
     let first = arrived(20, 0, ACROSS + SLOT * 23);
-    assert_eq!(ran.host(2).arrived(hosts[0], 0), first);
+    assert_eq!(ran.host(2).received(hosts[0], 0), first);
     let second = arrived(4, 0, ACROSS + SLOT * 7);
-    assert_eq!(ran.host(2).arrived(hosts[1], 0), second);
+    assert_eq!(ran.host(2).received(hosts[1], 0), second);
     // a flow that lost packets never completes
     let flow = |src, fct| open_loop::Done { src, flow: 0, fct };
     let took = ACROSS + SLOT * 23;
     assert_eq!(ran.received(), [(first.latest, flow(hosts[0], took))]);
     // the second sender, by where it attaches
     let from = Address { switch: 0, port: 1 };
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Fault(Fault::Dropped { src, bytes: 1_000, .. }) if *src == from));
+    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
     assert_eq!(dropped.count(), 16);
 }
 
 #[test]
 fn a_full_queue_trims_what_may_be_trimmed() {
     let class = Queue {
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: 64,
             class: 0,
             newest: false,
@@ -316,12 +353,12 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     let (ran, hosts) = incast(20, class);
     let port = ran.port(SwitchId(0), 2);
     let (first, second) = (
-        ran.host(2).arrived(hosts[0], 0),
-        ran.host(2).arrived(hosts[1], 0),
+        ran.host(2).received(hosts[0], 0),
+        ran.host(2).received(hosts[1], 0),
     );
     // nothing is lost: every packet arrives, whole or as its headers
     assert_eq!((port.packets, port.dropped), (40, 0));
-    let all = |arrived: open_loop::Arrived| arrived.packets + arrived.trimmed;
+    let all = |arrived: open_loop::Received| arrived.packets + arrived.trimmed;
     assert_eq!((all(first), all(second)), (20, 20));
     assert_eq!(port.trimmed, first.trimmed + second.trimmed);
     assert_eq!(
@@ -330,7 +367,7 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     );
     // the 16 packets the test above drops are trimmed. two more of the first sender
     // are: the headers leave first, 840 ps each, and data falls behind by as much
-    let counts = |arrived: open_loop::Arrived| (arrived.packets, arrived.trimmed);
+    let counts = |arrived: open_loop::Received| (arrived.packets, arrived.trimmed);
     assert_eq!((counts(first), counts(second)), ((18, 2), (4, 16)));
     assert_eq!(first.bytes, 18 * PAYLOAD);
     // the last packet of the second sender is trimmed, and passes the queue it did not fit in
@@ -403,7 +440,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
                         LINK,
                         (&[CONTROL, class], &[CONTROL, class]),
                         burst(false),
-                        Arrivals,
+                        (),
                     )
                     .unwrap()
             })
@@ -430,7 +467,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
 }
 
 /// two hosts on a switch. the link from the first host to the switch loses packets
-fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
+fn lossy(seed: u64, loss: LossModel) -> (Network<OpenLoop>, Vec<HostId>) {
     let mut network = Network::new(seed);
     let switch = network.switch(LATENCY);
     let queues: &[Queue] = &[CONTROL, data(1 << 30)];
@@ -438,7 +475,7 @@ fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
     let hosts = [[LINK, up], [LINK, LINK]]
         .map(|links| {
             network
-                .host(switch, links, (queues, queues), burst(false), Arrivals)
+                .host(switch, links, (queues, queues), burst(false), ())
                 .unwrap()
         })
         .to_vec();
@@ -447,7 +484,7 @@ fn lossy(seed: u64, loss: Loss) -> (Network<OpenLoop>, Vec<HostId>) {
 
 #[test]
 fn a_line_loses_every_third_frame_one_way() {
-    let third = Loss::Every(NonZeroU64::new(3).unwrap());
+    let third = LossModel::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
         let message = Flow {
@@ -461,7 +498,7 @@ fn a_line_loses_every_third_frame_one_way() {
     // packets 3, 6 and 9 are gone. the tenth comes when it would have: a lost packet takes
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
-    assert_eq!(ran.host(1).arrived(hosts[0], 0), arrived(7, 0, took));
+    assert_eq!(ran.host(1).received(hosts[0], 0), arrived(7, 0, took));
     let done = open_loop::Done {
         src: hosts[1],
         flow: 0,
@@ -469,22 +506,22 @@ fn a_line_loses_every_third_frame_one_way() {
     };
     assert_eq!(ran.received(), [(Time::ZERO + took, done)]);
     let lost: Vec<_> = (ran.trace.iter())
-        .filter(|(.., record)| matches!(record, Record::Fault(Fault::Lost { .. })))
+        .filter(|(.., record)| matches!(record, Record::Loss(Loss::Corrupted { .. })))
         .map(|(time, node, _)| (*time, *node))
         .collect();
-    let first = ran.built.1[0];
+    let first = ran.nodes.hosts[0];
     assert_eq!(
         lost,
         [2, 5, 8].map(|slot| (Time::ZERO + SLOT * slot, first))
     );
     let counters = |host: usize| {
-        let node = ran.run.node(ran.built.1[host]);
+        let node = ran.run.node(ran.nodes.hosts[host]);
         node.host().unwrap().port(0).counters()
     };
-    assert_eq!((counters(0).packets, counters(0).lost), (10, 3));
-    assert_eq!((counters(1).packets, counters(1).lost), (10, 0));
+    assert_eq!((counters(0).packets, counters(0).corrupted), (10, 3));
+    assert_eq!((counters(1).packets, counters(1).corrupted), (10, 0));
     assert_eq!(
-        ran.port(SwitchId(0), 0).lost + ran.port(SwitchId(0), 1).lost,
+        ran.port(SwitchId(0), 0).corrupted + ran.port(SwitchId(0), 1).corrupted,
         0
     );
 }
@@ -493,7 +530,7 @@ fn a_line_loses_every_third_frame_one_way() {
 fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
-        let (mut network, hosts) = lossy(seed, Loss::Bernoulli(429_496_730));
+        let (mut network, hosts) = lossy(seed, LossModel::Bernoulli(429_496_730));
         let message = Flow {
             dst: hosts[1],
             id: 0,
@@ -501,8 +538,11 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
         };
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
-        let node = ran.run.node(ran.built.1[0]);
-        (node.host().unwrap().port(0).counters().lost, ran.checksum())
+        let node = ran.run.node(ran.nodes.hosts[0]);
+        (
+            node.host().unwrap().port(0).counters().corrupted,
+            ran.checksum(),
+        )
     };
     let (some, checksum) = lost(1);
     // of 20,000 packets 2,000 on average, with a deviation of 42
@@ -518,7 +558,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
 fn a_link_that_retries_is_late_and_loses_nothing() {
     let turnaround = Duration::from_ns(100);
     let chance = 429_496_730;
-    let (mut network, hosts) = lossy(1, Loss::Retried { chance, turnaround });
+    let (mut network, hosts) = lossy(1, LossModel::LinkLayerRetry { chance, turnaround });
     let message = Flow {
         dst: hosts[1],
         id: 0,
@@ -526,15 +566,15 @@ fn a_link_that_retries_is_late_and_loses_nothing() {
     };
     network.start(Time::ZERO, hosts[0], message).unwrap();
     let ran = run(network);
-    let node = ran.run.node(ran.built.1[0]);
+    let node = ran.run.node(ran.nodes.hosts[0]);
     let counters = node.host().unwrap().port(0).counters();
-    let lost = counters.lost;
+    let lost = counters.corrupted;
     assert!((2_000..2_450).contains(&lost), "{lost} lost");
     assert_eq!(counters.packets, 20_000);
     let wire = BYTE * u64::from(8 + PACKET);
     let again = (wire + turnaround) * lost;
     let took = SLOT * 19_999 + ACROSS + again;
-    assert_eq!(ran.host(1).arrived(hosts[0], 0), arrived(20_000, 0, took));
+    assert_eq!(ran.host(1).received(hosts[0], 0), arrived(20_000, 0, took));
 }
 
 /// `leaves` switches with `each` hosts, every leaf linked to every one of `spines`
@@ -567,7 +607,7 @@ fn clos(
         for _ in 0..each {
             hosts.push(
                 network
-                    .host(*leaf, LINK, (&queues, &queues), burst(spray), Arrivals)
+                    .host(*leaf, LINK, (&queues, &queues), burst(spray), ())
                     .unwrap(),
             );
         }
@@ -592,7 +632,7 @@ fn every_host_reaches_every_other() {
     assert_eq!(ran.received().len(), 6 * 5);
     assert!(!ran.trace.iter().any(|(.., record)| matches!(
         record,
-        Record::Fault(Fault::Unroutable { .. } | Fault::Dropped { .. })
+        Record::Loss(Loss::Unroutable { .. } | Loss::Dropped { .. })
     )));
 }
 
@@ -612,7 +652,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             )
             .unwrap();
         let ran = run(network);
-        assert_eq!(ran.host(1).arrived(hosts[0], 3).packets, 4_000);
+        assert_eq!(ran.host(1).received(hosts[0], 3).packets, 4_000);
         [0, 1, 2, 3].map(|port| ran.port(leaves[0], port).packets)
     };
     let sprayed = uplinks(true);
@@ -659,7 +699,7 @@ fn a_frame_for_nowhere_is_recorded() {
             LINK,
             (&[CONTROL, data(1 << 20)], &[CONTROL, data(1 << 20)]),
             burst(false),
-            Arrivals,
+            (),
         )
         .unwrap();
     network
@@ -682,7 +722,7 @@ fn a_frame_for_nowhere_is_recorded() {
         .collect();
     assert_eq!(
         lost,
-        [(ran.built.1[0], Record::Fault(Fault::Unroutable { dst }))]
+        [(ran.nodes.hosts[0], Record::Loss(Loss::Unroutable { dst }))]
     );
 }
 
@@ -698,7 +738,7 @@ fn a_description_is_checked() {
     );
     assert_eq!(
         network
-            .host(nowhere, LINK, (&queues, &queues), burst(false), Arrivals)
+            .host(nowhere, LINK, (&queues, &queues), burst(false), ())
             .unwrap_err(),
         NetworkError::NoSuchSwitch(nowhere)
     );
@@ -718,7 +758,7 @@ fn a_description_is_checked() {
         ..LINK
     };
     network
-        .host(switch, link, (&queues, &queues), burst(false), Arrivals)
+        .host(switch, link, (&queues, &queues), burst(false), ())
         .unwrap();
     let zero = InputError::ZeroDelay {
         from: NodeId(0),
@@ -732,14 +772,26 @@ fn a_description_is_checked() {
 fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
     for k in [0, 1, 3] {
         let mut network = Network::new(1);
-        let stack = |_| (burst(false), Arrivals);
+        let host = |_| (burst(false), ());
         let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
-        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, stack);
+        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, host);
         assert_eq!(tree.err(), Some(NetworkError::FatTree(k)));
     }
 }
 
 /// at the first packet, while the port is idle
+/// said as the flow starts, and not after 2^32 - 1 packets
+#[test]
+#[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
+fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
+    let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
+    let (dst, size) = (hosts[1], PAYLOAD << 32);
+    network
+        .start(Time::ZERO, hosts[0], Flow { dst, id: 0, size })
+        .unwrap();
+    run(network);
+}
+
 #[test]
 #[should_panic(expected = "a packet of a class the port has no queue for")]
 fn a_class_needs_a_queue() {
@@ -757,14 +809,14 @@ fn a_class_needs_a_queue() {
 #[test]
 #[should_panic(expected = "trimmed packets need a queue of their class")]
 fn a_trimmed_packet_needs_a_queue() {
-    let trim = Some(Trim {
+    let trimming = Some(Trimming {
         bytes: 64,
         class: 2,
         newest: false,
         last_hop: false,
     });
     let queue = Queue {
-        trim,
+        trimming,
         ..data(1 << 20)
     };
     let (network, _) = star(2, &[CONTROL, queue]);

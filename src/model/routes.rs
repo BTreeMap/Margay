@@ -1,15 +1,17 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
+use super::cbfc::CreditUpdate;
 use super::packet::{Address, Frame, Packet};
-use super::{Fault, Record, Timer, Wire};
-use crate::kernel::{Duration, Outbox, Outgoing};
+use super::{Loss, Record, Timer, Wire};
+use crate::kernel::{Duration, OutEdge, Outbox};
 use crate::rapid;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// how a switch picks one of its equal-cost next hops
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub enum Multipath {
     /// hash of both addresses and the entropy value, salted per switch. a flow that keeps
     /// its entropy keeps its path, and a new entropy for each packet sprays
@@ -162,7 +164,11 @@ impl Routes {
                 let hash = rapid::hash(&flow, self.salt);
                 ((u128::from(hash) * u128::from(count)) >> 64) as usize
             }
-            Multipath::SourceRouting => self.follow(packet.dst.switch, &mut packet.entropy),
+            Multipath::SourceRouting => {
+                let (pick, path) = self.follow(packet.dst.switch, packet.entropy);
+                packet.entropy = path;
+                pick
+            }
             Multipath::RoundRobin => {
                 *turn = (u32::from(*turn) + 1).checked_rem(count).unwrap_or(0) as u16;
                 usize::from(*turn)
@@ -171,20 +177,18 @@ impl Routes {
         ports.get(pick).copied()
     }
 
-    /// which next hop toward `to` path `path` takes. `path` becomes its number from there on
-    fn follow(&self, to: u32, path: &mut u32) -> usize {
+    /// which next hop toward `to` path `path` takes, and its number from there on
+    fn follow(&self, to: u32, path: u32) -> (usize, u32) {
         let (first, count) = self.table.next_hops[to as usize];
         let through = &self.table.through[first as usize..][..count as usize];
         let all = through[through.len() - 1];
         if all == 0 {
-            let pick = *path % count;
-            *path /= count;
-            return pick as usize;
+            return ((path % count) as usize, path / count);
         }
-        *path %= all;
-        let pick = through.partition_point(|through| through <= path);
-        *path -= pick.checked_sub(1).map_or(0, |before| through[before]);
-        pick
+        let path = path % all;
+        let pick = through.partition_point(|through| *through <= path);
+        let before = pick.checked_sub(1).map_or(0, |before| through[before]);
+        (pick, path - before)
     }
 }
 
@@ -211,7 +215,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
     for Onward<'_, Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>>>
 {
     #[inline(always)]
-    fn send(&mut self, edge: Outgoing, delay: Duration, mut frame: Frame<P>) {
+    fn send(&mut self, edge: OutEdge, delay: Duration, mut frame: Frame<P>) {
         let Far::Ports {
             routes,
             first,
@@ -229,7 +233,7 @@ impl<P, T, A, S, R, B, Q> Wire<P>
             Some(member) => self.out.send_to(edge, member, delay, frame),
             None => {
                 let dst = packet.dst;
-                self.out.fault(|| Fault::Unroutable { dst });
+                self.out.lost(|| Loss::Unroutable { dst });
             }
         }
     }
@@ -239,8 +243,12 @@ impl<P, T, A, S, R, B, Q> Wire<P>
         self.out.tx_done(delay, port);
     }
 
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.out.credit_update(delay, port, update);
+    }
+
     #[inline(always)]
-    fn fault(&mut self, fault: impl Fn() -> Fault) {
-        self.out.fault(fault);
+    fn lost(&mut self, loss: impl Fn() -> Loss) {
+        self.out.lost(loss);
     }
 }

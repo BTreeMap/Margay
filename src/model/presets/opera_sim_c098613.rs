@@ -3,7 +3,7 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::ndp::Config;
-use crate::model::port::{Queue, Speed, Trim};
+use crate::model::port::{Queue, Speed, Trimming};
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -37,7 +37,7 @@ pub const fn ndp(initial_window: u32) -> Config {
 pub const QUEUES: [Queue; 2] = [
     Queue::new(8 * PACKET as u64),
     Queue {
-        trim: Some(Trim {
+        trimming: Some(Trimming {
             bytes: 64,
             class: 0,
             newest: true,

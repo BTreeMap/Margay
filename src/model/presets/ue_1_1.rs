@@ -2,6 +2,7 @@
 
 use super::{Source, uet_htsim_65ea315};
 use crate::kernel::Duration;
+use crate::model::cbfc::{Cbfc, CreditLimit};
 use crate::model::port::{MarkAt, Marking, Speed};
 use crate::model::uet::{nscc, rccc};
 
@@ -15,6 +16,18 @@ pub const SOURCE: Source = Source {
 
 /// over which a switch takes the rates of its ports for CSIG
 pub const CSIG_INTERVAL: Duration = Duration::from_ns(102_400);
+
+/// credit-based flow control. the credits are a matter of the buffer behind the link
+pub const fn cbfc(classes: u32, credit_size: u32, limit: CreditLimit) -> Cbfc {
+    Cbfc {
+        classes,
+        credit_size,
+        overhead: 0,
+        limit,
+        cf_min_timer: 1_600,
+        cc_msg_timer: Duration::from_us(10),
+    }
+}
 
 /// bytes after which a receiver ACKs
 pub const ACK_GEN_TRIGGER: u32 = 16 << 10;

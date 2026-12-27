@@ -5,6 +5,7 @@ use super::congestion::{Ack, CongestionControl, Window};
 
 /// additive increase in congestion avoidance: one segment per RTT (RFC 5681)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Increase {
     /// per ACK, by mss * acked / cwnd: that RFC's equation 3 without its rounding, as
     /// ns-2 computes it

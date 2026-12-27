@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Duration, Incoming, Inputs, Node, NodeId, Outbox, Outgoing, Parallel, Sequential,
-    Sink, Time, Violation,
+    Checksum, Duration, InEdge, InputError, Inputs, Node, NodeId, OutEdge, Outbox, Parallel,
+    Sequential, Sink, Time, Violation,
 };
 use std::fmt::Debug;
 
@@ -12,7 +12,7 @@ use std::fmt::Debug;
 pub enum Source {
     Input,
     Timer,
-    Edge(Incoming),
+    Edge(InEdge),
 }
 
 /// one run on every executor. `Sequential` answers; the others must agree
@@ -21,11 +21,25 @@ pub struct Both<N: Node> {
     many: Vec<Parallel<N>>,
 }
 
+impl<N: Node + Clone> Clone for Both<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Both<N> {
+        Both {
+            one: self.one.clone(),
+            many: self.many.clone(),
+        }
+    }
+}
+
 impl<N> Both<N>
 where
     N: Node + Clone + Send,
-    N::Message: Send,
-    N::Timer: Send,
+    N::Message: Clone + Send,
+    N::Timer: Clone + Send,
     N::Input: Clone + Send,
     N::Record: Clone + Send + PartialEq + Debug,
 {
@@ -70,8 +84,8 @@ where
             // a broken run answers for nothing but its violation and its trace
             if outcome.is_ok() {
                 assert_eq!(
-                    (other.now(), other.next(), other.delivered()),
-                    (self.one.now(), self.one.next(), self.one.delivered()),
+                    (other.now(), other.next_event(), other.events()),
+                    (self.one.now(), self.one.next_event(), self.one.events()),
                     "on {threads} threads"
                 );
                 assert_eq!(
@@ -80,9 +94,19 @@ where
                     "on {threads} threads"
                 );
             }
+            // from here on the copy runs
+            *other = other.clone();
         }
         for (time, node, record) in trace {
             sink.record(time, node, record);
+        }
+        outcome
+    }
+
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        let outcome = self.one.event(time, node, input.clone());
+        for other in &mut self.many {
+            assert_eq!(other.event(time, node, input.clone()), outcome);
         }
         outcome
     }
@@ -91,12 +115,12 @@ where
         self.one.now()
     }
 
-    pub fn next(&self) -> Option<Time> {
-        self.one.next()
+    pub fn next_event(&self) -> Option<Time> {
+        self.one.next_event()
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.one.delivered()
+    pub fn events(&self) -> u64 {
+        self.one.events()
     }
 
     pub fn checksum(&self) -> Option<Checksum> {
@@ -149,6 +173,18 @@ pub struct Word {
     hops_left: u32,
 }
 
+impl Word {
+    /// an input event of this time
+    pub fn at(sent: Time) -> Word {
+        Word {
+            sent,
+            delay: Duration::ZERO,
+            count: 0,
+            hops_left: 40,
+        }
+    }
+}
+
 impl Chatty {
     fn random(&mut self, below: u64) -> u64 {
         self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -169,11 +205,11 @@ impl Chatty {
         let late = (now + minimum + Duration::from_ps(700)).max(last) - now;
         let ps = Duration::from_ps;
         match rule {
-            Break::NoSuchEdge => out.send(Outgoing(self.out.len() as u32), minimum, word(minimum)),
-            Break::ShortDelay => out.send(Outgoing(0), minimum - ps(1), word(minimum)),
+            Break::NoSuchEdge => out.send(OutEdge(self.out.len() as u32), minimum, word(minimum)),
+            Break::ShortDelay => out.send(OutEdge(0), minimum - ps(1), word(minimum)),
             Break::OutOfOrder => {
-                out.send(Outgoing(0), late, word(late));
-                out.send(Outgoing(0), late - ps(1), word(late));
+                out.send(OutEdge(0), late, word(late));
+                out.send(OutEdge(0), late - ps(1), word(late));
             }
             Break::ZeroTimer => out.timer(Duration::ZERO, word(minimum)),
             Break::TimeOverflow => out.timer(ps(u64::MAX), word(minimum)),
@@ -187,7 +223,7 @@ impl Node for Chatty {
     type Input = Word;
     type Record = Source;
 
-    fn message(&mut self, now: Time, from: Incoming, word: Word, out: &mut Out) {
+    fn message(&mut self, now: Time, from: InEdge, word: Word, out: &mut Out) {
         self.heard(now, Source::Edge(from), word, out)
     }
 
@@ -240,7 +276,7 @@ impl Chatty {
             (*last, *count) = (arrival, *count + 1);
             let (delay, count) = (arrival - now, *count);
             out.send(
-                Outgoing(choice as u32),
+                OutEdge(choice as u32),
                 delay,
                 Word {
                     sent: now,
@@ -310,13 +346,7 @@ pub fn chatter_with(
         }
         // many nodes start in the same picosecond
         let sent = Time::from_ps(dice.random(4) * 1_000);
-        let word = Word {
-            sent,
-            delay: Duration::ZERO,
-            count: 0,
-            hops_left: 40,
-        };
-        inputs.event(sent, NodeId(from), word).unwrap();
+        inputs.event(sent, NodeId(from), Word::at(sent)).unwrap();
     }
     inputs
 }

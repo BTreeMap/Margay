@@ -1,11 +1,12 @@
 //! what the kernel refuses: bad input before a run, a broken rule during one
 
-use super::node::{NodeId, Outgoing};
+use super::node::{NodeId, OutEdge};
 use super::time::{Duration, Time};
 use std::error::Error;
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum InputError {
     NoSuchNode(NodeId),
     ZeroDelay {
@@ -14,6 +15,10 @@ pub enum InputError {
     },
     /// more nodes or edges than 32 bits count
     TooLarge,
+    /// an event for a run that is as far, or further
+    Past(Time),
+    /// an event at `Time::MAX`
+    TimeOverflow,
 }
 
 /// a handler broke a rule of the kernel. the run is over
@@ -25,27 +30,28 @@ pub struct Violation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Rule {
-    NoSuchEdge(Outgoing),
+    NoSuchEdge(OutEdge),
     /// the edge leads to fewer nodes
     NoSuchMember {
-        edge: Outgoing,
+        edge: OutEdge,
         member: u32,
     },
     ShortDelay {
-        edge: Outgoing,
+        edge: OutEdge,
         delay: Duration,
         minimum: Duration,
     },
     /// send that would arrive before an earlier one on the same edge
     OutOfOrder {
-        edge: Outgoing,
+        edge: OutEdge,
         arrival: Time,
         /// arrival of the send before
         last: Time,
     },
     ZeroTimer,
-    /// arrival past the last instant
+    /// message or timer at `Time::MAX`, or later
     TimeOverflow,
 }
 
@@ -57,6 +63,8 @@ impl fmt::Display for InputError {
                 write!(f, "edge from node {} to node {} has no delay", from.0, to.0)
             }
             InputError::TooLarge => write!(f, "more than 2^32 nodes or edges"),
+            InputError::Past(time) => write!(f, "event at {time}, which the run has passed"),
+            InputError::TimeOverflow => write!(f, "event at 2^64 - 1 ps, the end of time"),
         }
     }
 }
@@ -89,7 +97,7 @@ impl fmt::Display for Rule {
                 edge.0
             ),
             Rule::ZeroTimer => write!(f, "timer with no delay"),
-            Rule::TimeOverflow => write!(f, "arrival past 2^64 ps"),
+            Rule::TimeOverflow => write!(f, "message or timer at 2^64 - 1 ps or later"),
         }
     }
 }

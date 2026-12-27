@@ -4,19 +4,13 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Arrivals, Buffer, Flow, Link, Loss, Multipath, Network, OpenLoop, Queue, Random, Record, Speed,
-    open_loop,
+    Buffer, Flow, Link, Multipath, Network, OpenLoop, Queue, Random, Record, open_loop,
 };
 use std::collections::BTreeSet;
 
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: Loss::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
 
 /// the shortest paths from switch 0 to the last of `switches`, by the switches they pass,
@@ -51,7 +45,7 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
     }
     let hosts = [made[0], made[made.len() - 1]].map(|switch| {
         let transport = OpenLoop::new(1_000, 64, 0, false);
-        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
         host.unwrap()
     });
     // the open-loop sender gives a flow its id as entropy value
@@ -61,13 +55,13 @@ fn taken(switches: u32, links: &[(u32, u32)], entropy: u32) -> (Vec<u32>, u32) {
         size: 1,
     };
     network.start(Time::ZERO, hosts[0], flow).unwrap();
-    let built = network.build().unwrap();
-    let ends = [hosts[0], hosts[1]].map(|host| built.directory.address(host, 0).unwrap());
-    let paths = built.directory.paths(ends[0], ends[1]);
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let ends = [hosts[0], hosts[1]].map(|host| nodes.directory.address(host, 0).unwrap());
+    let paths = nodes.directory.paths(ends[0], ends[1]);
+    let mut run = Both::with_checksum(inputs);
     run.run(Time::MAX, &mut ()).unwrap();
     let carried = |switch: &u32| {
-        let mut ports = (0..).zip(&built.switches[*switch as usize]);
+        let mut ports = (0..).zip(&nodes.switches[*switch as usize]);
         ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
     };
     // links lead from lower switches to higher ones
@@ -156,17 +150,17 @@ fn a_cut_cable_is_cut_both_ways() {
         let switches = [0; 2].map(|_| network.switch(Duration::ZERO));
         let transport = || OpenLoop::new(1_000, 64, 0, false);
         // the hosts first at one switch and last at the other: a cable has two numbers
-        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), ());
         for _ in 0..3 {
             network
                 .link(switches[0], switches[1], LINK, &ROOMY)
                 .unwrap();
         }
-        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), Arrivals);
+        let right = network.host(switches[1], LINK, (&ROOMY, &ROOMY), transport(), ());
         let hosts = [left.unwrap(), right.unwrap()];
         if let Some((switch, port)) = cut {
             let port = (switches[switch as usize], port);
-            network.cut(Time::ZERO, port, Time::MAX).unwrap();
+            network.cable_down(Time::ZERO, port, Time::MAX).unwrap();
         }
         for (from, to) in [(0, 1), (1, 0)] {
             for id in 0..3 {
@@ -176,8 +170,8 @@ fn a_cut_cable_is_cut_both_ways() {
                     .unwrap();
             }
         }
-        let built = network.build().unwrap();
-        let mut run = Both::with_checksum(built.inputs);
+        let (inputs, _) = network.build().unwrap();
+        let mut run = Both::with_checksum(inputs);
         let mut trace: Vec<(Time, NodeId, Record<open_loop::Done>)> = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
         let mut done: Vec<(u32, u32)> = (trace.iter())
@@ -211,11 +205,7 @@ fn packets_take_the_next_hops_in_turn() {
         let mut network = Network::new(1);
         network.multipath(Multipath::RoundRobin);
         if shared {
-            network.buffer(Buffer {
-                size: 1 << 30,
-                alpha: None,
-                pfc: None,
-            });
+            network.buffer(Buffer::new(1 << 30));
         }
         let made: Vec<_> = (0..6).map(|_| network.switch(Duration::ZERO)).collect();
         for middle in &made[1..5] {
@@ -224,7 +214,7 @@ fn packets_take_the_next_hops_in_turn() {
         }
         let hosts = [made[0], made[5]].map(|switch| {
             let transport = OpenLoop::new(1_000, 64, 0, false);
-            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Arrivals);
+            let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
         let flow = Flow {
@@ -233,11 +223,11 @@ fn packets_take_the_next_hops_in_turn() {
             size: 400 * (1_000 - 64),
         };
         network.start(Time::ZERO, hosts[0], flow).unwrap();
-        let built = network.build().unwrap();
-        let mut run = Both::new(built.inputs);
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Both::new(inputs);
         run.run(Time::MAX, &mut ()).unwrap();
         let carried = |port: u32| {
-            let nodes = &built.switches[0];
+            let nodes = &nodes.switches[0];
             let node = nodes[(port as usize).min(nodes.len() - 1)];
             run.node(node).port(port).counters().packets
         };

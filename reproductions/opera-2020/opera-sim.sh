@@ -17,23 +17,18 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tree=${OPERA_SIM:-$root/target/opera-sim}
 flows=$1 stop=${2:-100}
 
-if [ ! -e "$tree/src" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/TritonNetworking/opera-sim "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-    git -C "$tree" apply "$root/reproductions/opera-2020/opera-sim.patch"
-    # the repository has objects of another machine
-    find "$tree/src/opera" \( -name '*.o' -o -name '*.a' -o -name 'htsim_*' \) -delete
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/TritonNetworking/opera-sim "$commit" \
+    "$root/reproductions/opera-2020/opera-sim.patch"
 
 program=$tree/src/opera/datacenter/htsim_ndp_dynexpTopology
 flags="-O3 -w -std=gnu++14"
-if [ ! -e "$program" ]; then
+if [ ! -e "$tree/built" ]; then
+    # the repository has objects of another machine
+    find "$tree/src/opera" \( -name '*.o' -o -name '*.a' -o -name 'htsim_*' \) -delete
     { make -C "$tree/src/opera" lib CC=g++ CFLAGS="$flags -I. -Idatacenter" &&
         make -C "$tree/src/opera/datacenter" CC=g++ CFLAGS="$flags -I.. -I."; } >"$tree/build.log" 2>&1 ||
         { echo "make failed: $tree/build.log" >&2; exit 1; }
+    touch "$tree/built"
 fi
 case $flows in
 1 | 5 | 10) flows=$tree/Figure9_websearch/opera/traffic_gen/flows_${flows}percLLload_1sec_648hosts.htsim ;;

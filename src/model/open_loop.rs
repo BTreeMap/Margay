@@ -1,12 +1,12 @@
 //! an open-loop sender: each flow goes out as full packets at link speed, one flow after
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
 //! switches, and as the least example of a `Transport`. a flow that loses a packet never
-//! completes: `OpenLoop::arrived` has what came of it.
+//! completes: `OpenLoop::received` has what came of it.
 //! on a host with several ports, the entropy value of a packet picks its port
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -25,13 +25,14 @@ pub struct OpenLoop {
     busy: u64,
     /// by sender and `Flow::id`: what has arrived, and how many packets the flow has once
     /// its last one says so
-    arrived: BTreeMap<(HostId, u32), (Arrived, Option<u32>)>,
+    received: BTreeMap<(HostId, u32), (Received, Option<u32>)>,
 }
 
 /// a flow not yet sent in full
 #[derive(Clone, Copy)]
 struct Waiting {
     flow: Flow,
+    packets: u32,
     /// payload bytes not yet sent
     left: u64,
     began: Time,
@@ -53,7 +54,7 @@ pub struct Segment {
 
 /// what has arrived of one flow
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Arrived {
+pub struct Received {
     /// payload bytes
     pub bytes: u64,
     /// packets that came whole, and trimmed
@@ -84,13 +85,13 @@ impl OpenLoop {
             waiting: VecDeque::new(),
             sent: 0,
             busy: 0,
-            arrived: BTreeMap::new(),
+            received: BTreeMap::new(),
         }
     }
 
     /// of flow `flow` from `src`, complete or not
-    pub fn arrived(&self, src: HostId, flow: u32) -> Arrived {
-        (self.arrived.get(&(src, flow))).map_or_else(Arrived::default, |(arrived, _)| *arrived)
+    pub fn received(&self, src: HostId, flow: u32) -> Received {
+        (self.received.get(&(src, flow))).map_or_else(Received::default, |(arrived, _)| *arrived)
     }
 
     /// entropy value of the next packet of `flow`, and the port it picks
@@ -106,7 +107,11 @@ impl OpenLoop {
     /// gives each port that is free its next packet
     fn fill<N: Nic<OpenLoop>>(&mut self, nic: &mut N) {
         while let Some(Waiting {
-            flow, began, first, ..
+            flow,
+            packets,
+            began,
+            first,
+            ..
         }) = self.waiting.front().copied()
         {
             let (entropy, port) = self.pick(&flow, nic.ports());
@@ -130,12 +135,12 @@ impl OpenLoop {
                 rank: 0,
                 class: self.class,
                 ecn: Ecn::Ect,
-                trim: Trimming::Trimmable,
+                trim: Trim::Trimmable,
                 header: Segment {
                     src: nic.host(),
                     flow: flow.id,
                     payload,
-                    packets: if last { flow.packets(mss) } else { 0 },
+                    packets: if last { packets } else { 0 },
                     began,
                 },
             };
@@ -174,6 +179,7 @@ impl Transport for OpenLoop {
         assert!(nic.ports() <= 64, "at most 64 ports");
         self.waiting.push_back(Waiting {
             flow,
+            packets: flow.packets(self.packet - self.header),
             left: flow.size,
             began: nic.now(),
             first: resolve(flow.dst, 0, nic),
@@ -197,7 +203,7 @@ impl Transport for OpenLoop {
             packets,
             began,
         } = packet.header;
-        let (arrived, total) = self.arrived.entry((src, flow)).or_default();
+        let (arrived, total) = self.received.entry((src, flow)).or_default();
         arrived.latest = nic.now();
         if packets > 0 {
             *total = Some(packets);

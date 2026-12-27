@@ -8,51 +8,49 @@ use std::hash::Hash;
 
 pub trait Application: Sized {
     type Timer: Hash + Clone;
+    /// what `Network::start` gives it
     type Input: Hash + Clone;
     type Record;
 
-    fn input<S: Socket<Self>>(&mut self, input: Self::Input, socket: &mut S);
-    fn timer<S: Socket<Self>>(&mut self, timer: Self::Timer, socket: &mut S);
+    fn input<H: Host<Self>>(&mut self, input: Self::Input, host: &mut H);
+    fn timer<H: Host<Self>>(&mut self, timer: Self::Timer, host: &mut H);
     /// the transport is done with `flow`, which this application started. a transport
     /// with acknowledgements says so when the last byte is acknowledged
-    fn sent<S: Socket<Self>>(&mut self, _flow: Flow, _socket: &mut S) {}
+    fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
     /// flow `id` from `src` has arrived in full
-    fn received<S: Socket<Self>>(&mut self, _src: HostId, _id: u32, _socket: &mut S) {}
+    fn received<H: Host<Self>>(&mut self, _src: HostId, _id: u32, _host: &mut H) {}
 }
 
-/// what an application may do during one call
-pub trait Socket<A: Application> {
+/// a host as its application sees it: what the application may do during one call
+pub trait Host<A: Application> {
     fn now(&self) -> Time;
-    fn host(&self) -> HostId;
+    fn id(&self) -> HostId;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
     fn timer(&mut self, delay: Duration, timer: A::Timer);
     fn record(&mut self, record: impl Fn() -> A::Record);
 }
 
-/// open-loop: starts each flow it is given as an input event, whatever became of the others
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Arrivals;
-
-impl Application for Arrivals {
+/// no application: the host starts each flow it is given, whatever became of the others
+impl Application for () {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Infallible;
 
-    fn input<S: Socket<Arrivals>>(&mut self, flow: Flow, socket: &mut S) {
-        socket.start(flow);
+    fn input<H: Host<()>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
     }
 
-    fn timer<S: Socket<Arrivals>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<H: Host<()>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 }
 
-/// closed-loop: one member of a ring all-reduce. in each step every member sends a chunk
-/// to the next and receives one from the one before. it begins the next step `compute`
-/// after its chunk is sent and the chunk for it has arrived. `Start` begins step 0
+/// one member of a ring all-reduce. in each step every member sends a chunk to the next and
+/// receives one from the one before. it begins the next step `compute` after its chunk is
+/// sent and the chunk for it has arrived, and step 0 when it is started
 #[derive(Clone, Debug)]
-pub struct Ring {
+pub struct RingAllReduce {
     next: HostId,
     /// payload bytes sent per step
     chunk: u64,
@@ -67,20 +65,17 @@ pub struct Ring {
     computing: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Start;
-
 /// written by a member when its last step ends
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RingDone {
+pub struct Done {
     pub steps: u32,
-    /// from `Start` to the end of the last step
+    /// from the start to the end of the last step
     pub took: Duration,
 }
 
-impl Ring {
-    pub fn new(next: HostId, chunk: u64, steps: u32, compute: Duration) -> Ring {
-        Ring {
+impl RingAllReduce {
+    pub fn new(next: HostId, chunk: u64, steps: u32, compute: Duration) -> RingAllReduce {
+        RingAllReduce {
             next,
             chunk,
             steps,
@@ -98,8 +93,8 @@ impl Ring {
         self.step
     }
 
-    fn send<S: Socket<Ring>>(&mut self, socket: &mut S) {
-        socket.start(Flow {
+    fn send<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+        host.start(Flow {
             dst: self.next,
             id: self.step,
             size: self.chunk,
@@ -107,7 +102,7 @@ impl Ring {
     }
 
     /// ends the step in progress if its chunk is sent and the chunk for it is here
-    fn advance<S: Socket<Ring>>(&mut self, socket: &mut S) {
+    fn advance<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
         let Some(began) = self.began.filter(|_| !self.computing) else {
             return;
         };
@@ -116,43 +111,43 @@ impl Ring {
         }
         self.step += 1;
         if self.step == self.steps {
-            let (steps, took) = (self.steps, socket.now() - began);
-            return socket.record(|| RingDone { steps, took });
+            let (steps, took) = (self.steps, host.now() - began);
+            return host.record(|| Done { steps, took });
         }
         match self.compute == Duration::ZERO {
-            true => self.send(socket),
+            true => self.send(host),
             false => {
                 self.computing = true;
-                socket.timer(self.compute, ());
+                host.timer(self.compute, ());
             }
         }
     }
 }
 
-impl Application for Ring {
+impl Application for RingAllReduce {
     type Timer = ();
-    type Input = Start;
-    type Record = RingDone;
+    type Input = ();
+    type Record = Done;
 
-    fn input<S: Socket<Ring>>(&mut self, _: Start, socket: &mut S) {
+    fn input<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
-            self.began = Some(socket.now());
-            self.send(socket);
+            self.began = Some(host.now());
+            self.send(host);
         }
     }
 
-    fn timer<S: Socket<Ring>>(&mut self, _: (), socket: &mut S) {
+    fn timer<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
         self.computing = false;
-        self.send(socket);
+        self.send(host);
     }
 
-    fn sent<S: Socket<Ring>>(&mut self, _: Flow, socket: &mut S) {
+    fn sent<H: Host<RingAllReduce>>(&mut self, _: Flow, host: &mut H) {
         self.sent += 1;
-        self.advance(socket);
+        self.advance(host);
     }
 
-    fn received<S: Socket<Ring>>(&mut self, _: HostId, _: u32, socket: &mut S) {
+    fn received<H: Host<RingAllReduce>>(&mut self, _: HostId, _: u32, host: &mut H) {
         self.arrived += 1;
-        self.advance(socket);
+        self.advance(host);
     }
 }

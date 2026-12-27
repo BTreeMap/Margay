@@ -10,7 +10,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    Arrivals, FatTree, Flow, HostId, Link, Loss, Network, Queue, Random, Record, Speed, Trim, Uet,
+    FatTree, Flow, HostId, Link, Network, Queue, Random, Record, Speed, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -24,17 +24,11 @@ const FAST: Speed = Speed::per_byte(Duration::from_ps(1));
 
 /// ps to complete each flow, and the events of the run
 fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64), Box<dyn Error>> {
-    let link = |speed, delay| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: Loss::None,
-    };
+    let link = |speed, delay| Link::new(speed, delay);
     let hop = HOP + SPEED.time(PACKET);
     let base_rtt = (hop + HOP + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
-    let trim = Trim {
+    let trimming = Trimming {
         bytes: HEADER,
         class: 0,
         newest: true,
@@ -42,13 +36,13 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     };
     let data = Queue {
         marking: Some(ue_1_1::marking(bdp)),
-        trim: Some(trim),
+        trimming: Some(trimming),
         ..Queue::new(bdp)
     };
     let queues = [Queue::new(2 * bdp), data];
     let own = [Queue::new(u64::MAX); 2];
     let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
-    let host = |number| (Uet::new(config, Random::new(1, number, 0)), Arrivals);
+    let host = |number| (Uet::new(config, Random::new(1, number, 0)), ());
     let mut network = Network::new(1);
     let slow = link(SPEED, HOP);
     if core {
@@ -85,7 +79,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
         };
         network.start(at, HostId(src), flow)?;
     }
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let (mut run, mut trace) = (Parallel::new(inputs, threads), Vec::new());
     run.run(Time::MAX, &mut trace)?;
     let mut took = vec![0; flows.len()];
@@ -94,7 +88,12 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
             took[done.flow as usize] = done.fct.as_ps();
         }
     }
-    Ok((took, run.delivered()))
+    match took.iter().filter(|took| **took > 0).count() {
+        ended if ended < flows.len() => {
+            Err(format!("{ended} of {} flows ended", flows.len()).into())
+        }
+        _ => Ok((took, run.events())),
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

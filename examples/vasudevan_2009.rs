@@ -3,15 +3,13 @@
 //! a client asks its servers for equal parts of a block of 1 MB, and for the next block once
 //! all have arrived. all have 1 Gb/s at one switch with 32 kB of buffer a port and an RTT of
 //! 100 us, and a server answers after up to 20 us. prints the goodput in Mb/s over 200 blocks
-//! for each number of servers and each least RTO, as Figure 2 of the paper does. with
+//! for each number of servers and each minimum RTO, as Figure 2 of the paper does. with
 //! arguments it prints one of them
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{
-    Application, Flow, HostId, Link, Loss, Network, Queue, Random, Record, Socket,
-};
+use margay::model::{Application, Flow, Host, HostId, Link, Network, Queue, Random, Record};
 use std::error::Error;
 
 /// at the client and at each server
@@ -38,14 +36,14 @@ struct Answer(HostId, u32);
 
 impl Storage {
     /// a request to every server
-    fn ask<S: Socket<Storage>>(&mut self, socket: &mut S) {
+    fn ask<H: Host<Storage>>(&mut self, host: &mut H) {
         let Storage::Client { servers, done, .. } = self else {
             return;
         };
         let first = *done * servers.len() as u32;
         for (id, dst) in (first..).zip(servers.iter()) {
             let (dst, size) = (*dst, 64);
-            socket.start(Flow { dst, id, size });
+            host.start(Flow { dst, id, size });
         }
     }
 }
@@ -56,22 +54,22 @@ impl Application for Storage {
     /// the last block has arrived
     type Record = ();
 
-    fn input<S: Socket<Storage>>(&mut self, _: Begin, socket: &mut S) {
-        self.ask(socket);
+    fn input<H: Host<Storage>>(&mut self, _: Begin, host: &mut H) {
+        self.ask(host);
     }
 
-    fn timer<S: Socket<Storage>>(&mut self, Answer(dst, id): Answer, socket: &mut S) {
+    fn timer<H: Host<Storage>>(&mut self, Answer(dst, id): Answer, host: &mut H) {
         if let Storage::Server { part, .. } = self {
             let size = *part;
-            socket.start(Flow { dst, id, size });
+            host.start(Flow { dst, id, size });
         }
     }
 
-    fn received<S: Socket<Storage>>(&mut self, src: HostId, id: u32, socket: &mut S) {
+    fn received<H: Host<Storage>>(&mut self, src: HostId, id: u32, host: &mut H) {
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());
-                socket.timer(Duration::from_ps(wait), Answer(src, id));
+                host.timer(Duration::from_ps(wait), Answer(src, id));
             }
             Storage::Client {
                 servers,
@@ -85,8 +83,8 @@ impl Application for Storage {
                 }
                 (*parts, *done) = (0, *done + 1);
                 match done < blocks {
-                    true => self.ask(socket),
-                    false => socket.record(|| ()),
+                    true => self.ask(host),
+                    false => host.record(|| ()),
                 }
             }
         }
@@ -104,14 +102,9 @@ fn run(
     let config = tcp(min_rto);
     let packet = u64::from(config.mss + config.header);
     let ack = u64::from(config.header);
-    let link = Link {
-        speed: SPEED,
-        preamble: 0,
-        ifg: 0,
-        // what is left of the RTT after a segment and its ACK have crossed two links each
-        delay: Duration::from_ps((RTT - SPEED.time(2 * packet + 2 * ack)).as_ps() / 4),
-        loss: Loss::None,
-    };
+    // what is left of the RTT after a segment and its ACK have crossed two links each
+    let delays = RTT - SPEED.time(2 * packet + 2 * ack);
+    let link = Link::new(SPEED, Duration::from_ps(delays.as_ps() / 4));
     let (small, roomy) = ([Queue::new(buffer)], [Queue::new(u64::MAX)]);
     let mut network = Network::new(seed);
     let switch = network.switch(Duration::ZERO);
@@ -134,7 +127,8 @@ fn run(
         parts: 0,
     })?;
     network.start(Time::ZERO, client, Begin)?;
-    let mut run = Parallel::new(network.build()?.inputs, 1);
+    let (inputs, _) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     let end = trace.iter().find_map(|(at, _, record)| match record {

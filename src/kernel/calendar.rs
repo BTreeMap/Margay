@@ -1,12 +1,12 @@
 //! which nodes each pass visits (see `plan`)
 
-use super::plan::Visit;
+use super::bounds::{Bounds, NEAR, Visit};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+#[derive(Clone)]
 pub(super) struct Calendar {
-    base: u64,
-    step: u64,
+    pub(super) bounds: Bounds,
     /// per place
     nodes: Vec<Visit>,
     /// the pass in progress, or the last
@@ -19,16 +19,18 @@ pub(super) struct Calendar {
     far: BinaryHeap<Reverse<(u64, u32)>>,
 }
 
-const NEAR: u64 = 16;
-
 impl Calendar {
     /// `nodes`: by place
     pub(super) fn new(step: u64, phases: usize, nodes: Vec<Visit>) -> Calendar {
         let words = nodes.len().div_ceil(64);
         let none = || (0, vec![0; words].into_boxed_slice());
-        Calendar {
+        let bounds = Bounds {
             base: 0,
             step,
+            farthest: nodes.iter().map(|visit| visit.reach).max().unwrap_or(0),
+        };
+        Calendar {
+            bounds,
             nodes,
             pass: 0,
             phases,
@@ -39,7 +41,7 @@ impl Calendar {
 
     /// passes start anew. nothing is to come before `base`
     pub(super) fn restart(&mut self, base: u64) {
-        (self.base, self.pass) = (base, 0);
+        (self.bounds.base, self.pass) = (base, 0);
         for (count, places) in &mut self.near {
             *count = 0;
             places.fill(0);
@@ -47,33 +49,14 @@ impl Calendar {
         self.far.clear();
     }
 
-    /// after `passes`, a node that begins has run up to this
-    fn after(&self, passes: u64) -> u128 {
-        u128::from(self.step) * u128::from(passes) + u128::from(self.base)
-    }
-
     /// the last time that `pass` covers at `place`, which it visits
     pub(super) fn limit(&self, place: u32, pass: u64) -> u64 {
-        let Visit { late, reach, .. } = self.nodes[place as usize];
-        let end = self.after(pass - u64::from(late)) + u128::from(reach);
-        u64::try_from(end - 1).unwrap_or(u64::MAX)
+        self.bounds.limit(self.nodes[place as usize], pass)
     }
 
-    /// the last time that every node has run to after `pass`
-    pub(super) fn covered(&self, pass: u64) -> Option<u64> {
-        let end = self.after(pass.checked_sub(1)?).checked_sub(1)?;
-        Some(u64::try_from(end).unwrap_or(u64::MAX))
-    }
-
-    /// the first pass that covers `time` at `place`, and the first time that needs it
+    /// the first pass that covers `time` at `place`, and the first time that it covers there
     pub(super) fn pass_of(&self, place: u32, time: u64) -> (u64, u64) {
-        let Visit { late, reach, .. } = self.nodes[place as usize];
-        let after = (time - self.base).checked_sub(reach);
-        let (steps, from) = after.map_or((0, 0), |after| {
-            let steps = after / self.step;
-            (steps + 1, self.base + reach + steps * self.step)
-        });
-        (steps + u64::from(late), from)
+        self.bounds.pass_of(self.nodes[place as usize], time)
     }
 
     fn slot(&self, pass: u64, phase: u32) -> usize {

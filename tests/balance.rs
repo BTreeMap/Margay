@@ -4,29 +4,22 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::program::Program;
 use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
-use margay::model::program::flowlet::{Flowlets, LetFlow};
+use margay::model::program::flowlet::{FlowletTable, LetFlow};
+use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::{
-    Arrivals, Device, Flow, LeafSpine, Link, Loss, Network, OpenLoop, Queue, Record, Speed,
-    open_loop,
+    Device, Flow, LeafSpine, Link, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
 use std::convert::Infallible;
 
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: Loss::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const PACKET: u32 = 1_000;
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);
 
 type Segment = open_loop::Segment;
-type Node<S> = Device<OpenLoop, Arrivals, S>;
+type Node<S> = Device<OpenLoop, (), S>;
 
 type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, R>)>;
 
@@ -48,8 +41,8 @@ where
     let queues = [Queue::new(u64::MAX)];
     let shape = (leaves, 2, 2);
     let links = (Duration::ZERO, LINK, LINK);
-    let stack = |_| (OpenLoop::new(PACKET, 100, 0, false), Arrivals);
-    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), stack).unwrap();
+    let host = |_| (OpenLoop::new(PACKET, 100, 0, false), ());
+    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), host).unwrap();
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {
             dst: made.hosts[*to as usize],
@@ -59,12 +52,12 @@ where
         let from = made.hosts[*from as usize];
         network.start(Time::ZERO + *at, from, flow).unwrap();
     }
-    let built = network.build().unwrap();
+    let (inputs, nodes) = network.build().unwrap();
     // spines come first
-    let leaves = built.switches[2..].iter().map(|ports| ports[0]);
+    let leaves = nodes.switches[2..].iter().map(|ports| ports[0]);
     Fabric {
         leaves: leaves.collect(),
-        run: Both::with_checksum(built.inputs),
+        run: Both::with_checksum(inputs),
         trace: Vec::new(),
     }
 }
@@ -117,7 +110,7 @@ fn a_leaf_hears_of_a_load_it_cannot_see() {
         bits: 3,
         age: Duration::from_ms(10),
     };
-    let flowlets = Flowlets::new(us(500), 4_096);
+    let flowlets = FlowletTable::new(us(500), 4_096);
     let mut conga = fabric(Conga::new(config, flowlets.clone()), 3, &flows);
     let first = conga.sent(0, us(240));
     let last = conga.sent(0, us(1_100));
@@ -150,12 +143,90 @@ fn packets_take_the_shorter_queue() {
     }
 }
 
+/// takes the paths in turn, one for each flowlet
+#[derive(Clone)]
+struct Turns(FlowletTable);
+
+impl<H> Program<H> for Turns {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+        if asic.next_hops(packet.dst).len() < 2 {
+            return asic.forward(packet);
+        }
+        let port = self.0.port(&packet, asic, |asic, before| {
+            let mut hops = asic.next_hops(packet.dst).iter().copied();
+            hops.find(|port| Some(*port) != before).unwrap()
+        });
+        asic.send(port, packet);
+    }
+}
+
+/// one entry, so packets of all flows are as those of one. a pause as long as the gap does
+/// not end a flowlet, and a longer one does
+#[test]
+fn a_flow_moves_only_after_a_pause() {
+    let us = Duration::from_us;
+    let flows = [0, 60, 160, 260, 361, 400].map(|at| (us(at), 0, 2, 1));
+    let mut turns = fabric(Turns(FlowletTable::new(us(100), 1)), 2, &flows);
+    assert_eq!(turns.sent(0, us(300)), [4, 0]);
+    assert_eq!(turns.sent(0, us(500)), [4, 2]);
+}
+
+/// from switch 0, switch 4 is two links away over 1 or 2, and switch 5 over 2 or 3. flows to
+/// both share one entry of the table, and a port that leads to one of them alone is never
+/// taken for the other. 1 and 3 would send such a packet back, and around it would go
+#[test]
+fn a_flow_that_shares_an_entry_still_goes_where_it_should() {
+    let flowlets = FlowletTable::new(Duration::from_us(100), 1);
+    let mut network = Network::with_program(1, LetFlow(flowlets));
+    let queues = [Queue::new(u64::MAX)];
+    let switches = [(); 6].map(|()| network.switch(Duration::ZERO));
+    for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 4), (2, 4), (2, 5), (3, 5)] {
+        network
+            .link(switches[a], switches[b], LINK, &queues)
+            .unwrap();
+    }
+    let hosts = [0, 4, 5].map(|at| {
+        let open = OpenLoop::new(PACKET, 100, 0, false);
+        network
+            .host(switches[at], LINK, (&queues, &queues), open, ())
+            .unwrap()
+    });
+    for id in 0..100 {
+        let flow = Flow {
+            dst: hosts[1 + id as usize % 2],
+            id,
+            size: 900,
+        };
+        // a pause after every tenth, so there are at least ten picks
+        let at = Duration::from_us(u64::from(id) + 200 * u64::from(id / 10));
+        network.start(Time::ZERO + at, hosts[0], flow).unwrap();
+    }
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut trace = Vec::new();
+    run.run(Time::ZERO + Duration::from_ms(3), &mut trace)
+        .unwrap();
+    let took: Vec<_> = (trace.iter())
+        .filter_map(|(_, _, record)| match record {
+            Record::Transport(done) => Some(done.fct),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(took, vec![(SLOT + LINK.delay) * 4; 100]);
+}
+
 /// no program is any different where there is one path, and none breaks a flow up
 #[test]
 fn a_flow_alone_is_not_held_up() {
     let flows = [(Duration::ZERO, 0, 2, 1_000)];
     let alone = Time::ZERO + SLOT * 1_003 + LINK.delay * 4;
-    let flowlets = Flowlets::new(Duration::from_us(1), 16);
+    let flowlets = FlowletTable::new(Duration::from_us(1), 16);
     let ran = |sent: [u64; 2], arrived: Vec<Time>| {
         assert_eq!((sent[0] + sent[1], arrived), (1_000, vec![alone]));
         sent[0].max(sent[1])

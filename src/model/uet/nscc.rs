@@ -19,7 +19,7 @@ pub struct Config {
     pub base_rtt: Duration,
     /// of the sender's link: the window's bound follows the base RTT at this speed
     pub speed: Speed,
-    /// bound on cwnd while the base RTT is `base_rtt`, in bytes
+    /// bound on cwnd while the base RTT is `base_rtt`, in bytes. never below `mtu`
     pub max_wnd: u64,
     pub target_qdelay: Duration,
     /// an average delay above this starts quick adapt without a loss
@@ -59,6 +59,7 @@ pub struct Config {
 
 /// a NACK's cause, as far as NSCC tells causes apart
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Nack {
     Trimmed,
     /// no congestion response if RCCC is on too: it handles the last hop
@@ -96,11 +97,12 @@ pub struct Nscc {
 
 impl Nscc {
     pub fn new(config: &Config, now: Time) -> Nscc {
+        let max_wnd = config.max_wnd.max(config.mtu);
         Nscc {
-            cwnd: config.max_wnd,
+            cwnd: max_wnd,
             inflight: 0,
             base_rtt: config.base_rtt,
-            max_wnd: config.max_wnd,
+            max_wnd,
             achieved_bytes: 0,
             received_bytes: 0,
             fi_count: 0,
@@ -240,7 +242,9 @@ impl Nscc {
     fn update_base_rtt(&mut self, config: &Config, rtt: Duration) {
         if self.base_rtt > rtt {
             self.base_rtt = rtt;
-            self.max_wnd = rtt.as_ps() * 3 / (2 * config.speed.byte().as_ps());
+            let max_wnd = rtt.as_ps() * 3 / (2 * config.speed.byte().as_ps());
+            // the standard has no floor here, and a window below a packet sends nothing
+            self.max_wnd = max_wnd.max(config.mtu);
         }
     }
 
@@ -414,6 +418,23 @@ mod tests {
         // 225,000 / 4,000, rounded down
         assert_eq!(sent, 56);
         assert!(nscc.ack_request(&config, 16_384));
+    }
+
+    /// a packet of a byte over short cables has an RTT of 100 ns, in which the link carries
+    /// 1,250 bytes. a full packet may go all the same, and the next once it is acknowledged
+    #[test]
+    fn a_window_holds_a_packet_however_short_the_rtt() {
+        let config = config();
+        let mut nscc = Nscc::new(&config, Time::ZERO);
+        let mut now = Time::ZERO;
+        for bytes in std::iter::once(65).chain([MTU; 20]) {
+            assert!(nscc.can_send(&config));
+            nscc.on_send(bytes);
+            now = now + Duration::from_ns(100);
+            nscc.on_ack(&config, now, bytes, false, Some(Duration::from_ns(100)));
+        }
+        assert_eq!(nscc.base_rtt(), Duration::from_ns(100));
+        assert_eq!(nscc.cwnd(), MTU);
     }
 
     /// no mark, delay of 3 µs below a target of 9: each ACK of 4,000 bytes adds

@@ -2,7 +2,7 @@
 
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::program::telemetry::Stamped;
+use crate::model::program::telemetry::TelemetryHeader;
 use std::hash::Hash;
 
 /// what an ACK tells the sender
@@ -23,9 +23,11 @@ pub struct Feedback<'a, T> {
 /// of one flow. an algorithm with timers works out what they did when it is next asked
 pub trait RateControl: Clone {
     /// what a data packet collects on its way and its ACK brings back
-    type Telemetry: Clone + Hash + Default + Stamped;
+    type Telemetry: Clone + Hash + Default + TelemetryHeader;
 
     fn on_ack(&mut self, feedback: &Feedback<Self::Telemetry>);
+    /// a NACK or a timeout sends the flow back
+    fn on_loss(&mut self, _now: Time) {}
     fn rate(&mut self, now: Time) -> Rate;
     /// most bytes in flight. none for an algorithm that sets a rate alone
     fn window(&self) -> Option<u64>;
@@ -33,9 +35,9 @@ pub trait RateControl: Clone {
 
 /// one rate for ever
 #[derive(Clone, Copy, Debug)]
-pub struct Fixed(pub Rate);
+pub struct FixedRate(pub Rate);
 
-impl RateControl for Fixed {
+impl RateControl for FixedRate {
     type Telemetry = ();
 
     fn on_ack(&mut self, _: &Feedback<()>) {}

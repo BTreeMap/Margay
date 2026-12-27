@@ -1,7 +1,8 @@
 [package]
 name = "margay"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
+rust-version = "1.88"
 description = "Deterministic packet-level network simulator for datacenter transports and fabrics: Ultra Ethernet, MRC, RoCEv2, TCP, programmable and optical circuit switches"
 license = "MIT"
 repository = "https://github.com/BTreeMap/Margay"
@@ -27,11 +28,16 @@ name = "ndp"
 harness = false
 
 [[bench]]
+name = "long"
+harness = false
+
+[[bench]]
 name = "mixers"
 harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 
 [profile.release]
 lto = "fat"

@@ -1,19 +1,19 @@
 //! a TCP flow between two racks that a circuit joins every other second (Wang et al.,
 //! c-Through, SIGCOMM 2010, Figure 5):
-//!   cargo run --release --example c_through_2010 [-- room window seconds every]
+//!   cargo run --release --example c_through_2010 [-- voq window seconds every]
 //! CUBIC from a host at 1 Gb/s. the packet switches between the racks have 100 Mb/s, and a
-//! circuit has 1 Gb/s after 10 ms without light. a rack has `room` kB for what waits, and
-//! the receiver a window of `window` kB. prints what is acknowledged in every `every` ms, in
-//! Mb/s, for the first `seconds`. then come the time from the first light to 900 Mb/s, and
-//! that from the end of the circuit until the goodput since then is 90 Mb/s for good
+//! circuit has 1 Gb/s after 10 ms without light. a ToR queues `voq` kB for the other rack,
+//! and the receiver has a window of `window` kB. prints the goodput of every `every` ms, in
+//! Mb/s, for the first `seconds`. then come the time from the first circuit to 900 Mb/s, and
+//! that from its end until the goodput since then is 90 Mb/s for good
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016;
 use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATION};
 use margay::model::presets::rfc_9438::CUBIC;
-use margay::model::program::demand::{Demand, Plan, Rack, Start};
-use margay::model::tcp::{Config, Segment, Tcp};
-use margay::model::{Arrivals, Flow, HostId, Link, Loss, Network, Queue, Record, Speed, WhileDown};
+use margay::model::program::demand::{self, DemandAware, Rack, Start};
+use margay::model::tcp::{self, Segment, Tcp};
+use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, WhileDown};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -32,65 +32,58 @@ fn main() -> Result<(), Box<dyn Error>> {
         .skip(1)
         .map(|argument| argument.parse::<u64>());
     let mut next = |default| arguments.next().unwrap_or(Ok(default));
-    let (room, window) = (next(256)? * 1_000, next(1_000)? as u32 * 1_000);
+    let (voq_size, window) = (next(256)? * 1_000, next(1_000)? as u32 * 1_000);
     let (seconds, every) = (next(4)?.max(3), next(1)?);
     let link = |speed: Speed| Link {
-        speed,
         preamble: 8,
         ifg: 12,
-        delay: Duration::from_us(25),
-        loss: Loss::None,
+        ..Link::new(speed, Duration::from_us(25))
     };
     let queue = [Queue::new(1 << 30)];
-    let tcp = Config {
+    let tcp = tcp::Config {
         receive_window: Some(window / bbr_2016::TCP.mss),
         ..bbr_2016::TCP
     };
-    let mut plan = Plan {
+    let mut demand = demand::Config {
         controller: (0, 2),
         racks: Vec::new(),
         period: PERIOD,
         drain: DRAIN,
-        room,
+        voq_size,
         class: 0,
-        choose: in_turn,
+        matching: in_turn,
     };
-    let mut network = Network::<_, _, Demand<Segment>>::with_program(1, Demand::new(plan.clone()));
+    let program: DemandAware<Segment> = DemandAware::new(demand.clone());
+    let mut network = Network::with_program(1, program);
     let ocs = network.ocs(RECONFIGURATION);
-    network.see_light(ocs, WhileDown::Hold)?;
+    network.detect_loss_of_signal(ocs, WhileDown::Hold)?;
     let controller = network.switch(Duration::ZERO);
     let core = network.switch(Duration::ZERO);
     for at in 0..2 {
         let rack = network.switch(Duration::ZERO);
-        network.host(
-            rack,
-            link(HOST),
-            (&queue, &queue),
-            Tcp::new(tcp, CUBIC),
-            Arrivals,
-        )?;
+        network.host(rack, link(HOST), (&queue, &queue), Tcp::new(tcp, CUBIC), ())?;
         network.link(controller, rack, link(HOST), &queue)?;
         let there = network.fiber(rack, ocs, link(HOST), &queue, Duration::ZERO)?;
         network.link(rack, core, link(PACKET), &queue)?;
-        plan.racks.push(Rack {
+        demand.racks.push(Rack {
             switch: rack.0,
             control: (1, at),
             fiber: (2, there),
             uplink: Some(3),
         });
-        network.tell(Time::ZERO, rack, Start)?;
+        network.program_input(Time::ZERO, rack, Start)?;
     }
-    network.manage(controller, ocs, link(HOST))?;
-    network.tell(Time::ZERO, controller, Start)?;
-    network.program(Demand::new(plan));
+    network.management_link(controller, ocs, link(HOST))?;
+    network.program_input(Time::ZERO, controller, Start)?;
+    network.program(DemandAware::new(demand));
     let flow = Flow {
         dst: HostId(1),
         id: 0,
         size: 1 << 40,
     };
     network.start(Time::ZERO, HostId(0), flow)?;
-    let built = network.build()?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let every = Duration::from_ms(every);
     let (mut now, mut before, mut drops) = (Time::ZERO, 0, 0);
     let mut rates = Vec::new();
@@ -100,9 +93,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         run.run(now, &mut trace)?;
         drops += trace
             .iter()
-            .filter(|(_, _, record)| matches!(record, Record::Fault(_)))
+            .filter(|(_, _, record)| matches!(record, Record::Loss(_)))
             .count();
-        let host = run.node(built.hosts[0]).host().ok_or("a host")?;
+        let host = run.node(nodes.hosts[0]).host().ok_or("a host")?;
         let done = host.transport().snd_una(0).ok_or("a flow")?;
         let rate = (done - before) as f64 * 8e6 / every.as_ps() as f64;
         rates.push(rate);

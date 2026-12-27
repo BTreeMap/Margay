@@ -7,7 +7,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::low_2000::{BOTTLENECK, DELAYS, HOST, TCP, VEGAS};
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Arrivals, Flow, HostId, Link, Loss, Network, Queue, Speed};
+use margay::model::{Flow, HostId, Link, Network, Queue, Speed};
 use std::error::Error;
 
 const PACKET: u64 = (TCP.mss + TCP.header) as u64;
@@ -22,13 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let seconds: u64 = std::env::args()
         .nth(1)
         .map_or(Ok(60), |text| text.parse())?;
-    let link = |speed: Speed, delay| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: Loss::None,
-    };
+    let link = |speed: Speed, delay| Link::new(speed, delay);
     let queue = [Queue::new(1 << 40)];
     let mut network = Network::new(1);
     let routers = [(); 2].map(|()| network.switch(Duration::ZERO));
@@ -38,7 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let own = (delay - BETWEEN * 2).as_ps() / 4;
             let link = link(HOST, Duration::from_ps(own));
             let tcp = Tcp::new(TCP, VEGAS);
-            network.host(router, link, (&queue, &queue), tcp, Arrivals)?;
+            network.host(router, link, (&queue, &queue), tcp, ())?;
         }
     }
     let flows = DELAYS.len() as u32;
@@ -50,15 +44,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         network.start(Time::ZERO, HostId(host), flow)?;
     }
-    let built = network.build()?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let (from, until) = (WARM_UP * SAMPLES, seconds.max(WARM_UP + 1) * SAMPLES);
     let (mut queued, mut windows) = (0, [0; DELAYS.len()]);
     let mut began = [0; DELAYS.len()];
     let mut done = began;
     for sample in from..=until {
         run.run(Time::ZERO + Duration::from_ms(sample), &mut ())?;
-        for (flow, host) in built.hosts[..DELAYS.len()].iter().enumerate() {
+        for (flow, host) in nodes.hosts[..DELAYS.len()].iter().enumerate() {
             let tcp = run.node(*host).host().ok_or("a host")?.transport();
             done[flow] = tcp.snd_una(0).ok_or("a flow")?;
             windows[flow] += tcp.cwnd(0).ok_or("a flow")?;
@@ -68,14 +62,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         // the first port of the first router, without the packet on the wire
         let port = &run
-            .node(built.switches[0][0])
+            .node(nodes.switches[0][0])
             .ports()
             .next()
             .ok_or("a port")?;
         queued += port.queue_length();
     }
     let samples = (until - from + 1) as f64;
-    for (flow, host) in built.hosts[..DELAYS.len()].iter().enumerate() {
+    for (flow, host) in nodes.hosts[..DELAYS.len()].iter().enumerate() {
         let tcp = run.node(*host).host().ok_or("a host")?.transport();
         let Some(Algorithm::Vegas(vegas)) = tcp.congestion(0) else {
             return Err("not Vegas".into());

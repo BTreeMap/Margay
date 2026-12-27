@@ -1,8 +1,9 @@
 //! the packet buffer of a switch, shared by the queues of its ports, and priority flow
-//! control from what each port has put into it.
-//! simplified: a packet counts from its last bit in until its transmission begins, and no
-//! part of the buffer is set aside for a port
+//! control from what each port has put into it. for the classes of `Cbfc` each port has room
+//! of its own.
+//! simplified: a packet counts from its last bit in until its transmission begins
 
+use super::cbfc::Cbfc;
 use super::packet::Frame;
 use super::port::Port;
 use std::collections::VecDeque;
@@ -15,6 +16,26 @@ pub struct Buffer {
     /// the bytes that are free. without it a queue is held to its own size alone
     pub alpha: Option<Alpha>,
     pub pfc: Option<Pfc>,
+    /// for other classes than PFC. each port has room of its own for the packets its credits
+    /// stand for, and the rest of `size` is shared
+    pub cbfc: Option<Cbfc>,
+}
+
+impl Buffer {
+    /// shared up to the size of each queue, and nothing else
+    pub const fn new(size: u64) -> Buffer {
+        Buffer {
+            size,
+            alpha: None,
+            pfc: None,
+            cbfc: None,
+        }
+    }
+
+    /// bytes set aside at a switch of this many ports
+    pub(super) fn reserved(&self, ports: usize) -> u64 {
+        self.cbfc.map_or(0, |cbfc| cbfc.reserved() * ports as u64)
+    }
 }
 
 /// a ratio, `Alpha(1, 8)` for one eighth
@@ -31,7 +52,8 @@ impl Alpha {
 /// buffer than `xoff` pauses that class at the far end of its link
 #[derive(Clone, Copy, Debug)]
 pub struct Pfc {
-    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for
+    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for, are
+    /// FIFO, and have no part in trimming
     pub classes: u32,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
@@ -39,6 +61,7 @@ pub struct Pfc {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Xoff {
     Bytes(u64),
     /// this many times the bytes that are free
@@ -57,7 +80,11 @@ struct Ingress {
 pub(super) struct Shared {
     buffer: Buffer,
     classes: usize,
+    /// what is not set aside, and how much of that is used
+    size: u64,
     used: u64,
+    /// used of what is set aside
+    credited: u64,
     /// most it ever held
     peak: u64,
     /// per port and lossless class
@@ -69,11 +96,24 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
+        let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
+        let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
+        assert!(
+            paused & credited == 0,
+            "a class is lossless by PFC or by credits"
+        );
+        // both are told which packet left by its place in the queue
+        assert!(
+            ports.iter().all(|port| port.is_fifo(paused | credited)),
+            "a lossless class is first in, first out, and trimming neither takes from it nor adds to it"
+        );
         let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
         Shared {
             buffer,
             classes,
+            size: buffer.size - buffer.reserved(ports.len()),
             used: 0,
+            credited: 0,
             peak: 0,
             ingress: vec![Ingress::default(); slots],
             queued: vec![VecDeque::new(); slots],
@@ -89,9 +129,17 @@ impl Shared {
         (pfc.classes >> class & 1 != 0).then_some(pfc)
     }
 
+    /// room for `class` is set aside
+    fn is_credited(&self, class: u8) -> bool {
+        self.buffer.cbfc.is_some_and(|cbfc| cbfc.is_lossless(class))
+    }
+
     /// bytes a queue of `class` that holds `held` may hold now
     pub(super) fn limit(&self, class: u8, held: u64) -> u64 {
-        let free = self.buffer.size - self.used;
+        if self.is_credited(class) {
+            return u64::MAX;
+        }
+        let free = self.size - self.used;
         let share = match (self.lossless(class), self.buffer.alpha) {
             (None, Some(alpha)) => alpha.of(free),
             _ => u64::MAX,
@@ -103,10 +151,14 @@ impl Shared {
         port as usize * self.classes + usize::from(class)
     }
 
-    /// the queues of a port went from `before` to `after` bytes without PFC to tell
-    pub(super) fn changed(&mut self, before: u64, after: u64) {
-        self.used = self.used + after - before;
-        self.peak = self.peak.max(self.used);
+    /// a queue of `class` went from `before` to `after` bytes
+    pub(super) fn changed(&mut self, class: u8, before: u64, after: u64) {
+        let held = match self.is_credited(class) {
+            true => &mut self.credited,
+            false => &mut self.used,
+        };
+        *held = *held + after - before;
+        self.peak = self.peak.max(self.used + self.credited);
     }
 
     /// a packet of `bytes` that came in at port `from` was queued at port `to`. a pause to
@@ -172,7 +224,7 @@ impl Shared {
     fn xoff(&self, pfc: Pfc) -> u64 {
         match pfc.xoff {
             Xoff::Bytes(bytes) => bytes,
-            Xoff::Free(alpha) => alpha.of(self.buffer.size - self.used),
+            Xoff::Free(alpha) => alpha.of(self.size - self.used),
         }
     }
 }

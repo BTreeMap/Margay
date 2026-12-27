@@ -16,7 +16,7 @@ use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
 use margay::model::presets::ns_3_49::VEGAS;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Arrivals, Built, Device, Flow, HostId, Link, Loss, Network, Queue, Speed};
+use margay::model::{Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -60,8 +60,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         loss,
     };
     let lost = match option("loss", 0)? {
-        0 => Loss::None,
-        ppm => Loss::Bernoulli(((ppm << 32) / 1_000_000) as u32),
+        0 => LossModel::None,
+        ppm => LossModel::Bernoulli(((ppm << 32) / 1_000_000) as u32),
     };
     let slow = Speed::per_byte(Duration::from_ps(8_000_000 / option("mbps", 100)?));
     let config = TCP;
@@ -71,23 +71,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [near, far] = [(); 2].map(|_| network.switch(Duration::ZERO));
     let bottleneck = [
         link(slow, quarter * 2, lost),
-        link(slow, quarter * 2, Loss::None),
+        link(slow, quarter * 2, LossModel::None),
     ];
     network.link(near, far, bottleneck, &room(option("queue", 2_000)?))?;
-    let edge = link(Speed::gbps(1), quarter, Loss::None);
+    let edge = link(Speed::gbps(1), quarter, LossModel::None);
     let flows = option("flows", 1)? as u32;
     let all = flows + option("others", 0)? as u32;
     let mut senders = Vec::new();
     for id in 0..all {
         let mut host = |switch| {
             let tcp = Tcp::new(config, if id < flows { own } else { other });
-            network.host(
-                switch,
-                edge,
-                (&room(1 << 20), &room(1 << 20)),
-                tcp,
-                Arrivals,
-            )
+            network.host(switch, edge, (&room(1 << 20), &room(1 << 20)), tcp, ())
         };
         let (from, dst) = (host(near)?, host(far)?);
         let flow = Flow {
@@ -99,17 +93,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(at, from, flow)?;
         senders.push(from);
     }
-    let Built {
-        inputs,
-        hosts,
-        switches,
-        ..
-    } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     // bytes of each flow acknowledged, and its cwnd in segments
     let flows = |run: &Parallel<Device<Tcp>>| -> Vec<(u64, f64)> {
         let of = |(id, sender): (usize, &HostId)| {
-            let host = run.node(hosts[sender.0 as usize]).host()?;
+            let host = run.node(nodes.hosts[sender.0 as usize]).host()?;
             let tcp = host.transport();
             let cwnd = tcp.cwnd(id as u32)? as f64 / f64::from(config.mss);
             Some((tcp.snd_una(id as u32)?, cwnd))
@@ -125,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     // the first port of the first switch
     let bottleneck = |run: &Parallel<Device<Tcp>>| {
-        let node = run.node(switches[0][0]);
+        let node = run.node(nodes.switches[0][0]);
         (node.port(0).queue_length(), node.port(0).counters())
     };
     let (mut now, mut before, mut start) = (Time::ZERO, flows(&run), flows(&run));

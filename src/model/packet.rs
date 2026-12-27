@@ -1,7 +1,9 @@
 //! what crosses a link: a packet's description, not its bytes
 
+use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
 use crate::kernel::Time;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// a host, by the switch port it attaches to
@@ -24,7 +26,7 @@ pub enum Ecn {
 /// as one byte it costs 6 instructions more per packet-hop
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u16)]
-pub enum Trimming {
+pub enum Trim {
     Never,
     Trimmable,
     Trimmed,
@@ -32,9 +34,9 @@ pub enum Trimming {
     TrimmedLastHop,
 }
 
-impl Trimming {
+impl Trim {
     pub fn trimmed(self) -> bool {
-        matches!(self, Trimming::Trimmed | Trimming::TrimmedLastHop)
+        matches!(self, Trim::Trimmed | Trim::TrimmedLastHop)
     }
 }
 
@@ -46,43 +48,36 @@ pub struct Packet<H> {
     pub bytes: u32,
     /// entropy value: what switches hash for ECMP
     pub entropy: u32,
-    /// place among the packets of a queue in `Order::Rank`, least first
+    /// place among the packets of a queue in `QueueDiscipline::Pfabric`, least first
     pub rank: u32,
     /// traffic class. class 0 is served first
     pub class: u8,
     pub ecn: Ecn,
-    pub trim: Trimming,
+    pub trim: Trim,
     pub header: H,
 }
 
-/// a packet of a transport as switches see it: `shim` is for the programs of switches,
-/// which put into it what one tells the next. a transport sees of it what `Program::signal`
-/// makes of it
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Carried<H, G> {
-    pub header: H,
-    pub shim: G,
-}
-
-/// what a packet on a link is
+/// the headers of a packet on a link
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Payload<C, M> {
-    Transport(C),
-    /// from the program at one end of the link to what is at the other
+pub enum Headers<H, G, M> {
+    /// `shim`: of the switches' program, which writes there what one switch tells the next. a
+    /// transport sees what `Program::signal` makes of it
+    Transport { header: H, shim: G },
+    /// of a message from the program at one end of the link to what is at the other
     Message(M),
 }
 
-impl<H, G, M> Payload<Carried<H, G>, M> {
-    /// none for a message
-    pub fn carried(&mut self) -> Option<&mut Carried<H, G>> {
+impl<H, G, M> Headers<H, G, M> {
+    /// the transport's header, and the shim. none for a message
+    pub fn transport(&mut self) -> Option<(&mut H, &mut G)> {
         match self {
-            Payload::Transport(carried) => Some(carried),
-            Payload::Message(_) => None,
+            Headers::Transport { header, shim } => Some((header, shim)),
+            Headers::Message(_) => None,
         }
     }
 }
 
-impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
+impl<H, G, M> Packet<Headers<H, G, M>> {
     /// what the transport at a host sent and the shim it came with, or a message
     #[inline(always)]
     pub(super) fn open(self) -> Result<(Packet<H>, G), M> {
@@ -98,7 +93,7 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
             header,
         } = self;
         match header {
-            Payload::Transport(Carried { header, shim }) => {
+            Headers::Transport { header, shim } => {
                 let packet = Packet {
                     dst,
                     src,
@@ -112,15 +107,32 @@ impl<H, G, M> Packet<Payload<Carried<H, G>, M>> {
                 };
                 Ok((packet, shim))
             }
-            Payload::Message(message) => Err(message),
+            Headers::Message(message) => Err(message),
         }
     }
 }
 
 impl<H> Packet<H> {
+    /// in class 0, not ECN-capable, never trimmed, with an entropy value and a rank of 0.
+    /// others change that: `Packet { class: 1, ..Packet::new(dst, src, bytes, header) }`
+    #[inline(always)]
+    pub const fn new(dst: Address, src: Address, bytes: u32, header: H) -> Packet<H> {
+        Packet {
+            dst,
+            src,
+            bytes,
+            entropy: 0,
+            rank: 0,
+            class: 0,
+            ecn: Ecn::NotEct,
+            trim: Trim::Never,
+            header,
+        }
+    }
+
     /// the packet as switches see it, before any has
     #[inline(always)]
-    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Payload<Carried<H, G>, M>> {
+    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {
         let Packet {
             dst,
             src,
@@ -141,13 +153,14 @@ impl<H> Packet<H> {
             class,
             ecn,
             trim,
-            header: Payload::Transport(Carried { header, shim }),
+            header: Headers::Transport { header, shim },
         }
     }
 }
 
 /// what a link carries
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Frame<P> {
     Packet(Packet<P>),
     /// priority flow control, IEEE 802.1Qbb: the far end stops sending `class`, or goes on.
@@ -158,9 +171,11 @@ pub enum Frame<P> {
     },
     /// a command to an optical circuit switch, at any port of it
     Connect(Connections),
+    /// credit-based flow control, between the two ends of a link
+    Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    Dark {
+    LossOfSignal {
         until: Time,
         packets: WhileDown,
     },
@@ -170,38 +185,39 @@ pub enum Frame<P> {
 /// at once
 pub type Connections = Arc<[(u32, Option<u32>)]>;
 
-/// bytes of a pause frame, and of a command without its connections
+/// bytes of a pause frame, of a CC_Update, and of a command without its connections
 pub(super) const CONTROL: u32 = 64;
 
 impl<P> Frame<P> {
     pub fn bytes(&self) -> u32 {
         match self {
             Frame::Packet(packet) => packet.bytes,
-            Frame::Pause { .. } => CONTROL,
+            Frame::Pause { .. } | Frame::Credits(..) => CONTROL,
             Frame::Connect(connections) => CONTROL + 8 * connections.len() as u32,
-            Frame::Dark { .. } => 0,
+            Frame::LossOfSignal { .. } => 0,
         }
     }
 }
 
 // a packet of a transport hashes as its header does: a network without programs and
 // without pauses has the checksum it had before there were any
-impl<C: std::hash::Hash, M: std::hash::Hash> std::hash::Hash for Payload<C, M> {
-    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+impl<H: Hash, G: Hash, M: Hash> Hash for Headers<H, G, M> {
+    fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
-            Payload::Transport(carried) => carried.hash(state),
-            Payload::Message(message) => (u64::MAX, message).hash(state),
+            Headers::Transport { header, shim } => (header, shim).hash(state),
+            Headers::Message(message) => (u64::MAX, message).hash(state),
         }
     }
 }
 
-impl<P: std::hash::Hash> std::hash::Hash for Frame<P> {
-    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+impl<P: Hash> Hash for Frame<P> {
+    fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
             Frame::Packet(packet) => packet.hash(state),
             Frame::Pause { class, paused } => (u64::MAX, class, paused).hash(state),
             Frame::Connect(connections) => (u64::MAX - 1, connections).hash(state),
-            Frame::Dark { until, packets } => (u64::MAX - 2, until, packets).hash(state),
+            Frame::LossOfSignal { until, packets } => (u64::MAX - 2, until, packets).hash(state),
+            Frame::Credits(update, counts) => (u64::MAX - 3, update, counts).hash(state),
         }
     }
 }

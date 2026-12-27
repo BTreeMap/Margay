@@ -3,10 +3,9 @@
 //! it and tells the first one on a packet that goes back. so a leaf knows the load of every
 //! path to every other leaf, and a flowlet takes the least loaded
 
-use super::flowlet::Flowlets;
+use super::flowlet::FlowletTable;
 use super::{Asic, Hop, PacketOf, Program};
 use crate::kernel::{Duration, Time};
-use crate::model::packet::Carried;
 use crate::model::port::Speed;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -107,7 +106,7 @@ fn hear(loads: &mut Loads, uplink: u16, load: u8, at: Time) {
 #[derive(Clone, Debug)]
 pub struct Conga {
     config: Config,
-    flowlets: Flowlets,
+    flowlets: FlowletTable,
     /// Congestion-To-Leaf: per other leaf, of the paths there by uplink of this one
     to: BTreeMap<u32, Loads>,
     /// Congestion-From-Leaf: per other leaf, of the paths from there by uplink of that one,
@@ -116,7 +115,7 @@ pub struct Conga {
 }
 
 impl Conga {
-    pub fn new(config: Config, flowlets: Flowlets) -> Conga {
+    pub fn new(config: Config, flowlets: FlowletTable) -> Conga {
         Conga {
             config,
             flowlets,
@@ -149,7 +148,7 @@ impl Conga {
         let (now, dst) = (asic.now(), packet.dst);
         let feedback = self.feedback(dst.switch, now);
         let (age, to) = (self.config.age, self.to.get(&dst.switch));
-        let port = self.flowlets.port(now, &packet, |before| {
+        let port = self.flowlets.port(&packet, asic, |asic, before| {
             let load = |port: u32| {
                 let speed = asic.ports()[port as usize].speed();
                 let here = asic.egress(port).load(now, speed);
@@ -171,8 +170,8 @@ impl Conga {
                 None => best[asic.random().below(best.len() as u64) as usize],
             }
         });
-        if let Some(carried) = packet.header.carried() {
-            carried.shim = Some(Header {
+        if let Some((_, shim)) = packet.header.transport() {
+            *shim = Some(Header {
                 uplink: port as u16,
                 load: 0,
                 left: false,
@@ -198,12 +197,12 @@ impl<H> Program<H> for Conga {
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (src, dst) = (packet.src.switch, packet.dst.switch);
-        let header = packet.header.carried().and_then(|carried| carried.shim);
+        let header = packet.header.transport().and_then(|(_, shim)| *shim);
         match header {
-            None if dst != asic.number() && !asic.next_hops(packet.dst).is_empty() => {
+            None if dst != asic.switch() && !asic.next_hops(packet.dst).is_empty() => {
                 self.depart(packet, asic)
             }
-            Some(header) if dst == asic.number() => {
+            Some(header) if dst == asic.switch() => {
                 let (loads, _) = self.from.entry(src).or_default();
                 hear(loads, header.uplink, header.load, asic.now());
                 if let Some((uplink, load)) = header.feedback {
@@ -215,9 +214,9 @@ impl<H> Program<H> for Conga {
         }
     }
 
-    fn departs(dre: &mut Dre, hop: &Hop, packet: &mut Carried<H, Option<Header>>) {
+    fn departs(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
         dre.add(hop.now, hop.bytes);
-        if let Some(header) = &mut packet.shim
+        if let Some(header) = shim
             && std::mem::replace(&mut header.left, true)
         {
             header.load = header.load.max(dre.load(hop.now, hop.speed));
@@ -261,7 +260,7 @@ mod tests {
 
     #[test]
     fn news_goes_first_and_then_in_turns() {
-        let mut conga = Conga::new(CONFIG, Flowlets::new(Duration::from_us(500), 1));
+        let mut conga = Conga::new(CONFIG, FlowletTable::new(Duration::from_us(500), 1));
         let ms = |ms| Time::ZERO + Duration::from_ms(ms);
         assert_eq!(conga.feedback(7, ms(1)), None);
         let (loads, _) = conga.from.entry(7).or_default();

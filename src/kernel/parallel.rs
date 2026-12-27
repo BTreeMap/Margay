@@ -5,10 +5,10 @@
 
 use super::calendar::Calendar;
 use super::checksum::{Checksum, Checksums};
-use super::error::Violation;
-use super::events::{Arrival, Cells, Events, Key, Wires};
-use super::inputs::Inputs;
-use super::node::{Incoming, Node, NodeId, Outbox, OutboxOf, rank};
+use super::error::{InputError, Violation};
+use super::events::{Arrival, Cells, Edges, Events, Key, NEVER};
+use super::inputs::{Inputs, instant};
+use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
 use super::trace::Sink;
@@ -40,7 +40,7 @@ struct Crew<N: Node> {
     /// empty between visits
     batch: Vec<Key>,
     now: u64,
-    delivered: u64,
+    events: u64,
     /// the first here
     violation: Option<Violation>,
 }
@@ -79,25 +79,30 @@ impl<N: Node> Parallel<N> {
     fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
         let sealed = inputs.seal();
         let threads = threads.clamp(1, sealed.nodes.len().max(1));
+        let plan = plan(&sealed, threads);
+        assert!(
+            plan.is_safe(&sealed),
+            "with this plan a message can come late"
+        );
         let Plan {
             visits,
             phases,
             step,
             home,
-        } = plan(&sealed, threads);
+        } = plan;
         let home: Arc<[(u32, u32)]> = home.into();
-        let mut wires: Vec<Wires> = (0..threads).map(|_| Wires::new(home.clone())).collect();
+        let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new(home.clone())).collect();
         let mut orders = vec![Vec::new(); threads];
         let mut ids = vec![Vec::new(); threads];
         let mut by_place: Vec<u32> = (0..home.len() as u32).collect();
         by_place.sort_unstable_by_key(|node| home[*node as usize]);
         for node in &by_place {
             let (thread, _) = home[*node as usize];
-            wires[thread as usize].node(sealed.from(*node));
+            edges[thread as usize].node(sealed.from(*node));
             orders[thread as usize].push(visits[*node as usize]);
             ids[thread as usize].push(NodeId(*node));
         }
-        let crew = |(((wires, order), ids), thread): (((Wires, Vec<_>), Vec<NodeId>), u32)| {
+        let crew = |(((edges, order), ids), thread): (((Edges, Vec<_>), Vec<NodeId>), u32)| {
             let calendar = Calendar::new(step, phases, order);
             let cells = Cells::new(thread, threads, ids.len(), calendar);
             Crew {
@@ -105,14 +110,14 @@ impl<N: Node> Parallel<N> {
                 inputs: ids.iter().map(|_| VecDeque::new()).collect(),
                 checksums: checksum.then(|| Checksums::new(ids.len())),
                 ids,
-                out: Outbox::new(wires, Events::Cells(cells)),
+                out: Outbox::new(edges, Events::Cells(cells)),
                 batch: Vec::new(),
                 now: 0,
-                delivered: 0,
+                events: 0,
                 violation: None,
             }
         };
-        let mut crews: Vec<Crew<N>> = (wires.into_iter().zip(orders).zip(ids).zip(0..))
+        let mut crews: Vec<Crew<N>> = (edges.into_iter().zip(orders).zip(ids).zip(0..))
             .map(crew)
             .collect();
         let mut nodes: Vec<Option<N>> = sealed.nodes.into_iter().map(Some).collect();
@@ -124,9 +129,7 @@ impl<N: Node> Parallel<N> {
         for (time, node, input) in sealed.events {
             let (thread, place) = home[node as usize];
             let crew = &mut crews[thread as usize];
-            if crew.inputs[place as usize].is_empty() {
-                cells(&mut crew.out).expect(place, time);
-            }
+            cells(&mut crew.out).expect(place, time);
             crew.inputs[place as usize].push_back((time, input));
         }
         Parallel {
@@ -138,6 +141,52 @@ impl<N: Node> Parallel<N> {
         }
     }
 
+    /// one more input event, later than all that has happened. the same as if it had been
+    /// given at the start, after the others of its node at that time.
+    ///
+    /// a fabric is brought up to 10 us once, and copied for what follows:
+    /// ```
+    /// use margay::kernel::{Duration, Parallel, Time};
+    /// use margay::model::presets::ieee_802_3dj_2026::ethernet;
+    /// use margay::model::{Flow, Input, Network, OpenLoop, Queue, cable};
+    ///
+    /// let mut network = Network::new(1);
+    /// let switch = network.switch(Duration::from_ns(250));
+    /// let queues = [Queue::new(1 << 24)];
+    /// let hosts = [(); 3].map(|()| {
+    ///     let nic = OpenLoop::new(4_096, 100, 0, false);
+    ///     let link = ethernet(800, cable(2));
+    ///     network.host(switch, link, (&queues, &queues), nic, ()).unwrap()
+    /// });
+    /// let flow = |id| Flow { dst: hosts[0], id, size: 4_000_000 };
+    /// network.start(Time::ZERO, hosts[1], flow(1)).unwrap();
+    /// let (inputs, nodes) = network.build().unwrap();
+    /// let mut alone = Parallel::new(inputs, 1);
+    /// let now = Time::ZERO + Duration::from_us(10);
+    /// alone.run(now, &mut ()).unwrap();
+    ///
+    /// let mut both = alone.clone();
+    /// let node = nodes.hosts[hosts[2].0 as usize];
+    /// both.event(now + Duration::from_ns(1), node, Input::App(flow(2))).unwrap();
+    /// alone.run(Time::MAX, &mut ()).unwrap();
+    /// both.run(Time::MAX, &mut ()).unwrap();
+    /// assert!(both.now() > alone.now());
+    /// ```
+    pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
+        let home = self.home.get(node.0 as usize);
+        let (thread, place) = *home.ok_or(InputError::NoSuchNode(node))?;
+        if self.events() > 0 && time <= self.now() {
+            return Err(InputError::Past(time));
+        }
+        let time = instant(time)?;
+        let crew = &mut self.crews[thread as usize];
+        let inputs = &mut crew.inputs[place as usize];
+        let at = inputs.partition_point(|(other, _)| *other <= time);
+        inputs.insert(at, (time, input));
+        cells(&mut crew.out).expect(place, time);
+        Ok(())
+    }
+
     /// time of the last event delivered
     pub fn now(&self) -> Time {
         let latest = self.crews.iter().map(|crew| crew.now).max();
@@ -145,13 +194,13 @@ impl<N: Node> Parallel<N> {
     }
 
     /// time of the next event
-    pub fn next(&self) -> Option<Time> {
+    pub fn next_event(&self) -> Option<Time> {
         let least = self.crews.iter().filter_map(Crew::least).min();
         least.map(Time::from_ps)
     }
 
-    pub fn delivered(&self) -> u64 {
-        self.crews.iter().map(|crew| crew.delivered).sum()
+    pub fn events(&self) -> u64 {
+        self.crews.iter().map(|crew| crew.events).sum()
     }
 
     pub fn node(&self, id: NodeId) -> &N {
@@ -203,7 +252,7 @@ where
         if let Some(violation) = self.stopped {
             return Err(violation);
         }
-        let Some(first) = self.next().filter(|first| *first <= until) else {
+        let Some(first) = self.next_event().filter(|first| *first <= until) else {
             return Ok(());
         };
         for crew in &mut self.crews {
@@ -212,7 +261,7 @@ where
         }
         let turn = Turn {
             pass: 0,
-            until: until.as_ps(),
+            until: until.as_ps().min(NEVER - 1),
             over: false,
         };
         let mut report = Report::new();
@@ -226,6 +275,35 @@ where
         report.write(sink);
         self.stopped = report.violation;
         self.stopped.map_or(Ok(()), Err)
+    }
+}
+
+/// a copy goes on as the run would
+impl<N: Node + Clone> Clone for Parallel<N>
+where
+    N::Message: Clone,
+    N::Timer: Clone,
+    N::Input: Clone,
+{
+    fn clone(&self) -> Parallel<N> {
+        let crew = |crew: &Crew<N>| Crew {
+            nodes: crew.nodes.clone(),
+            ids: crew.ids.clone(),
+            inputs: crew.inputs.clone(),
+            out: crew.out.copy(),
+            checksums: crew.checksums.clone(),
+            batch: Vec::new(),
+            now: crew.now,
+            events: crew.events,
+            violation: crew.violation,
+        };
+        Parallel {
+            crews: self.crews.iter().map(crew).collect(),
+            home: self.home.clone(),
+            phases: self.phases,
+            step: self.step,
+            stopped: self.stopped,
+        }
     }
 }
 
@@ -253,7 +331,7 @@ impl<N: Node> Crew<N> {
         sink: &mut impl Sink<N::Record>,
     ) {
         while !turn.over {
-            cells(&mut self.out).calendar.turn(turn.pass);
+            cells(&mut self.out).turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
             }
@@ -277,7 +355,7 @@ impl<N: Node> Crew<N> {
             if turn.over {
                 return;
             }
-            cells(&mut self.out).calendar.turn(turn.pass);
+            cells(&mut self.out).turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
                 self.post(thread, shared);
@@ -348,40 +426,40 @@ impl<N: Node> Crew<N> {
         } = self;
         let (node, id, inputs) = (&mut nodes[at], ids[at], &mut inputs[at]);
         cells(out).open(place, limit, batch);
-        let mut messages = batch.iter().copied().peekable();
+        let mut keys = batch.iter().copied();
+        let mut key = keys.next();
+        let mut latest = 0;
         loop {
-            let times = [
-                inputs.front().map(|(time, _)| *time),
-                cells(out).next_timer(place),
-                messages.peek().map(|(time, _)| *time),
-            ];
-            let Some((time, source)) = least(times).filter(|(time, _)| *time <= limit) else {
+            let input = inputs.front().map_or(NEVER, |(time, _)| *time);
+            let timer = cells(out).cell(place).next_timer();
+            let message = key.map_or(NEVER, |(time, _)| time);
+            let time = input.min(timer).min(message);
+            if time > limit {
                 break;
-            };
-            let written = out.records.len();
-            out.begin(time, id, place);
-            let now = Time::from_ps(time);
-            match source {
-                INPUT => {
-                    let (_, input) = inputs.pop_front().expect("it is the least");
-                    note(checksums, at, (time, rank::INPUT), &input);
-                    node.input(now, input, out);
-                }
-                TIMER => {
-                    let timer = cells(out).pop_timer(place).expect("it is the least");
-                    note(checksums, at, (time, rank::TIMER), &timer);
-                    node.timer(now, timer, out);
-                }
-                _ => {
-                    let key = messages.next().expect("it is the least");
-                    let (rank, message) = cells(out).take(place, key).expect("one for each key");
-                    note(checksums, at, (time, rank), &message);
-                    node.message(now, Incoming(rank - rank::EDGES), message, out);
-                }
             }
-            self.now = self.now.max(time);
-            self.delivered += 1;
-            if let Some(rule) = out.broken.take() {
+            let (now, written) = (Time::from_ps(time), out.records.len());
+            latest = time;
+            self.events += 1;
+            out.begin(time, id, place);
+            // of one time: input events, timers, messages
+            if time == input {
+                let (_, input) = inputs.pop_front().expect("it is the least");
+                note(checksums, at, (time, rank::INPUT), &input);
+                node.input(now, input, out);
+            } else if time == timer {
+                let timer = cells(out).cell(place).pop_timer();
+                let timer = timer.expect("it is the least");
+                note(checksums, at, (time, rank::TIMER), &timer);
+                node.timer(now, timer, out);
+            } else if let Some(taken) = key {
+                key = keys.next();
+                let rank = (taken.1 >> 32) as u32;
+                let message = cells(out).cell(place).take(taken);
+                note(checksums, at, (time, rank), &message);
+                node.message(now, InEdge(rank - rank::EDGES), message, out);
+            }
+            if let Some(rule) = out.broken {
+                out.broken = None;
                 // Sequential stops here: what this event wrote is no part of the trace
                 out.records.truncate(written);
                 let violation = Violation {
@@ -395,14 +473,16 @@ impl<N: Node> Crew<N> {
                 break;
             }
         }
-        cells(out).close(place, inputs.front().map(|(time, _)| *time));
+        let input = inputs.front().map_or(NEVER, |(time, _)| *time);
+        cells(out).close(place, input);
+        self.now = self.now.max(latest);
     }
 
     /// adds what this thread found in the pass
     fn report(&mut self, turn: Turn, report: &mut Report<N>) {
-        let calendar = &cells(&mut self.out).calendar;
-        let covered = calendar.covered(turn.pass);
-        let soonest = calendar.soonest(turn.pass + 1);
+        let cells = cells(&mut self.out);
+        let covered = cells.calendar.bounds.covered(turn.pass);
+        let soonest = cells.soonest(turn.pass + 1);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
         report.violation = first(report.violation, self.violation);
         if let Some(covered) = covered {
@@ -413,37 +493,18 @@ impl<N: Node> Crew<N> {
 
     /// what follows the pass, from the reports of all threads
     fn next(&mut self, turn: Turn, report: &mut Report<N>) -> Turn {
-        let calendar = &cells(&mut self.out).calendar;
-        let covered = |pass| calendar.covered(pass);
+        let bounds = cells(&mut self.out).calendar.bounds;
         let until = (report.violation).map_or(turn.until, |violation| {
             turn.until.min(violation.time.as_ps())
         });
         let soonest = report.soonest.take();
-        let next = soonest.filter(|pass| covered(pass - 1) < Some(until));
+        let next = soonest.filter(|pass| bounds.covered(pass - 1) < Some(until));
         Turn {
             pass: next.unwrap_or(turn.pass),
             until,
             over: next.is_none(),
         }
     }
-}
-
-/// sources of a node's events, in the order in which it gets those of one time
-const INPUT: usize = 0;
-const TIMER: usize = 1;
-
-/// the least of the next times of the sources, and which source has it
-#[inline(always)]
-fn least(times: [Option<u64>; 3]) -> Option<(u64, usize)> {
-    let mut least = None::<(u64, usize)>;
-    for (source, time) in times.into_iter().enumerate() {
-        if let Some(time) = time
-            && least.is_none_or(|(least, _)| time < least)
-        {
-            least = Some((time, source));
-        }
-    }
-    least
 }
 
 #[inline(always)]

@@ -18,29 +18,29 @@ The table gives each experiment, what the paper reports, and margay's payload th
 | Four of eight ports fail, one at a time (Figure 9a) | falls with each | 763, 668, 572, 477, 382 |
 | Four ports fail at once (Figure 9b) | about half, and recovers | 382, then 763 |
 | The T0 switch of one plane fails (Figure 10) | about 100 less | 95 less |
-| 20 links between T0s and T1s fail in turn (Figure 9c) | minimal impact | never below 759 |
-| A T1 switch fails (Figure 11) | no steady loss | never below 761 |
-| One of two paths on a plane drops 20% (Figures 12 and 13) | replaced at once, line rate kept | replaced at once, 762 to 764 from 0.1 ms on |
+| 20 links between T0s and T1s fail in turn (Figure 9c) | minimal impact | never below 751 |
+| A T1 switch fails (Figure 11) | no steady loss | never below 757 |
+| One of two paths on a plane drops 20% (Figures 12 and 13) | replaced at once, line rate kept | replaced within 0.2 ms, 762 to 764 from then on |
 | Seven hosts send to one, and an eighth to its neighbour (Figure 18c) | 55.7 for each of the seven, 389 for the eighth | 52 to 57, and 385 |
 
 Each lost port costs 95.4 Gb/s, which is its payload rate less the ACKs. In the last row the paper's testbed has no source routing, so its packets are 40 bytes shorter: 4,096 of 4,214 bytes on the wire is 389 Gb/s of 400, and 4,096 of 4,254 is 385. The seven flows get 378 together, because the headers of trimmed packets take the rest.
 
 ## Loss
 
-Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 Gb/s, whose NICs drop packets at random. The table gives its throughput in Gb/s by message size, with the paper's curves read from the PDF.
+Figure 16 of the paper is a ring all-reduce over 64 hosts of four ports at 100 Gb/s, whose NICs drop incoming packets at random, data and ACKs alike. The table gives its throughput in Gb/s by message size, with the paper's curves read from the PDF.
 
 | Message | No loss: paper | margay | 0.1%: paper | margay | 1%: paper | margay |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4 MB | 43 | 34 | 12 | 12 | 6 | 5 |
-| 16 MB | 104 | 106 | 31 | 28 | 17 | 12 |
-| 64 MB | 183 | 228 | 81 | 78 | 45 | 39 |
-| 256 MB | 272 | 325 | 131 | 192 | 75 | 113 |
-| 1 GB | 378 | 365 | 220 | 307 | 106 | 154 |
-| 4 GB | 381 | not run | 339 | not run | 146 | not run |
+| 4 MB | 43 | 34 | 12 | 15 | 6 | 6 |
+| 16 MB | 104 | 106 | 31 | 33 | 17 | 13 |
+| 64 MB | 183 | 228 | 81 | 71 | 45 | 40 |
+| 256 MB | 272 | 325 | 131 | 156 | 75 | 73 |
+| 1 GB | 378 | 365 | 220 | 278 | 106 | 100 |
+| 4 GB | 381 | 377 | 339 | 350 | 146 | 158 |
 
-Three timers that the paper leaves open are fitted to these curves: an RTO of 144 µs, a reordering window of 7.2 µs, and a probe of each retired path every 0.58 ms. The table therefore shows that one set of timers explains both loss rates. It is no prediction.
+Three timers that the paper leaves open are fitted to the curves with loss up to 1 GB: an RTO of 144 µs, a reordering window of 72 µs, and a probe of each retired path every 1.73 ms. So the table shows that one set of timers explains both loss rates, within 26%. It is a prediction for 4 GB alone, which was not part of the fit and is 1%, 3% and 8% off. The window matters little: with any from 22 to 144 µs the typical error up to 256 MB is 15% to 20%.
 
-What sets the level at 1% is the rule that only a path without a loss carries data. A retired path returns after three probes, and at 1% losses come about as fast as paths return. During the 1 GB run the median host has 195 to 230 of its 256 paths retired, and in 29 of 30 samples some host has none left. With probes four times as often the same run gives 253 Gb/s. At 0.1% the median is about 30 paths.
+What sets the level at 1% is the rule that only a path without a loss carries data. A retired path returns after three probes, and at 1% losses come about as fast as paths return. During the 1 GB run the median host has 196 to 256 of its 256 paths retired, and in 33 of 35 samples some host has none left. With probes four times as often the same run gives 240 Gb/s. At 0.1% the median is about 40 paths.
 
 margay's ring starts a step when the one before it has ended. We think NCCL overlaps them, which would explain why the paper is ahead at 1 GB without loss.
 

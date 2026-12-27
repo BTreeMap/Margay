@@ -1,7 +1,7 @@
 //! what a model implements, and all a handler can do
 
 use super::error::Rule;
-use super::events::{Events, Wires};
+use super::events::{Edges, Events, NEVER};
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
@@ -11,11 +11,11 @@ pub struct NodeId(pub u32);
 
 /// in the order the node's incoming edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Incoming(pub u32);
+pub struct InEdge(pub u32);
 
 /// in the order the node's outgoing edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Outgoing(pub u32);
+pub struct OutEdge(pub u32);
 
 /// rank of a source among a node's simultaneous events
 pub(super) mod rank {
@@ -41,7 +41,7 @@ pub trait Node {
     fn message(
         &mut self,
         now: Time,
-        from: Incoming,
+        from: InEdge,
         message: Self::Message,
         out: &mut OutboxOf<Self>,
     );
@@ -56,7 +56,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Timer, <N as No
 /// where the effects of a handler go. an effect that breaks a rule ends the run, and what
 /// the handler does after it has no effect
 pub struct Outbox<M, T, R> {
-    pub(super) wires: Wires,
+    pub(super) edges: Edges,
     pub(super) events: Events<M, T>,
     pub(super) records: Vec<(u64, NodeId, R)>,
     pub(super) recording: bool,
@@ -68,9 +68,9 @@ pub struct Outbox<M, T, R> {
 }
 
 impl<M, T, R> Outbox<M, T, R> {
-    pub(super) fn new(wires: Wires, events: Events<M, T>) -> Outbox<M, T, R> {
+    pub(super) fn new(edges: Edges, events: Events<M, T>) -> Outbox<M, T, R> {
         Outbox {
-            wires,
+            edges,
             events,
             records: Vec::new(),
             recording: false,
@@ -81,6 +81,18 @@ impl<M, T, R> Outbox<M, T, R> {
         }
     }
 
+    /// for a copy of a run, between two calls of `run`: no records wait
+    pub(super) fn copy(&self) -> Outbox<M, T, R>
+    where
+        M: Clone,
+        T: Clone,
+    {
+        Outbox {
+            broken: self.broken,
+            ..Outbox::new(self.edges.clone(), self.events.clone())
+        }
+    }
+
     #[inline(always)]
     pub(super) fn begin(&mut self, now: u64, id: NodeId, place: u32) {
         (self.now, self.id, self.place) = (now, id, place);
@@ -88,14 +100,14 @@ impl<M, T, R> Outbox<M, T, R> {
 
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     #[inline(always)]
-    pub fn send(&mut self, edge: Outgoing, delay: Duration, message: M) {
+    pub fn send(&mut self, edge: OutEdge, delay: Duration, message: M) {
         self.send_to(edge, 0, delay, message);
     }
 
     /// to node `member` of those the edge leads to
     #[inline(always)]
-    pub fn send_to(&mut self, edge: Outgoing, member: u32, delay: Duration, message: M) {
-        match (self.wires).send((self.place, self.now), (edge, member), delay) {
+    pub fn send_to(&mut self, edge: OutEdge, member: u32, delay: Duration, message: M) {
+        match (self.edges).send((self.place, self.now), (edge, member), delay) {
             Ok(_) if self.broken.is_some() => {}
             Ok(arrival) => self.events.message(arrival, message),
             Err(rule) => self.broken = self.broken.or(Some(rule)),
@@ -105,11 +117,11 @@ impl<M, T, R> Outbox<M, T, R> {
     /// `delay` at least 1 ps. cannot be cancelled
     #[inline(always)]
     pub fn timer(&mut self, delay: Duration, timer: T) {
-        match self.now.checked_add(delay.as_ps()) {
+        match self.now.saturating_add(delay.as_ps()) {
             _ if self.broken.is_some() => {}
             _ if delay == Duration::ZERO => self.broken = Some(Rule::ZeroTimer),
-            None => self.broken = Some(Rule::TimeOverflow),
-            Some(time) => self.events.timer(time, self.place, timer),
+            NEVER => self.broken = Some(Rule::TimeOverflow),
+            time => self.events.timer(time, self.place, timer),
         }
     }
 

@@ -8,12 +8,12 @@ use margay::model::presets::{bbr_2016, dctcp_2010};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
     self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing,
-    Recovery, Reduction, Reno, Segment, Tcp, Window, bbr,
+    Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, MarkAt, Marking, Network, Queue, Rate, Record,
-    Speed, SwitchId, WhileDown,
+    Device, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, Queue, Rate, Record, Speed,
+    SwitchId, WhileDown,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -45,13 +45,7 @@ fn kept(shrink: Reduction) -> u32 {
 }
 
 fn link(byte: Duration, delay: Duration) -> Link {
-    Link {
-        speed: Speed::per_byte(byte),
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: Loss::None,
-    }
+    Link::new(Speed::per_byte(byte), delay)
 }
 
 fn queue(packets: u64, mark_above: Option<u64>) -> [Queue; 1] {
@@ -99,7 +93,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
         slow,
         (bottleneck, &ROOMY),
         Tcp::new(config, growth(config)),
-        Arrivals,
+        (),
     );
     let senders = (0..40).map(|_| {
         let host = network.host(
@@ -107,7 +101,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
             fast,
             (&ROOMY, &ROOMY),
             Tcp::new(config, growth(config)),
-            Arrivals,
+            (),
         );
         host.unwrap()
     });
@@ -131,11 +125,11 @@ impl Dumbbell {
 
     /// runs to the end. the trace, and the packets the bottleneck dropped
     fn finish(self) -> (Trace, u64, String) {
-        let built = self.network.build().unwrap();
-        let mut run = Both::with_checksum(built.inputs);
+        let (inputs, nodes) = self.network.build().unwrap();
+        let mut run = Both::with_checksum(inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        let port = &run.node(built.switches[0][0]).port(0);
+        let port = &run.node(nodes.switches[0][0]).port(0);
         (
             trace,
             port.counters().dropped,
@@ -219,7 +213,7 @@ fn a_burst_limit_holds_a_large_window_back() {
 fn an_echo_on_a_duplicate_ack_counts() {
     let delay = Duration::from_us(5);
     let fast = Link {
-        loss: Loss::Every(NonZeroU64::new(3).unwrap()),
+        loss: LossModel::Every(NonZeroU64::new(3).unwrap()),
         ..link(Duration::from_ps(80), delay)
     };
     let config = Config {
@@ -263,7 +257,7 @@ fn three_repeats_repair_a_loss_without_waiting() {
 }
 
 #[test]
-fn a_lost_tail_waits_out_its_patience() {
+fn a_lost_tail_waits_for_the_rto() {
     // twelve segments at once into a queue of four. the first four pass, and the
     // eleventh as the first leaves: one repeat, too few to show the loss of seven.
     // after the wait it starts again from the fifth, the eleventh included
@@ -312,8 +306,8 @@ fn dctcp(flows: u32, shrink: Reduction, least: u32) -> Seen {
     for flow in 0..flows {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
     }
-    let built = network.network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let (from, to) = (
         Time::ZERO + Duration::from_ms(20),
         Time::ZERO + Duration::from_ms(60),
@@ -323,10 +317,10 @@ fn dctcp(flows: u32, shrink: Reduction, least: u32) -> Seen {
     while now < to {
         now = now + DATA;
         run.run(now, &mut trace).unwrap();
-        let node: &Device<Tcp> = run.node(built.switches[0][0]);
+        let node: &Device<Tcp> = run.node(nodes.switches[0][0]);
         samples.push(node.port(0).queue_length() / PACKET);
     }
-    let port = &run.node(built.switches[0][0]).port(0);
+    let port = &run.node(nodes.switches[0][0]).port(0);
     samples.sort_unstable();
     let mean = samples.iter().sum::<u64>() as f64 / samples.len() as f64;
     let trip = 100.0 + mean * DATA.as_ps() as f64 / 1e6;
@@ -379,17 +373,17 @@ fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     let fast = link(Duration::from_ps(80), delay);
     let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
     network.flow(0, Duration::ZERO, 1 << 50);
-    let built = network.network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     // hosts are numbered as they were made: the receiver, then the senders
-    let sender = built.hosts[1];
+    let sender = nodes.hosts[1];
     let window = |run: &Sequential<Device<Tcp>>| {
         let host = run.node(sender).host().unwrap();
         host.transport().cwnd(0).unwrap()
     };
     let (mut trace, mut now) = (Trace::new(), Time::ZERO);
     while trace.len() < 2 && now < Time::ZERO + Duration::from_ms(10) {
-        now = run.next().unwrap();
+        now = run.next_event().unwrap();
         run.run(now, &mut trace).unwrap();
     }
     let (
@@ -468,13 +462,13 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
         let config = Config::new(MIN_RTO, Some(dctcp));
         let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
         network.flow(0, Duration::ZERO, 1 << 50);
-        let built = network.network.build().unwrap();
-        let mut run = Sequential::new(built.inputs);
+        let (inputs, nodes) = network.network.build().unwrap();
+        let mut run = Sequential::new(inputs);
         loop {
-            let sender: &Device<Tcp> = run.node(built.hosts[1]);
+            let sender: &Device<Tcp> = run.node(nodes.hosts[1]);
             let before = sender.host().unwrap().transport().cwnd(0).unwrap_or(0);
             let mut trace = Trace::new();
-            run.run(run.next().unwrap(), &mut trace).unwrap();
+            run.run(run.next_event().unwrap(), &mut trace).unwrap();
             if let Some((_, _, Record::Transport(tcp::Record::CwndReduced { cwnd, .. }))) =
                 trace.first()
             {
@@ -504,18 +498,18 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     for flow in 0..2 {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
     }
-    let built = network.network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     run.run(Time::ZERO + Duration::from_ms(20), &mut ())
         .unwrap();
     let window = |run: &Sequential<Device<Tcp>>| {
-        let host = run.node(built.hosts[1]).host().unwrap();
+        let host = run.node(nodes.hosts[1]).host().unwrap();
         host.transport().cwnd(0).unwrap()
     };
     // the first reduction of flow 0 that finds its window between two whole segments
     let (before, aim, as_cut) = loop {
         let (before, mut trace) = (window(&run), Trace::new());
-        run.run(run.next().unwrap(), &mut trace).unwrap();
+        run.run(run.next_event().unwrap(), &mut trace).unwrap();
         let cut = trace.iter().find_map(|(_, _, record)| match record {
             Record::Transport(tcp::Record::CwndReduced { flow: 0, cwnd, .. }) => Some(*cwnd),
             _ => None,
@@ -548,12 +542,12 @@ fn a_cut_leaves_the_least_window() {
 #[test]
 fn a_run_repeats_on_every_executor() {
     // marks, losses and a wait in one run: three flows through a queue of 30 that marks above 10
-    let run = |patience, shrink| {
+    let run = |min_rto, shrink| {
         let delay = Duration::from_us(5);
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
             initial_window: 12,
-            ..Config::new(patience, sender(shrink, kept(shrink)))
+            ..Config::new(min_rto, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
         for flow in 0..3 {
@@ -567,9 +561,9 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
     assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "34cb371616765566");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "4cda14552c6e08ba");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "068dfaa1ab58b633");
+    assert_eq!(checksum, "a2b1f041cd685ac7");
+    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "275f4d2e810fa1d8");
+    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "8a5761fd74dfebc9");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -580,17 +574,17 @@ fn marks_do_not_cut_a_window_under_repair() {
         let delay = Duration::from_us(5);
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
-            initial_window: 40,
+            initial_window: 30,
             ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
         for flow in 0..3 {
             network.flow(flow, Duration::from_us(u64::from(flow)), 400 * 1_460);
         }
-        let built = network.network.build().unwrap();
-        let mut run = Sequential::new(built.inputs);
+        let (inputs, _) = network.network.build().unwrap();
+        let mut run = Sequential::new(inputs);
         let (mut repairs, mut marks) = (0, 0);
-        while let Some(next) = run.next() {
+        while let Some(next) = run.next_event() {
             let mut trace = Trace::new();
             run.run(next, &mut trace).unwrap();
             for (_, node, record) in trace {
@@ -605,7 +599,7 @@ fn marks_do_not_cut_a_window_under_repair() {
                         assert_eq!(repairing, Some(false), "{next:?} {flow}");
                         marks += 1;
                     }
-                    Cause::Timeout => {}
+                    _ => {}
                 }
             }
         }
@@ -629,10 +623,10 @@ fn a_wait_in_vain_ends_the_hold() {
         for flow in 0..2 {
             network.flow(flow, Duration::from_us(u64::from(flow)), 60 * 1_460);
         }
-        let built = network.network.build().unwrap();
-        let mut run = Sequential::new(built.inputs);
+        let (inputs, _) = network.network.build().unwrap();
+        let mut run = Sequential::new(inputs);
         let mut waits = 0;
-        while let Some(next) = run.next() {
+        while let Some(next) = run.next_event() {
             let mut trace = Trace::new();
             run.run(next, &mut trace).unwrap();
             for (_, node, record) in trace {
@@ -678,15 +672,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
         .unwrap();
     let mut hosts = |switch, count: u32| -> Vec<HostId> {
         let link = link(BYTE * 10, delay);
-        let host = |_| {
-            network.host(
-                switch,
-                link,
-                (&slow, &ROOMY),
-                Tcp::new(config, PAIRS),
-                Arrivals,
-            )
-        };
+        let host = |_| network.host(switch, link, (&slow, &ROOMY), Tcp::new(config, PAIRS), ());
         (0..count).map(host).collect::<Result<_, _>>().unwrap()
     };
     let (s1, s2) = (hosts(first, 10), hosts(first, 20));
@@ -701,12 +687,12 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
         let at = Time::ZERO + Duration::from_ms(5 * number);
         network.start(at, *from, flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     // hosts are numbered as they were made: S1, S2, S3, then the receivers
     let sent = |run: &Sequential<Device<Tcp>>| -> Vec<u64> {
         let host = |host: &NodeId| run.node(*host).host().unwrap().port(0).counters().bytes;
-        built.hosts[..40].iter().map(host).collect()
+        nodes.hosts[..40].iter().map(host).collect()
     };
     run.run(Time::ZERO + Duration::from_s(1), &mut ()).unwrap();
     let before = sent(&run);
@@ -836,11 +822,11 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     assert_eq!(causes(&trace, 0), [(Time::ZERO + third + back, Cause::Ecn)]);
     assert_eq!(done(&trace), [(0, 0, third + DATA + wait + back)]);
     // the ACK for the first is for the first alone: it opens the window from 4 to 5
-    let built = four().network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = four().network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     run.run(Time::ZERO + (third - DATA + back), &mut ())
         .unwrap();
-    let sender: &Device<Tcp> = run.node(built.hosts[1]);
+    let sender: &Device<Tcp> = run.node(nodes.hosts[1]);
     let window = sender.host().unwrap().transport().cwnd(0).unwrap();
     assert_eq!(window, 5 * 1_460);
 }
@@ -909,7 +895,8 @@ fn patience_doubles_while_nothing_answers() {
         .link_down(Time::ZERO, to_receiver, Time::MAX, WhileDown::Drop)
         .unwrap();
     network.flow(0, Duration::ZERO, 1_460);
-    let mut run = Both::new(network.network.build().unwrap().inputs);
+    let (inputs, _) = network.network.build().unwrap();
+    let mut run = Both::new(inputs);
     let mut trace = Trace::new();
     run.run(Time::ZERO + Duration::from_ms(100), &mut trace)
         .unwrap();
@@ -943,20 +930,21 @@ fn repeats_after_a_wait_do_not_cut() {
 fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)> {
     let byte = Duration::from_ps(80);
     let way = link(byte, Duration::from_ms(15));
-    let loss = Loss::Every(NonZeroU64::new(one_in).unwrap());
+    let loss = LossModel::Every(NonZeroU64::new(one_in).unwrap());
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let tcp = || Tcp::new(config, growth);
-    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), Arrivals);
+    let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), ());
     let links = [way, Link { loss, ..way }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), Arrivals);
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), ());
     let flow = Flow {
         dst: receiver.unwrap(),
         id: 0,
         size: 1 << 50,
     };
     network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
-    let mut run = Sequential::new(network.build().unwrap().inputs);
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let mut trace = Trace::new();
     run.run(Time::ZERO + Duration::from_s(400), &mut trace)
         .unwrap();
@@ -1118,7 +1106,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
         link(fast, short),
         (&ROOMY, &ROOMY),
         Tcp::new(config, Algorithm::RENO),
-        Arrivals,
+        (),
     );
     let mut random = Random::new(1, u32::MAX, 0);
     for id in 0..flows {
@@ -1129,7 +1117,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
             link(fast, cable),
             (&ROOMY, &ROOMY),
             Tcp::new(config, Algorithm::RENO),
-            Arrivals,
+            (),
         );
         let flow = Flow {
             dst: receiver.unwrap(),
@@ -1139,12 +1127,12 @@ fn used(flows: u32, buffer: u64) -> f64 {
         let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
         network.start(start, sender.unwrap(), flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let mut bytes = |until: u64| {
         run.run(Time::ZERO + Duration::from_s(until), &mut ())
             .unwrap();
-        let node: &Device<Tcp> = run.node(built.switches[0][0]);
+        let node: &Device<Tcp> = run.node(nodes.switches[0][0]);
         node.port(0).counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
@@ -1175,7 +1163,7 @@ fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration)
     let fast = link(BYTE, Duration::from_us(25));
     let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
     let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
-    from.loss = Loss::Every(NonZeroU64::new(nth).unwrap());
+    from.loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
     tcp.flow(0, Duration::ZERO, u64::from(segments) * 1_460);
     let (trace, ..) = tcp.finish();
     let done = trace.iter().find_map(|(.., record)| match record {
@@ -1232,7 +1220,7 @@ fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, 
     let hosts = [0, 1].map(|_| {
         let tcp = Tcp::new(config, congestion);
         network
-            .host(switch, slow, (queue, &ROOMY), tcp, Arrivals)
+            .host(switch, slow, (queue, &ROOMY), tcp, ())
             .unwrap()
     });
     let fast = network.link_from((hosts[1], 0)).unwrap();
@@ -1243,12 +1231,8 @@ fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, 
         size: 1 << 40,
     };
     network.start(Time::ZERO, hosts[1], flow).unwrap();
-    let built = network.build().unwrap();
-    (
-        Both::new(built.inputs),
-        built.hosts[1],
-        built.switches[0][0],
-    )
+    let (inputs, nodes) = network.build().unwrap();
+    (Both::new(inputs), nodes.hosts[1], nodes.switches[0][0])
 }
 
 /// 1,460 bytes of every 1,500, and the RTT of an empty queue: four links of 25 us, 0.3 and
@@ -1374,8 +1358,8 @@ fn a_paced_window_does_not_queue() {
         let fast = link(Duration::from_ps(200), Duration::from_us(100));
         let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(100));
         tcp.flow(0, Duration::ZERO, 60 * 1_460);
-        let built = tcp.network.build().unwrap();
-        let mut run = Both::new(built.inputs);
+        let (inputs, nodes) = tcp.network.build().unwrap();
+        let mut run = Both::new(inputs);
         let (first, second) = (Duration::from_us(500), Duration::from_us(850));
         run.run(Time::ZERO + first, &mut ()).unwrap();
         let mut most = 0;
@@ -1383,7 +1367,7 @@ fn a_paced_window_does_not_queue() {
             let now = Time::ZERO + first + Duration::from_us(1) * step;
             assert!(now < Time::ZERO + second);
             run.run(now, &mut ()).unwrap();
-            most = most.max(run.node(built.switches[0][0]).port(0).queue_length() / PACKET);
+            most = most.max(run.node(nodes.switches[0][0]).port(0).queue_length() / PACKET);
         }
         most
     };
@@ -1408,7 +1392,7 @@ fn flows_by_rank_end_one_after_another() {
         .map(|_| {
             let tcp = Tcp::new(PFABRIC, Algorithm::RENO);
             network
-                .host(switch, there, (&[QUEUE], &[QUEUE]), tcp, Arrivals)
+                .host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())
                 .unwrap()
         })
         .collect();
@@ -1422,7 +1406,8 @@ fn flows_by_rank_end_one_after_another() {
         };
         network.start(Time::ZERO, hosts[id as usize], flow).unwrap();
     }
-    let mut run = Both::new(network.build().unwrap().inputs);
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Both::new(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let mut ends: Vec<_> = (trace.iter())
@@ -1448,7 +1433,7 @@ fn flows_by_rank_end_one_after_another() {
 #[test]
 fn a_connection_keeps_its_window() {
     let config = Config {
-        persistent: true,
+        persistent_connections: true,
         ..Config::new(MIN_RTO, None)
     };
     let second = |rest: Duration| {
@@ -1493,9 +1478,7 @@ impl Program<Segment> for Tells {
         mut packet: PacketOf<Segment, Self>,
         asic: &mut X,
     ) {
-        if let Some(carried) = packet.header.carried()
-            && let Segment::Ack { ece, .. } = &mut carried.header
-        {
+        if let Some((Segment::Ack { ece, .. }, ())) = packet.header.transport() {
             *ece = asic.now() >= self.0;
         }
         asic.forward(packet);
@@ -1537,7 +1520,7 @@ fn a_switch_tells_a_sender_with_an_ack() {
         for _ in 0..2 {
             let tcp = Tcp::new(config, Told(None));
             let queues = (&ROOMY[..], &ROOMY[..]);
-            (network.host(switch, link(BYTE, delay), queues, tcp, Arrivals)).unwrap();
+            (network.host(switch, link(BYTE, delay), queues, tcp, ())).unwrap();
         }
         let flow = Flow {
             dst: HostId(1),
@@ -1545,10 +1528,231 @@ fn a_switch_tells_a_sender_with_an_ack() {
             size: 1 << 30,
         };
         network.start(Time::ZERO, HostId(0), flow).unwrap();
-        let built = network.build().unwrap();
-        let mut run = Sequential::new(built.inputs);
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Sequential::new(inputs);
         run.run(Time::ZERO + trip * 5, &mut ()).unwrap();
-        let sender = run.node(built.hosts[0]).host().unwrap().transport();
+        let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
         assert_eq!(sender.congestion(0).unwrap().0, Some(Time::ZERO + heard));
     }
+}
+
+/// joins two switches by a wire for each TDN, sends along that of the one in use, and tells
+/// the hosts which it is
+#[derive(Clone)]
+struct Turns(Tdn);
+
+impl Program<Segment> for Turns {
+    type Shim = ();
+    type Message = Tdn;
+    type Timer = Infallible;
+    type Input = Tdn;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn input<X: Asic<Segment, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
+        self.0 = tdn;
+        asic.send_message(2, 0, 40, tdn);
+    }
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        from: u32,
+        packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let to = if from == 2 { self.0.0.into() } else { 2 };
+        asic.send(to, packet);
+    }
+}
+
+/// a window that stays, and that a loss halves
+#[derive(Clone)]
+struct Halves;
+
+impl CongestionControl for Halves {
+    fn on_ack(&mut self, _: &mut Window, _: &Ack) {}
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd / 2
+    }
+}
+
+/// holds the segment that begins at byte `seq` back for `by`, the first time it comes
+#[derive(Clone)]
+struct Holds {
+    seq: u64,
+    by: Duration,
+    held: Vec<PacketOf<Segment, Holds>>,
+}
+
+impl Program<Segment> for Holds {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = ();
+    type Input = Infallible;
+    type Record = Infallible;
+    type Egress = ();
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if *seq == self.seq && *ts == Time::ZERO);
+        match packet.header.clone().transport() {
+            Some((header, ())) if first(header) => {
+                self.held.push(packet);
+                asic.timer(self.by, ());
+            }
+            _ => asic.forward(packet),
+        }
+    }
+
+    fn timer<X: Asic<Segment, Self>>(&mut self, (): (), asic: &mut X) {
+        self.held.drain(..).for_each(|packet| asic.forward(packet));
+    }
+}
+
+/// 16 segments leave at once, and a switch holds the fifth back. the ACK of the eighth, the
+/// third of those after it, is back after 30.864 us: the fifth is taken for lost and leaves
+/// again. held for 22.5 us it arrives before its copy, and its ACK is back at 49.764 us with
+/// the time it left at. held for 40 it arrives after its copy, and its ACK says at 67.264 us
+/// that it has arrived twice. both times the window is what it was
+#[test]
+fn a_reduction_for_what_was_only_late_is_taken_back() {
+    let sixteen = 16 * 1_460;
+    for (held, known) in [(22_500, 49_764), (40_000, 67_264)] {
+        let by = Duration::from_ns(held);
+        let mut network = Network::with_program(
+            1,
+            Holds {
+                seq: 4 * 1_460,
+                by,
+                held: Vec::new(),
+            },
+        );
+        let switch = network.switch(Duration::ZERO);
+        let config = Config {
+            initial_window: 16,
+            recovery: Recovery::Rack,
+            ..Config::new(MIN_RTO, None)
+        };
+        for _ in 0..2 {
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            let tcp = Tcp::new(config, Halves);
+            (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
+        }
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 100 * 1_460,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        let (inputs, _) = network.build().unwrap();
+        let mut trace = Trace::new();
+        Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+        let windows = trace.iter().filter_map(|(at, _, record)| match record {
+            Record::Transport(tcp::Record::CwndReduced { cwnd, .. }) => {
+                Some((*at, "reduced", *cwnd))
+            }
+            Record::Transport(tcp::Record::CwndRestored { cwnd, .. }) => {
+                Some((*at, "restored", *cwnd))
+            }
+            _ => None,
+        });
+        let at = |ns| Time::ZERO + Duration::from_ns(ns);
+        assert_eq!(
+            windows.collect::<Vec<_>>(),
+            [
+                (at(30_864), "reduced", sixteen / 2),
+                (at(known), "restored", sixteen)
+            ]
+        );
+        let last = trace.last().map(|(.., record)| record);
+        assert!(matches!(
+            last,
+            Some(Record::Transport(tcp::Record::Done {
+                retransmits: 1,
+                timeouts: 0,
+                ..
+            }))
+        ));
+    }
+}
+
+/// grows by a quarter of what is acknowledged
+#[derive(Clone)]
+struct Slowly;
+
+impl CongestionControl for Slowly {
+    fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
+        window.cwnd += ack.acked / 4;
+    }
+
+    fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        window.cwnd / 2
+    }
+}
+
+/// 16 segments leave at once and are all on a wire of 20 us when one of 2 us takes its turn.
+/// the ACK of the first is back after 29.7 us and lets 16 more out, which arrive from 37.3 us
+/// on, before the last six of the others. TCP takes that for loss. TDTCP does not: it sends
+/// nothing again. it has a window for each wire, 20 segments for the first once the 16 are
+/// acknowledged, and that is there when the wire is
+#[test]
+fn a_sender_has_a_window_and_losses_for_each_tdn() {
+    let flow = |tdns: u8| {
+        let config = Config {
+            tdns,
+            initial_window: 16,
+            recovery: Recovery::Rack,
+            ..Config::new(MIN_RTO, None)
+        };
+        let mut network = Network::with_program(1, Turns(Tdn(0)));
+        let switches = [(); 2].map(|()| network.switch(Duration::ZERO));
+        for us in [20, 2] {
+            let wire = link(BYTE, Duration::from_us(us));
+            network
+                .link(switches[0], switches[1], wire, &ROOMY)
+                .unwrap();
+        }
+        for switch in switches {
+            let tcp = Tcp::new(config, Slowly);
+            let queues = (&ROOMY[..], &ROOMY[..]);
+            (network.host(switch, link(BYTE, Duration::from_us(1)), queues, tcp, ())).unwrap();
+        }
+        let flow = Flow {
+            dst: HostId(1),
+            id: 0,
+            size: 200 * 1_460,
+        };
+        network.start(Time::ZERO, HostId(0), flow).unwrap();
+        for (us, tdn) in [(22, 1), (100, 0)] {
+            for switch in switches {
+                let at = Time::ZERO + Duration::from_us(us);
+                network.program_input(at, switch, Tdn(tdn)).unwrap();
+            }
+        }
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Both::new(inputs);
+        let (mut trace, mut windows) = (Trace::new(), Vec::new());
+        // before the first turn and after it, and before the second and after it
+        for us in [22, 35, 100, 105] {
+            run.run(Time::ZERO + Duration::from_us(us), &mut trace)
+                .unwrap();
+            let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
+            windows.push(sender.cwnd(0).unwrap() / 1_460);
+        }
+        run.run(Time::MAX, &mut trace).unwrap();
+        let retransmits = trace.iter().find_map(|(.., record)| match record {
+            Record::Transport(tcp::Record::Done { retransmits, .. }) => Some(*retransmits),
+            _ => None,
+        });
+        (retransmits.unwrap(), windows)
+    };
+    let (retransmits, windows) = flow(2);
+    assert_eq!((retransmits, windows[1], windows[3]), (0, 16, 20));
+    assert!(windows[2] > 20);
+    assert!(flow(1).0 > 0);
 }

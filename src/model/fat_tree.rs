@@ -18,14 +18,14 @@ pub struct FatTree {
 }
 
 impl FatTree {
-    /// `k` is even. `stack` makes the transport and the application of each host from its
+    /// `k` is even. `host` makes the transport and the application of each host from its
     /// number. queues: of every switch port, then of every host port
     pub fn new<T: Transport, A: Application, S: Program<T::Header>>(
         network: &mut Network<T, A, S>,
         k: u32,
         (latency, link): (Duration, Link),
-        (switch, host): (&[Queue], &[Queue]),
-        mut stack: impl FnMut(u32) -> (T, A),
+        queues: (&[Queue], &[Queue]),
+        mut host: impl FnMut(u32) -> (T, A),
     ) -> Result<FatTree, NetworkError> {
         if k == 0 || !k.is_multiple_of(2) {
             return Err(NetworkError::FatTree(k));
@@ -38,16 +38,16 @@ impl FatTree {
             for _edge in 0..half {
                 let edge = network.switch(latency);
                 for up in &aggregation {
-                    network.link(edge, *up, link, switch)?;
+                    network.link(edge, *up, link, queues.0)?;
                 }
                 for _ in 0..half {
-                    let (transport, app) = stack(hosts.len() as u32);
-                    hosts.push(network.host(edge, link, (switch, host), transport, app)?);
+                    let (transport, app) = host(hosts.len() as u32);
+                    hosts.push(network.host(edge, link, queues, transport, app)?);
                 }
             }
             for (up, cores) in aggregation.iter().zip(cores.chunks(half as usize)) {
                 for core in cores {
-                    network.link(*up, *core, link, switch)?;
+                    network.link(*up, *core, link, queues.0)?;
                 }
             }
         }

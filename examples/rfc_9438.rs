@@ -14,7 +14,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::rfc_9438::{CUBIC, CUBIC_ALONE, TABLE_1, TABLE_2};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Speed};
+use margay::model::{Flow, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
 use std::num::NonZeroU64;
 
@@ -41,14 +41,11 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     // a segment out and its ACK back cross four links: what is left of the round trip
     // after their bytes is the delay of the cables
     let bytes = BYTE * (2 * u64::from(SEGMENT + HEADER) + 2 * u64::from(HEADER));
-    let link = Link {
-        speed: Speed::per_byte(BYTE),
-        preamble: 0,
-        ifg: 0,
-        delay: Duration::from_ps((rtt - bytes).as_ps() / 4),
-        loss: Loss::None,
-    };
-    let lost = Loss::Every(NonZeroU64::new(one_in).ok_or("one in none")?);
+    let link = Link::new(
+        Speed::per_byte(BYTE),
+        Duration::from_ps((rtt - bytes).as_ps() / 4),
+    );
+    let lost = LossModel::Every(NonZeroU64::new(one_in).ok_or("one in none")?);
     let config = Config {
         mss: SEGMENT,
         header: HEADER,
@@ -58,17 +55,17 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let tcp = || Tcp::new(config, growth);
-    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), tcp(), Arrivals)?;
+    let receiver = network.host(switch, link, (&ROOMY, &ROOMY), tcp(), ())?;
     // the way from the sender to the switch loses
     let links = [link, Link { loss: lost, ..link }];
-    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), Arrivals)?;
+    let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), ())?;
     let flow = Flow {
         dst: receiver,
         id: 0,
         size: 1 << 50,
     };
     network.start(Time::ZERO, sender, flow)?;
-    let Built { inputs, hosts, .. } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     let segment = u64::from(SEGMENT);
     // the first loss finds a window far above where it settles: let it come down
@@ -76,7 +73,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     let enough = warm + cycles * one_in * segment;
     let mut step = |until: u64, trace: &mut Vec<_>| -> Result<_, Box<dyn Error>> {
         loop {
-            let host = run.node(hosts[1]).host().ok_or("a host")?;
+            let host = run.node(nodes.hosts[1]).host().ok_or("a host")?;
             let done = host.transport().snd_una(0).unwrap_or(0);
             if done >= until {
                 return Ok((run.now(), done, host.port(0).counters()));
@@ -103,7 +100,8 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
         })
         .collect();
     let trips = (to - from).as_ps() as f64 / rtt.as_ps() as f64;
-    let share = (counted.lost - counters.lost) as f64 / (counted.packets - counters.packets) as f64;
+    let share = (counted.corrupted - counters.corrupted) as f64
+        / (counted.packets - counters.packets) as f64;
     Ok(Seen {
         window: (after - before) as f64 / segment as f64 / trips,
         one_in: 1.0 / share,

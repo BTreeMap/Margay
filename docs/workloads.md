@@ -40,6 +40,6 @@ The times between flows come from von Neumann's method ("Various techniques used
 
 ## What is not here
 
-- The two other files of HPCC's authors, `AliStorage2019.txt` and `GoogleRPC2008.txt`, and the five workloads of the Homa paper.
+- The two other files of HPCC's authors, `AliStorage2019.txt` and `GoogleRPC2008.txt`. The five workloads of the Homa paper are read from the files of its authors by [`examples/homa_2018.rs`](../reproductions/homa-2018/README.md).
 - Incast, requests with responses, and flows between chosen racks.
 - Completion times by flow size, which every result in [reproductions](../reproductions/README.md#next) reports.

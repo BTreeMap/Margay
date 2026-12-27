@@ -84,6 +84,21 @@ impl Directory {
         self.addresses(host).get(port as usize).copied()
     }
 
+    /// the ports of `from` that lead to `to`, where hosts have one port in a fabric of their
+    /// rack alone and another in that of all. every port both have, if no path is known, as
+    /// over circuits
+    pub fn ports(&self, from: HostId, to: HostId) -> impl Iterator<Item = u32> {
+        let leads = move || {
+            let ends = self.addresses(from).iter().zip(self.addresses(to));
+            ends.map(|(a, b)| self.paths(*a, *b) > 0)
+        };
+        let known = leads().any(|leads| leads);
+        let ports = (0..)
+            .zip(leads())
+            .filter(move |(_, leads)| *leads || !known);
+        ports.map(|(port, _)| port)
+    }
+
     /// the host that attaches at `address`
     pub fn host(&self, address: Address) -> Option<HostId> {
         let first = self.ports.get(address.switch as usize)?;
@@ -136,5 +151,24 @@ mod tests {
         assert_eq!(directory.paths(at(0, 0), at(1, 2)), 5);
         assert_eq!(directory.paths(at(0, 0), at(0, 1)), 1);
         assert_eq!(directory.paths(at(2, 0), at(0, 0)), 0);
+    }
+
+    /// hosts 0 and 1 share switch 0, hosts 2 and 3 switch 1, and all switch 2
+    #[test]
+    fn a_port_that_leads_nowhere_is_left_out() {
+        let hosts =
+            |shared| [0, 1, 2, 3].map(|host| vec![at(host / 2, host % 2), at(shared, host)]);
+        let ports = |directory: &Directory, from, to| -> Vec<u32> {
+            directory.ports(HostId(from), HostId(to)).collect()
+        };
+        let mut directory = Directory::new(&hosts(2), &[2, 2, 4], Multipath::Ecmp);
+        // no path is known yet
+        assert_eq!(ports(&directory, 0, 2), [0, 1]);
+        directory.set_paths(0, &[1, 0, 0]);
+        directory.set_paths(1, &[0, 1, 0]);
+        directory.set_paths(2, &[0, 0, 1]);
+        assert_eq!(ports(&directory, 0, 1), [0, 1]);
+        assert_eq!(ports(&directory, 0, 2), [1]);
+        assert_eq!(ports(&directory, 3, 1), [1]);
     }
 }

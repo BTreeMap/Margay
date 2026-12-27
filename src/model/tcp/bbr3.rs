@@ -7,7 +7,7 @@
 
 use super::Cause;
 use super::congestion::{
-    Ack, CongestionControl, Control, Delivery, Lost, RateSample, Repair, Window,
+    Ack, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample, Window,
 };
 use super::filter::Highest;
 use crate::kernel::{Duration, Time};
@@ -40,6 +40,7 @@ pub struct Config {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Mode {
     Startup,
     Drain,
@@ -66,7 +67,7 @@ pub struct Bbr3 {
     flow: u32,
     draws: u32,
     mode: Mode,
-    pace: Rate,
+    pacing_rate: Rate,
     seen_rtt: bool,
 
     /// highest of the previous probing cycle, and of this one
@@ -116,7 +117,7 @@ pub struct Bbr3 {
     /// the last probe ended where the one before had gone too high
     prev_probe_precautionary: bool,
 
-    repair: Repair,
+    ca_state: CaState,
     /// cwnd before the recovery or ProbeRTT
     prior_cwnd: u64,
     probe_rtt_cwnd: u64,
@@ -137,7 +138,7 @@ impl Bbr3 {
             flow: 0,
             draws: 0,
             mode: Mode::Startup,
-            pace: Rate(0),
+            pacing_rate: Rate(0),
             seen_rtt: false,
             max_bw: [Rate(0); 2],
             bw_shortterm: Rate(NO_BOUND),
@@ -172,7 +173,7 @@ impl Bbr3 {
             probe_stopping: false,
             prev_probe_too_high: false,
             prev_probe_precautionary: false,
-            repair: Repair::None,
+            ca_state: CaState::Open,
             prior_cwnd: 0,
             probe_rtt_cwnd: NO_BOUND,
             probe_rtt_done: None,
@@ -273,7 +274,7 @@ impl Bbr3 {
             self.rounds_since_probe += 1;
             self.round_start = true;
         }
-        if sample.rate >= self.max_bw() || !sample.limited {
+        if sample.rate >= self.max_bw() || !sample.app_limited {
             self.max_bw[1] = self.max_bw[1].max(sample.rate);
         }
         if !self.loss_round_start {
@@ -313,7 +314,7 @@ impl Bbr3 {
 
     /// whether three rounds have passed without a quarter more bandwidth
     fn check_full_bw(&mut self, sample: Option<RateSample>) {
-        let Some(sample) = sample.filter(|sample| !sample.limited) else {
+        let Some(sample) = sample.filter(|sample| !sample.app_limited) else {
             return;
         };
         if self.full_bw_now || !self.round_start {
@@ -329,7 +330,7 @@ impl Bbr3 {
 
     fn check_startup(&mut self, delivery: &Delivery) {
         let lossy = self.loss_round_start
-            && delivery.repair != Repair::None
+            && delivery.ca_state != CaState::Open
             && self.losses_in_round >= self.config.full_loss_count
             && delivery
                 .sample
@@ -443,7 +444,7 @@ impl Bbr3 {
         if self.probe_stopping && self.round_start {
             // what the probe sent has all been heard of
             (self.check_probe_loss, self.probe_stopping) = (false, false);
-            if self.in_probe_bw() && !sample.limited && self.max_bw[1] > Rate(0) {
+            if self.in_probe_bw() && !sample.app_limited && self.max_bw[1] > Rate(0) {
                 self.max_bw = [self.max_bw[1], Rate(0)];
             }
             if self.in_probe_bw() && self.prev_probe_precautionary && !self.prev_probe_too_high {
@@ -518,7 +519,7 @@ impl Bbr3 {
     }
 
     fn save_cwnd(&mut self, cwnd: u64) {
-        let kept = self.repair != Repair::None || self.mode == Mode::ProbeRtt;
+        let kept = self.ca_state != CaState::Open || self.mode == Mode::ProbeRtt;
         self.prior_cwnd = if kept {
             self.prior_cwnd.max(cwnd)
         } else {
@@ -534,11 +535,11 @@ impl Bbr3 {
         let (gain, _) = self.gains();
         if !self.seen_rtt {
             self.seen_rtt = true;
-            self.pace = Rate(part(Rate::per(cwnd, delivery.rtt).0, gain));
+            self.pacing_rate = Rate(part(Rate::per(cwnd, delivery.rtt).0, gain));
         }
         let pace = self.paced(self.bw(), gain);
-        if self.full_bw_reached || pace > self.pace {
-            self.pace = pace;
+        if self.full_bw_reached || pace > self.pacing_rate {
+            self.pacing_rate = pace;
         }
     }
 
@@ -569,12 +570,12 @@ impl CongestionControl for Bbr3 {
     fn start(&mut self, now: Time, flow: u32, window: &Window) -> Option<Rate> {
         self.flow = flow;
         (self.min_rtt_at, self.extra_acked_since) = (now, now);
-        self.pace = Rate(part(Rate::per(window.cwnd, NOMINAL_RTT).0, self.gains().0));
-        Some(self.pace)
+        self.pacing_rate = Rate(part(Rate::per(window.cwnd, NOMINAL_RTT).0, self.gains().0));
+        Some(self.pacing_rate)
     }
 
     /// `HandleLostPacket`
-    fn on_loss(&mut self, window: &Window, lost: &Lost) {
+    fn on_loss(&mut self, window: &Window, lost: &LostSegment) {
         if !self.loss_in_round {
             self.loss_round_ends = lost.delivered;
         }
@@ -584,7 +585,7 @@ impl CongestionControl for Bbr3 {
             return;
         }
         (self.prev_probe_too_high, self.check_probe_loss) = (true, false);
-        if !lost.limited {
+        if !lost.app_limited {
             // where in this segment the loss passed the threshold
             let (before, lost_before) = (lost.in_flight - lost.bytes, lost.lost - lost.bytes);
             let allowed = part(before, self.config.loss_thresh).saturating_sub(lost_before);
@@ -615,15 +616,15 @@ impl CongestionControl for Bbr3 {
         }
         self.update_pace(delivery, window.cwnd);
         let mut cwnd = window.cwnd;
-        let repaired = self.repair != Repair::None && delivery.repair == Repair::None;
+        let repaired = self.ca_state != CaState::Open && delivery.ca_state == CaState::Open;
         if repaired || was == Mode::ProbeRtt && self.mode != Mode::ProbeRtt {
             cwnd = cwnd.max(self.prior_cwnd);
         }
-        self.repair = delivery.repair;
+        self.ca_state = delivery.ca_state;
         Some(Control {
             cwnd: self.cwnd(delivery, cwnd),
-            pace: self.pace,
-            limited: self.mode == Mode::ProbeRtt,
+            pacing_rate: self.pacing_rate,
+            app_limited: self.mode == Mode::ProbeRtt,
         })
     }
 
@@ -632,9 +633,9 @@ impl CongestionControl for Bbr3 {
 
     fn reduce(&mut self, cause: Cause, window: &Window, _: u64, _: u64) -> u64 {
         self.save_cwnd(window.cwnd);
-        self.repair = match cause {
-            Cause::Timeout => Repair::Timeout,
-            _ => Repair::Fast,
+        self.ca_state = match cause {
+            Cause::Timeout => CaState::Loss,
+            _ => CaState::Recovery,
         };
         window.ssthresh
     }

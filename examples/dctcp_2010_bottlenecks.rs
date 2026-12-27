@@ -13,20 +13,14 @@
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
 use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
-use margay::model::{Arrivals, Device, Flow, HostId, Link, Loss, Marking, Network, Queue, Speed};
+use margay::model::{Device, Flow, HostId, Link, Marking, Network, Queue, Speed};
 use std::error::Error;
 
 /// the paper's switches have 4 MB
 const BUFFER: u64 = 4_000_000;
 /// 10 us, as in the example of ns-3 for this figure. the paper does not give its cables
 const CABLE: Duration = Duration::from_us(10);
-const HOST: Link = Link {
-    speed: Speed::gbps(1),
-    preamble: 0,
-    ifg: 0,
-    delay: CABLE,
-    loss: Loss::None,
-};
+const HOST: Link = Link::new(Speed::gbps(1), CABLE);
 const TRUNK: Link = Link {
     speed: Speed::gbps(10),
     ..HOST
@@ -46,12 +40,12 @@ type Rates = Result<[Vec<f64>; 3], Box<dyn Error>>;
 /// megabits a second on the wire from each sender of S1, S2 and S3, over the fifth second
 fn run(
     (preset, growth): (Config, Algorithm),
-    (delayed, patience): (Option<Duration>, Duration),
+    (delayed_ack, min_rto): (Option<Duration>, Duration),
 ) -> Rates {
     // the timers are the scenario's
     let config = Config {
-        delayed_ack: delayed,
-        min_rto: patience,
+        delayed_ack,
+        min_rto,
         ..preset
     };
     // the paper's thresholds: 20 packets at 1 Gb/s, 65 at 10 Gb/s
@@ -64,15 +58,7 @@ fn run(
     let second = network.switch(Duration::ZERO);
     network.link(first, second, TRUNK, &fast)?;
     let mut hosts = |switch, count: u32| -> Result<Vec<HostId>, Box<dyn Error>> {
-        let host = |_| {
-            network.host(
-                switch,
-                HOST,
-                (&slow, &ROOMY),
-                Tcp::new(config, growth),
-                Arrivals,
-            )
-        };
+        let host = |_| network.host(switch, HOST, (&slow, &ROOMY), Tcp::new(config, growth), ());
         Ok((0..count).map(host).collect::<Result<_, _>>()?)
     };
     let (s1, s2) = (hosts(first, 10)?, hosts(first, 20)?);
@@ -94,14 +80,14 @@ fn run(
     for (from, to) in s2.iter().zip(&r2) {
         start(from, to)?;
     }
-    let built = network.build()?;
+    let (inputs, nodes) = network.build()?;
     // hosts are numbered as they were made
     let groups: [&[NodeId]; 3] = [
-        &built.hosts[..10],
-        &built.hosts[10..30],
-        &built.hosts[30..40],
+        &nodes.hosts[..10],
+        &nodes.hosts[10..30],
+        &nodes.hosts[30..40],
     ];
-    let mut run = Parallel::new(built.inputs, 1);
+    let mut run = Parallel::new(inputs, 1);
     let sent = |run: &Parallel<Device<Tcp>>, host: &NodeId| {
         let host = run.node(*host).host().ok_or("a host")?;
         Ok::<u64, Box<dyn Error>>(host.port(0).counters().bytes)
@@ -130,11 +116,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let timers = match &args[1..] {
         [] => (None, dctcp_2010::MIN_RTO),
-        [wait, patience] => (
-            Some(Duration::from_ms(wait.parse()?)),
-            Duration::from_ms(patience.parse()?),
+        [delayed_ack, min_rto] => (
+            Some(Duration::from_ms(delayed_ack.parse()?)),
+            Duration::from_ms(min_rto.parse()?),
         ),
-        _ => return Err("usage: dctcp_2010_bottlenecks [wait_ms patience_ms]".into()),
+        _ => return Err("usage: dctcp_2010_bottlenecks [delayed_ack_ms min_rto_ms]".into()),
     };
     // the paper's sender, an acknowledgement counted for the two segments it may cover
     let pairs = Algorithm::Reno(Reno::new(Increase::PerAck, 2));

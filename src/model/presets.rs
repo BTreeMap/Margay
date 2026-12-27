@@ -14,6 +14,7 @@ pub mod dcqcn_2015;
 pub mod dctcp_2010;
 pub mod draft_ietf_ccwg_bbr_07;
 pub mod enachescu_2006;
+pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod linux_6_18;
@@ -28,6 +29,7 @@ pub mod opera_sim_c098613;
 pub mod pfabric_2013;
 pub mod retcp_2020;
 pub mod rfc_9438;
+pub mod tdtcp_2022;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
 pub mod ue_1_1;
@@ -50,7 +52,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 28] = [
+pub const ALL: [&Source; 30] = [
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
     &c_through_2010::SOURCE,
@@ -60,6 +62,7 @@ pub const ALL: [&Source; 28] = [
     &dctcp_2010::SOURCE,
     &draft_ietf_ccwg_bbr_07::SOURCE,
     &enachescu_2006::SOURCE,
+    &homa_2018::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &linux_6_18::SOURCE,
@@ -74,6 +77,7 @@ pub const ALL: [&Source; 28] = [
     &pfabric_2013::SOURCE,
     &retcp_2020::SOURCE,
     &rfc_9438::SOURCE,
+    &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
     &ue_1_1::SOURCE,

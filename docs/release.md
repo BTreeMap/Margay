@@ -10,17 +10,19 @@ A published version is final. crates.io takes each version number once, and a ya
 
 ## What each job may do
 
-This table lists the three jobs of `.github/workflows/ci.yml` and the permission each holds.
+This table lists the jobs of `.github/workflows/ci.yml` and the permission each holds.
 
 | Job | Permission | What it does |
 | --- | --- | --- |
 | `check` | Read the repository | Formats, lints, tests, builds the documentation, and builds the crate from its packed files |
+| `proofs` | Read the repository | Runs Verus on the part of the kernel that is proved |
+| `astra-sim` | Read the repository | Builds ASTRA-sim with margay and runs a collective. No other job waits for it |
 | `publish` | Ask GitHub for an identity token | Trades the token at crates.io for a publish token, packs the commit and uploads it |
 | `release` | Write repository contents | Makes the GitHub release, and with it the tag, at the run's commit |
 
-`check` runs code from elsewhere: build scripts and macros of dependencies, and tests. It holds no secret and cannot write.
+The first three run code from elsewhere: Verus, ASTRA-sim, and tests. They hold no secret and cannot write.
 
-`publish` and `release` run only for `main` of `BTreeMap/Margay`, after `check` passed. They compile nothing and run no test. `cargo publish --no-verify` packs the files of the commit that `check` built. `publish` uses one action, `rust-lang/crates-io-auth-action` from the crates.io team, pinned by commit, because GitHub gives the identity token to actions only. `release` uses `gh` as the runner has it.
+`publish` and `release` run only for `main` of `BTreeMap/Margay`, after `check` and `proofs` passed. They compile nothing and run no test. `cargo publish --no-verify` packs the files of the commit that `check` built. `publish` uses one action, `rust-lang/crates-io-auth-action` from the crates.io team, pinned by commit, because GitHub gives the identity token to actions only. `release` uses `gh` as the runner has it.
 
 The GitHub release has notes and no files. The crate is on crates.io, and it names its commit in `.cargo_vcs_info.json`.
 

@@ -4,22 +4,17 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::program::demand::{Decided, Demand, Plan, Rack, Start, greedy};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::program::demand::{Config, DemandAware, NewMatching, Rack, Start, greedy};
 use margay::model::{
-    Arrivals, Device, Flow, HostId, Link, Loss, Network, OcsCounters, OpenLoop, Queue, Random,
-    Record, Speed, WhileDown, open_loop,
+    Device, Flow, HostId, Link, Network, OcsCounters, OpenLoop, Queue, Random, Record, Speed,
+    WhileDown, open_loop,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
 
 /// 800 Gb/s
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: Loss::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 /// a packet of 1,000 bytes: 936 of payload
@@ -29,8 +24,12 @@ const DARK: Duration = Duration::from_us(1);
 const PERIOD: Duration = Duration::from_us(2);
 const DRAIN: Duration = Duration::from_ns(300);
 
-type Program = Demand<open_loop::Segment>;
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, Decided>)>;
+type Program = DemandAware<open_loop::Segment>;
+type Trace = Vec<(
+    Time,
+    NodeId,
+    Record<open_loop::Done, Infallible, NewMatching>,
+)>;
 
 struct Ran {
     /// flows by sender and id, with when each had arrived
@@ -42,20 +41,20 @@ struct Ran {
 /// racks of one host, a controller, and for `uplinks` a packet switch between the racks.
 /// each flow is a rack, another, and packets, from time zero
 fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u64)]) -> Ran {
-    let mut network: Network<OpenLoop, Arrivals, Program> = Network::with_program(
+    let mut network: Network<OpenLoop, (), Program> = Network::with_program(
         1,
-        Demand::new(Plan {
+        DemandAware::new(Config {
             controller: (0, 0),
             racks: Vec::new(),
             period: PERIOD,
             drain,
-            room: u64::MAX,
+            voq_size: u64::MAX,
             class: 0,
-            choose: greedy,
+            matching: greedy,
         }),
     );
     let ocs = network.ocs(DARK);
-    network.see_light(ocs, WhileDown::Hold).unwrap();
+    network.detect_loss_of_signal(ocs, WhileDown::Hold).unwrap();
     let controller = network.switch(LATENCY);
     let core = uplinks.map(|link| (network.switch(LATENCY), link));
     let mut plan = Vec::new();
@@ -63,7 +62,7 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         let rack = network.switch(LATENCY);
         let host = OpenLoop::new(1_000, 64, 1, false);
         network
-            .host(rack, LINK, (&ROOMY, &ROOMY), host, Arrivals)
+            .host(rack, LINK, (&ROOMY, &ROOMY), host, ())
             .unwrap();
         network.link(controller, rack, LINK, &ROOMY).unwrap();
         let there = network.fiber(rack, ocs, LINK, &ROOMY, Duration::ZERO);
@@ -76,20 +75,20 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
             fiber: (2, there.unwrap()),
             uplink: core.map(|_| 3),
         });
-        network.tell(Time::ZERO, rack, Start).unwrap();
+        network.program_input(Time::ZERO, rack, Start).unwrap();
     }
-    network.manage(controller, ocs, LINK).unwrap();
+    network.management_link(controller, ocs, LINK).unwrap();
     // reports are there 261 ns after they leave
     let start = Time::ZERO + Duration::from_ns(300);
-    network.tell(start, controller, Start).unwrap();
-    network.program(Demand::new(Plan {
+    network.program_input(start, controller, Start).unwrap();
+    network.program(DemandAware::new(Config {
         controller: (controller.0, racks),
         racks: plan,
         period: PERIOD,
         drain,
-        room: u64::MAX,
+        voq_size: u64::MAX,
         class: 0,
-        choose: greedy,
+        matching: greedy,
     }));
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {
@@ -99,21 +98,21 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         };
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run: Both<Device<_, _, _>> = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run: Both<Device<_, _, _>> = Both::with_checksum(inputs);
     let mut trace = Trace::new();
     run.run(Time::ZERO + Duration::from_ms(1), &mut trace)
         .unwrap();
     let mut ran = Ran {
         done: Vec::new(),
         decided: Vec::new(),
-        counters: run.node(built.ocs[0]).ocs().unwrap().counters(),
+        counters: run.node(nodes.ocs[0]).ocs().unwrap().counters(),
     };
     for (time, _, record) in trace {
         match record {
             Record::Transport(done) => ran.done.push((done.src.0, done.flow, time)),
-            Record::Program(Decided(circuits)) => ran.decided.push((time, circuits)),
-            other => assert!(ran.counters.lost > 0, "{other:?}"),
+            Record::Program(NewMatching(circuits)) => ran.decided.push((time, circuits)),
+            other => assert!(ran.counters.no_circuit > 0, "{other:?}"),
         }
     }
     ran
@@ -133,7 +132,7 @@ fn a_circuit_comes_when_asked_for() {
     let circuits = vec![Some(1), Some(0), None, None];
     let decided = Time::ZERO + Duration::from_ns(2_300);
     assert_eq!(ran.decided, [(decided, circuits)]);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (500, 0));
+    assert_eq!((ran.counters.packets, ran.counters.no_circuit), (500, 0));
 }
 
 /// at the first report rack 0 holds 170 packets for rack 2, and rack 3 holds 100 for rack 1:
@@ -149,9 +148,9 @@ fn racks_stop_before_a_circuit_moves() {
     assert_eq!(done, [(0, 0), (0, 1), (3, 2)]);
     assert_eq!(ran.decided[0].1, [Some(2), Some(3), Some(0), Some(1)]);
     assert!(ran.decided.len() > 1);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (1_000, 0));
+    assert_eq!((ran.counters.packets, ran.counters.no_circuit), (1_000, 0));
     let hasty = run(4, Duration::ZERO, None, &flows);
-    assert!(hasty.counters.lost > 0);
+    assert!(hasty.counters.no_circuit > 0);
 }
 
 /// with a packet switch at a tenth of the speed between the racks. rack 0 sends a packet
@@ -167,7 +166,10 @@ fn what_has_no_circuit_goes_over_packet_switches() {
     let ran = run(3, DRAIN, Some(slow), &[(0, 1, 5_000), (2, 1, 100)]);
     assert_eq!(ran.done.len(), 2);
     assert_eq!(ran.decided.len(), 1);
-    assert_eq!((ran.counters.packets, ran.counters.lost), (5_000 - 33, 0));
+    assert_eq!(
+        (ran.counters.packets, ran.counters.no_circuit),
+        (5_000 - 33, 0)
+    );
 }
 
 /// the racks and circuits as an input-queued switch, worked out apart from margay: by rack
@@ -288,7 +290,11 @@ fn racks_and_circuits_are_an_input_queued_switch() {
             }
         }
         let ran = run(6, DRAIN, None, &flows);
-        assert_eq!((ran.done.len(), ran.counters.lost), (36, 0), "seed {seed}");
+        assert_eq!(
+            (ran.done.len(), ran.counters.no_circuit),
+            (36, 0),
+            "seed {seed}"
+        );
         let mut done = ran.done;
         done.sort_unstable_by_key(|(_, id, _)| *id);
         let ends: Vec<Time> = done.iter().map(|(.., time)| *time).collect();

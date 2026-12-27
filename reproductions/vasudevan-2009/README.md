@@ -1,6 +1,6 @@
 # TCP incast
 
-A client that reads a block from many servers at once overflows the port in front of it, and a server that loses the end of what it sent waits for its RTO while all others wait for it. [Vasudevan et al.](https://www.pdl.cmu.edu/ftp/Storage/sigcomm147-vasudevan.pdf) (SIGCOMM 2009) show in ns-2 and on clusters that the goodput then collapses, and that a least RTO near the RTT cures it. Both hold in margay and in a new run on ns-2.35.
+A client that reads a block from many servers at once overflows the port in front of it, and a server that loses the end of what it sent waits for its RTO while all others wait for it. [Vasudevan et al.](https://www.pdl.cmu.edu/ftp/Storage/sigcomm147-vasudevan.pdf) (SIGCOMM 2009) show in ns-2 and on clusters that the goodput then collapses, and that a minimum RTO near the RTT cures it. Both hold in margay and in a new run on ns-2.35.
 
 ## What was run
 
@@ -30,7 +30,7 @@ With an RTO of 200 ms margay collapses from two servers on, and ns-2 not always.
 
 ## What this added
 
-- `Config::persistent`: a connection that carries one flow after another.
+- `Config::persistent_connections`: a connection that carries one flow after another.
 - A window grows only while at least half of it is used, as RFC 7661 has it. Before, a sender alone on the link left each block with a window of hundreds of packets, all of which it sent at once into the next.
 
 ## To run it again

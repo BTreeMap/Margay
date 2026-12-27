@@ -7,6 +7,7 @@ use crate::model::{Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Spraying {
     /// 3.6.16.3: every EV once, then all again in another order
     Oblivious,
@@ -31,6 +32,7 @@ pub enum Spraying {
 
 /// what became of a packet
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Feedback {
     Good,
     Marked,
@@ -94,9 +96,10 @@ struct Bad {
 }
 
 impl Paths {
-    /// `evs`: how many to use at a time. `multipath` and `paths`: what an entropy value
-    /// means to the switches, and the shortest paths to the receiver. with source routing an
-    /// EV is a path, and each path has as many EVs as any other
+    /// `evs`: how many to use at a time, 0 on a port that does not lead to the receiver.
+    /// `multipath` and `paths`: what an entropy value means to the switches, and the shortest
+    /// paths to the receiver. with source routing an EV is a path, and each path has as many
+    /// EVs as any other
     pub fn new(
         spraying: Spraying,
         evs: u16,
@@ -109,14 +112,14 @@ impl Paths {
         };
         let count = evs.saturating_add(spares);
         let (known, count) = match multipath {
-            Multipath::Ecmp | Multipath::RoundRobin => (Evs::From(random.next() as u32), count),
-            Multipath::SourceRouting => {
+            Multipath::SourceRouting if count > 0 => {
                 let routed = sample(count.into(), paths.max(1), random);
                 let each = usize::from(count) / routed.len();
                 let listed: Box<[u32]> = vec![routed; each].concat().into();
                 let count = listed.len() as u16;
                 (Evs::Listed(listed), count)
             }
+            _ => (Evs::From(random.next() as u32), count),
         };
         let wanted = evs.min(count);
         Paths {
@@ -226,7 +229,7 @@ impl Paths {
         true
     }
 
-    /// false if every EV has lost a packet and none has passed its probes since
+    /// false if there is no EV, or each has lost a packet and none has passed its probes since
     pub fn usable(&self) -> bool {
         !self.in_use.is_empty()
     }

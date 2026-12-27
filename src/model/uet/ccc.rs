@@ -151,14 +151,8 @@ impl Ccc {
     }
 
     /// credit_target for a Credit Request CP: there is no credit, and the receiver does not
-    /// know how much is wanted, or has given none for as long as `patience`
-    pub fn ask(
-        &mut self,
-        config: &Config,
-        now: Time,
-        patience: Duration,
-        busy: usize,
-    ) -> Option<u32> {
+    /// know how much is wanted, or has given none for as long as `rto`
+    pub fn ask(&mut self, config: &Config, now: Time, rto: Duration, busy: usize) -> Option<u32> {
         let (credit, limits) = self.credit.as_ref().zip(config.rccc.as_ref())?;
         if self.backlog == 0 || credit.has_some() {
             self.dry = None;
@@ -168,7 +162,7 @@ impl Ccc {
         let credit = self.credit.as_mut()?;
         let news = credit.ask(limits, useful, busy);
         match self.dry {
-            Some(since) if since + patience <= now => {
+            Some(since) if since + rto <= now => {
                 self.dry = Some(now);
                 Some(credit.tell(limits, useful, busy))
             }

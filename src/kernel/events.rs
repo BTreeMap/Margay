@@ -5,18 +5,20 @@
 use super::calendar::Calendar;
 use super::error::Rule;
 use super::inputs::Edge;
-use super::node::{Outgoing, rank};
+use super::node::{OutEdge, rank};
 use super::time::{Duration, Time};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) enum Events<M, T> {
     Queue(Queue<M, T>),
     Cells(Cells<M, T>),
 }
 
 /// a message on its way: where it goes, from which source, when it is there
+#[derive(Clone, Copy)]
 pub(super) struct Arrival {
     pub(super) thread: u32,
     pub(super) place: u32,
@@ -32,7 +34,7 @@ impl<M, T> Events<M, T> {
                 let Arrival {
                     place, rank, time, ..
                 } = arrival;
-                queue.push(time, place, rank, Payload::Message(message));
+                queue.push(time, place, rank, Source::Message(message));
             }
             Events::Cells(cells) if arrival.thread == cells.thread => {
                 cells.message(&arrival, message);
@@ -44,22 +46,24 @@ impl<M, T> Events<M, T> {
     #[inline(always)]
     pub(super) fn timer(&mut self, time: u64, place: u32, timer: T) {
         match self {
-            Events::Queue(queue) => queue.push(time, place, rank::TIMER, Payload::Timer(timer)),
+            Events::Queue(queue) => queue.push(time, place, rank::TIMER, Source::Timer(timer)),
             Events::Cells(cells) => cells.timer(time, place, timer),
         }
     }
 }
 
 /// the edges of the nodes of one thread
-pub(super) struct Wires {
+#[derive(Clone)]
+pub(super) struct Edges {
     /// per node: its thread, and its place there
     home: Arc<[(u32, u32)]>,
     /// edges of the node at place `p`: `edges[first[p]..first[p + 1]]`
     first: Vec<u32>,
-    edges: Vec<Wire>,
+    edges: Vec<EdgeState>,
 }
 
-struct Wire {
+#[derive(Clone, Copy)]
+struct EdgeState {
     minimum: u64,
     /// arrival of the last message
     last: u64,
@@ -69,9 +73,9 @@ struct Wire {
     rank: u32,
 }
 
-impl Wires {
-    pub(super) fn new(home: Arc<[(u32, u32)]>) -> Wires {
-        Wires {
+impl Edges {
+    pub(super) fn new(home: Arc<[(u32, u32)]>) -> Edges {
+        Edges {
             home,
             first: vec![0],
             edges: Vec::new(),
@@ -80,7 +84,7 @@ impl Wires {
 
     /// the node of the next place, with its edges
     pub(super) fn node(&mut self, edges: &[Edge]) {
-        self.edges.extend(edges.iter().map(|edge| Wire {
+        self.edges.extend(edges.iter().map(|edge| EdgeState {
             minimum: edge.minimum,
             last: 0,
             to: edge.to,
@@ -95,10 +99,13 @@ impl Wires {
     pub(super) fn send(
         &mut self,
         (place, now): (u32, u64),
-        (number, member): (Outgoing, u32),
+        (number, member): (OutEdge, u32),
         delay: Duration,
     ) -> Result<Arrival, Rule> {
-        let time = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
+        let time = now.saturating_add(delay.as_ps());
+        if time == NEVER {
+            return Err(Rule::TimeOverflow);
+        }
         let (first, end) = (self.first[place as usize], self.first[place as usize + 1]);
         if number.0 >= end - first {
             return Err(Rule::NoSuchEdge(number));
@@ -137,24 +144,27 @@ impl Wires {
     }
 }
 
-pub(super) enum Payload<M, T> {
+#[derive(Clone)]
+pub(super) enum Source<M, T> {
     Message(M),
     Timer(T),
 }
 
 /// all events to come, least first
+#[derive(Clone)]
 pub(super) struct Queue<M, T> {
     pending: BinaryHeap<Pending<M, T>>,
     pushed: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct Pending<M, T> {
     pub(super) time: u64,
     pub(super) place: u32,
     pub(super) rank: u32,
     /// in the order pushed, which for one source is the order sent
     order: u64,
-    pub(super) payload: Payload<M, T>,
+    pub(super) source: Source<M, T>,
 }
 
 impl<M, T> Queue<M, T> {
@@ -165,14 +175,14 @@ impl<M, T> Queue<M, T> {
         }
     }
 
-    fn push(&mut self, time: u64, place: u32, rank: u32, payload: Payload<M, T>) {
+    fn push(&mut self, time: u64, place: u32, rank: u32, source: Source<M, T>) {
         self.pushed += 1;
         self.pending.push(Pending {
             time,
             place,
             rank,
             order: self.pushed,
-            payload,
+            source,
         });
     }
 
@@ -217,21 +227,37 @@ impl<M, T> Eq for Pending<M, T> {}
 /// in which the node gets them
 pub(super) type Key = (u64, u64);
 
+/// the time of what is not to come. no event is at it
+pub(super) const NEVER: u64 = u64::MAX;
+
 /// what one node has to come
-struct Cell<M, T> {
-    /// least time of an event to come
-    next: Option<u64>,
+#[derive(Clone)]
+pub(super) struct Cell<M, T> {
+    /// the least time of an event
+    next: u64,
     /// the pass the calendar has the node for. an event from `from` on is in time for it
     pass: u64,
     from: u64,
-    /// in the order they were sent to it. none in place of one delivered in this visit
-    messages: Vec<(u64, u32, Option<M>)>,
+    /// with their times, in the order they were sent to it
+    messages: Vec<(u64, Slot<M>)>,
     /// the first to go off is kept here: most nodes have one, and a heap is a cache miss
     timer: Option<Set<T>>,
     later: BinaryHeap<Set<T>>,
     timers_set: u64,
 }
 
+/// an `Option` would keep its tag in a field of the message, and a word that is written in
+/// parts and then read whole holds up the processor
+#[derive(Clone)]
+#[repr(u32)]
+enum Slot<M> {
+    /// the node got it in this visit
+    Taken,
+    /// with its rank
+    Due(u32, M),
+}
+
+#[derive(Clone)]
 struct Set<T> {
     time: u64,
     order: u64,
@@ -258,17 +284,45 @@ impl<T> PartialEq for Set<T> {
 
 impl<T> Eq for Set<T> {}
 
+impl<M, T> Cell<M, T> {
+    #[inline(always)]
+    pub(super) fn next_timer(&self) -> u64 {
+        self.timer.as_ref().map_or(NEVER, |set| set.time)
+    }
+
+    #[inline(always)]
+    pub(super) fn pop_timer(&mut self) -> Option<T> {
+        let first = self.timer.take();
+        if !self.later.is_empty() {
+            self.timer = self.later.pop();
+        }
+        first.map(|set| set.timer)
+    }
+
+    /// the message of a key. each once
+    #[inline(always)]
+    pub(super) fn take(&mut self, (_, key): Key) -> M {
+        let (_, slot) = &mut self.messages[key as u32 as usize];
+        match std::mem::replace(slot, Slot::Taken) {
+            Slot::Due(_, message) => message,
+            Slot::Taken => unreachable!("a key is taken once"),
+        }
+    }
+}
+
 /// what the nodes of one thread have to come, by place
+#[derive(Clone)]
 pub(super) struct Cells<M, T> {
     thread: u32,
     cells: Vec<Cell<M, T>>,
     pub(super) calendar: Calendar,
+    /// messages past `horizon`. a visit looks at every message of a cell, and thousands are
+    /// under way to the end of a long link
+    far: Queue<M, T>,
+    horizon: u64,
     /// per thread: messages to its nodes
     pub(super) away: Vec<Vec<(Arrival, M)>>,
 }
-
-/// no pass
-const NEVER: u64 = u64::MAX;
 
 impl<M, T> Cells<M, T> {
     pub(super) fn new(
@@ -278,9 +332,9 @@ impl<M, T> Cells<M, T> {
         calendar: Calendar,
     ) -> Cells<M, T> {
         let cell = || Cell {
-            next: None,
+            next: NEVER,
             pass: NEVER,
-            from: u64::MAX,
+            from: NEVER,
             messages: Vec::new(),
             timer: None,
             later: BinaryHeap::new(),
@@ -290,6 +344,8 @@ impl<M, T> Cells<M, T> {
             thread,
             cells: (0..nodes).map(|_| cell()).collect(),
             calendar,
+            far: Queue::new(),
+            horizon: 0,
             away: (0..threads).map(|_| Vec::new()).collect(),
         }
     }
@@ -300,10 +356,13 @@ impl<M, T> Cells<M, T> {
         let Arrival {
             place, rank, time, ..
         } = *arrival;
+        if time > self.horizon {
+            return self.far.push(time, place, rank, Source::Message(message));
+        }
         let cell = &mut self.cells[place as usize];
-        cell.messages.push((time, rank, Some(message)));
-        if cell.next.is_none_or(|next| time < next) {
-            cell.next = Some(time);
+        cell.messages.push((time, Slot::Due(rank, message)));
+        if time < cell.next {
+            cell.next = time;
             if time < cell.from {
                 self.list(place, time);
             }
@@ -321,6 +380,35 @@ impl<M, T> Cells<M, T> {
             Some(first) if time < first.time => cell.later.push(std::mem::replace(first, set)),
             Some(_) => cell.later.push(set),
         }
+    }
+
+    /// goes on to `pass`. there is nothing to do in the passes before it
+    pub(super) fn turn(&mut self, pass: u64) {
+        self.calendar.turn(pass);
+        self.horizon = self.calendar.bounds.horizon(pass);
+        // before this pass sends anything: of two messages that arrive over one edge at one
+        // time, the one sent first is in the cell first
+        while let Some((time, _)) = self.far.peek()
+            && time <= self.horizon
+            && let Some(event) = self.far.pop()
+        {
+            let arrival = Arrival {
+                thread: self.thread,
+                place: event.place,
+                rank: event.rank,
+                time,
+            };
+            if let Source::Message(message) = event.source {
+                self.message(&arrival, message);
+            }
+        }
+    }
+
+    /// the first pass from `pass` on that has something to do
+    pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
+        let far = self.far.peek();
+        let far = far.map(|(time, _)| self.calendar.bounds.sees(time).max(pass));
+        self.calendar.soonest(pass).into_iter().chain(far).min()
     }
 
     /// has the calendar visit the node in the first pass that covers `time`
@@ -342,11 +430,11 @@ impl<M, T> Cells<M, T> {
     pub(super) fn open(&mut self, place: u32, limit: u64, batch: &mut Vec<Key>) {
         let cell = &mut self.cells[place as usize];
         batch.clear();
-        let mut next = None::<u64>;
-        for (at, (time, rank, _)) in (0..).zip(&cell.messages) {
+        let mut next = NEVER;
+        for (at, (time, slot)) in (0..).zip(&cell.messages) {
             if *time > limit {
-                next = Some(next.map_or(*time, |next| next.min(*time)));
-            } else {
+                next = next.min(*time);
+            } else if let Slot::Due(rank, _) = slot {
                 batch.push((*time, u64::from(*rank) << 32 | at));
             }
         }
@@ -356,13 +444,13 @@ impl<M, T> Cells<M, T> {
     }
 
     /// ends a visit. `input`: time of the next input event
-    pub(super) fn close(&mut self, place: u32, input: Option<u64>) {
+    pub(super) fn close(&mut self, place: u32, input: u64) {
         let cell = &mut self.cells[place as usize];
-        cell.messages.retain(|(.., message)| message.is_some());
-        let timer = cell.timer.as_ref().map(|set| set.time);
-        cell.next = [cell.next, timer, input].into_iter().flatten().min();
-        (cell.pass, cell.from) = (NEVER, u64::MAX);
-        if let Some(next) = cell.next {
+        let due = |slot: &Slot<M>| matches!(slot, Slot::Due(..));
+        cell.messages.retain(|(_, slot)| due(slot));
+        let next = cell.next.min(cell.next_timer()).min(input);
+        (cell.next, cell.pass, cell.from) = (next, NEVER, NEVER);
+        if next < NEVER {
             self.list(place, next);
         }
     }
@@ -372,16 +460,18 @@ impl<M, T> Cells<M, T> {
         self.calendar.restart(base);
         for place in 0..self.cells.len() as u32 {
             let cell = &mut self.cells[place as usize];
-            (cell.pass, cell.from) = (NEVER, u64::MAX);
-            if let Some(next) = cell.next {
+            (cell.pass, cell.from) = (NEVER, NEVER);
+            let next = cell.next;
+            if next < NEVER {
                 self.list(place, next);
             }
         }
     }
 
-    /// says when the first input event of a node is, before the run
+    /// the node has an input event at `time`. between runs
     pub(super) fn expect(&mut self, place: u32, time: u64) {
-        self.cells[place as usize].next = Some(time);
+        let next = &mut self.cells[place as usize].next;
+        *next = time.min(*next);
     }
 
     /// the node gets nothing more
@@ -390,33 +480,17 @@ impl<M, T> Cells<M, T> {
         cell.messages.clear();
         cell.timer = None;
         cell.later.clear();
-        cell.next = None;
+        cell.next = NEVER;
     }
 
     pub(super) fn least(&self) -> Option<u64> {
-        self.cells.iter().filter_map(|cell| cell.next).min()
+        let near = self.cells.iter().map(|cell| cell.next);
+        let far = self.far.peek().map(|(time, _)| time);
+        near.chain(far).min().filter(|time| *time < NEVER)
     }
 
     #[inline(always)]
-    pub(super) fn next_timer(&self, place: u32) -> Option<u64> {
-        let first = self.cells[place as usize].timer.as_ref();
-        first.map(|set| set.time)
-    }
-
-    #[inline(always)]
-    pub(super) fn pop_timer(&mut self, place: u32) -> Option<T> {
-        let cell = &mut self.cells[place as usize];
-        let first = cell.timer.take();
-        if !cell.later.is_empty() {
-            cell.timer = cell.later.pop();
-        }
-        first.map(|set| set.timer)
-    }
-
-    /// the message of `key`, and its rank
-    #[inline(always)]
-    pub(super) fn take(&mut self, place: u32, key: Key) -> Option<(u32, M)> {
-        let (_, rank, message) = &mut self.cells[place as usize].messages[key.1 as u32 as usize];
-        Some((*rank, message.take()?))
+    pub(super) fn cell(&mut self, place: u32) -> &mut Cell<M, T> {
+        &mut self.cells[place as usize]
     }
 }

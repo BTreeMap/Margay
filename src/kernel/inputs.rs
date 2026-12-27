@@ -1,7 +1,7 @@
 //! all a run starts from: nodes, edges, input events. checked as given
 
 use super::error::InputError;
-use super::node::{Incoming, Node, NodeId, Outgoing, rank};
+use super::node::{InEdge, Node, NodeId, OutEdge, rank};
 use super::time::{Duration, Time};
 
 /// a copy runs the same
@@ -31,6 +31,12 @@ pub(super) struct Edge {
     /// place of the edge among the sources of the nodes it leads to
     pub(super) rank: u32,
     pub(super) minimum: u64,
+}
+
+/// picoseconds of a time that an event can be at
+pub(super) fn instant(time: Time) -> Result<u64, InputError> {
+    let time = (time < Time::MAX).then_some(time.as_ps());
+    time.ok_or(InputError::TimeOverflow)
 }
 
 /// edges grouped by sender: those of node `n` are `edges[first[n]..first[n + 1]]`
@@ -96,7 +102,7 @@ impl<N: Node> Inputs<N> {
         from: NodeId,
         to: impl Into<Nodes>,
         minimum: Duration,
-    ) -> Result<(Outgoing, Incoming), InputError> {
+    ) -> Result<(OutEdge, InEdge), InputError> {
         let Nodes(to, count) = to.into();
         self.known(from)?;
         self.known(to)?;
@@ -123,13 +129,13 @@ impl<N: Node> Inputs<N> {
             minimum: minimum.as_ps(),
         };
         self.edges.push((from.0, edge));
-        Ok((Outgoing(out), Incoming(number)))
+        Ok((OutEdge(out), InEdge(number)))
     }
 
     /// simultaneous input events of a node keep the order given
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         self.known(node)?;
-        self.events.push((time.as_ps(), node.0, input));
+        self.events.push((instant(time)?, node.0, input));
         Ok(())
     }
 

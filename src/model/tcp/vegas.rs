@@ -21,10 +21,11 @@ pub struct Config {
 
 /// which RTT of a window is compared with the lowest ever
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Rtt {
     /// Linux and ns-3. it sees the queue at its shortest, so that more is queued than asked.
     /// a window with two RTTs or fewer is not compared, and the next grows as Reno's
-    Least,
+    Min,
     /// ns-2
     Mean,
 }
@@ -81,14 +82,14 @@ impl CongestionControl for Vegas {
             return;
         }
         let rtt = match self.config.rtt {
-            Rtt::Least => self.least.as_ps(),
+            Rtt::Min => self.least.as_ps(),
             Rtt::Mean => self.sum / u64::from(self.count),
         };
         let part = u128::from(*cwnd) * u128::from(self.base_rtt.as_ps());
         let unqueued = (part / u128::from(rtt.max(1))) as u64;
         let queued = *cwnd - unqueued;
         let segments = |count: u32| u64::from(count) * ack.mss;
-        let blind = self.config.rtt == Rtt::Least && self.count <= 2;
+        let blind = self.config.rtt == Rtt::Min && self.count <= 2;
         if slow_start {
             if !blind && queued > segments(self.config.gamma) {
                 *cwnd = (*cwnd).min(unqueued + ack.mss);
@@ -167,10 +168,10 @@ mod tests {
         assert_eq!(window.cwnd, 20 * MSS);
         vegas.on_ack(&mut window, &ack(100, 20 * MSS));
         assert_eq!((window.cwnd, window.ssthresh), (17 * MSS, 17 * MSS));
-        // by the least RTT, a window with two samples grows whatever they say, and one with
+        // by the minimum RTT, a window with two samples grows whatever they say, and one with
         // three shrinks
         let least = Config {
-            rtt: Rtt::Least,
+            rtt: Rtt::Min,
             ..config
         };
         for (samples, after) in [(2, 11), (3, 9)] {

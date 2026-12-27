@@ -1,18 +1,15 @@
-//! the network `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts per
-//! leaf. every host sends one flow to the host half the network away, each packet on
+//! what benchmarks share. each uses a part of it.
+//! `network`, which `clos` and `floor` run: two tiers at 800 Gb/s, as many spines as hosts
+//! per leaf. every host sends one flow to the host half the network away, each packet on
 //! its own path
+#![allow(dead_code)]
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::{Flow, Link, Network, OpenLoop, Queue};
 use std::time::Instant;
 
-pub const HOST: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: Loss::None,
-};
+pub const HOST: Link = ethernet(800, Duration::from_ns(10));
 /// a host acts on a packet 500 ns after its last bit: a NIC and the bus behind it
 pub const TO_HOST: Link = Link {
     delay: Duration::from_ns(510),
@@ -31,7 +28,7 @@ pub const SEED: u64 = 1;
 
 /// spines are switches 0 to `each`, leaves follow. leaf port `s` goes to spine `s`, port
 /// `each + h` to its host `h`. spine port `l` goes to leaf `l`
-pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
+pub fn network(leaves: u32, each: u32, packets: u64) -> Network<OpenLoop> {
     let mut network = Network::new(SEED);
     let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
@@ -42,7 +39,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         }
         for _ in 0..each {
             let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
-            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, Arrivals);
+            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, ());
             hosts.push(host.unwrap());
         }
     }
@@ -54,7 +51,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Built<OpenLoop> {
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }
-    network.build().unwrap()
+    network
 }
 
 /// nanoseconds

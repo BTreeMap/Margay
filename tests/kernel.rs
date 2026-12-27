@@ -4,7 +4,7 @@ mod common;
 
 use common::{Both, Source, chatter};
 use margay::kernel::{
-    Checksum, Duration, Incoming, InputError, Inputs, Node, NodeId, Outbox, Outgoing, Rule, Sink,
+    Checksum, Duration, InEdge, InputError, Inputs, Node, NodeId, OutEdge, Outbox, Rule, Sink,
     Time, Violation,
 };
 
@@ -20,7 +20,7 @@ struct Scripted;
 
 #[derive(Hash, Clone)]
 enum Told {
-    Do(Vec<(Option<Outgoing>, Duration, u32)>),
+    Do(Vec<(Option<OutEdge>, Duration, u32)>),
     Tag(u32),
 }
 
@@ -32,7 +32,7 @@ impl Node for Scripted {
     type Input = Told;
     type Record = (Source, u32);
 
-    fn message(&mut self, _: Time, from: Incoming, told: Told, out: &mut Out) {
+    fn message(&mut self, _: Time, from: InEdge, told: Told, out: &mut Out) {
         self.told(Source::Edge(from), told, out)
     }
 
@@ -145,6 +145,23 @@ fn an_edge_keeps_the_order_of_sending() {
     assert_eq!(got, [(at(9), 1), (at(9), 2), (at(9), 3)]);
 }
 
+/// two messages over one edge arrive at one time, the first sent hundreds of passes before
+/// the second
+#[test]
+fn a_long_delay_keeps_the_order_of_sending() {
+    let (mut inputs, n) = scripted(2);
+    let (edge, _) = inputs.edge(n[0], n[1], NS).unwrap();
+    inputs.edge(n[1], n[0], NS).unwrap();
+    for (sent, tag) in [(0, 1), (991, 2)] {
+        let step = (Some(edge), NS * (1_000 - sent), tag);
+        inputs.event(at(sent), n[0], Told::Do(vec![step])).unwrap();
+    }
+    assert_eq!(Both::new(inputs.clone()).pass(), (1, NS * 2));
+    let got = finish(inputs).unwrap();
+    let got: Vec<_> = (got.iter().map(|(time, _, (_, tag))| (*time, *tag))).collect();
+    assert_eq!(got, [(at(1_000), 1), (at(1_000), 2)]);
+}
+
 #[test]
 fn input_events_of_one_time_keep_the_order_given() {
     let (mut inputs, n) = scripted(1);
@@ -183,11 +200,14 @@ fn a_run_stops_at_its_limit_and_goes_on() {
     let mut trace = Trace::new();
     run.run(at(2), &mut trace).unwrap();
     assert_eq!(
-        (run.delivered(), run.now(), run.next()),
+        (run.events(), run.now(), run.next_event()),
         (3, at(2), Some(at(3)))
     );
     run.run(Time::MAX, &mut trace).unwrap();
-    assert_eq!((run.delivered(), run.now(), run.next()), (4, at(3), None));
+    assert_eq!(
+        (run.events(), run.now(), run.next_event()),
+        (4, at(3), None)
+    );
 }
 
 #[test]
@@ -199,7 +219,7 @@ fn no_trace_no_records() {
         type Timer = ();
         type Input = ();
         type Record = ();
-        fn message(&mut self, _: Time, _: Incoming, _: (), _: &mut Outbox<(), (), ()>) {}
+        fn message(&mut self, _: Time, _: InEdge, _: (), _: &mut Outbox<(), (), ()>) {}
         fn timer(&mut self, _: Time, _: (), _: &mut Outbox<(), (), ()>) {}
         fn input(&mut self, _: Time, _: (), out: &mut Outbox<(), (), ()>) {
             out.record(|| panic!("built a record nobody keeps"));
@@ -227,6 +247,10 @@ fn input_is_checked() {
         inputs.event(at(0), nobody, Told::Tag(0)).unwrap_err(),
         InputError::NoSuchNode(nobody)
     );
+    assert_eq!(
+        inputs.event(Time::MAX, n[0], Told::Tag(0)).unwrap_err(),
+        InputError::TimeOverflow
+    );
     let zero = InputError::ZeroDelay {
         from: n[0],
         to: n[1],
@@ -234,19 +258,19 @@ fn input_is_checked() {
     assert_eq!(inputs.edge(n[0], n[1], Duration::ZERO).unwrap_err(), zero);
     assert_eq!(
         inputs.edge(n[0], n[1], NS).unwrap(),
-        (Outgoing(0), Incoming(0))
+        (OutEdge(0), InEdge(0))
     );
     assert_eq!(
         inputs.edge(n[0], n[0], NS).unwrap(),
-        (Outgoing(1), Incoming(0))
+        (OutEdge(1), InEdge(0))
     );
     assert_eq!(
         inputs.edge(n[1], n[0], NS).unwrap(),
-        (Outgoing(0), Incoming(1))
+        (OutEdge(0), InEdge(1))
     );
 }
 
-fn one_step(delay_of_edge: Duration, step: (Option<Outgoing>, Duration, u32)) -> Inputs<Scripted> {
+fn one_step(delay_of_edge: Duration, step: (Option<OutEdge>, Duration, u32)) -> Inputs<Scripted> {
     let (mut inputs, n) = scripted(2);
     inputs.edge(n[0], n[1], delay_of_edge).unwrap();
     inputs.event(at(1), n[0], Told::Do(vec![step])).unwrap();
@@ -255,7 +279,7 @@ fn one_step(delay_of_edge: Duration, step: (Option<Outgoing>, Duration, u32)) ->
 
 #[test]
 fn a_send_needs_an_edge() {
-    let edge = Outgoing(1);
+    let edge = OutEdge(1);
     assert_eq!(
         broken(one_step(NS, (Some(edge), NS, 0))),
         Rule::NoSuchEdge(edge)
@@ -264,7 +288,7 @@ fn a_send_needs_an_edge() {
 
 #[test]
 fn a_send_waits_the_minimum_of_its_edge() {
-    let (edge, delay, minimum) = (Outgoing(0), NS * 2, NS * 3);
+    let (edge, delay, minimum) = (OutEdge(0), NS * 2, NS * 3);
     let rule = Rule::ShortDelay {
         edge,
         delay,
@@ -275,7 +299,7 @@ fn a_send_waits_the_minimum_of_its_edge() {
 
 #[test]
 fn the_minimum_itself_is_enough() {
-    let (edge, minimum) = (Outgoing(0), NS * 3);
+    let (edge, minimum) = (OutEdge(0), NS * 3);
     assert_eq!(
         finish(one_step(minimum, (Some(edge), minimum, 0)))
             .unwrap()
@@ -328,12 +352,13 @@ fn a_timer_needs_a_delay() {
 
 #[test]
 fn time_ends() {
-    let forever = Duration::from_ps(u64::MAX);
-    assert_eq!(broken(one_step(NS, (None, forever, 0))), Rule::TimeOverflow);
-    assert_eq!(
-        broken(one_step(NS, (Some(Outgoing(0)), forever, 0))),
-        Rule::TimeOverflow
-    );
+    // the event of `one_step` is at 1 ns
+    let forever = Time::MAX - at(1);
+    let last = forever - Duration::from_ps(1);
+    for edge in [None, Some(OutEdge(0))] {
+        assert_eq!(broken(one_step(NS, (edge, forever, 0))), Rule::TimeOverflow);
+        assert_eq!(finish(one_step(NS, (edge, last, 0))).unwrap().len(), 1);
+    }
 }
 
 struct Ordered {
@@ -361,9 +386,9 @@ fn chattered(seed: u64) -> (Checksum, u64) {
     };
     run.run(Time::MAX, &mut sink).unwrap();
     let sent: u64 = run.nodes().map(|node| node.sent).sum();
-    assert_eq!(run.delivered(), u64::from(nodes) + sent, "every event once");
-    assert_eq!(sink.records, run.delivered());
-    (run.checksum().unwrap(), run.delivered())
+    assert_eq!(run.events(), u64::from(nodes) + sent, "every event once");
+    assert_eq!(sink.records, run.events());
+    (run.checksum().unwrap(), run.events())
 }
 
 #[test]

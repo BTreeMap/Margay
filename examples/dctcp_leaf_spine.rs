@@ -4,7 +4,7 @@ use margay::kernel::{Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
-use margay::model::{Arrivals, Flow, LeafSpine, Network, Queue, Record, cable};
+use margay::model::{Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ethernet(10, cable(50)),
         ),
         (&queue, &queue),
-        |_| (Tcp::new(dctcp, Algorithm::RENO), Arrivals),
+        |_| (Tcp::new(dctcp, Algorithm::RENO), ()),
     )?;
     // each host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
@@ -37,7 +37,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 
-    let mut run = Parallel::new(network.build()?.inputs, 1);
+    let (inputs, _) = network.build()?;
+
+    let mut run = Parallel::new(inputs, 1);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {
@@ -50,6 +52,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             other => println!("{other:?}"),
         }
     }
-    println!("{} events", run.delivered());
+    println!("{} events", run.events());
     Ok(())
 }

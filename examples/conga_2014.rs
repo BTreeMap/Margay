@@ -13,11 +13,9 @@ use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SP
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
-use margay::model::program::flowlet::{Flowlets, LetFlow};
+use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{Segment, Tcp};
-use margay::model::{
-    Application, Flow, HostId, Link, Loss, Network, Record, Socket, Speed, SwitchId,
-};
+use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error;
@@ -34,14 +32,14 @@ impl Application for Receive {
     /// `Flow::id`
     type Record = u32;
 
-    fn input<S: Socket<Receive>>(&mut self, flow: Flow, socket: &mut S) {
-        socket.start(flow);
+    fn input<H: Host<Receive>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
     }
-    fn timer<S: Socket<Receive>>(&mut self, timer: Infallible, _: &mut S) {
+    fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<S: Socket<Receive>>(&mut self, _: HostId, id: u32, socket: &mut S) {
-        socket.record(|| id);
+    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+        host.record(|| id);
     }
 }
 
@@ -59,13 +57,7 @@ struct Scenario {
 }
 
 fn link(speed: Speed) -> Link {
-    Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay: DELAY,
-        loss: Loss::None,
-    }
+    Link::new(speed, DELAY)
 }
 
 impl Scenario {
@@ -99,18 +91,19 @@ impl Scenario {
             let start = Time::ZERO + Duration::from_ns(*start);
             network.start(start, hosts[*from as usize], Flow { dst, id, size })?;
         }
-        let mut run = Parallel::new(network.build()?.inputs, self.threads);
+        let (inputs, _) = network.build()?;
+        let mut run = Parallel::new(inputs, self.threads);
         let mut trace = Vec::new();
         run.run(self.until, &mut trace)?;
         let mut fct = vec![0; self.flows.len()];
-        let mut faults = 0;
+        let mut losses = 0;
         for (time, _, record) in trace {
             match record {
                 Record::App(id) => {
                     let start = Duration::from_ns(self.flows[id as usize][3]);
                     fct[id as usize] = (time - (Time::ZERO + start)).as_ps() / 1_000;
                 }
-                Record::Fault(_) => faults += 1,
+                Record::Loss(_) => losses += 1,
                 _ => {}
             }
         }
@@ -118,8 +111,8 @@ impl Scenario {
             println!("FLOW {from} {to} {size} {start} {fct}");
         }
         let ended = fct.iter().filter(|fct| **fct > 0).count();
-        let (flows, events) = (self.flows.len(), run.delivered());
-        eprintln!("{ended} of {flows} flows ended, {faults} packets dropped, {events} events");
+        let (flows, events) = (self.flows.len(), run.events());
+        eprintln!("{ended} of {flows} flows ended, {losses} packets dropped, {events} events");
         Ok(())
     }
 }
@@ -161,7 +154,7 @@ fn main() -> Result<(), Fail> {
         slow,
         flows,
     };
-    let flowlets = Flowlets::new(Duration::from_us(option("gap", 500)?), preset::FLOWLETS);
+    let flowlets = FlowletTable::new(Duration::from_us(option("gap", 500)?), preset::FLOWLETS);
     match word("lb").as_deref() {
         Some("ecmp") => scenario.run(()),
         Some("letflow") => scenario.run(LetFlow(flowlets)),

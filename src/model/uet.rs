@@ -20,7 +20,7 @@ pub use spray::Spraying;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trimming};
+use super::packet::{Address, Ecn, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
@@ -75,6 +75,7 @@ pub struct EarlyLoss {
 /// header of a PDS packet. `src` is the host that sent it, and names the PDC with the host
 /// it is for. a PSN counts the packets of a PDC from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Pds {
     Request(Request),
     Ack(Ack),
@@ -179,6 +180,7 @@ pub struct CreditRequest {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Timer {
     /// of the PDC to a host: an RTO or `EarlyLoss::tail_loss_time` is over
     Loss(HostId),
@@ -332,15 +334,8 @@ fn control(
     header: Pds,
 ) -> Packet<Pds> {
     Packet {
-        dst,
-        src,
-        bytes: config.header,
         entropy,
-        rank: 0,
-        class: 0,
-        ecn: Ecn::NotEct,
-        trim: Trimming::Never,
-        header,
+        ..Packet::new(dst, src, config.header, header)
     }
 }
 
@@ -351,7 +346,9 @@ impl Sender {
             let to = directory.address(dst, port)?;
             let count = directory.paths(nic.address(port), to);
             let routes = (directory.multipath(), count);
-            let paths = Paths::new(config.spraying, config.evs, routes, random);
+            let leads = directory.ports(nic.host(), dst).any(|leads| leads == port);
+            let evs = if leads { config.evs } else { 0 };
+            let paths = Paths::new(config.spraying, evs, routes, random);
             Some(Plane { to, paths })
         };
         let planes: Box<[Plane]> = (0..nic.ports()).map_while(plane).collect();
@@ -470,7 +467,7 @@ impl Sender {
         };
         self.log.push_back((now, psn));
         self.last = now;
-        let due = now + self.patience(config);
+        let due = now + self.timeout(config);
         if self.timer.is_none_or(|timer| due < timer) {
             self.watch(config, nic);
         }
@@ -490,15 +487,11 @@ impl Sender {
             retx,
         };
         let packet = Packet {
-            dst,
-            src: nic.address(port),
-            bytes,
             entropy,
-            rank: 0,
             class: if retx { config.rtx_class } else { config.class },
             ecn: Ecn::Ect,
-            trim: Trimming::Trimmable,
-            header: Pds::Request(request),
+            trim: Trim::Trimmable,
+            ..Packet::new(dst, nic.address(port), bytes, Pds::Request(request))
         };
         nic.send(port, packet);
     }
@@ -601,7 +594,7 @@ impl Sender {
     }
 
     /// from a packet that leaves now to the first `Timer::Loss` it needs
-    fn patience(&self, config: &Config) -> Duration {
+    fn timeout(&self, config: &Config) -> Duration {
         let rto = self.rto(config);
         (config.early_loss).map_or(rto, |early| rto.min(early.tail_loss_time))
     }
@@ -704,8 +697,8 @@ impl Sender {
             return;
         }
         let was_dry = self.ccc.dry().is_some();
-        let patience = self.rto(config);
-        if let Some(credit_target) = self.ccc.ask(config, nic.now(), patience, busy)
+        let rto = self.rto(config);
+        if let Some(credit_target) = self.ccc.ask(config, nic.now(), rto, busy)
             && let Some(port) = (0..self.planes.len() as u32).find(|port| self.uses(*port, down))
         {
             let Plane { to, paths } = &mut self.planes[port as usize];
@@ -863,7 +856,7 @@ impl Uet {
         let first = receiver.rcvd_bytes == 0;
         let duplicate = receiver.arrived.has(request.psn);
         if packet.trim.trimmed() && !duplicate {
-            let last_hop = packet.trim == Trimming::TrimmedLastHop;
+            let last_hop = packet.trim == Trim::TrimmedLastHop;
             let nack = Nack {
                 src,
                 cause,

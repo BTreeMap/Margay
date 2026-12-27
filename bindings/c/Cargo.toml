@@ -1,0 +1,21 @@
+[package]
+name = "margay-c"
+version = "0.0.0"
+edition = "2024"
+description = "margay for programs in C and C++"
+license = "MIT"
+publish = false
+
+[lib]
+name = "margay_c"
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+margay = { path = "../.." }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# apart from the crate that is published
+[workspace]

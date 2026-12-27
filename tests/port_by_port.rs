@@ -3,11 +3,12 @@
 //! same in both
 
 use margay::kernel::{Duration, Sequential, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Arrivals, Counters, FatTree, Flow, Hears, HostId, LeafSpine, Link, Loss, Multipath, Ndp,
-    Network, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport, Trim, Uet,
+    FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp, Network,
+    PortCounters, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport, Trimming, Uet,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -24,23 +25,17 @@ impl<H> Program<H> for Whole {
     type Egress = ();
 }
 
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(500),
-    loss: Loss::None,
-};
+const LINK: Link = ethernet(100, Duration::from_ns(500));
 
 const fn trimming(packets: u64) -> [Queue; 2] {
-    let trim = Some(Trim {
+    let trimming = Some(Trimming {
         bytes: 64,
         class: 0,
         newest: true,
         last_hop: true,
     });
     let data = Queue {
-        trim,
+        trimming,
         ..Queue::new(packets * 9_000)
     };
     [Queue::new(packets * 18_000), data]
@@ -53,32 +48,32 @@ const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 #[derive(PartialEq, Debug)]
 struct Outcome<R> {
     done: Vec<(Time, usize, R)>,
-    faults: Vec<(Time, String)>,
-    ports: Vec<Vec<Counters>>,
+    losses: Vec<(Time, String)>,
+    ports: Vec<Vec<PortCounters>>,
 }
 
-fn run<T, S>(network: Network<T, Arrivals, S>) -> (usize, Outcome<T::Record>)
+fn run<T, S>(network: Network<T, (), S>) -> (usize, Outcome<T::Record>)
 where
-    T: Hears<<S as Program<<T as Transport>::Header>>::Message>,
+    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     S: Program<T::Header>,
 {
-    let built = network.build().unwrap();
-    let mut run = Sequential::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Sequential::new(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    let (mut done, mut faults) = (Vec::new(), Vec::new());
+    let (mut done, mut losses) = (Vec::new(), Vec::new());
     for (time, node, record) in trace {
         match record {
             Record::Transport(record) => {
-                let host = built.hosts.iter().position(|host| *host == node);
+                let host = nodes.hosts.iter().position(|host| *host == node);
                 done.push((time, host.unwrap(), record));
             }
-            Record::Fault(fault) => faults.push((time, format!("{fault:?}"))),
+            Record::Loss(loss) => losses.push((time, format!("{loss:?}"))),
             _ => {}
         }
     }
-    faults.sort();
-    let ports = built.switches.iter().map(|ports| {
+    losses.sort();
+    let ports = nodes.switches.iter().map(|ports| {
         let ports = (0..).zip(ports);
         let counters = ports.map(|(port, node)| run.node(*node).port(port).counters());
         counters.collect()
@@ -86,7 +81,7 @@ where
     let ports = ports.collect();
     let outcome = Outcome {
         done,
-        faults,
+        losses,
         ports,
     };
     (run.nodes().count(), outcome)
@@ -94,7 +89,7 @@ where
 
 fn alike<R: PartialEq + Debug>(split: (usize, Outcome<R>), whole: (usize, Outcome<R>)) {
     assert!(split.0 > whole.0, "{} nodes, {}", split.0, whole.0);
-    assert!(split.1.done.len() > 10 && !split.1.faults.is_empty());
+    assert!(split.1.done.len() > 10 && !split.1.losses.is_empty());
     assert_eq!(split.1, whole.1);
 }
 
@@ -102,14 +97,14 @@ fn alike<R: PartialEq + Debug>(split: (usize, Outcome<R>), whole: (usize, Outcom
 /// draw which packet to cut. a cable is cut and mended
 #[test]
 fn ndp_on_a_fat_tree() {
-    fn network<S: Program<<Ndp as Transport>::Header>>(program: S) -> Network<Ndp, Arrivals, S> {
+    fn network<S: Program<<Ndp as Transport>::Header>>(program: S) -> Network<Ndp, (), S> {
         let mut network = Network::with_program(3, program);
         network.multipath(Multipath::SourceRouting);
         let config = csg_htsim_841d9e7::ndp(LINK.speed);
-        let stack = |host| (Ndp::new(config, Random::new(3, host, 0)), Arrivals);
+        let host = |number| (Ndp::new(config, Random::new(3, number, 0)), ());
         let switch = (Duration::from_ns(500), LINK);
         let queues = (&trimming(8)[..], &ROOMY[..]);
-        let tree = FatTree::new(&mut network, 4, switch, queues, stack).unwrap();
+        let tree = FatTree::new(&mut network, 4, switch, queues, host).unwrap();
         for (host, from) in (0..).zip(&tree.hosts) {
             for (id, to) in [(0, 0), (1, (host + 5) % 16)] {
                 let flow = Flow {
@@ -123,7 +118,9 @@ fn ndp_on_a_fat_tree() {
             }
         }
         let us = |us| Time::ZERO + Duration::from_us(us);
-        network.cut(us(40), (SwitchId(5), 1), us(90)).unwrap();
+        network
+            .cable_down(us(40), (SwitchId(5), 1), us(90))
+            .unwrap();
         network
     }
     alike(run(network(())), run(network(Whole)));
@@ -132,7 +129,7 @@ fn ndp_on_a_fat_tree() {
 /// DCTCP by ECMP between two leaves. links lose packets now and then
 #[test]
 fn dctcp_on_a_leaf_spine() {
-    fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, Arrivals, S> {
+    fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
         let mut network = Network::with_program(4, program);
         let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
         let marks = [Queue {
@@ -140,13 +137,13 @@ fn dctcp_on_a_leaf_spine() {
             ..Queue::new(300_000)
         }];
         let lossy = Link {
-            loss: Loss::Bernoulli(1 << 20),
+            loss: LossModel::Bernoulli(1 << 20),
             ..LINK
         };
-        let stack = |_| (Tcp::new(config, Algorithm::RENO), Arrivals);
+        let host = |_| (Tcp::new(config, Algorithm::RENO), ());
         let links = (Duration::from_ns(500), LINK, lossy);
         let queues = (&marks[..], &ROOMY[..]);
-        let made = LeafSpine::new(&mut network, (2, 3, 4), links, queues, stack).unwrap();
+        let made = LeafSpine::new(&mut network, (2, 3, 4), links, queues, host).unwrap();
         for host in 0..8 {
             for id in 0..4 {
                 let flow = Flow {
@@ -167,17 +164,17 @@ fn dctcp_on_a_leaf_spine() {
 /// spine that fails and comes back
 #[test]
 fn uet_on_two_planes() {
-    fn network<S: Program<<Uet as Transport>::Header>>(program: S) -> Network<Uet, Arrivals, S> {
+    fn network<S: Program<<Uet as Transport>::Header>>(program: S) -> Network<Uet, (), S> {
         let mut network = Network::with_program(5, program);
         network.cut_through(64);
         let speed = Speed::gbps(200);
         let rtt = Duration::from_us(10);
         let config = uet_htsim_65ea315::uet(speed, rtt, 250_000, true);
-        let stack = |host| (Uet::new(config, Random::new(5, host, 0)), Arrivals);
+        let host = |number| (Uet::new(config, Random::new(5, number, 0)), ());
         let links = (Duration::from_ns(500), LINK, LINK);
         let queues = (&trimming(20)[..], &ROOMY[..]);
         let shape = (3, 2, 3);
-        let made = LeafSpine::planes(&mut network, 2, shape, links, queues, stack).unwrap();
+        let made = LeafSpine::multi_plane(&mut network, 2, shape, links, queues, host).unwrap();
         for from in &made.hosts {
             for HostId(id) in made.hosts.iter().filter(|to| *to != from) {
                 let flow = Flow {

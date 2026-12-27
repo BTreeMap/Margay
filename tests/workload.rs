@@ -9,8 +9,7 @@ use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
-    Arrivals, Directory, Flow, HostId, LeafSpine, Link, Loss, MarkAt, Marking, Network, Queue,
-    Record, Speed,
+    Directory, Flow, HostId, LeafSpine, Link, MarkAt, Marking, Network, Queue, Record, Speed,
 };
 use std::sync::Arc;
 
@@ -90,21 +89,9 @@ fn nothing_arrives_without_load_or_a_second_host() {
 }
 
 const ROOMY: [Queue; 1] = [Queue::new(u64::MAX)];
-const ACCESS: Link = Link {
-    speed: Speed::gbps(10),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: Loss::None,
-};
+const ACCESS: Link = Link::new(Speed::gbps(10), Duration::from_us(1));
 /// 40 Gb/s
-const TRUNK: Link = Link {
-    speed: Speed::gbps(40),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(2),
-    loss: Loss::None,
-};
+const TRUNK: Link = Link::new(Speed::gbps(40), Duration::from_us(2));
 
 type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
@@ -113,7 +100,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
     let links = (Duration::ZERO, ACCESS, TRUNK);
-    let host = |_| (Tcp::new(config, Algorithm::RENO), Arrivals);
+    let host = |_| (Tcp::new(config, Algorithm::RENO), ());
     let shape = pfabric_2013::SHAPE;
     let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
@@ -125,11 +112,11 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
         let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::new(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    (trace, built.directory)
+    (trace, nodes.directory)
 }
 
 fn took(trace: &Trace) -> Vec<Duration> {

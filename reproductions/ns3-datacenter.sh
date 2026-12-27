@@ -21,14 +21,8 @@ tree=${NS3_DATACENTER:-$root/target/ns3-datacenter}
 config=$1
 shift
 
-if [ ! -e "$tree/simulator" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/inet-tub/ns3-datacenter "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-    git -C "$tree" apply "$root/reproductions/ns3-datacenter.patch"
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/inet-tub/ns3-datacenter "$commit" \
+    "$root/reproductions/ns3-datacenter.patch"
 
 ns3=$tree/simulator/ns-3.39
 if [ ! -e "$tree/build/build.ninja" ]; then

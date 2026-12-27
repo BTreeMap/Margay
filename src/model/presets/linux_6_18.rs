@@ -20,7 +20,7 @@ pub const DCTCP: Dctcp = Dctcp {
     min_cwnd: 2,
 };
 
-/// TCP without DCTCP: a first window of 10 segments, a patience of 200 ms at least, a
+/// TCP without DCTCP: a first window of 10 segments, a minimum RTO of 200 ms, a
 /// lone segment answered after 40 ms. with `RENO` it is Linux's `reno`
 pub const TCP: Config = Config {
     initial_window: 10,

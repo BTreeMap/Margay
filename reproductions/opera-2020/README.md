@@ -6,9 +6,9 @@
 
 margay is `examples/opera_2020.rs`, which reads the topology and flow files of the authors. The reference is [opera-sim](https://github.com/TritonNetworking/opera-sim) at commit `c0986138`, an htsim, with the settings of its script for Figure 9. [opera-sim.sh](opera-sim.sh) fetches it, applies [opera-sim.patch](opera-sim.patch) and runs it. The settings are the preset `opera-sim-c098613`.
 
-The network has 648 hosts in 108 racks at 10 Gb/s and six rotors, with 500 ns between racks. A rotor changes every 363 µs and is dark for 10 µs of it, and the schedule starts over after 6.534 ms. All flows use NDP with a first window of 20 packets and queues of 8. They come from the authors' files for Figure 9: web search sizes, arriving as a Poisson process at 1%, 5% and 10% load. The topology file has one path for each pair of racks and each part of the schedule. With `paths=1` margay sends every packet over that path, as the reference does.
+The network has 648 hosts in 108 racks at 10 Gb/s and six rotors, with 500 ns between racks. A rotor changes every 363 µs and is dark for 10 µs of it, and the schedule starts over after 6.534 ms. All flows use NDP with a first window of 20 packets and queues of 8. They come from the authors' files for Figure 9: web search sizes, arriving as a Poisson process at 1%, 5% and 10% load. The topology file has one path for each pair of racks and each time slice. With `paths=1` margay sends every packet over that path, as the reference does.
 
-A switch stamps a packet with the part of the schedule in which it came into the network, and every switch after it keeps to the routes of that part. In 200 ms at 1% load and 100 ms at 5% and 10%, no packet in margay met a dark circuit.
+The first switch writes into a packet the time slice in which it came into the network, and every switch after it keeps to the routes of that slice. In 200 ms at 1% load and 100 ms at 5% and 10%, no packet in margay met a dark circuit.
 
 ## Results
 

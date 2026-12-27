@@ -4,7 +4,7 @@
 
 ## What was run
 
-margay is `examples/pfabric_2013.rs`. pFabric there is what its authors made it, TCP with most of it taken away: the sender of `src/model/tcp.rs` with SACK and `Recovery::Timeout`, a fixed RTO of 45 µs and ranked packets, over queues with `Order::Rank` in switches and hosts, and switches that spray packets round-robin. The values are the preset `pfabric-2013`.
+margay is `examples/pfabric_2013.rs`. pFabric there is what its authors made it, TCP with most of it taken away: the sender of `src/model/tcp.rs` with SACK and `Recovery::Timeout`, a fixed RTO of 45 µs and ranked packets, over queues with `QueueDiscipline::Pfabric` in switches and hosts, and switches that spray packets round-robin. The values are the preset `pfabric-2013`.
 
 The network is the paper's: 144 hosts at 10 Gb/s in 9 racks, 4 spine switches at 40 Gb/s, and an RTT of 14.8 µs over a spine, of which 10 µs are spent in the hosts. Flows have the sizes of the paper's web search or data mining cluster and arrive as a Poisson process, for 200 or 400 ms. The ideal is the paper's Algorithm 1: at every moment both ends of a flow belong to the one with the least left. FCT is given over that of the same flow in an empty network.
 

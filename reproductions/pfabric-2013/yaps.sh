@@ -17,13 +17,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tree=${YAPS:-$root/target/yaps}
 flows=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 
-if [ ! -e "$tree/coresim" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/NetSys/simulator "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/NetSys/simulator "$commit"
 if [ ! -x "$tree/simulator" ]; then
     # its headers rely on an older library to include cstdint
     (cd "$tree" && for source in coresim/*.cpp ext/*.cpp run/*.cpp; do

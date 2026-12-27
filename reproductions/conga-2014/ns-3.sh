@@ -18,14 +18,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 here=$root/reproductions/conga-2014
 tree=${NS3_LOAD_BALANCE:-$root/target/ns3-load-balance}
 
-if [ ! -e "$tree/src" ]; then
-    git init -q "$tree"
-    git -C "$tree" fetch -q --depth 1 https://github.com/snowzjx/ns3-load-balance "$commit"
-    git -C "$tree" checkout -q FETCH_HEAD
-    git -C "$tree" apply "$here/ns3-load-balance.patch"
-fi
-at=$(git -C "$tree" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$tree is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$tree" https://github.com/snowzjx/ns3-load-balance "$commit" \
+    "$here/ns3-load-balance.patch"
 make -j "$(nproc)" -f "$here/ns-3.mk" TREE="$tree" OUT="$tree/out" >"$tree/make.log" 2>&1 ||
     { echo "make failed: $tree/make.log" >&2; exit 1; }
 

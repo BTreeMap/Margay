@@ -7,7 +7,8 @@
 #
 # file.cc: compiled as it is.
 # file.patch: applied to a copy of the ns-3 file its "--- a/" line names.
-# first run fetches ns-3 into target/ns-3 and builds it. NS3 names another place.
+# first run fetches ns-3 into target/ns-3 and builds it. NS3 names another place. NS3_PATCH is
+# a patch for ns-3 itself, which then has a directory of its own.
 # program runs in target/reproductions/<name>, where its files land.
 set -eu
 
@@ -16,17 +17,13 @@ modules="core;network;internet;point-to-point;traffic-control;applications"
 
 [ $# -ge 1 ] || { sed -n '4,6p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
-ns3=${NS3:-$root/target/ns-3}
+patch=${NS3_PATCH:+$(realpath "$NS3_PATCH")}
+as=${patch:+-$(basename "$patch" .patch)}
+ns3=${NS3:-$root/target/ns-3$as}
 file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 shift
 
-if [ ! -e "$ns3/VERSION" ]; then
-    git init -q "$ns3"
-    git -C "$ns3" fetch -q --depth 1 https://github.com/nsnam/ns-3-dev-git "$commit"
-    git -C "$ns3" checkout -q FETCH_HEAD
-fi
-at=$(git -C "$ns3" rev-parse HEAD)
-[ "$at" = "$commit" ] || { echo "$ns3 is at $at, want $commit" >&2; exit 1; }
+"$root/reproductions/fetch.sh" "$ns3" https://github.com/nsnam/ns-3-dev-git "$commit" "$patch"
 
 if [ ! -e "$ns3/cmake-cache/build.ninja" ]; then
     cmake -S "$ns3" -B "$ns3/cmake-cache" -G Ninja -DCMAKE_BUILD_TYPE=release \
@@ -35,7 +32,7 @@ if [ ! -e "$ns3/cmake-cache/build.ninja" ]; then
 fi
 ninja -C "$ns3/cmake-cache" >"$ns3/build.log" 2>&1 || { echo "ninja failed: $ns3/build.log" >&2; exit 1; }
 
-name=$(basename "$(dirname "$file")")-$(basename "$file" | sed 's/\.[a-z]*$//')
+name=$(basename "$(dirname "$file")")-$(basename "$file" | sed 's/\.[a-z]*$//')$as
 work=$root/target/reproductions/$name
 mkdir -p "$work"
 

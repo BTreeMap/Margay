@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
 
 /// 1 Gb/s: the links to hosts are not the limit
@@ -31,13 +31,7 @@ fn run(
     trips: (u64, u64),
     seed: u64,
 ) -> Result<(f64, u64), Box<dyn Error>> {
-    let link = |byte, delay| Link {
-        speed: Speed::per_byte(byte),
-        preamble: 0,
-        ifg: 0,
-        delay,
-        loss: Loss::None,
-    };
+    let link = |byte, delay| Link::new(Speed::per_byte(byte), delay);
     // `buffer` packets wait, and one more is on the wire
     let queue = [Queue::new((buffer + 1) * PACKET)];
     let config = Config::new(MIN_RTO, None);
@@ -52,7 +46,7 @@ fn run(
         link(FAST, SHORT),
         (&ROOMY, &ROOMY),
         Tcp::new(config, Algorithm::RENO),
-        Arrivals,
+        (),
     )?;
     let mut random = Random::new(seed, u32::MAX, 0);
     for id in 0..flows {
@@ -65,7 +59,7 @@ fn run(
             link(FAST, cable),
             (&ROOMY, &ROOMY),
             Tcp::new(config, Algorithm::RENO),
-            Arrivals,
+            (),
         )?;
         let flow = Flow {
             dst: receiver,
@@ -75,13 +69,11 @@ fn run(
         let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));
         network.start(Time::ZERO + start, sender, flow)?;
     }
-    let Built {
-        inputs, switches, ..
-    } = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
-        Ok(run.node(switches[0][0]).port(0).counters())
+        Ok(run.node(nodes.switches[0][0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;

@@ -2,11 +2,12 @@
 
 mod common;
 
-use common::{Both, Break, Chatty, chatter_with};
+use common::{Both, Break, Chatty, Word, chatter_with};
 use margay::kernel::{
-    Duration, Incoming, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
+    Duration, InEdge, InputError, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
 };
-use margay::model::{Arrivals, Flow, Link, Loss, Network, OpenLoop, Queue, Speed};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::{Flow, Link, Network, OpenLoop, Queue};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -43,12 +44,64 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
         }
         run.run(Time::MAX, &mut trace).unwrap();
         assert!(
-            run.delivered() > 1_000,
+            run.events() > 1_000,
             "seed {seed} delivered {}",
-            run.delivered()
+            run.events()
         );
-        assert_eq!(trace.len() as u64, run.delivered());
+        assert_eq!(trace.len() as u64, run.events());
     }
+}
+
+/// a run is copied half way, and the copy gets ten input events more, some at one time. it
+/// is then the run that had them from the start, and the first run is what it would have been
+#[test]
+fn a_copy_with_other_events_is_another_run() {
+    for seed in 0..5 {
+        let inputs = grouped(seed, 7, |_| None);
+        let finish = |mut run: Both<Chatty>| {
+            let mut trace = Vec::new();
+            run.run(Time::MAX, &mut trace).unwrap();
+            (run.now(), run.checksum(), trace)
+        };
+        let whole = finish(Both::with_checksum(inputs.clone()));
+        let half = Time::from_ps(whole.0.as_ps() / 2);
+        let mut run = Both::with_checksum(inputs.clone());
+        let mut first = Vec::new();
+        run.run(half, &mut first).unwrap();
+
+        let (mut copy, mut other) = (run.clone(), inputs);
+        let mut dice = seed;
+        for _ in 0..10 {
+            let time = run.now() + Duration::from_ps(1 + 1_000 * random(&mut dice, 5));
+            let node = NodeId(random(&mut dice, 3) as u32);
+            copy.event(time, node, Word::at(time)).unwrap();
+            other.event(time, node, Word::at(time)).unwrap();
+        }
+        let (run, copy) = (finish(run), finish(copy));
+        assert_eq!((run.0, run.1), (whole.0, whole.1));
+        assert!([first.clone(), run.2].concat() == whole.2);
+        let other = finish(Both::with_checksum(other));
+        assert_ne!(copy.1, whole.1);
+        assert_eq!((copy.0, copy.1), (other.0, other.1));
+        assert!([first, copy.2].concat() == other.2);
+    }
+}
+
+#[test]
+fn an_event_cannot_be_given_for_the_past() {
+    let mut run = Both::with_checksum(grouped(1, 7, |_| None));
+    let give = |run: &mut Both<Chatty>, time, node| run.event(time, NodeId(node), Word::at(time));
+    assert_eq!(give(&mut run, Time::ZERO, 0), Ok(()));
+    assert_eq!(
+        give(&mut run, Time::ZERO, 120),
+        Err(InputError::NoSuchNode(NodeId(120)))
+    );
+    run.run(Time::from_ps(5_000), &mut ()).unwrap();
+    let now = run.now();
+    assert_eq!(give(&mut run, now, 0), Err(InputError::Past(now)));
+    assert_eq!(give(&mut run, now + Duration::from_ps(1), 0), Ok(()));
+    let end = Err(InputError::TimeOverflow);
+    assert_eq!(give(&mut run, Time::MAX, 0), end);
 }
 
 #[test]
@@ -103,13 +156,7 @@ impl Node for Ring {
     type Input = u32;
     type Record = u32;
 
-    fn message(
-        &mut self,
-        now: Time,
-        _: Incoming,
-        laps: u32,
-        out: &mut Outbox<u32, Infallible, u32>,
-    ) {
+    fn message(&mut self, now: Time, _: InEdge, laps: u32, out: &mut Outbox<u32, Infallible, u32>) {
         self.input(now, laps, out)
     }
 
@@ -121,7 +168,7 @@ impl Node for Ring {
         assert!(!self.0, "told to");
         out.record(|| laps);
         if laps > 0 {
-            out.send(margay::kernel::Outgoing(0), Duration::from_ns(1), laps - 1);
+            out.send(margay::kernel::OutEdge(0), Duration::from_ns(1), laps - 1);
         }
     }
 }
@@ -152,7 +199,7 @@ fn a_panic_on_any_thread_ends_the_run() {
         (2, 1, Duration::from_ns(4))
     );
     whole.run(Time::MAX, &mut ()).unwrap();
-    assert_eq!(whole.delivered(), 202);
+    assert_eq!(whole.events(), 202);
     for node in 0..8 {
         let (done, ended) = mpsc::channel();
         thread::spawn(move || {
@@ -171,7 +218,7 @@ fn few_nodes_or_none() {
     let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(
-        (none.threads(), none.delivered(), none.next()),
+        (none.threads(), none.events(), none.next_event()),
         (1, 0, None)
     );
     assert_eq!(
@@ -200,7 +247,7 @@ impl Node for Alone {
     fn message(
         &mut self,
         _: Time,
-        _: Incoming,
+        _: InEdge,
         message: Infallible,
         _: &mut Outbox<Infallible, u64, u64>,
     ) {
@@ -219,31 +266,32 @@ impl Node for Alone {
     }
 }
 
+/// one pass where no node hears of another, and 2^64 of them around a cycle of 1 ps
 #[test]
-fn nodes_without_edges_run_to_the_end_of_time() {
-    let mut inputs = Inputs::new();
-    for node in 0..5 {
-        let id = inputs.node(Alone).unwrap();
-        inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
+fn a_run_goes_to_the_end_of_time() {
+    let ps = Duration::from_ps;
+    for (cycle, step) in [(None, ps(u64::MAX)), (Some(ps(1)), ps(1))] {
+        let mut inputs = Inputs::new();
+        for node in 0..5 {
+            let id = inputs.node(Alone).unwrap();
+            inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
+        }
+        if let Some(cycle) = cycle {
+            inputs.edge(NodeId(3), NodeId(3), cycle).unwrap();
+        }
+        let last = Time::from_ps(u64::MAX - 1);
+        inputs.event(last, NodeId(3), 0).unwrap();
+        let mut run = Both::on(inputs, &[1, 2, 3]);
+        assert_eq!(run.pass().1, step);
+        let mut trace = Vec::new();
+        run.run(Time::from_ps(40), &mut trace).unwrap();
+        run.run(Time::MAX, &mut trace).unwrap();
+        assert_eq!((run.now(), run.next_event()), (last, None));
+        assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
     }
-    // an event at the last time there is
-    inputs.event(Time::MAX, NodeId(3), 0).unwrap();
-    let mut run = Both::on(inputs, &[1, 2, 3]);
-    assert_eq!(run.pass(), (1, Duration::from_ps(u64::MAX)));
-    let mut trace = Vec::new();
-    run.run(Time::from_ps(40), &mut trace).unwrap();
-    run.run(Time::MAX, &mut trace).unwrap();
-    assert_eq!((run.now(), run.next()), (Time::MAX, None));
-    assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
 }
 
-const HOST: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: Loss::None,
-};
+const HOST: Link = ethernet(800, Duration::from_ns(10));
 const QUEUES: [Queue; 1] = [Queue::new(1 << 20)];
 
 /// `leaves` switches of `each` hosts under `spines` switches, every host sending to another
@@ -270,7 +318,7 @@ fn two_tier(
             let burst = OpenLoop::new(1_000, 64, 0, true);
             hosts.push(
                 network
-                    .host(leaf, HOST, (&QUEUES, &QUEUES), burst, Arrivals)
+                    .host(leaf, HOST, (&QUEUES, &QUEUES), burst, ())
                     .unwrap(),
             );
         }
@@ -286,7 +334,7 @@ fn two_tier(
         };
         network.start(Time::ZERO, *from, message).unwrap();
     }
-    Both::with_checksum(network.build().unwrap().inputs)
+    Both::with_checksum(network.build().unwrap().0)
 }
 
 /// hosts begin, and what a host sends another at the same switch takes its cable,
@@ -297,5 +345,5 @@ fn a_pass_goes_the_least_delay_between_hosts() {
     assert_eq!(run.pass().1, Duration::from_ns(270));
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    assert!(run.delivered() > 5_000);
+    assert!(run.events() > 5_000);
 }

@@ -20,71 +20,22 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
-use margay::model::{
-    Arrivals, Flow, HostId, Link, Loss, Marking, Network, Queue, Record, Roce, Speed, SwitchId,
-};
+use margay::model::{Cable, Flow, Link, Marking, Network, Queue, Record, Roce, Speed, Topology};
 use std::collections::BTreeMap;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
 
-/// a cable of the topology: two nodes, its speed in Gb/s, its delay
-struct Cable {
-    ends: [usize; 2],
-    gbps: u64,
-    delay: Duration,
-}
-
-struct Topology {
-    /// per node: it is a switch
-    switch: Vec<bool>,
-    cables: Vec<Cable>,
-}
-
-/// first line: nodes, switches, cables. a later version has a number more before the cables
-fn topology(text: &str) -> Result<Topology, Fail> {
-    let mut lines = text.lines();
-    let first: Vec<usize> = numbers(lines.next())?;
-    let (nodes, cables) = match first[..] {
-        [nodes, _, cables] | [nodes, _, _, cables] => (nodes, cables),
-        _ => return Err("the first line of a topology has 3 or 4 numbers".into()),
-    };
-    let mut switch = vec![false; nodes];
-    for number in numbers::<usize>(lines.next())? {
-        *switch.get_mut(number).ok_or("no such node")? = true;
-    }
-    let cable = |line: &str| -> Result<Cable, Fail> {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let [a, b, speed, delay, ..] = words[..] else {
-            return Err(format!("not a cable: {line}").into());
-        };
-        // 100Gbps, or 25000000000.0
-        let gbps = match speed.strip_suffix("Gbps") {
-            Some(gbps) => gbps.parse()?,
-            None => (speed.parse::<f64>()? / 1e9) as u64,
-        };
-        let delay = match (delay.strip_suffix("ns"), delay.strip_suffix("us")) {
-            (Some(ns), _) => Duration::from_ns(ns.parse()?),
-            (_, Some(us)) => Duration::from_us(us.parse()?),
-            _ => return Err(format!("not a delay: {delay}").into()),
-        };
-        let ends = [a.parse()?, b.parse()?];
-        Ok(Cable { ends, gbps, delay })
-    };
-    let cables = lines.take(cables).map(cable).collect::<Result<_, _>>()?;
-    Ok(Topology { switch, cables })
-}
-
-fn numbers<N: std::str::FromStr>(line: Option<&str>) -> Result<Vec<N>, Fail>
-where
-    N::Err: Error + 'static,
-{
-    let words = line.ok_or("the file ends too soon")?.split_whitespace();
-    Ok(words.map(str::parse).collect::<Result<_, _>>()?)
-}
-
 /// source, destination, bytes, start in nanoseconds
-fn flows(text: &str) -> Result<Vec<(usize, usize, u64, u64)>, Fail> {
+type Asked = (u32, u32, u64, u64);
+
+/// the speed of the slowest cable
+fn nic(topology: &Topology) -> Result<u64, Fail> {
+    let speeds = topology.cables.iter().map(|cable| cable.gbps);
+    Ok(speeds.min().ok_or("no cables")?)
+}
+
+fn flows(text: &str) -> Result<Vec<Asked>, Fail> {
     let flow = |line: &str| -> Result<_, Fail> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let [from, to, _, _, size, start] = words[..] else {
@@ -100,43 +51,8 @@ fn flows(text: &str) -> Result<Vec<(usize, usize, u64, u64)>, Fail> {
         .collect()
 }
 
-impl Topology {
-    /// per node: one-way delay from `from` on a path of the fewest cables, the time a full
-    /// payload takes on each of its cables in turn, and the least speed
-    fn reach(&self, from: usize) -> Vec<Option<(Duration, Duration, u64)>> {
-        let mut to = vec![None; self.switch.len()];
-        to[from] = Some((Duration::ZERO, Duration::ZERO, u64::MAX));
-        let mut next = vec![from];
-        while !next.is_empty() {
-            let mut after = Vec::new();
-            for node in next {
-                let (delay, sent, gbps) = to[node].expect("reached");
-                for cable in &self.cables {
-                    let [a, b] = cable.ends;
-                    let far = if a == node {
-                        b
-                    } else if b == node {
-                        a
-                    } else {
-                        continue;
-                    };
-                    if to[far].is_none() {
-                        let one = Speed::gbps(cable.gbps).time(MSS.into());
-                        to[far] = Some((delay + cable.delay, sent + one, gbps.min(cable.gbps)));
-                        if self.switch[far] {
-                            after.push(far);
-                        }
-                    }
-                }
-            }
-            next = after;
-        }
-        to
-    }
-}
-
 fn run<C: RateControl + Send>(
-    (topology, flows): (&Topology, &[(usize, usize, u64, u64)]),
+    (topology, flows): (&Topology, &[Asked]),
     (config, control): (Config, C),
     marking: fn(u64) -> Marking,
     (until, seed, threads): (Time, u64, usize),
@@ -145,58 +61,23 @@ where
     C::Telemetry: Send,
 {
     let mut network = Network::with_program(seed, Telemetry);
-    let nic = topology
-        .cables
-        .iter()
-        .map(|cable| cable.gbps)
-        .min()
-        .ok_or("no cables")?;
-    network.buffer(preset::buffer(nic));
-    let mut switches: BTreeMap<usize, SwitchId> = BTreeMap::new();
-    for (node, _) in topology
-        .switch
-        .iter()
-        .enumerate()
-        .filter(|(_, switch)| **switch)
-    {
-        switches.insert(node, network.switch(Duration::ZERO));
-    }
-    let queues = |gbps| {
-        [
-            Queue::new(u64::MAX),
-            Queue {
-                marking: Some(marking(gbps)),
-                ..Queue::new(u64::MAX)
-            },
-        ]
-    };
-    let mut hosts: BTreeMap<usize, HostId> = BTreeMap::new();
-    for Cable {
-        ends: [a, b],
-        gbps,
-        delay,
-    } in &topology.cables
-    {
-        let link = Link {
-            speed: Speed::gbps(*gbps),
-            preamble: 0,
-            ifg: 0,
-            delay: *delay,
-            loss: Loss::None,
+    network.buffer(preset::buffer(nic(topology)?));
+    let wire = |cable: &Cable| {
+        let link = Link::new(Speed::gbps(cable.gbps), cable.delay);
+        let data = Queue {
+            marking: Some(marking(cable.gbps)),
+            ..Queue::new(u64::MAX)
         };
-        let queues = queues(*gbps);
-        match (switches.get(a), switches.get(b)) {
-            (Some(a), Some(b)) => network.link(*a, *b, link, &queues)?,
-            (Some(switch), None) | (None, Some(switch)) => {
-                let node = if topology.switch[*a] { b } else { a };
-                let transport = Roce::new(config, control.clone());
-                let host = network.host(*switch, link, (&queues, &queues), transport, Arrivals)?;
-                hosts.insert(*node, host);
-            }
-            (None, None) => return Err("a cable between two hosts".into()),
-        }
-    }
-    let host = |node: &usize| hosts.get(node).copied().ok_or(format!("{node} is no host"));
+        let queues = vec![Queue::new(u64::MAX), data];
+        (link, queues.clone(), queues)
+    };
+    let hosts = topology.build(&mut network, wire, |_| {
+        (Roce::new(config, control.clone()), ())
+    })?;
+    let host = |node: &u32| {
+        let host = hosts.get(*node as usize).copied().flatten();
+        host.ok_or(format!("{node} is no host"))
+    };
     let mut started = Vec::new();
     for (id, (from, to, size, start)) in (0..).zip(flows) {
         let flow = Flow {
@@ -207,10 +88,11 @@ where
         network.start(Time::ZERO + Duration::from_ns(*start), host(from)?, flow)?;
         started.push((*from, *to, *size, *start));
     }
-    let inputs = network.build()?.inputs;
+    let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
     Parallel::new(inputs, threads).run(until, &mut trace)?;
-    let mut reach: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+    let mut paths: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+    let mut ended = 0;
     for (_, _, record) in trace {
         let Record::Transport(roce::Record::Done {
             flow, size, fct, ..
@@ -219,24 +101,26 @@ where
             continue;
         };
         let (from, to, _, start) = started[flow as usize];
-        let there = reach.entry(from).or_insert_with(|| topology.reach(from))[to];
-        let (delay, sent, gbps) = there.ok_or("no path")?;
+        let paths = paths.entry(from).or_insert_with(|| topology.paths(from));
+        let path = paths[to as usize].ok_or("no path")?;
         // the round trip of one packet, and every byte with its headers on the slowest link
         let bytes = size + size.div_ceil(MSS.into()) * u64::from(HEADER);
-        let least = delay.times(2) + sent + Speed::gbps(gbps).time(bytes);
+        let least = path.delay + path.time(MSS.into()) + Speed::gbps(path.gbps).time(bytes);
         println!(
             "{from} {to} {size} {start} {} {}",
             fct.as_ps() / 1_000,
             least.as_ps() / 1_000
         );
+        ended += 1;
     }
+    eprintln!("{ended} of {} flows ended", started.len());
     Ok(())
 }
 
 /// writes flows in the format it reads
 fn generate(topology: &Topology, nic: u64, (load, us, seed): (u64, u64, u64)) {
-    let hosts: Vec<usize> = (0..topology.switch.len())
-        .filter(|node| !topology.switch[*node])
+    let hosts: Vec<usize> = (0..topology.switches.len())
+        .filter(|node| !topology.switches[*node])
         .collect();
     let until = Time::ZERO + Duration::from_us(us);
     let link = (nic * 1_000_000_000, load as u32 * 10);
@@ -263,13 +147,8 @@ fn main() -> Result<(), Fail> {
         (rest.iter().find_map(word)).map_or(Ok(default), |word| word.parse())
     };
     let acks_first = option("ack", 0)? == 0;
-    let topology = topology(&std::fs::read_to_string(cables)?)?;
-    let nic = topology
-        .cables
-        .iter()
-        .map(|cable| cable.gbps)
-        .min()
-        .ok_or("no cables")?;
+    let topology = Topology::read(&std::fs::read_to_string(cables)?)?;
+    let nic = nic(&topology)?;
     if given == "flows" {
         generate(
             &topology,
@@ -290,16 +169,13 @@ fn main() -> Result<(), Fail> {
         option("threads", 1)? as usize,
     );
     // the longest round trip between two hosts, as that simulator works it out
-    let first = topology
-        .switch
-        .iter()
-        .position(|switch| !switch)
-        .ok_or("no host")?;
-    let far = topology.reach(first).into_iter().zip(&topology.switch);
-    let rtts = far
-        .filter(|(_, switch)| !**switch)
-        .filter_map(|(there, _)| there.map(|(delay, sent, _)| delay.times(2) + sent));
-    let base_rtt = rtts.max().ok_or("no path")?;
+    let first = topology.switches.iter().position(|switch| !switch);
+    let paths = topology.paths(first.ok_or("no host")? as u32);
+    let hosts = paths.iter().zip(&topology.switches);
+    let base_rtt = (hosts.filter(|(_, switch)| !**switch))
+        .filter_map(|(path, _)| path.map(|path| path.delay + path.time(MSS.into())))
+        .max()
+        .ok_or("no path")?;
     let (line, with) = (Rate::gbps(nic), (&topology, &flows[..]));
     match algorithm.as_str() {
         "hpcc" => {

@@ -11,9 +11,9 @@
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{FABRIC_LINK, NIC_LINK, SWITCH, roce};
-use margay::model::roce::control::{Fixed, RateControl};
+use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
-use margay::model::{Arrivals, Flow, LeafSpine, Link, Loss, Network, Queue, Rate, Roce, Speed};
+use margay::model::{Flow, LeafSpine, Link, Network, Queue, Rate, Roce, Speed};
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(400);
@@ -28,11 +28,9 @@ where
     C::Telemetry: Send,
 {
     let link = |delay| Link {
-        speed: SPEED,
         preamble: 8,
         ifg: 12,
-        delay,
-        loss: Loss::None,
+        ..Link::new(SPEED, delay)
     };
     let data = Queue {
         marking: Some(roce::MARKING),
@@ -48,7 +46,7 @@ where
             (4, 4, 4),
             (SWITCH, link(NIC_LINK), link(FABRIC_LINK)),
             (&queues, &queues),
-            |_| (Roce::new(roce::ROCE, control.clone()), Arrivals),
+            |_| (Roce::new(roce::ROCE, control.clone()), ()),
         )?;
         for (number, (from, to)) in (0..).zip(transfers) {
             for pair in 0..queue_pairs {
@@ -61,15 +59,15 @@ where
                 network.start(at, fabric.hosts[*from], flow)?;
             }
         }
-        let built = network.build()?;
-        let mut run = Parallel::new(built.inputs, threads);
+        let (inputs, nodes) = network.build()?;
+        let mut run = Parallel::new(inputs, threads);
         let mut before = vec![0; transfers.len()];
         let mut row = Vec::new();
         for end in [over, over * 2] {
             run.run(Time::ZERO + end, &mut ())?;
             row.clear();
             for (number, (from, _)) in transfers.iter().enumerate() {
-                let host = run.node(built.hosts[*from]).host().ok_or("a host")?;
+                let host = run.node(nodes.hosts[*from]).host().ok_or("a host")?;
                 let of = |pair| host.transport().snd_una((number as u32) << 8 | pair);
                 let done: u64 = (0..queue_pairs).filter_map(of).sum();
                 let bits = (done - before[number]) as f64 * 8.0;
@@ -98,7 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let rows = if dcqcn {
                     run(&Dcqcn::new(roce::DCQCN), &transfers, queue_pairs, over)?
                 } else {
-                    run(&Fixed(Rate::of(SPEED)), &transfers, queue_pairs, over)?
+                    run(&FixedRate(Rate::of(SPEED)), &transfers, queue_pairs, over)?
                 };
                 let control = if dcqcn { "DCQCN" } else { "PFC alone" };
                 println!("{name}, {queue_pairs} queue pairs, {control}:");

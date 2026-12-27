@@ -11,7 +11,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::enachescu_2006::{PACED, PACKET, RENO};
 use margay::model::tcp::{Algorithm, Config, Tcp};
-use margay::model::{Arrivals, Built, Flow, Link, Loss, Network, Queue, Random, Speed};
+use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -40,12 +40,11 @@ struct Scenario {
 impl Scenario {
     /// the share of the link in use from `from` to `to`
     fn run(self) -> Result<f64, Fail> {
-        let link = |kbps: u64, delay| Link {
-            speed: Speed::per_byte(Duration::from_ps(8_000_000_000 / kbps)),
-            preamble: 0,
-            ifg: 0,
-            delay,
-            loss: Loss::None,
+        let link = |kbps: u64, delay| {
+            Link::new(
+                Speed::per_byte(Duration::from_ps(8_000_000_000 / kbps)),
+                delay,
+            )
         };
         // `buffer` packets wait, and one more is on the wire
         let queue = [Queue::new((self.buffer + 1) * PACKET)];
@@ -59,7 +58,7 @@ impl Scenario {
             let cable = Duration::from_ps(rtt.as_ps() / 2) - SHORT * 2;
             let mut host = |switch, link| {
                 let tcp = Tcp::new(self.config, Algorithm::RENO);
-                network.host(switch, link, (&ROOMY, &ROOMY), tcp, Arrivals)
+                network.host(switch, link, (&ROOMY, &ROOMY), tcp, ())
             };
             let sender = host(near, link(self.access, cable))?;
             // the receiver's link is never the limit
@@ -68,13 +67,11 @@ impl Scenario {
             let start = Duration::from_us(random.below(STARTS * 1_000_000));
             network.start(Time::ZERO + start, sender, Flow { dst, id, size })?;
         }
-        let Built {
-            inputs, switches, ..
-        } = network.build()?;
+        let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, 1);
         let mut carried = |until: u64| -> Result<u64, Fail> {
             run.run(Time::ZERO + Duration::from_s(until), &mut ())?;
-            Ok(run.node(switches[0][0]).port(0).counters().bytes)
+            Ok(run.node(nodes.switches[0][0]).port(0).counters().bytes)
         };
         let (before, after) = (carried(self.from)?, carried(self.to)?);
         let most = self.link * 1_000 / 8 * (self.to - self.from);

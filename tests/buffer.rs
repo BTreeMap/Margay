@@ -4,19 +4,15 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Arrivals, Buffer, Built, Counters, Device, Flow, HostId, Link, Loss, Network, OpenLoop,
-    Pfc, Queue, Record, Speed, Xoff,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
+    PortCounters, Queue, QueueDiscipline, Record, Trimming, Xoff,
 };
 
 /// 800 Gb/s, 2 m
-const LINK: Link = Link {
-    speed: Speed::gbps(800),
-    preamble: 8,
-    ifg: 12,
-    delay: Duration::from_ns(10),
-    loss: Loss::None,
-};
+const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 /// bytes of a full packet, and of its payload
 const PACKET: u64 = 1_000;
@@ -29,7 +25,7 @@ const QUEUES: [Queue; 2] = [Queue::new(1 << 40); 2];
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    built: Built<OpenLoop>,
+    nodes: NodeMap,
     /// when each flow had arrived in full
     done: Vec<Time>,
 }
@@ -42,7 +38,7 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
     for _ in 0..hosts {
         let host = OpenLoop::new(PACKET as u32, 64, 1, false);
         let queues = (&QUEUES[..], &QUEUES[..]);
-        network.host(switch, LINK, queues, host, Arrivals).unwrap();
+        network.host(switch, LINK, queues, host, ()).unwrap();
     }
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {
@@ -52,8 +48,7 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
         };
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
-    let mut built = network.build().unwrap();
-    let inputs = std::mem::take(&mut built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(until, &mut trace).unwrap();
@@ -62,22 +57,22 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
         _ => None,
     };
     let done = trace.iter().filter_map(ended).collect();
-    Ran { run, built, done }
+    Ran { run, nodes, done }
 }
 
 impl Ran {
-    fn port(&self, port: u32) -> (Counters, u64) {
-        let port = self.run.node(self.built.switches[0][0]).port(port);
+    fn port(&self, port: u32) -> (PortCounters, u64) {
+        let port = self.run.node(self.nodes.switches[0][0]).port(port);
         (port.counters(), port.queue_length())
     }
 
     fn peak(&self) -> u64 {
-        let switch = self.run.node(self.built.switches[0][0]);
+        let switch = self.run.node(self.nodes.switches[0][0]);
         switch.switch().unwrap().buffer_peak().unwrap()
     }
 
     fn pauses(&self, host: usize) -> u64 {
-        let host = self.run.node(self.built.hosts[host]).host().unwrap();
+        let host = self.run.node(self.nodes.hosts[host]).host().unwrap();
         host.port(0).counters().pauses
     }
 }
@@ -90,9 +85,8 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
     for (alpha, share) in [(Alpha(1, 1), 1.0), (Alpha(1, 4), 0.25), (Alpha(8, 1), 8.0)] {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
-                size,
                 alpha: Some(alpha),
-                pfc: None,
+                ..Buffer::new(size)
             };
             // hosts 0..k receive, two of the rest send to each
             let flows: Vec<_> = (0..k)
@@ -119,13 +113,12 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
 fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     let (xoff, each) = (100 * PACKET, 2_000);
     let buffer = Buffer {
-        size: 1 << 20,
-        alpha: None,
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(xoff),
             resume: 10 * PACKET,
         }),
+        ..Buffer::new(1 << 20)
     };
     let ran = run(3, buffer, &[(1, 0, each), (2, 0, each)], Time::MAX);
     let (counters, _) = ran.port(0);
@@ -142,14 +135,75 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     assert_eq!(ran.pauses(0), 0);
 }
 
+/// a switch whose class `data` is lossless, with these queues
+fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
+    let cbfc = ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000));
+    let pfc = Pfc {
+        classes: 1 << 1,
+        xoff: Xoff::Bytes(0),
+        resume: 0,
+    };
+    std::panic::catch_unwind(|| {
+        let mut network: Network<OpenLoop> = Network::new(1);
+        network.buffer(Buffer {
+            cbfc: credits.then_some(cbfc),
+            pfc: (!credits).then_some(pfc),
+            ..Buffer::new(1 << 20)
+        });
+        let switch = network.switch(LATENCY);
+        let transport = OpenLoop::new(PACKET as u32, 64, 1, false);
+        (network.host(switch, LINK, (queues, queues), transport, ())).unwrap();
+        network.build().unwrap();
+    })
+}
+
+/// a packet that leaves from the middle of a queue, or that goes from one class to another,
+/// is not one that PFC or credits can tell the ingress port of
+#[test]
+fn a_lossless_class_is_fifo_and_not_trimmed() {
+    let queue = Queue::new(1 << 20);
+    let trims = |class| Queue {
+        trimming: Some(Trimming {
+            bytes: 64,
+            class,
+            newest: false,
+            last_hop: false,
+        }),
+        ..queue
+    };
+    let ranked = Queue {
+        discipline: QueueDiscipline::Pfabric,
+        ..queue
+    };
+    for credits in [false, true] {
+        let good = [
+            [queue, queue, queue],
+            [queue, queue, trims(0)],
+            [ranked, queue, ranked],
+        ];
+        for queues in good {
+            assert!(lossless(&queues, credits).is_ok(), "{queues:?}");
+        }
+        let bad = [
+            [queue, ranked, queue],
+            [queue, trims(0), queue],
+            [queue, queue, trims(1)],
+        ];
+        for queues in bad {
+            let refused = lossless(&queues, credits).unwrap_err();
+            let why = refused.downcast_ref::<&str>().unwrap();
+            assert!(why.starts_with("a lossless class is first in"), "{why}");
+        }
+    }
+}
+
 /// PFC stops a class, not a flow: what a paused host sends elsewhere waits as well, though
 /// its own path is empty. without PFC it does not wait, and the congested flows lose packets
 #[test]
 fn a_pause_stops_flows_that_meet_no_congestion() {
     let buffer = |pfc| Buffer {
-        size: 200 * PACKET,
-        alpha: None,
         pfc,
+        ..Buffer::new(200 * PACKET)
     };
     let pfc = Pfc {
         classes: 1 << 1,
@@ -175,13 +229,12 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
     let size = 2_000_000u64;
     for senders in [2u32, 4, 8] {
         let buffer = Buffer {
-            size,
-            alpha: None,
             pfc: Some(Pfc {
                 classes: 1 << 1,
                 xoff: Xoff::Free(Alpha(1, 8)),
                 resume: 0,
             }),
+            ..Buffer::new(size)
         };
         let flows: Vec<_> = (1..=senders).map(|from| (from, 0, 9_999)).collect();
         let ran = run(

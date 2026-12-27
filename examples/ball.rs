@@ -1,6 +1,6 @@
 //! two nodes pass a ball over 2 m of cable
 
-use margay::kernel::{Duration, Incoming, Inputs, Node, Outbox, Outgoing, Sequential, Time};
+use margay::kernel::{Duration, InEdge, Inputs, Node, OutEdge, Outbox, Sequential, Time};
 use std::convert::Infallible;
 use std::error::Error;
 
@@ -24,12 +24,12 @@ impl Node for Player {
     type Input = Ball;
     type Record = u32;
 
-    fn message(&mut self, _: Time, _: Incoming, ball: Ball, out: &mut Out) {
+    fn message(&mut self, _: Time, _: InEdge, ball: Ball, out: &mut Out) {
         let left = self.passes_left;
         out.record(|| left);
         if left > 0 {
             self.passes_left -= 1;
-            out.send(Outgoing(0), CABLE, ball);
+            out.send(OutEdge(0), CABLE, ball);
         }
     }
 
@@ -38,7 +38,7 @@ impl Node for Player {
     }
 
     fn input(&mut self, now: Time, ball: Ball, out: &mut Out) {
-        self.message(now, Incoming(0), ball, out)
+        self.message(now, InEdge(0), ball, out)
     }
 }
 

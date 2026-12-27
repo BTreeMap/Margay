@@ -16,47 +16,47 @@ The first table is at 50% load.
 
 | Algorithm | Flows | Mean, ns-3 | Mean, margay | 95th, ns-3 | 95th, margay | 99th, ns-3 | 99th, margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| HPCC | up to 10 kB | 1.06 | 1.06 to 1.07 | 1.25 | 1.26 to 1.28 | 1.66 | 1.72 to 1.82 |
-| | up to 100 kB | 1.23 | 1.23 | 1.73 | 1.70 | 2.32 | 2.25 to 2.40 |
-| | up to 1 MB | 1.76 | 1.75 to 1.76 | 3.39 | 3.40 | 4.56 | 4.36 to 4.52 |
-| | larger | 2.20 | 2.16 to 2.20 | 4.12 | 4.12 to 4.24 | 6.28 | 6.20 to 6.84 |
-| DCTCP | up to 10 kB | 1.31 | 1.33 | 2.55 | 2.64 to 2.70 | 3.87 | 3.89 to 3.92 |
-| | up to 100 kB | 1.38 | 1.40 to 1.41 | 2.57 | 2.63 to 2.65 | 3.46 | 3.33 to 3.52 |
-| | up to 1 MB | 1.76 | 1.79 to 1.80 | 3.70 | 3.72 to 3.73 | 4.44 | 4.38 to 4.52 |
-| | larger | 1.98 | 2.02 | 3.65 | 3.67 to 3.74 | 6.34 | 6.17 to 6.40 |
-| DCQCN | up to 10 kB | 1.57 | 1.63 to 1.66 | 5.24 | 5.18 to 5.65 | 7.74 | 9.10 to 10.12 |
-| | up to 100 kB | 1.59 | 1.61 to 1.63 | 4.56 | 4.46 to 4.48 | 7.01 | 7.83 to 8.21 |
-| | up to 1 MB | 1.79 | 1.82 to 1.85 | 4.63 | 4.28 to 4.75 | 6.58 | 6.53 to 7.27 |
-| | larger | 2.48 | 2.48 to 2.53 | 5.17 | 5.27 to 5.34 | 6.92 | 6.55 to 7.11 |
-| TIMELY | up to 10 kB | 1.96 | 1.92 to 2.00 | 7.91 | 7.29 to 7.93 | 13.52 | 11.96 to 14.55 |
-| | up to 100 kB | 1.79 | 1.77 to 1.81 | 5.44 | 5.49 | 14.15 | 12.05 to 13.75 |
-| | up to 1 MB | 1.75 | 1.72 to 1.78 | 3.92 | 3.81 to 4.02 | 7.16 | 5.34 to 6.54 |
-| | larger | 2.65 | 2.71 to 2.73 | 6.51 | 6.82 to 6.90 | 8.70 | 8.53 to 9.12 |
+| HPCC | up to 10 kB | 1.06 | 1.06 to 1.07 | 1.25 | 1.27 to 1.31 | 1.66 | 1.72 to 1.84 |
+| | up to 100 kB | 1.23 | 1.23 | 1.73 | 1.71 | 2.32 | 2.25 to 2.42 |
+| | up to 1 MB | 1.76 | 1.75 to 1.76 | 3.39 | 3.33 to 3.43 | 4.56 | 4.39 to 4.57 |
+| | larger | 2.20 | 2.17 to 2.21 | 4.12 | 4.11 to 4.28 | 6.28 | 6.19 to 6.60 |
+| DCTCP | up to 10 kB | 1.31 | 1.32 to 1.33 | 2.55 | 2.64 to 2.71 | 3.87 | 3.88 to 3.91 |
+| | up to 100 kB | 1.38 | 1.40 | 2.57 | 2.61 to 2.65 | 3.46 | 3.33 to 3.49 |
+| | up to 1 MB | 1.76 | 1.79 | 3.70 | 3.68 to 3.74 | 4.44 | 4.38 to 4.56 |
+| | larger | 1.98 | 2.02 | 3.65 | 3.67 to 3.77 | 6.34 | 6.11 to 6.39 |
+| DCQCN | up to 10 kB | 1.57 | 1.61 to 1.69 | 5.24 | 5.21 to 5.69 | 7.74 | 7.97 to 10.25 |
+| | up to 100 kB | 1.59 | 1.60 to 1.63 | 4.56 | 4.45 to 4.68 | 7.01 | 7.33 to 8.09 |
+| | up to 1 MB | 1.79 | 1.80 to 1.85 | 4.63 | 4.16 to 4.59 | 6.58 | 6.27 to 6.78 |
+| | larger | 2.48 | 2.49 to 2.52 | 5.17 | 5.15 to 5.42 | 6.92 | 6.68 to 6.89 |
+| TIMELY | up to 10 kB | 1.96 | 1.92 to 2.00 | 7.91 | 7.21 to 8.56 | 13.52 | 12.92 to 14.22 |
+| | up to 100 kB | 1.79 | 1.78 to 1.83 | 5.44 | 5.49 to 5.63 | 14.15 | 12.62 to 14.41 |
+| | up to 1 MB | 1.75 | 1.74 to 1.78 | 3.92 | 3.78 to 4.00 | 7.16 | 5.50 to 7.12 |
+| | larger | 2.65 | 2.70 to 2.73 | 6.51 | 6.83 to 7.02 | 8.70 | 8.66 to 9.49 |
 
 The second has all flows together, at both loads.
 
 | Load | Algorithm | Mean, ns-3 | Mean, margay | 95th, ns-3 | 95th, margay | 99th, ns-3 | 99th, margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 30% | HPCC | 1.38 | 1.37 | 2.51 | 2.46 to 2.50 | 3.73 | 3.38 to 3.64 |
-| | DCTCP | 1.36 | 1.38 | 2.47 | 2.53 to 2.54 | 3.20 | 3.19 |
-| | DCQCN | 1.52 | 1.53 to 1.54 | 3.63 | 3.60 to 3.66 | 5.56 | 5.20 to 5.52 |
-| | TIMELY | 1.66 | 1.67 to 1.68 | 4.63 | 4.45 to 4.64 | 8.26 | 8.30 to 8.57 |
-| 50% | HPCC | 1.57 | 1.56 to 1.57 | 3.16 | 3.06 to 3.17 | 4.78 | 4.45 to 4.75 |
-| | DCTCP | 1.61 | 1.63 to 1.64 | 3.13 | 3.19 to 3.21 | 4.55 | 4.55 to 4.64 |
-| | DCQCN | 1.88 | 1.91 to 1.92 | 4.95 | 4.88 to 5.10 | 7.23 | 7.44 to 7.81 |
-| | TIMELY | 2.06 | 2.07 to 2.09 | 6.03 | 6.09 to 6.22 | 10.61 | 10.20 to 11.21 |
+| 30% | HPCC | 1.38 | 1.37 | 2.51 | 2.45 to 2.50 | 3.73 | 3.50 to 3.61 |
+| | DCTCP | 1.36 | 1.38 | 2.47 | 2.53 | 3.20 | 3.19 |
+| | DCQCN | 1.52 | 1.53 to 1.54 | 3.63 | 3.58 to 3.72 | 5.56 | 5.27 to 5.40 |
+| | TIMELY | 1.66 | 1.67 to 1.68 | 4.63 | 4.45 to 4.63 | 8.26 | 8.16 to 8.55 |
+| 50% | HPCC | 1.57 | 1.56 to 1.57 | 3.16 | 3.05 to 3.17 | 4.78 | 4.59 to 4.80 |
+| | DCTCP | 1.61 | 1.63 | 3.13 | 3.19 to 3.22 | 4.55 | 4.50 to 4.59 |
+| | DCQCN | 1.88 | 1.90 to 1.93 | 4.95 | 4.90 to 5.13 | 7.23 | 7.28 to 7.81 |
+| | TIMELY | 2.06 | 2.08 to 2.09 | 6.03 | 6.13 to 6.18 | 10.61 | 10.25 to 11.72 |
 
-The authors sum up their result as completion times up to 95% shorter than with DCQCN and TIMELY. Here HPCC's gain is largest where they find it, in the tail of short flows: at 50% load the 99th percentile of flows up to 10 kB is 79% lower than with DCQCN and 88% lower than with TIMELY in ns-3, and 80% to 83% and 85% to 88% lower in margay.
+The authors sum up their result as completion times up to 95% shorter than with DCQCN and TIMELY. Here HPCC's gain is largest where they find it, in the tail of short flows: at 50% load the 99th percentile of flows up to 10 kB is 79% lower than with DCQCN and 88% lower than with TIMELY in ns-3, and 78% to 83% and 86% to 88% lower in margay.
 
 ## Where ACKs wait
 
-`run.py` sets `ACK_HIGH_PRIO` for DCQCN and TIMELY, to put ACKs ahead of data. In the program that reads it the setting reaches the hosts and not the switches, so an ACK waits behind data at every switch. That matters for these two, because the rate of TIMELY follows the RTT and the flows of both are timed by their ACKs. Both sides of the tables have ACKs behind data at switches, `ack=1` in margay's example. With ACKs first at switches too, which `ACKS_FIRST=1` does in ns-3 and is margay's default, flows up to 10 kB at 50% load have a mean slowdown with DCQCN of 1.33 in ns-3 and 1.35 to 1.36 in margay, where the tables have 1.57 and 1.63 to 1.66.
+`run.py` sets `ACK_HIGH_PRIO` for DCQCN and TIMELY, to put ACKs ahead of data. In the program that reads it the setting reaches the hosts and not the switches, so an ACK waits behind data at every switch. That matters for these two, because the rate of TIMELY follows the RTT and the flows of both are timed by their ACKs. Both sides of the tables have ACKs behind data at switches, `ack=1` in margay's example. With ACKs first at switches too, which `ACKS_FIRST=1` does in ns-3 and is margay's default, flows up to 10 kB at 50% load have a mean slowdown with DCQCN of 1.32 in ns-3 and 1.32 to 1.36 in margay, where the tables have 1.57 and 1.61 to 1.69.
 
 ## Differences
 
 - DCTCP is 1% to 2% slower in margay at every size. This is not traced.
-- The 99th percentile of DCQCN's flows up to 100 kB is higher in margay at 50% load, 7.8 to 8.2 against 7.0, and lower at 30%, 4.9 to 5.0 against 5.5. A handful of flows decides it, and ns-3 has one seed.
-- One flow of 2,297 in ns-3 and two in margay had not ended with DCQCN at 12 ms, when the runs stop. They are left out.
+- The 99th percentile of DCQCN's flows up to 100 kB is higher in margay at 50% load, 7.3 to 8.1 against 7.0, and lower at 30%, 4.9 against 5.5. A handful of flows decides it, and ns-3 has one seed.
+- One flow of 2,297 in ns-3 and one to three in margay had not ended with DCQCN at 12 ms, when the runs stop. They are left out.
 - Hadoop flows, 70% load and the testbed of the paper were not run.
 
 ## Time taken

@@ -10,9 +10,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1;
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
-use margay::model::{
-    Arrivals, FatTree, Flow, Link, Loss, Marking, Network, Queue, Random, Speed, Trim, Uet,
-};
+use margay::model::{FatTree, Flow, Link, Marking, Network, Queue, Random, Speed, Trimming, Uet};
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(800);
@@ -27,17 +25,11 @@ fn arrivals(
     window: u64,
     windows: usize,
 ) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
-    let link = Link {
-        speed: SPEED,
-        preamble: 0,
-        ifg: 0,
-        delay: HOP,
-        loss: Loss::None,
-    };
+    let link = Link::new(SPEED, HOP);
     // a packet and its ACK over the six links of the longest path
     let base_rtt = (HOP * 2 + SPEED.time(PACKET) + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
-    let trim = Trim {
+    let trimming = Trimming {
         bytes: HEADER,
         class: 0,
         newest: true,
@@ -49,7 +41,7 @@ fn arrivals(
             kmax: bdp * 4 / 5,
             ..ue_1_1::marking(bdp)
         }),
-        trim: Some(trim),
+        trimming: Some(trimming),
         ..Queue::new(bdp)
     };
     let queues = [Queue::new(2 * bdp), data];
@@ -60,7 +52,7 @@ fn arrivals(
         8,
         (Duration::ZERO, link),
         (&queues, &[Queue::new(u64::MAX); 2]),
-        |host| (Uet::new(config, Random::new(1, host, 0)), Arrivals),
+        |host| (Uet::new(config, Random::new(1, host, 0)), ()),
     )?;
     let senders = if per_receiver == 1 { HOSTS } else { HOSTS / 2 };
     let flows: Vec<_> = (0..senders)
@@ -74,15 +66,15 @@ fn arrivals(
         };
         network.start(Time::ZERO, tree.hosts[*from as usize], flow)?;
     }
-    let built = network.build()?;
-    let mut run = Parallel::new(built.inputs, 1);
+    let (inputs, nodes) = network.build()?;
+    let mut run = Parallel::new(inputs, 1);
     let mut before = vec![0; flows.len()];
     let mut rows = Vec::new();
     for at in 1..=windows as u64 {
         run.run(Time::ZERO + base_rtt * window * at, &mut ())?;
         let mut row = Vec::new();
         for ((from, to), before) in flows.iter().zip(&mut before) {
-            let host = run.node(built.hosts[*to as usize]).host().ok_or("a host")?;
+            let host = run.node(nodes.hosts[*to as usize]).host().ok_or("a host")?;
             let now = host.transport().rcvd_bytes(tree.hosts[*from as usize]);
             row.push((now - std::mem::replace(before, now)) as f64);
         }

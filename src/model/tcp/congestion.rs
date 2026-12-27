@@ -29,20 +29,21 @@ pub struct Ack {
     pub srtt: Duration,
     /// of the segment it acknowledges
     pub rtt: Duration,
-    /// ECE of the ACK: its segment came with CE, or a switch says something with it
+    /// ECE of the ACK: its segment came with CE, or a switch has set it
     pub ece: bool,
-    /// what switches said with that segment
+    /// of that segment's path
     pub signal: Option<Signal>,
 }
 
-/// what the sender does about losses
+/// where loss recovery stands, in the names of Linux's `tcp_ca_state`
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Repair {
-    None,
+#[non_exhaustive]
+pub enum CaState {
+    Open,
     /// fast recovery
-    Fast,
-    /// the RTO expired
-    Timeout,
+    Recovery,
+    /// after an RTO
+    Loss,
 }
 
 /// any ACK, under `Recovery::Rack`: what it says of the path, in bytes
@@ -62,7 +63,7 @@ pub struct Delivery {
     /// cwnd was all in use at some time in the last RTT
     pub cwnd_limited: bool,
     pub sample: Option<RateSample>,
-    pub repair: Repair,
+    pub ca_state: CaState,
 }
 
 /// how fast segments arrived while the last of them was on its way
@@ -77,19 +78,19 @@ pub struct RateSample {
     pub in_flight: u64,
     pub lost: u64,
     /// less was in flight than the path could take
-    pub limited: bool,
+    pub app_limited: bool,
 }
 
 /// a segment taken for lost under `Recovery::Rack`, in bytes
 #[derive(Clone, Copy, Debug)]
-pub struct Lost {
+pub struct LostSegment {
     pub now: Time,
     pub bytes: u64,
     /// in flight when it left, and what has been lost since: with it, both
     pub in_flight: u64,
     pub lost: u64,
     /// less was in flight than the path could take
-    pub limited: bool,
+    pub app_limited: bool,
     /// `Delivery::delivered` now
     pub delivered: u64,
 }
@@ -98,23 +99,23 @@ pub struct Lost {
 #[derive(Clone, Copy, Debug)]
 pub struct Control {
     pub cwnd: u64,
-    pub pace: Rate,
-    /// what is in flight now is less than the path can take
-    pub limited: bool,
+    pub pacing_rate: Rate,
+    /// less is in flight now than the path can take
+    pub app_limited: bool,
 }
 
 /// one per flow, cloned from the one its `Tcp` was made with
 pub trait CongestionControl: Clone {
-    /// flow `flow` starts. returns the pace of an algorithm that sets one
+    /// flow `flow` starts. returns the pacing rate of an algorithm that sets one
     fn start(&mut self, _now: Time, _flow: u32, _window: &Window) -> Option<Rate> {
         None
     }
 
     /// a segment is lost
-    fn on_loss(&mut self, _window: &Window, _lost: &Lost) {}
+    fn on_loss(&mut self, _window: &Window, _lost: &LostSegment) {}
 
-    /// for an algorithm that sets cwnd and the pace itself, whatever the state of the
-    /// sender. if it does, there is no call of `on_ack`
+    /// for an algorithm that sets cwnd and the pacing rate itself, whatever the state of
+    /// the sender. if it does, there is no call of `on_ack`
     fn on_delivery(&mut self, _window: &Window, _delivery: &Delivery) -> Option<Control> {
         None
     }
@@ -130,6 +131,7 @@ pub trait CongestionControl: Clone {
 
 /// the algorithms written here, so that hosts of one network may differ in theirs
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),
@@ -152,7 +154,7 @@ impl CongestionControl for Algorithm {
         }
     }
 
-    fn on_loss(&mut self, window: &Window, lost: &Lost) {
+    fn on_loss(&mut self, window: &Window, lost: &LostSegment) {
         if let Algorithm::Bbr3(bbr) = self {
             bbr.on_loss(window, lost);
         }

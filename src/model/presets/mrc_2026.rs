@@ -45,10 +45,10 @@ pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
         rto: base_rtt.times(10),
         rto_doublings: ue_1_1::MAX_RTO_RETX_CNT,
         early_loss: Some(EarlyLoss {
-            reordering_window: Duration::from_ps(base_rtt.as_ps() / 2),
+            reordering_window: base_rtt.times(5),
             tail_loss_time: base_rtt.times(10),
         }),
-        probe_interval: base_rtt.times(40),
+        probe_interval: base_rtt.times(120),
     }
 }
 
@@ -72,16 +72,16 @@ pub mod roce {
     pub const ROCE: Config = Config {
         mss: super::MSS,
         header: 98,
-        ack: 86,
+        ack_size: 86,
         ..dcqcn_2015::ROCE
     };
 
     /// the timers of the DCQCN paper, and its additive increase at ten times its speed
     pub const DCQCN: dcqcn::Config = dcqcn::Config {
-        line: Rate::gbps(400),
-        least: Rate::mbps(100),
-        additive: Rate::mbps(400),
-        hyper: Rate::mbps(4_000),
+        line_rate: Rate::gbps(400),
+        min_rate: Rate::mbps(100),
+        additive_increase: Rate::mbps(400),
+        hyper_increase: Rate::mbps(4_000),
         ..dcqcn_2015::DCQCN
     };
 
@@ -90,12 +90,11 @@ pub mod roce {
 
     /// a port pauses when it holds an eighth of what is free
     pub const BUFFER: Buffer = Buffer {
-        size: 165_200_000,
-        alpha: None,
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 8)),
             resume: 2 * 4_194,
         }),
+        ..Buffer::new(165_200_000)
     };
 }

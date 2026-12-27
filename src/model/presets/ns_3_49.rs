@@ -37,7 +37,7 @@ pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
     alpha: 2,
     beta: 4,
     gamma: 1,
-    rtt: vegas::Rtt::Least,
+    rtt: vegas::Rtt::Min,
 }));
 
 /// TCP with DCTCP

@@ -7,23 +7,19 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::{Feedback, Fixed, RateControl};
+use margay::model::program::Hop;
+use margay::model::program::telemetry::{PathMetadata, Telemetry, TelemetryHeader};
+use margay::model::roce::control::{Feedback, FixedRate, RateControl};
+use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
-    self, Alpha, Arrivals, Buffer, Device, Flow, HostId, Link, Loss, Network, Pfc, Queue, Roce,
-    Speed, Xoff,
+    self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
+    Xoff,
 };
 use std::num::NonZeroU64;
 
 /// 100 Gb/s, 1 us, no preamble and no gap
-const LINK: Link = Link {
-    speed: Speed::gbps(100),
-    preamble: 0,
-    ifg: 0,
-    delay: Duration::from_us(1),
-    loss: Loss::None,
-};
+const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const LINE: Rate = Rate::gbps(100);
 /// 1,000 bytes of payload in 1,048, which take 83.84 ns, and an ACK of 60
 const CONFIG: Config = preset::roce(48, 60, false);
@@ -33,17 +29,17 @@ const ACK: Duration = Duration::from_ps(60 * 80);
 const RTT: Duration = Duration::from_ps(2 * (1_048 + 60) * 80 + 4_000_000);
 
 struct Ran<C: RateControl> {
-    run: Both<Device<Roce<C>, Arrivals, Telemetry>>,
+    run: Both<Device<Roce<C>, (), Telemetry>>,
     hosts: Vec<margay::kernel::NodeId>,
     trace: Vec<(Time, Record)>,
 }
 
-/// senders 1.. to host 0 on one switch, `(start, bytes)` each. `lossy`: the link from the
-/// first sender
+/// senders 1.. to host 0 on one switch, `(start, bytes)` each. `loss`: on the links from
+/// host 0, which has the ACKs, and from the first sender
 fn run<C: RateControl + Send>(
     (config, control): (Config, C),
     flows: &[(Duration, u64)],
-    (queue, buffer, lossy): (Queue, Option<Buffer>, Loss),
+    (queue, buffer, loss): (Queue, Option<Buffer>, [LossModel; 2]),
     until: Time,
 ) -> Ran<C>
 where
@@ -57,12 +53,12 @@ where
     let queues = [queue; 2];
     for host in 0..=flows.len() {
         let from = Link {
-            loss: if host == 1 { lossy } else { Loss::None },
+            loss: *loss.get(host).unwrap_or(&LossModel::None),
             ..LINK
         };
         let transport = Roce::new(config, control.clone());
         let links = [LINK, from];
-        (network.host(switch, links, (&queues, &queues), transport, Arrivals)).unwrap();
+        (network.host(switch, links, (&queues, &queues), transport, ())).unwrap();
     }
     for (host, (start, size)) in (1..).zip(flows) {
         let flow = Flow {
@@ -74,8 +70,8 @@ where
             .start(Time::ZERO + *start, HostId(host), flow)
             .unwrap();
     }
-    let built = network.build().unwrap();
-    let mut run = Both::with_checksum(built.inputs);
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(until, &mut trace).unwrap();
     let transport = |(time, _, record): (Time, _, model::Record<Record, _, _>)| match record {
@@ -84,7 +80,7 @@ where
     };
     Ran {
         run,
-        hosts: built.hosts,
+        hosts: nodes.hosts,
         trace: trace.into_iter().filter_map(transport).collect(),
     }
 }
@@ -96,7 +92,7 @@ where
     fn done(&self) -> Vec<Duration> {
         let done = |(_, record): &(Time, Record)| match record {
             Record::Done { fct, .. } => Some(*fct),
-            Record::WentBack { .. } => None,
+            _ => None,
         };
         self.trace.iter().filter_map(done).collect()
     }
@@ -120,14 +116,37 @@ where
     }
 }
 
-const ROOMY: (Queue, Option<Buffer>, Loss) = (Queue::new(1 << 40), None, Loss::None);
+const LOSSLESS: [LossModel; 2] = [LossModel::None; 2];
+const ROOMY: (Queue, Option<Buffer>, [LossModel; 2]) = (Queue::new(1 << 40), None, LOSSLESS);
+
+const fn every(nth: u64) -> LossModel {
+    LossModel::Every(NonZeroU64::new(nth).unwrap())
+}
+
+/// the link's rate, and at most this many bytes in flight
+#[derive(Clone)]
+struct Window(u64);
+
+impl RateControl for Window {
+    type Telemetry = ();
+
+    fn on_ack(&mut self, _: &Feedback<()>) {}
+
+    fn rate(&mut self, _: Time) -> Rate {
+        LINE
+    }
+
+    fn window(&self) -> Option<u64> {
+        Some(self.0)
+    }
+}
 
 /// at line rate packets leave back to back, at a quarter of it one in four
 #[test]
 fn a_flow_is_paced_at_its_rate() {
     for (rate, gap) in [(LINE, 1), (Rate::gbps(25), 4)] {
         let ran = run(
-            (CONFIG, Fixed(rate)),
+            (CONFIG, FixedRate(rate)),
             &[(Duration::ZERO, 100_000)],
             ROOMY,
             Time::MAX,
@@ -141,10 +160,9 @@ fn a_flow_is_paced_at_its_rate() {
 /// sent in vain, and all of them again
 #[test]
 fn a_loss_sends_a_flow_back() {
-    let every = Loss::Every(NonZeroU64::new(50).unwrap());
-    let link = (Queue::new(1 << 40), None, every);
+    let link = (ROOMY.0, None, [LossModel::None, every(50)]);
     let ran = run(
-        (CONFIG, Fixed(LINE)),
+        (CONFIG, FixedRate(LINE)),
         &[(Duration::ZERO, 60_000)],
         link,
         Time::MAX,
@@ -163,15 +181,14 @@ fn a_loss_sends_a_flow_back() {
 /// packet left, since the last ACK came before
 #[test]
 fn a_loss_at_the_end_waits_for_the_timeout() {
-    let every = Loss::Every(NonZeroU64::new(20).unwrap());
-    let link = (Queue::new(1 << 40), None, every);
+    let link = (ROOMY.0, None, [LossModel::None, every(20)]);
     let rto = Duration::from_us(50);
     let config = Config {
         rto: Some(rto),
         ..CONFIG
     };
     let ran = run(
-        (config, Fixed(LINE)),
+        (config, FixedRate(LINE)),
         &[(Duration::ZERO, 20_000)],
         link,
         Time::MAX,
@@ -181,22 +198,65 @@ fn a_loss_at_the_end_waits_for_the_timeout() {
     assert_eq!(ran.done(), [last_ack + rto + RTT]);
 }
 
+/// every second ACK is lost, and the window is one packet: that of packet 2, and the last.
+/// each costs a timeout, counted from when its packet left. that packet comes again and is
+/// acknowledged again, though the receiver has nothing beyond it
+#[test]
+fn a_lost_ack_is_sent_again() {
+    let rto = Duration::from_us(50);
+    let config = Config {
+        rto: Some(rto),
+        ..CONFIG
+    };
+    let link = (ROOMY.0, None, [every(2), LossModel::None]);
+    let ran = run(
+        (config, Window(1_000)),
+        &[(Duration::ZERO, 3_000)],
+        link,
+        Time::ZERO + Duration::from_ms(1),
+    );
+    assert_eq!(ran.went_back(), 2);
+    assert_eq!(ran.receiver().0, 3 + 2);
+    assert_eq!(ran.done(), [RTT.times(3) + rto.times(2)]);
+}
+
+/// a tenth of all packets and of all ACKs is lost, for windows of one packet to 50 and ACKs
+/// for each packet or for several
+#[test]
+fn a_flow_ends_whatever_is_lost() {
+    let tenth = LossModel::Bernoulli(u32::MAX / 10);
+    for (window, ack_every) in [(1_000, 1), (3_000, 1), (5_000, 3_000), (50_000, 20_000)] {
+        let config = Config {
+            rto: Some(Duration::from_us(30)),
+            nack_interval: Duration::from_us(10),
+            ack_every,
+            ..CONFIG
+        };
+        let link = (ROOMY.0, None, [tenth, tenth]);
+        for size in [1, 1_000, 2_999, 60_000] {
+            let flows = [(Duration::ZERO, size); 2];
+            let until = Time::ZERO + Duration::from_ms(100);
+            let ran = run((config, Window(window)), &flows, link, until);
+            assert_eq!(ran.done().len(), 2, "{size} bytes, {window}, {ack_every}");
+        }
+    }
+}
+
 /// eight senders at line rate, a buffer of 1,900 packets for 8,000: PFC keeps every one
 #[test]
 fn a_lossless_class_loses_nothing() {
     let flows = [(Duration::ZERO, 1_000_000); 8];
     let buffer = |pfc| Buffer {
-        size: 2_000_000,
-        alpha: None,
         pfc,
+        ..Buffer::new(2_000_000)
     };
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 16)),
         resume: 0,
     };
-    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), Loss::None);
-    let ran = run((CONFIG, Fixed(LINE)), &flows, lossless, Time::MAX);
+    let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);
+    let ran = run((CONFIG, FixedRate(LINE)), &flows, lossless, Time::MAX);
     assert_eq!((ran.went_back(), ran.done().len()), (0, 8));
     assert_eq!(ran.receiver().0, 8_000);
     let last = ran.done().into_iter().max().unwrap();
@@ -205,9 +265,9 @@ fn a_lossless_class_loses_nothing() {
         PACKET.times(8_000 - 1) + RTT,
         "the link to the receiver was idle"
     );
-    let lossy = (ROOMY.0, Some(buffer(None)), Loss::None);
+    let lossy = (ROOMY.0, Some(buffer(None)), LOSSLESS);
     let ran = run(
-        (CONFIG, Fixed(LINE)),
+        (CONFIG, FixedRate(LINE)),
         &flows,
         lossy,
         Time::ZERO + Duration::from_ms(1),
@@ -253,7 +313,7 @@ fn dcqcn_of_the_paper_cuts_as_a_cnp_comes() {
         gain: 1.0 / 16.0,
         alpha_interval: Duration::from_us(55),
         cut: dcqcn::Cut::OnCnp(Duration::from_us(50)),
-        clamp: true,
+        clamp_target: true,
         increase_timer: Duration::from_us(55),
         fast_recovery: 5,
         ..preset::dcqcn(LINE)
@@ -338,7 +398,7 @@ fn powertcp_settles_near_full_with_a_short_queue() {
 #[test]
 fn dctcp_keeps_its_queue_at_the_threshold() {
     let config = dctcp::Config {
-        window: Some(RTT),
+        window_rtt: Some(RTT),
         ..preset::dctcp(LINE)
     };
     let transport = (CONFIG, dctcp::Dctcp::new(config));
@@ -354,12 +414,216 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
     let ran = run(
         transport,
         &flows,
-        (marked, None, Loss::None),
+        (marked, None, LOSSLESS),
         Time::ZERO + Duration::from_ms(10),
     );
     let (_, bytes, queue) = ran.receiver();
     assert!(bytes as f64 * 8.0 / 10e-3 / 100e9 > 0.95);
     assert!(queue < 120_000, "{queue}");
+}
+
+/// an ACK whose packet left `port` of the one switch on its way after `us`, with twice what
+/// the link can do in a base RTT queued behind it. the port had sent `bytes` by then
+fn told<C: RateControl<Telemetry = PathMetadata>>(
+    control: &mut C,
+    (port, us, bytes): (u64, u64, u64),
+) -> Rate {
+    let now = Time::ZERO + Duration::from_us(us);
+    let mut telemetry = PathMetadata::default();
+    let hop = Hop {
+        now,
+        port: 0,
+        speed: LINK.speed,
+        bytes: 1_048,
+        trimmed: false,
+        queue_length: 2 * LINE.bytes(RTT),
+        tx_bytes: bytes,
+    };
+    telemetry.add_hop(port, &hop);
+    control.on_ack(&Feedback {
+        now: now + LINK.delay,
+        acknowledged: us * 1_000,
+        next: us * 1_000,
+        marked: false,
+        rtt: RTT,
+        telemetry: &telemetry,
+    });
+    control.rate(now)
+}
+
+/// what a link did is known from two ACKs of one path, in their order. the counters of
+/// another port say nothing beside those of the first
+fn learns_from_one_path<C: RateControl<Telemetry = PathMetadata>>(mut control: C) {
+    let first = told(&mut control, (1, 100, 1_000_000));
+    for other in [(2, 101, 10), (1, 102, 1_025_000), (2, 103, 25_010)] {
+        assert_eq!(told(&mut control, other), first);
+    }
+    // older than the last of its path
+    assert_eq!(told(&mut control, (2, 102, 12_510)), first);
+    let slower = told(&mut control, (2, 104, 37_510));
+    assert!(slower.0 < first.0, "{first:?} {slower:?}");
+}
+
+#[test]
+fn telemetry_of_two_paths_is_not_compared() {
+    let config = hpcc::Config {
+        base_rtt: RTT,
+        ..preset::hpcc(LINE)
+    };
+    learns_from_one_path(hpcc::Hpcc::new(config));
+    let config = powertcp::Config {
+        base_rtt: RTT,
+        ..preset::powertcp(LINE)
+    };
+    learns_from_one_path(powertcp::PowerTcp::new(config));
+}
+
+/// a target of 20 us and 1 us a switch, packets of 1,000 bytes in 1,048
+const SWIFT: swift::Config = swift::Config {
+    line_rate: LINE,
+    mss: 1_000,
+    packet: 1_048,
+    initial_window: 10.0,
+    additive_increase: 1.0,
+    decrease_factor: 0.8,
+    max_decrease: 0.5,
+    min_cwnd: 0.01,
+    max_cwnd: 100.0,
+    base_target: Duration::from_us(20),
+    hop_target: Duration::from_us(1),
+    flow_scaling: None,
+};
+
+/// tells Swift of one more packet of 1,000 bytes, over three switches
+struct Acks {
+    swift: Swift,
+    acknowledged: u64,
+}
+
+impl Acks {
+    fn of(config: swift::Config) -> Acks {
+        Acks {
+            swift: Swift::new(config),
+            acknowledged: 0,
+        }
+    }
+
+    /// `at` and `rtt` in ns. the window after it
+    fn ack(&mut self, at: u64, rtt: u64) -> f64 {
+        let mut telemetry = Hops::default();
+        for port in 0..3 {
+            let hop = Hop {
+                now: Time::ZERO,
+                port: 0,
+                speed: LINK.speed,
+                bytes: 1_048,
+                trimmed: false,
+                queue_length: 0,
+                tx_bytes: 0,
+            };
+            telemetry.add_hop(port, &hop);
+        }
+        self.acknowledged += 1_000;
+        self.swift.on_ack(&Feedback {
+            now: Time::ZERO + Duration::from_ns(at),
+            acknowledged: self.acknowledged,
+            next: self.acknowledged,
+            marked: false,
+            rtt: Duration::from_ns(rtt),
+            telemetry: &telemetry,
+        });
+        self.swift.cwnd()
+    }
+}
+
+/// algorithm 1 of the paper by hand. the target is 23 us
+#[test]
+fn swift_follows_its_target() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+    let mut acks = Acks::of(SWIFT);
+    near(acks.ack(10_000, 10_000), 10.1);
+    // 23 us above it, half of the delay: a cut of 0.8 / 2. the smoothed RTT is then 14.5 us
+    near(acks.ack(50_000, 46_000), 10.1 * 0.6);
+    // at most one cut in a smoothed RTT, which that ACK brings to 18.4375 us
+    near(acks.ack(60_000, 46_000), 10.1 * 0.6);
+    near(acks.ack(68_436, 46_000), 10.1 * 0.6);
+    // 0.8 * 207 / 230 is above the largest cut
+    near(acks.ack(200_000, 230_000), 10.1 * 0.6 * 0.5);
+    // a loss cuts by the largest, and no more than once in an RTT either
+    acks.swift.on_loss(Time::ZERO + Duration::from_ns(200_001));
+    near(acks.swift.cwnd(), 10.1 * 0.6 * 0.5);
+    acks.swift.on_loss(Time::ZERO + Duration::from_us(400));
+    near(acks.swift.cwnd(), 10.1 * 0.6 * 0.25);
+    assert_eq!(acks.swift.window(), Some(1_000));
+    // an increase below one packet is not divided by the window
+    let mut acks = Acks::of(swift::Config {
+        initial_window: 0.25,
+        ..SWIFT
+    });
+    near(acks.ack(10_000, 10_000), 1.25);
+}
+
+/// between windows of 1/4 and 4 packets the target grows by 15 us, which makes it
+/// 10 us * (1 / root of the window - 1/2): 5 us at one packet
+#[test]
+fn swift_raises_the_target_of_a_small_window() {
+    let config = |initial_window| swift::Config {
+        initial_window,
+        flow_scaling: Some(FlowScaling {
+            range: Duration::from_us(15),
+            min_cwnd: 0.25,
+            max_cwnd: 4.0,
+        }),
+        ..SWIFT
+    };
+    for (window, target) in [(4.0, 23), (9.0, 23), (1.0, 28), (0.25, 38), (0.1, 38)] {
+        let after = |rtt| Acks::of(config(window)).ack(1_000_000, rtt);
+        assert!(after(target * 1_000 - 1) > window, "{window}");
+        assert_eq!(after(target * 1_000), window);
+        assert!(after(target * 1_000 + 1) < window, "{window}");
+    }
+}
+
+/// a window held at a quarter of a packet is one packet in four RTTs
+#[test]
+fn swift_paces_a_window_below_one_packet() {
+    let quarter = swift::Config {
+        initial_window: 0.25,
+        min_cwnd: 0.25,
+        max_cwnd: 0.25,
+        ..SWIFT
+    };
+    let config = Config {
+        reschedule: true,
+        ..CONFIG
+    };
+    let flow = [(Duration::ZERO, 10_000)];
+    let ran = run((config, Swift::new(quarter)), &flow, ROOMY, Time::MAX);
+    let [fct] = ran.done()[..] else {
+        panic!("one flow");
+    };
+    let expected = RTT.times(9 * 4 + 1);
+    let off = fct.as_ps().abs_diff(expected.as_ps());
+    assert!(off < 100, "{fct:?} {expected:?}");
+}
+
+/// eight flows fill the bottleneck, and the queue is what is left of the target
+#[test]
+fn swift_settles_at_its_target() {
+    let flows = [(Duration::ZERO, 1 << 40); 8];
+    let sent = |until| {
+        let until = Time::ZERO + Duration::from_us(until);
+        run((CONFIG, Swift::new(SWIFT)), &flows, ROOMY, until).receiver()
+    };
+    let (_, before, _) = sent(1_000);
+    // 21 us less the RTT without a queue, at 12,500 bytes a us. each RTT adds a packet a flow
+    let target = (21_000_000 - RTT.as_ps()) / 80;
+    for until in [1_200, 1_600, 2_000] {
+        let (_, _, queue) = sent(until);
+        assert!(queue.abs_diff(target) < target / 5, "{queue} {target}");
+    }
+    let (_, after, _) = sent(2_000);
+    assert!((after - before).abs_diff(12_500_000) < 1_048);
 }
 
 #[test]
