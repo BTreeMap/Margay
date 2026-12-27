@@ -14,6 +14,7 @@ use margay::model::{
     Cable, HostId, Input, Link, Marking, Network, NodeMap, Queue, Random, Rate, Roce, Speed,
     Topology, Trimming, Uet,
 };
+use std::collections::BTreeSet;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -145,13 +146,24 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
 /// the longest of a packet of `there` bytes and an answer of `back` between two hosts. every
 /// host has to reach every other
 fn base_rtt(topology: &Topology, there: u32, back: u32) -> Result<Duration, Fail> {
+    let mut cables = vec![Vec::new(); topology.switches.len()];
+    for cable in &topology.cables {
+        let [a, b] = cable.ends;
+        cables[a as usize].push((b, cable.gbps, cable.delay));
+        cables[b as usize].push((a, cable.gbps, cable.delay));
+    }
     let hosts: Vec<u32> = (0..)
         .zip(&topology.switches)
         .filter(|(_, switch)| !**switch)
         .map(|(node, _)| node)
         .collect();
     let mut longest = None;
-    for from in &hosts {
+    // hosts with the same cables have the same paths, so the first of them speaks for all
+    let mut seen = BTreeSet::new();
+    for from in hosts
+        .iter()
+        .filter(|host| seen.insert(&cables[**host as usize]))
+    {
         let paths = topology.paths(*from);
         for to in &hosts {
             let path = paths[*to as usize];
@@ -225,4 +237,26 @@ fn uet(topology: &Topology, nic: u64, seed: u64) -> Result<Made, Fail> {
     })?;
     let (inputs, nodes) = network.build()?;
     Ok(made(inputs, &nodes, hosts, desk))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// hosts 0 to 3 at switch 5 and host 4 at switch 6. those with cables of 9 us are alike
+    #[test]
+    fn the_base_rtt_is_of_the_hosts_farthest_apart() {
+        let rtt = |far: [u32; 5]| {
+            let host = |(host, us)| format!("{host} {} 100Gbps {us}us 0\n", 5 + host / 4);
+            let hosts: String = (0..).zip(far).map(host).collect();
+            let text = format!("7 2 6\n5 6\n{hosts}5 6 100Gbps 1us 0\n");
+            base_rtt(&Topology::read(&text).unwrap(), 1_000, 0).unwrap()
+        };
+        // a cable takes 80 ns for 1,000 bytes
+        let round =
+            |us: u64, cables: u64| Duration::from_us(2 * us) + Duration::from_ns(80 * cables);
+        assert_eq!(rtt([9, 1, 1, 9, 1]), round(18, 2));
+        assert_eq!(rtt([9, 1, 1, 1, 1]), round(11, 3));
+        assert_eq!(rtt([1, 1, 1, 1, 9]), round(11, 3));
+    }
 }
