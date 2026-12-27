@@ -1,20 +1,21 @@
 //! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
-//! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014) and DRILL (Ghorbani et al.,
-//! SIGCOMM 2017), as ns3-load-balance has them:
+//! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014), DRILL (Ghorbani et al., SIGCOMM 2017)
+//! and FlowBender (Kabbani et al., CoNEXT 2014), as ns3-load-balance has them:
 //!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
-//! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga
-//! or drill, `gap` the pause between flowlets in microseconds. runs until `until`
+//! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga,
+//! drill, or flowbender, `gap` the pause between flowlets in microseconds. runs until `until`
 //! milliseconds and prints each flow again with its flow completion time (FCT) in
 //! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::presets::flowbender_2014::FLOWBENDER;
 use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::tcp::{Segment, Tcp};
+use margay::model::tcp::{self, Repathing, Segment, Tcp};
 use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -54,6 +55,7 @@ struct Scenario {
     slow: BTreeSet<(u32, u32)>,
     /// from, to, bytes and start
     flows: Vec<[u64; 4]>,
+    repathing: Option<Repathing>,
 }
 
 fn link(speed: Speed) -> Link {
@@ -81,7 +83,11 @@ impl Scenario {
                 network.link(*at, *above, link(speed), &preset::QUEUE)?;
             }
             for _ in 0..self.hosts {
-                let tcp = Tcp::new(preset::TCP, preset::RENO);
+                let config = tcp::Config {
+                    repathing: self.repathing,
+                    ..preset::TCP
+                };
+                let tcp = Tcp::new(config, preset::RENO);
                 let queues = (&preset::QUEUE[..], &preset::QUEUE[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }
@@ -155,13 +161,14 @@ fn main() -> Result<(), Fail> {
         threads: option("threads", 1)? as usize,
         slow,
         flows,
+        repathing: (word("lb").as_deref() == Some("flowbender")).then_some(FLOWBENDER),
     };
     let flowlets = FlowletTable::new(Duration::from_us(option("gap", 500)?), preset::FLOWLETS);
     match word("lb").as_deref() {
-        Some("ecmp") => scenario.run(()),
+        Some("ecmp" | "flowbender") => scenario.run(()),
         Some("letflow") => scenario.run(LetFlow(flowlets)),
         None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets)),
         Some("drill") => scenario.run(Drill::new(2, 1)),
-        Some(other) => Err(format!("lb={other}: ecmp, letflow, conga or drill").into()),
+        Some(other) => Err(format!("lb={other}: ecmp, letflow, conga, drill or flowbender").into()),
     }
 }

@@ -24,7 +24,7 @@ use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETR
 use margay::model::program::{Program, bfc::Bfc, telemetry::Telemetry};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{self, Config, hpcc};
-use margay::model::workload::exponential;
+use margay::model::workload::{exponential, lognormal};
 use margay::model::{Buffer, Device, Flow, LeafSpine, Network, Queue, Random, Rate, Record, Roce};
 use std::convert::Infallible;
 use std::error::Error;
@@ -91,29 +91,6 @@ fn uniform(random: &mut Random) -> f64 {
     (random.next() >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// by its series and squares, which gives the same bits on every machine
-fn exp(x: f64) -> f64 {
-    let small = x / 1024.0;
-    let series = 1.0 + small * (1.0 + small / 2.0 * (1.0 + small / 3.0 * (1.0 + small / 4.0)));
-    (0..10).fold(series, |power, _| power * power)
-}
-
-/// lognormal with a sigma of 2
-fn gap(mean: f64, random: &mut Random) -> Duration {
-    // a normal number: a point of the plane, by the square of its distance and its direction
-    let square =
-        2.0 * exponential(Duration::from_ps(1 << 40), random).as_ps() as f64 / (1u64 << 40) as f64;
-    let (x, length) = loop {
-        let (x, y) = (2.0 * uniform(random) - 1.0, 2.0 * uniform(random) - 1.0);
-        let length = x * x + y * y;
-        if length > 0.0 && length <= 1.0 {
-            break (x, length);
-        }
-    };
-    let normal = x * (square / length).sqrt();
-    Duration::from_ps((mean * exp(2.0 * normal - 2.0)) as u64)
-}
-
 struct Start {
     at: Time,
     from: u32,
@@ -133,7 +110,7 @@ fn arrivals(
     let mean = sizes.mean() * 8_000.0 / (gbps * payload);
     let (mut at, mut flows) = (Time::ZERO, Vec::new());
     loop {
-        at = at + gap(mean, random);
+        at = at + Duration::from_ps((mean * lognormal(2.0, random)) as u64);
         if at >= until {
             return flows;
         }

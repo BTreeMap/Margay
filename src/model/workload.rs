@@ -109,6 +109,35 @@ pub fn exponential(mean: Duration, random: &mut Random) -> Duration {
     }
 }
 
+/// a number from the lognormal distribution of mean 1. `sigma`: the standard deviation of its
+/// logarithm
+pub fn lognormal(sigma: f64, random: &mut Random) -> f64 {
+    // a normal number: a point of the plane, by the square of its distance, which is
+    // exponential, and its direction, which is that of a point in the unit circle
+    let one = Duration::from_ps(1 << 40);
+    let square = 2.0 * exponential(one, random).as_ps() as f64 / one.as_ps() as f64;
+    let (x, length) = loop {
+        let [x, y] = [(); 2].map(|()| 2.0 * uniform(random) - 1.0);
+        let length = x * x + y * y;
+        if length > 0.0 && length <= 1.0 {
+            break (x, length);
+        }
+    };
+    let normal = x * (square / length).sqrt();
+    exp(sigma * normal - sigma * sigma / 2.0)
+}
+
+fn uniform(random: &mut Random) -> f64 {
+    (random.next() >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// by its series and squares, which gives the same bits on every machine
+fn exp(x: f64) -> f64 {
+    let small = x / 1024.0;
+    let series = 1.0 + small * (1.0 + small / 2.0 * (1.0 + small / 3.0 * (1.0 + small / 4.0)));
+    (0..10).fold(series, |power, _| power * power)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arrival {
     /// start time
@@ -282,6 +311,20 @@ mod tests {
             None,
             "1 connections, not as many as it says",
         );
+    }
+
+    /// of 100,000 numbers with a sigma of 0.6: the mean is 1, half are below e^-0.18, which is
+    /// 0.8353, and 15.87% are above e^0.42 = 1.5220, one sigma from there
+    #[test]
+    fn numbers_are_lognormal() {
+        let mut random = Random::new(1, 0, 0);
+        let numbers: Vec<f64> = (0..100_000).map(|_| lognormal(0.6, &mut random)).collect();
+        let mean = numbers.iter().sum::<f64>() / 1e5;
+        assert!((mean - 1.0).abs() < 0.01, "{mean}");
+        for (number, below) in [(0.8353, 0.5), (1.5220, 0.8413)] {
+            let share = numbers.iter().filter(|of| **of < number).count() as f64 / 1e5;
+            assert!((share - below).abs() < 0.005, "{number}: {share}");
+        }
     }
 
     /// 100,000 times from a mean of 1 us: the mean, and the mean square, which is twice

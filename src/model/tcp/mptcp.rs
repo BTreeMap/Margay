@@ -127,7 +127,7 @@ struct Piece {
     len: u32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Incoming {
     /// each with the port its segments come in at, and where from
     subflows: BTreeMap<u8, (Receiver, u32, Address)>,
@@ -342,6 +342,10 @@ impl<C: CongestionControl> Mptcp<C> {
             config.tcp.tdns == 1 && !config.tcp.persistent_connections && !config.tcp.srpt,
             "MPTCP has one TDN, new connections, and no ranks"
         );
+        assert!(
+            config.tcp.repathing.is_none() && !config.tcp.protective_reroute,
+            "a subflow of MPTCP keeps its path"
+        );
         // checks the rest
         Tcp::new(config.tcp, congestion.clone());
         Mptcp {
@@ -399,7 +403,10 @@ impl<C: CongestionControl> Mptcp<C> {
                     acknowledge(&config.tcp, &packet, &mut below);
                     return;
                 }
-                None => new.insert(Incoming::default()),
+                None => new.insert(Incoming {
+                    subflows: BTreeMap::new(),
+                    data: Receiver::new(0),
+                }),
             },
         };
         if fin {
@@ -408,7 +415,7 @@ impl<C: CongestionControl> Mptcp<C> {
         incoming.data.take(seq, end);
         let received = incoming.data.rcv_nxt;
         below.end = End::Receiver(received);
-        let new = (Receiver::default(), port, packet.src);
+        let new = (Receiver::new(packet.entropy), port, packet.src);
         let at = incoming.subflows.entry(subflow).or_insert(new);
         (at.1, at.2) = (port, packet.src);
         let segment = packet.with(tcp);

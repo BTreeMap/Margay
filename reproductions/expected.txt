@@ -124,11 +124,12 @@ $ pfabric_2013 incast=50,200000 scheme=dctcp
 dropped 3.21% at the last hop and 0.00% before
 50 of 50 flows completed, the last at 8.244 ms, normalized FCT: mean 45.068, up to 100 kB mean NaN and 99th NaN, above 10 MB mean NaN
 $ awk 'BEGIN { for (i = 0; i < 200; i++) print "FLOW", i * 7 % 32, (i * 7 + 8 + i % 16) % 32, 1000 * 2 ^ (i % 11), i * 10000 }' >flows.txt
-$ for lb in ecmp letflow conga drill; do conga_2014 flows.txt lb=$lb >$lb; awk '{ sum += $6 } END { print NR, sum }' $lb; done
+$ for lb in ecmp letflow conga drill flowbender; do conga_2014 flows.txt lb=$lb >$lb; awk '{ sum += $6 } END { print NR, sum }' $lb; done
 200 359245120
 200 349557594
 200 353086303
 200 360691497
+200 356848580
 $ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
 3157 packets dropped, 138 timeouts
 FCT slowdown       flows  median    mean     99%
@@ -286,3 +287,17 @@ up to 3 kB     303 flows: slowdown   7.13 on average, 95%  39.33, 99%  66.13
    to 3 MB      36 flows: slowdown   2.87 on average, 95%   7.73, 99%   8.11
      above       5 flows: slowdown   1.60 on average, 95%   1.92, 99%   1.92
     incast     100 flows: slowdown  68.67 on average, 95%  92.31, 99%  92.56
+$ for lb in ecmp flowbender; do flowbender_2014 flows=16 mb=10 lb=$lb runs=3; done
+16 flows: mean FCT 23 ms (21 to 25), longest 34 ms (33 to 34)
+16 flows: mean FCT 23 ms (22 to 24), longest 28 ms (27 to 29)
+$ protective_reroute_2023 connections=2000 rto=1000 jitter=0
+  2 s: 25.45%
+  5 s: 14.20%
+ 10 s:  8.20%
+ 20 s:  4.40%
+ 39 s:  1.95%
+ 60 s:  0.60%
+ 80 s:  0.05%
+100 s:  0.00%
+200 s:  0.00%
+400 s:  0.00%

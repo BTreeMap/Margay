@@ -13,6 +13,7 @@ mod filter;
 mod lia;
 pub mod mptcp;
 mod reno;
+mod repath;
 mod sender;
 pub mod vegas;
 
@@ -26,12 +27,14 @@ pub use cubic::Cubic;
 pub use lia::Lia;
 pub use mptcp::Mptcp;
 pub use reno::{Increase, Reno};
+pub use repath::Repathing;
 pub use vegas::Vegas;
 
 use super::directory::HostId;
 use super::host::{Flow, MessageHandler, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
+use repath::AckEntropy;
 use sender::{Kept, Sender};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -85,6 +88,11 @@ pub struct Config {
     /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
     /// ACK is 0: for `QueueDiscipline::Pfabric`. needs SACK. without it every rank is 0
     pub srpt: bool,
+    /// load balancing by the sender. needs DCTCP
+    pub repathing: Option<Repathing>,
+    /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
+    /// at every RTO, and its ACKs do each time a segment arrives again, from the second on
+    pub protective_reroute: bool,
 }
 
 /// how a sender finds losses and repairs them
@@ -135,7 +143,7 @@ pub enum Reduction {
 }
 
 /// header of a TCP packet. `flow` is `Flow::id`, which is also the entropy value of the
-/// flow's packets
+/// flow's packets until it moves to another path
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Segment {
@@ -240,13 +248,18 @@ pub struct Tcp<C = Algorithm> {
     idle: BTreeMap<HostId, Kept<C>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
-    /// the flows that have arrived, and their size: what is left to do for one is to
-    /// acknowledge its late segments. apart, so that a segment is looked up among the
-    /// flows in progress
-    arrived: BTreeMap<(Address, u32), u64>,
+    /// the flows that have arrived: what is left to do for one is to acknowledge its late
+    /// segments. apart, so that a segment is looked up among the flows in progress
+    arrived: BTreeMap<(Address, u32), Arrived>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy)]
+struct Arrived {
+    size: u64,
+    acks: AckEntropy,
+}
+
+#[derive(Clone)]
 struct Receiver {
     rcv_nxt: u64,
     /// what has come after a gap: blocks of bytes, the end by the start
@@ -255,13 +268,13 @@ struct Receiver {
     delayed: Option<Delayed>,
     /// where the flow ends, once the segment that says so has come
     fin: Option<u64>,
+    acks: AckEntropy,
 }
 
 #[derive(Clone, Copy)]
 struct Delayed {
     ts: Time,
     ce: bool,
-    entropy: u32,
     /// when it is acknowledged if no other segment comes
     due: Time,
 }
@@ -288,6 +301,8 @@ impl Config {
             class: 0,
             ack_class: 0,
             srpt: false,
+            repathing: None,
+            protective_reroute: false,
         }
     }
 
@@ -308,6 +323,12 @@ impl<C: CongestionControl> Tcp<C> {
         assert!(
             config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
             "a flow has one TDN, or with Recovery::Rack more"
+        );
+        assert!(
+            config
+                .repathing
+                .is_none_or(|repathing| repathing.rounds > 0),
+            "a flow that moves after 0 congested RTTs does at each"
         );
         Tcp {
             config,
@@ -347,6 +368,25 @@ impl<C: CongestionControl> Tcp<C> {
 }
 
 impl Receiver {
+    /// `entropy`: of its ACKs
+    fn new(entropy: u32) -> Receiver {
+        Receiver {
+            rcv_nxt: 0,
+            ooo: BTreeMap::new(),
+            delayed: None,
+            fin: None,
+            acks: AckEntropy::new(entropy),
+        }
+    }
+
+    /// once the flow has
+    fn arrived(&self) -> Option<Arrived> {
+        (self.fin == Some(self.rcv_nxt)).then_some(Arrived {
+            size: self.rcv_nxt,
+            acks: self.acks,
+        })
+    }
+
     /// it has all bytes from `seq` to `end`
     fn has(&self, seq: u64, end: u64) -> bool {
         let block = || self.ooo.range(..=seq).next_back();
@@ -390,7 +430,7 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
     (0, u32::try_from(before).unwrap_or(u32::MAX - 1) + 1)
 }
 
-/// to the sender of the segments that came from `src` with `entropy`
+/// to host `src`
 fn send_ack<C: CongestionControl>(
     config: &Config,
     (src, entropy): (Address, u32),
@@ -425,7 +465,13 @@ impl Receiver {
         else {
             return false;
         };
-        let to = (packet.src, packet.entropy);
+        let (ce, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let before = self.rcv_nxt;
+        let duplicate = self.has(seq, end);
+        if duplicate {
+            self.acks.duplicate(config);
+        }
+        let to = (packet.src, self.acks.value);
         let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
             let ack = Segment::Ack {
                 flow,
@@ -437,9 +483,6 @@ impl Receiver {
             };
             send_ack(config, to, ack, nic);
         };
-        let (ce, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
-        let before = self.rcv_nxt;
-        let duplicate = self.has(seq, end);
         if !config.ack_duplicates && end < before {
             return false;
         }
@@ -472,7 +515,6 @@ impl Receiver {
                 self.delayed = Some(Delayed {
                     ts,
                     ce,
-                    entropy: packet.entropy,
                     due: nic.now() + wait,
                 });
                 let src = packet.src;
@@ -508,7 +550,7 @@ impl Receiver {
             ece: delayed.ce,
             tdn,
         };
-        send_ack(config, (src, delayed.entropy), ack, nic);
+        send_ack(config, (src, self.acks.value), ack, nic);
         true
     }
 }
@@ -521,8 +563,9 @@ impl<C: CongestionControl> Tcp<C> {
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
         let receiver = match self.receivers.entry(key) {
             Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(new) => match self.arrived.get(&key) {
-                Some(size) => {
+            Entry::Vacant(new) => match self.arrived.get_mut(&key) {
+                Some(Arrived { size, acks }) => {
+                    acks.duplicate(config);
                     let ack = Segment::Ack {
                         flow,
                         ack: *size,
@@ -531,16 +574,17 @@ impl<C: CongestionControl> Tcp<C> {
                         ece: packet.ecn == Ecn::Ce,
                         tdn,
                     };
-                    return send_ack(config, (packet.src, packet.entropy), ack, nic);
+                    return send_ack(config, (packet.src, acks.value), ack, nic);
                 }
-                None => new.insert(Receiver::default()),
+                None => new.insert(Receiver::new(flow)),
             },
         };
         let complete = receiver.on_data(config, &packet, tdn, nic);
-        let size = receiver.rcv_nxt;
-        if receiver.fin == Some(size) && receiver.delayed.is_none() {
+        if receiver.delayed.is_none()
+            && let Some(arrived) = receiver.arrived()
+        {
             self.receivers.remove(&key);
-            self.arrived.insert(key, size);
+            self.arrived.insert(key, arrived);
         }
         if complete && let Some(src) = nic.directory().host(packet.src) {
             nic.received(src, flow);
@@ -615,11 +659,10 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                 };
                 let receiver = entry.get_mut();
                 if receiver.on_delayed_ack(&self.config, (src, flow), self.tdn, nic)
-                    && receiver.fin == Some(receiver.rcv_nxt)
+                    && let Some(arrived) = receiver.arrived()
                 {
-                    let size = receiver.rcv_nxt;
                     entry.remove();
-                    self.arrived.insert((src, flow), size);
+                    self.arrived.insert((src, flow), arrived);
                 }
             }
         }

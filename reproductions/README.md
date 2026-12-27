@@ -38,11 +38,14 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | YAPS, 144 hosts | mean FCT within 0.2% |
 | | the paper, 10% to 80% load | mean FCT 0.7% to 11.1% above the ideal, and 0.7% to 17.8% in the paper |
 
-## Load balancing and buffer management
+## Load balancing, failures and buffer management
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 |
+| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 2 of 4 cases, at most 4% above it in 2 |
+| | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
+| [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
 | [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.7, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 120 to 224, and 116 to 213 in ns-3 |
 | | the paper, 256 hosts | ABM lowers it by 91% and 93% at 40% and 80% load, and by 90% and 94% in the paper |
 

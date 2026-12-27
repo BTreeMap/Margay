@@ -4,6 +4,7 @@ use super::board::Board;
 use super::congestion::{
     Ack, CaState, CongestionControl, Delivery, LostSegment, RateSample, Window,
 };
+use super::repath::Entropy;
 use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Tdn, Timer};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
@@ -35,6 +36,7 @@ pub(super) struct Sender<C> {
     timer: Option<Time>,
     /// with SACK
     rack: Option<Box<Rack>>,
+    entropy: Entropy,
     pacing_rate: Option<Rate>,
     /// when the next segment may leave by the pace, and whether a timer is pending for it
     paced_until: Time,
@@ -86,6 +88,7 @@ pub(super) struct Kept<C> {
     path: Path<C>,
     others: Vec<Path<C>>,
     rto: Duration,
+    entropy: Entropy,
 }
 
 /// RFC 8985
@@ -193,6 +196,7 @@ impl<C: CongestionControl> Sender<C> {
                     probe: None,
                 })
             }),
+            entropy: Entropy::new(flow.id),
             pacing_rate: None,
             paced_until: began,
             waits: false,
@@ -249,10 +253,13 @@ impl<C: CongestionControl> Sender<C> {
             path: self.path,
             others: self.others,
             rto: self.rto,
+            entropy: self.entropy,
         }
     }
 
     pub fn go_on(&mut self, config: &Config, mut kept: Kept<C>) {
+        self.entropy = kept.entropy;
+        self.entropy.idle(config, self.began);
         if self.pacing_rate.is_some() {
             return;
         }
@@ -299,7 +306,7 @@ impl<C: CongestionControl> Sender<C> {
             dst: self.dst,
             src: nic.address(0),
             bytes: len + config.header,
-            entropy: self.flow.id,
+            entropy: self.entropy.value,
             rank: match &self.rack {
                 Some(rack) if config.srpt => {
                     let left = self.flow.size - rack.board.delivered();
@@ -516,7 +523,9 @@ impl<C: CongestionControl> Sender<C> {
         if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
             let fraction = alpha.seen.1 * ONE / alpha.seen.0;
             alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
-            (alpha.seen, alpha.window_end) = ((0, 0), self.snd_max);
+            let (acked, marked) = std::mem::replace(&mut alpha.seen, (0, 0));
+            alpha.window_end = self.snd_max;
+            self.entropy.round(config, (marked, acked), nic.now());
         }
         if ece && self.snd_una > alpha.cwr_end && !self.repairs() {
             self.path.dctcp.cwr_end = self.snd_max;
@@ -894,6 +903,7 @@ impl<C: CongestionControl> Sender<C> {
         }
         if due(self.rto_at) {
             self.timeouts += 1;
+            self.entropy.timeout(config, now);
             if config.recovery == Recovery::Rack
                 && !self.repairs()
                 && let Some(rack) = &self.rack
