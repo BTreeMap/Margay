@@ -14,7 +14,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - Routes are shortest paths and do not change after a failure. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns.
 - A switch cuts through only from links that are as fast as its fastest port. From a slower link it stores and forwards.
 - Switch latency is the same for all packets of a switch.
-- Not implemented: per-flow queues with backpressure as in BFC, rate limits on credits as in ExpressPass, and packets that a switch sends back to the sender.
+- Not implemented: per-flow queues with backpressure as in BFC, and packets that a switch sends back to the sender.
 
 ## Links
 
@@ -33,7 +33,8 @@ This page lists what margay leaves out, within each section by how much we expec
 
 - Ultra Ethernet: RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
-- MPTCP, IRN and ExpressPass are not implemented.
+- MPTCP: a flow has all its subflows from the start. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
+- ExpressPass: ECMP does not send credits back along the path of the data. A network with several paths needs `Multipath::SourceRouting`.
 
 ## Scale
 

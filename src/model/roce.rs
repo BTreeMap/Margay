@@ -1,6 +1,6 @@
 //! RoCEv2, reliable connections: a flow is a queue pair, sent at a rate that congestion
-//! control sets, go-back-N after a NACK or a timeout. a host with several ports sends each
-//! flow on one of those that lead to the receiver, by its id.
+//! control sets. after a loss go-back-N, or selective retransmission as in IRN. a host with
+//! several ports sends each flow on one of those that lead to the receiver, by its id.
 //! simplified: an ACK says that a packet arrived marked, where a NIC sends a CNP of its own
 
 pub mod control;
@@ -16,6 +16,7 @@ use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::program::Hop;
 use super::program::telemetry::TelemetryHeader;
+use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use control::{Feedback, RateControl};
 use std::collections::BTreeMap;
@@ -35,14 +36,29 @@ pub struct Config {
     /// and at the end of a flow. 1 for every packet. keep it within the window: a sender
     /// whose window is closed waits for an ACK, and none comes before the RTO
     pub ack_every: u64,
-    /// minimum time between two NACKs for the same byte
+    /// minimum time between two NACKs for the same byte, with go-back-N
     pub nack_interval: Duration,
     /// nothing newly acknowledged for this long: back to the first byte that is not.
     /// without it a flow that loses its last packet never ends
     pub rto: Option<Duration>,
+    /// instead of go-back-N
+    pub irn: Option<Irn>,
     /// an ACK that changes the rate moves the packet that waits. without it the gap after a
     /// packet is what the rate was as it left
     pub reschedule: bool,
+}
+
+/// IRN (Mittal et al., SIGCOMM 2018): the receiver keeps what comes after a gap and names it in
+/// a NACK, for each such packet. the sender sends again only what is lost: the first packet not
+/// acknowledged, and others once a later one is
+#[derive(Clone, Copy, Debug)]
+pub struct Irn {
+    /// BDP-FC: a new packet leaves with fewer than this many in flight, counted from the first
+    /// not acknowledged to the last sent
+    pub cap: u32,
+    /// with this many in flight, or fewer, the RTO is `rto_low`, and `Config::rto` with more
+    pub few: u32,
+    pub rto_low: Duration,
 }
 
 /// `C`: congestion control. each flow has a clone
@@ -61,17 +77,36 @@ pub struct Roce<C: RateControl> {
 struct Sending<C> {
     flow: Flow,
     began: Time,
-    /// first byte not acknowledged, and the next to send
+    /// first byte not acknowledged in order, and the next to send. with IRN, that is new
     unacknowledged: u64,
     next: u64,
+    /// IRN: packets acknowledged, in order or not, and the recovery that goes on
+    acknowledged: PsnSet,
+    recovery: Option<Recovery>,
+    /// the first byte of the packet that goes next, if one may: `Roce::schedule` sees to it
+    ready: Option<u64>,
+    /// packets sent, and timeouts
+    sent: u32,
+    timeouts: u32,
     control: C,
     /// the last packet: when it left, its bytes, and the gap its rate asked for
     last: (Time, u32, Duration),
-    /// when an ACK last said something new
+    /// when an ACK last said something new, and when the timer goes off
     progress: Time,
+    wake: Time,
     /// where the flow goes, and from which port
     dst: Address,
     port: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Recovery {
+    /// where it began: this packet is sent again whether or not a later one has arrived
+    first: u32,
+    /// it ends when all packets are acknowledged that were sent before it
+    until: u32,
+    /// packets before this one it has been through
+    next: u32,
 }
 
 /// how the flows of one port take turns
@@ -98,6 +133,8 @@ impl Serving {
 struct Receiving {
     /// next byte in order
     expected: u64,
+    /// IRN: the packets that have come
+    arrived: PsnSet,
     /// payload bytes since the last ACK, and whether one of their packets was marked
     unacknowledged: u64,
     marked: bool,
@@ -123,8 +160,12 @@ enum Kind {
     Data { at: u64, payload: u32, size: u64 },
     /// next byte in order at the receiver, and whether a packet was marked
     Ack { expected: u64, marked: bool },
-    /// the same, after a gap
-    Nack { expected: u64, marked: bool },
+    /// the same, after a gap, for the packet of byte `arrived`
+    Nack {
+        expected: u64,
+        marked: bool,
+        arrived: u64,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -143,10 +184,13 @@ pub enum Record {
         flow: u32,
         dst: HostId,
         size: u64,
+        /// packets sent again
+        retransmits: u32,
+        timeouts: u32,
         /// flow completion time: from `Transport::start` to the last ACK
         fct: Duration,
     },
-    /// a NACK or a timeout sent the flow back to byte `to`
+    /// a NACK or a timeout sent the flow back to byte `to`. with IRN, recovery began there
     WentBack { flow: u32, to: u64 },
 }
 
@@ -178,9 +222,10 @@ impl<C: RateControl> Roce<C> {
     /// notes when a flow of `port` may send, after an event that may have changed it
     fn schedule(&mut self, id: u32, port: u32, now: Time) {
         let sending = self.sending.get_mut(&id).expect("a flow not done with");
-        let at = match sending.may_send() {
-            true => sending.paced(now, self.config.reschedule),
-            false => Time::MAX,
+        sending.ready = sending.next_packet(&self.config);
+        let at = match sending.ready {
+            Some(_) => sending.paced(now, self.config.reschedule),
+            None => Time::MAX,
         };
         let serving = &mut self.ports[port as usize];
         match serving.find(id) {
@@ -222,8 +267,9 @@ impl<C: RateControl> Roce<C> {
             mss, header, class, ..
         } = self.config;
         let sending = self.sending.get_mut(&id).expect("picked");
-        let Sending { flow, next, .. } = *sending;
-        let payload = (flow.size - next).min(mss.into()) as u32;
+        let at = sending.ready.expect("it may send");
+        let flow = sending.flow;
+        let payload = (flow.size - at).min(mss.into()) as u32;
         let packet = Packet {
             dst: sending.dst,
             src: nic.address(port),
@@ -237,7 +283,7 @@ impl<C: RateControl> Roce<C> {
                 src: nic.host(),
                 flow: id,
                 kind: Kind::Data {
-                    at: next,
+                    at,
                     payload,
                     size: flow.size,
                 },
@@ -245,7 +291,12 @@ impl<C: RateControl> Roce<C> {
                 telemetry: C::Telemetry::default(),
             },
         };
-        sending.next += u64::from(payload);
+        sending.sent += 1;
+        if at == sending.next {
+            sending.next += u64::from(payload);
+        } else if let Some(recovery) = &mut sending.recovery {
+            recovery.next += 1;
+        }
         let gap = sending.control.rate(nic.now()).time(packet.bytes.into());
         sending.last = (nic.now(), packet.bytes, gap);
         nic.send(port, packet);
@@ -286,15 +337,20 @@ impl<C: RateControl> Roce<C> {
         let state = self.receiving.entry((from, id)).or_default();
         state.marked |= marked;
         let now = nic.now();
+        let selective = self.config.irn.is_some();
+        if selective {
+            state.arrived.insert(psn(at, &self.config));
+        }
         if at > state.expected {
             let again = state.nack.is_some_and(|(byte, sent)| {
-                byte == state.expected && now < sent + self.config.nack_interval
+                !selective && byte == state.expected && now < sent + self.config.nack_interval
             });
             if !again {
                 state.nack = Some((state.expected, now));
                 let kind = Kind::Nack {
                     expected: state.expected,
                     marked: std::mem::take(&mut state.marked),
+                    arrived: at,
                 };
                 let nack = reply(kind, packet.header.telemetry.clone());
                 nic.reply(port, nack);
@@ -306,6 +362,10 @@ impl<C: RateControl> Roce<C> {
         if !again {
             state.expected += u64::from(payload);
             state.unacknowledged += u64::from(payload);
+            if selective {
+                let next = u64::from(state.arrived.next()) * u64::from(self.config.mss);
+                state.expected = next.min(size);
+            }
         }
         let ended = state.expected == size;
         if again || ended || state.unacknowledged >= self.config.ack_every {
@@ -327,7 +387,7 @@ impl<C: RateControl> Roce<C> {
     fn acknowledged<N: Nic<Roce<C>>>(
         &mut self,
         header: Header<C::Telemetry>,
-        (expected, marked, gap): (u64, bool, bool),
+        (expected, marked, arrived): (u64, bool, Option<u64>),
         nic: &mut N,
     ) {
         let (now, id) = (nic.now(), header.flow);
@@ -340,8 +400,12 @@ impl<C: RateControl> Roce<C> {
             sending.next = sending.next.max(expected);
             sending.progress = now;
         }
+        if self.config.irn.is_some() && sending.selectively(arrived, &self.config) {
+            sending.progress = now;
+        }
         if sending.unacknowledged == sending.flow.size {
             let Sending { flow, began, .. } = *sending;
+            let Sending { sent, timeouts, .. } = *sending;
             self.sending.remove(&id);
             let serving = &mut self.ports[port as usize];
             if let Ok(place) = serving.find(id) {
@@ -351,12 +415,14 @@ impl<C: RateControl> Roce<C> {
                 flow: flow.id,
                 dst: flow.dst,
                 size: flow.size,
+                retransmits: sent - flow.size.div_ceil(self.config.mss.into()) as u32,
+                timeouts,
                 fct: now - began,
             });
             return nic.sent(flow);
         }
-        if gap {
-            sending.go_back(nic);
+        if arrived.is_some() && sending.recovery.is_none() {
+            sending.recover(&self.config, nic);
         }
         sending.control.on_ack(&Feedback {
             now,
@@ -366,16 +432,67 @@ impl<C: RateControl> Roce<C> {
             rtt: now - header.left,
             telemetry: &header.telemetry,
         });
+        // fewer packets are in flight, which may have brought the timeout closer
+        if let Some(rto) = sending.rto(&self.config)
+            && sending.due(rto) < sending.wake
+        {
+            sending.wake = sending.due(rto).max(now + Duration::from_ps(1));
+            nic.timer(sending.wake - now, Timer::Rto(id));
+        }
         self.schedule(id, port, now);
         self.serve(port, nic);
     }
 }
 
+/// the number of the packet that starts at byte `at`
+fn psn(at: u64, config: &Config) -> u32 {
+    (at / u64::from(config.mss)) as u32
+}
+
 impl<C: RateControl> Sending<C> {
-    /// has bytes left, and its window is open
-    fn may_send(&self) -> bool {
+    /// the first byte of the packet it may send: one that is lost, or a new one if its window
+    /// is open
+    fn next_packet(&mut self, config: &Config) -> Option<u64> {
+        if let Some(recovery) = &mut self.recovery {
+            while self.acknowledged.has(recovery.next) {
+                recovery.next += 1;
+            }
+            let next = recovery.next;
+            if next < self.acknowledged.end() || next == recovery.first {
+                return Some(u64::from(next) * u64::from(config.mss));
+            }
+        }
         let flight = self.next - self.unacknowledged;
-        self.next < self.flow.size && (self.control.window()).is_none_or(|window| flight < window)
+        let open = self.control.window().is_none_or(|window| flight < window)
+            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.cap);
+        (self.next < self.flow.size && open).then_some(self.next)
+    }
+
+    /// IRN: takes in an ACK, or a NACK for the packet of byte `arrived`. whether that is news
+    fn selectively(&mut self, arrived: Option<u64>, config: &Config) -> bool {
+        while u64::from(self.acknowledged.next()) * u64::from(config.mss) < self.unacknowledged {
+            self.acknowledged.insert(self.acknowledged.next());
+        }
+        let ended = |recovery: &Recovery| self.acknowledged.next() >= recovery.until;
+        if self.recovery.as_ref().is_some_and(ended) {
+            self.recovery = None;
+        }
+        arrived.is_some_and(|arrived| self.acknowledged.insert(psn(arrived, config)))
+    }
+
+    fn rto(&self, config: &Config) -> Option<Duration> {
+        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.few);
+        few.map(|irn| irn.rto_low).or(config.rto)
+    }
+
+    /// when the timer goes off, if nothing is sent or acknowledged until then
+    fn due(&self, rto: Duration) -> Time {
+        self.progress.max(self.last.0) + rto
+    }
+
+    /// in packets
+    fn in_flight(&self, config: &Config) -> u32 {
+        (self.next - self.unacknowledged).div_ceil(config.mss.into()) as u32
     }
 
     /// when its rate lets it send the next packet
@@ -387,10 +504,21 @@ impl<C: RateControl> Sending<C> {
         }
     }
 
-    fn go_back<N: Nic<Roce<C>>>(&mut self, nic: &mut N) {
-        self.next = self.unacknowledged;
+    /// after a NACK or a timeout
+    fn recover<N: Nic<Roce<C>>>(&mut self, config: &Config, nic: &mut N) {
+        let (flow, to) = (self.flow.id, self.unacknowledged);
+        match config.irn {
+            None => self.next = to,
+            Some(_) => {
+                let first = psn(to, config);
+                self.recovery = Some(Recovery {
+                    first,
+                    until: first + self.in_flight(config),
+                    next: first,
+                });
+            }
+        }
         self.control.on_loss(nic.now());
-        let (flow, to) = (self.flow.id, self.next);
         nic.record(|| Record::WentBack { flow, to });
     }
 }
@@ -410,21 +538,28 @@ impl<C: RateControl> Transport for Roce<C> {
             .expect("one of them");
         let dst = directory.address(dst, port).expect("both have it");
         let began = nic.now();
-        let sending = Sending {
+        let mut sending = Sending {
             flow,
             began,
             unacknowledged: 0,
             next: 0,
+            acknowledged: PsnSet::default(),
+            recovery: None,
+            ready: None,
+            sent: 0,
+            timeouts: 0,
             control: self.control.clone(),
             last: (began, 0, Duration::ZERO),
             progress: began,
+            wake: Time::MAX,
             dst,
             port,
         };
-        self.sending.insert(flow.id, sending);
-        if let Some(rto) = self.config.rto {
+        if let Some(rto) = sending.rto(&self.config) {
+            sending.wake = began + rto;
             nic.timer(rto, Timer::Rto(flow.id));
         }
+        self.sending.insert(flow.id, sending);
         self.schedule(flow.id, port, began);
         self.serve(port, nic);
     }
@@ -438,10 +573,14 @@ impl<C: RateControl> Transport for Roce<C> {
         match packet.header.kind {
             Kind::Data { at, payload, size } => self.data(port, packet, (at, payload, size), nic),
             Kind::Ack { expected, marked } => {
-                self.acknowledged(packet.header, (expected, marked, false), nic);
+                self.acknowledged(packet.header, (expected, marked, None), nic);
             }
-            Kind::Nack { expected, marked } => {
-                self.acknowledged(packet.header, (expected, marked, true), nic);
+            Kind::Nack {
+                expected,
+                marked,
+                arrived,
+            } => {
+                self.acknowledged(packet.header, (expected, marked, Some(arrived)), nic);
             }
         }
     }
@@ -451,22 +590,32 @@ impl<C: RateControl> Transport for Roce<C> {
         match timer {
             Timer::Pace(port) => self.serve(port, nic),
             Timer::Rto(id) => {
-                let (Some(rto), Some(sending)) = (self.config.rto, self.sending.get_mut(&id))
-                else {
+                // unless another goes off sooner now
+                let sending = self
+                    .sending
+                    .get_mut(&id)
+                    .filter(|sending| sending.wake == now);
+                let Some((sending, rto)) = sending.and_then(|sending| {
+                    let rto = sending.rto(&self.config)?;
+                    Some((sending, rto))
+                }) else {
                     return;
                 };
                 let port = sending.port;
                 let flight = sending.next > sending.unacknowledged;
-                let due = sending.progress.max(sending.last.0) + rto;
-                if flight && due <= now {
-                    sending.go_back(nic);
+                let due = sending.due(rto);
+                let expired = flight && due <= now;
+                if expired {
+                    sending.timeouts += 1;
                     sending.progress = now;
-                    nic.timer(rto, Timer::Rto(id));
-                    self.schedule(id, port, now);
-                    return self.serve(port, nic);
+                    sending.recover(&self.config, nic);
                 }
-                let wait = if flight { due - now } else { rto };
-                nic.timer(wait, Timer::Rto(id));
+                sending.wake = if flight && !expired { due } else { now + rto };
+                nic.timer(sending.wake - now, Timer::Rto(id));
+                if expired {
+                    self.schedule(id, port, now);
+                    self.serve(port, nic);
+                }
             }
         }
     }

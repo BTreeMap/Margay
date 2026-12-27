@@ -19,6 +19,11 @@ pub(super) struct Visit {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) const NEAR: u64 = 16;
 
+/// 2^63. no event is at this time or later, so there is room above the number of any pass: for
+/// `NEAR` more, and for `u64::MAX`, which stands for none
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) const END: u64 = 0x8000_0000_0000_0000;
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -128,11 +133,12 @@ impl Bounds {
     #[cfg_attr(verus_keep_ghost, verus_spec(found =>
         requires
             self.step >= 1,
-            self.base <= time < u64::MAX,
+            self.base <= time < END,
             visit.late ==> visit.reach >= 1,
         ensures
             found.1 == self.base + run(self.step as int, visit, found.0 as int),
             found.1 <= time < self.base + run(self.step as int, visit, found.0 + 1),
+            found.0 + NEAR < u64::MAX,
     ))]
     pub(super) fn pass_of(&self, visit: Visit, time: u64) -> (u64, u64) {
         let first = visit.late as u64;
@@ -201,22 +207,32 @@ impl Bounds {
         cap(self.base as u128 + self.step as u128 * steps as u128 + self.farthest as u128)
     }
 
-    /// a pass whose horizon is not before `time`, where no node has got past `time` before
+    /// the first pass whose horizon is not before `time`. in none before it has a node got past
+    /// `time`
     #[cfg_attr(verus_keep_ghost, verus_spec(pass =>
-        requires self.step >= 1, self.base <= time < u64::MAX,
+        requires self.step >= 1, self.base <= time < END,
         ensures
-            time <= self.horizon_of(pass as int),
+            forall|other: int| other >= 0 ==>
+                (time <= #[trigger] self.horizon_of(other) <==> pass <= other),
             forall|visit: Visit, before: int| visit.reach <= self.farthest && before < pass ==>
                 self.base + #[trigger] run(self.step as int, visit, before + 1) <= time,
     ))]
     pub(super) fn sees(&self, time: u64) -> u64 {
         let past = (time - self.base).saturating_sub(self.farthest);
-        let steps = past / self.step + 1;
+        let Some(last) = past.checked_sub(1) else {
+            return 0;
+        };
+        let steps = last / self.step + 1;
         let pass = steps.saturating_sub(NEAR);
         #[cfg(verus_keep_ghost)]
         proof! {
-            divided(past, self.step);
-            grows(self.step as int, steps as int, pass + NEAR);
+            divided(last, self.step);
+            assert forall|other: int| other >= 0 implies
+                (time <= #[trigger] self.horizon_of(other) <==> pass <= other)
+            by {
+                grows(self.step as int, steps as int, other + NEAR);
+                grows(self.step as int, other + NEAR, steps - 1);
+            }
             assert forall|visit: Visit, before: int|
                 visit.reach <= self.farthest && before < pass implies
                 self.base + #[trigger] run(self.step as int, visit, before + 1) <= time
@@ -336,6 +352,7 @@ mod tests {
                     assert_eq!(bounds.limit(visit, pass), run(visit, pass + 1) - 1);
                     let sees = bounds.sees(time);
                     assert!(time <= bounds.horizon(sees));
+                    assert!(sees == 0 || bounds.horizon(sees - 1) < time);
                     assert!((0..sees).all(|pass| run(visit, pass + 1) <= time));
                 }
                 for pass in 0..40 {
@@ -374,7 +391,7 @@ mod tests {
             late,
             reach: u64::MAX,
         };
-        for (base, step) in [(0, u64::MAX), (u64::MAX - 1, 1), (u64::MAX - 1, u64::MAX)] {
+        for (base, step) in [(0, u64::MAX), (END - 1, 1), (END - 1, u64::MAX)] {
             let bounds = Bounds {
                 base,
                 step,
@@ -383,11 +400,23 @@ mod tests {
             for late in [false, true] {
                 assert_eq!(bounds.limit(visit(late), u64::MAX - 1), u64::MAX);
                 assert!(!is_safe(step, visit(late), visit(late), 0, false));
-                bounds.pass_of(visit(late), u64::MAX - 1);
+                bounds.pass_of(visit(late), END - 1);
             }
             assert_eq!(bounds.horizon(u64::MAX), u64::MAX);
             assert_eq!(bounds.covered(u64::MAX), Some(u64::MAX));
-            assert_eq!(bounds.sees(u64::MAX - 1), 0);
+            assert_eq!(bounds.sees(END - 1), 0);
+        }
+        // the last event, in passes of 1 ps
+        let bounds = Bounds {
+            base: 0,
+            step: 1,
+            farthest: 1,
+        };
+        for late in [false, true] {
+            let (reach, phase) = (1, 0);
+            let (pass, from) = bounds.pass_of(Visit { phase, late, reach }, END - 1);
+            assert_eq!(from, END - 1);
+            assert!(pass + NEAR < u64::MAX);
         }
     }
 }

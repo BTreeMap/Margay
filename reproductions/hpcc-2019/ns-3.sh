@@ -76,7 +76,8 @@ QLEN_MON_FILE queue
 QLEN_MON_START 2000000000
 QLEN_MON_END 2010000000
 END
-(cd "$work" && "$root/reproductions/ns3-datacenter.sh" config --algorithm=$mode --windowCheck=$window \
+(cd "$work" && "$root/reproductions/ns3-datacenter.sh" PowerTCP/powertcp-evaluation-burst \
+    --conf=config --algorithm=$mode --windowCheck=$window \
     --wien=false --delayWien=false >log 2>&1) || { tail -5 "$work/log" >&2; exit 1; }
 # an address has the number of its node in the two bytes before the last
 awk 'function node(ip,  i, n) { n = 0; for (i = 3; i <= 6; i++) n = n * 16 + index("0123456789abcdef", substr(ip, i, 1)) - 1; return n }

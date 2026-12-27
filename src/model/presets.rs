@@ -5,10 +5,12 @@
 //! module is its documentation: every number taken, and where it was read. a number the
 //! source does not give is margay's choice, and the file says so
 
+pub mod abm_2022;
 pub mod appenzeller_2004;
 pub mod bbr_2016;
 pub mod c_through_2010;
 pub mod conga_2014;
+pub mod conweave_ns3_236a801;
 pub mod csg_htsim_841d9e7;
 pub mod dcqcn_2015;
 pub mod dctcp_2010;
@@ -17,11 +19,13 @@ pub mod enachescu_2006;
 pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
+pub mod irn_2018;
 pub mod linux_6_18;
 pub mod low_2000;
 pub mod mathis_1997;
 pub mod mrc_2026;
 pub mod ndp_2017;
+pub mod ns2_xpass_f4e38bc;
 pub mod ns3_datacenter_4dd55d8;
 pub mod ns3_load_balance_41a1350;
 pub mod ns_3_49;
@@ -52,11 +56,13 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 30] = [
+pub const ALL: [&Source; 34] = [
+    &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
     &c_through_2010::SOURCE,
     &conga_2014::SOURCE,
+    &conweave_ns3_236a801::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
     &dcqcn_2015::SOURCE,
     &dctcp_2010::SOURCE,
@@ -65,12 +71,14 @@ pub const ALL: [&Source; 30] = [
     &homa_2018::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
+    &irn_2018::SOURCE,
     &linux_6_18::SOURCE,
     &low_2000::SOURCE,
     &mathis_1997::SOURCE,
     &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,
     &ns_3_49::SOURCE,
+    &ns2_xpass_f4e38bc::SOURCE,
     &ns3_datacenter_4dd55d8::SOURCE,
     &ns3_load_balance_41a1350::SOURCE,
     &opera_sim_c098613::SOURCE,

@@ -10,6 +10,8 @@ mod board;
 mod congestion;
 mod cubic;
 mod filter;
+mod lia;
+pub mod mptcp;
 mod reno;
 mod sender;
 pub mod vegas;
@@ -17,9 +19,12 @@ pub mod vegas;
 pub use bbr::Bbr;
 pub use bbr3::Bbr3;
 pub use congestion::{
-    Ack, Algorithm, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample, Window,
+    Ack, Algorithm, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample,
+    Subflow, Window,
 };
 pub use cubic::Cubic;
+pub use lia::Lia;
+pub use mptcp::Mptcp;
 pub use reno::{Increase, Reno};
 pub use vegas::Vegas;
 
@@ -74,8 +79,9 @@ pub struct Config {
     /// program tells the hosts which is there (`Tdn`), and a sender has a window, an RTT,
     /// losses and an algorithm of its own for each. 1: TCP. more need `Recovery::Rack`
     pub tdns: u8,
-    /// traffic class of every packet
+    /// traffic class of segments, and of ACKs
     pub class: u8,
+    pub ack_class: u8,
     /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
     /// ACK is 0: for `QueueDiscipline::Pfabric`. needs SACK. without it every rank is 0
     pub srpt: bool,
@@ -280,6 +286,7 @@ impl Config {
             ack_duplicates: true,
             tdns: 1,
             class: 0,
+            ack_class: 0,
             srpt: false,
         }
     }
@@ -392,14 +399,22 @@ fn send_ack<C: CongestionControl>(
 ) {
     let packet = Packet {
         entropy,
-        class: config.class,
+        class: config.ack_class,
         ..Packet::new(src, nic.address(0), config.header, ack)
     };
     nic.reply(0, packet);
 }
 
-impl<C: CongestionControl> Tcp<C> {
-    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
+impl Receiver {
+    /// a segment comes in, and the ACK for it leaves, or a timer is pending for that. returns
+    /// whether the flow is complete by it
+    fn on_data<C: CongestionControl, N: Nic<Tcp<C>>>(
+        &mut self,
+        config: &Config,
+        packet: &Packet<Segment>,
+        tdn: Tdn,
+        nic: &mut N,
+    ) -> bool {
         let Segment::Data {
             flow,
             seq,
@@ -408,9 +423,9 @@ impl<C: CongestionControl> Tcp<C> {
             fin,
         } = packet.header
         else {
-            return;
+            return false;
         };
-        let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
+        let to = (packet.src, packet.entropy);
         let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
             let ack = Segment::Ack {
                 flow,
@@ -420,35 +435,28 @@ impl<C: CongestionControl> Tcp<C> {
                 ece,
                 tdn,
             };
-            send_ack(config, (packet.src, packet.entropy), ack, nic);
+            send_ack(config, to, ack, nic);
         };
-        let ce = packet.ecn == Ecn::Ce;
-        let receiver = match self.receivers.entry(key) {
-            Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(new) => match self.arrived.get(&key) {
-                Some(size) => return send_ack(nic, (*size, dsack(*size, seq)), ts, ce),
-                None => new.insert(Receiver::default()),
-            },
-        };
-        let before = receiver.rcv_nxt;
-        let duplicate = receiver.has(seq, seq + u64::from(len));
-        if !config.ack_duplicates && seq + u64::from(len) < before {
-            return;
+        let (ce, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let before = self.rcv_nxt;
+        let duplicate = self.has(seq, end);
+        if !config.ack_duplicates && end < before {
+            return false;
         }
-        let known = receiver.fin == Some(before);
+        let known = self.fin == Some(before);
         if fin {
-            receiver.fin = Some(seq + u64::from(len));
+            self.fin = Some(end);
         }
-        let in_order = seq == before && receiver.ooo.is_empty();
-        let block = receiver.take(seq, seq + u64::from(len));
-        let rcv_nxt = receiver.rcv_nxt;
+        let in_order = seq == before && self.ooo.is_empty();
+        let block = self.take(seq, end);
+        let rcv_nxt = self.rcv_nxt;
         let sack = match block {
             _ if duplicate => dsack(rcv_nxt, seq),
             Some((start, end)) => ((start - rcv_nxt) as u32, (end - start) as u32),
             None => (0, 0),
         };
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
-        let first = match receiver.delayed.take() {
+        let first = match self.delayed.take() {
             Some(delayed) if delayed.ce != ce => {
                 send_ack(nic, (before, (0, 0)), delayed.ts, delayed.ce);
                 None
@@ -458,7 +466,7 @@ impl<C: CongestionControl> Tcp<C> {
         match (config.delayed_ack, in_order, first) {
             // the first of a pair waits for the second
             (Some(wait), true, None) => {
-                receiver.delayed = Some(Delayed {
+                self.delayed = Some(Delayed {
                     ts,
                     ce,
                     entropy: packet.entropy,
@@ -473,14 +481,66 @@ impl<C: CongestionControl> Tcp<C> {
                 send_ack(nic, (rcv_nxt, sack), ts, ce);
             }
         }
-        if receiver.fin == Some(rcv_nxt) {
-            if receiver.delayed.is_none() {
-                self.receivers.remove(&key);
-                self.arrived.insert(key, rcv_nxt);
-            }
-            if !known && let Some(src) = nic.directory().host(packet.src) {
-                nic.received(src, flow);
-            }
+        self.fin == Some(rcv_nxt) && !known
+    }
+
+    /// the timer of a delayed ACK, which goes to `src`. one for a segment acknowledged since
+    /// is left to fire. returns whether the ACK has left
+    fn on_delayed_ack<C: CongestionControl>(
+        &mut self,
+        config: &Config,
+        (src, flow): (Address, u32),
+        tdn: Tdn,
+        nic: &mut impl Nic<Tcp<C>>,
+    ) -> bool {
+        let now = nic.now();
+        let Some(delayed) = self.delayed.take_if(|delayed| delayed.due <= now) else {
+            return false;
+        };
+        let ack = Segment::Ack {
+            flow,
+            ack: self.rcv_nxt,
+            sack: (0, 0),
+            ts_echo: delayed.ts,
+            ece: delayed.ce,
+            tdn,
+        };
+        send_ack(config, (src, delayed.entropy), ack, nic);
+        true
+    }
+}
+
+impl<C: CongestionControl> Tcp<C> {
+    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
+        let Segment::Data { flow, seq, ts, .. } = packet.header else {
+            return;
+        };
+        let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
+        let receiver = match self.receivers.entry(key) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => match self.arrived.get(&key) {
+                Some(size) => {
+                    let ack = Segment::Ack {
+                        flow,
+                        ack: *size,
+                        sack: dsack(*size, seq),
+                        ts_echo: ts,
+                        ece: packet.ecn == Ecn::Ce,
+                        tdn,
+                    };
+                    return send_ack(config, (packet.src, packet.entropy), ack, nic);
+                }
+                None => new.insert(Receiver::default()),
+            },
+        };
+        let complete = receiver.on_data(config, &packet, tdn, nic);
+        let size = receiver.rcv_nxt;
+        if receiver.fin == Some(size) && receiver.delayed.is_none() {
+            self.receivers.remove(&key);
+            self.arrived.insert(key, size);
+        }
+        if complete && let Some(src) = nic.directory().host(packet.src) {
+            nic.received(src, flow);
         }
     }
 }
@@ -547,26 +607,16 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                 }
             }
             Timer::DelayedAck { src, flow } => {
-                let Entry::Occupied(mut receiver) = self.receivers.entry((src, flow)) else {
+                let Entry::Occupied(mut entry) = self.receivers.entry((src, flow)) else {
                     return;
                 };
-                let due = |delayed: &Delayed| delayed.due <= nic.now();
-                let Receiver { rcv_nxt, fin, .. } = *receiver.get();
-                // a timer for a segment acknowledged since is left to fire
-                if let Some(delayed) = receiver.get_mut().delayed.take_if(|delayed| due(delayed)) {
-                    let ack = Segment::Ack {
-                        flow,
-                        ack: rcv_nxt,
-                        sack: (0, 0),
-                        ts_echo: delayed.ts,
-                        ece: delayed.ce,
-                        tdn: self.tdn,
-                    };
-                    send_ack(&self.config, (src, delayed.entropy), ack, nic);
-                    if fin == Some(rcv_nxt) {
-                        receiver.remove();
-                        self.arrived.insert((src, flow), rcv_nxt);
-                    }
+                let receiver = entry.get_mut();
+                if receiver.on_delayed_ack(&self.config, (src, flow), self.tdn, nic)
+                    && receiver.fin == Some(receiver.rcv_nxt)
+                {
+                    let size = receiver.rcv_nxt;
+                    entry.remove();
+                    self.arrived.insert((src, flow), size);
                 }
             }
         }

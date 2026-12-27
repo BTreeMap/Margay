@@ -1,7 +1,8 @@
 //! what a model implements, and all a handler can do
 
+use super::bounds::END;
 use super::error::Rule;
-use super::events::{Edges, Events, NEVER};
+use super::events::{Edges, Events};
 use super::time::{Duration, Time};
 use std::hash::Hash;
 
@@ -120,7 +121,7 @@ impl<M, T, R> Outbox<M, T, R> {
         match self.now.saturating_add(delay.as_ps()) {
             _ if self.broken.is_some() => {}
             _ if delay == Duration::ZERO => self.broken = Some(Rule::ZeroTimer),
-            NEVER => self.broken = Some(Rule::TimeOverflow),
+            END.. => self.broken = Some(Rule::TimeOverflow),
             time => self.events.timer(time, self.place, timer),
         }
     }

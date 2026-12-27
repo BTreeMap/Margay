@@ -3,7 +3,7 @@
 mod caller;
 mod network;
 
-use caller::{Call, Command, Desk, Received, Shared};
+use caller::{Call, Command, Received, Shared};
 use margay::kernel::Duration;
 use network::Running;
 use std::cell::RefCell;
@@ -25,15 +25,6 @@ impl Margay {
     fn failed(&self, error: impl Display) {
         let error = error.to_string().replace('\0', " ");
         *self.error.borrow_mut() = CString::new(error).ok();
-    }
-
-    /// in a call the host does it once the call returns. else it is an input event
-    fn act(&self, host: u32, command: Command) -> bool {
-        let done = match self.run.try_borrow_mut() {
-            Ok(mut run) => run.input(host, command),
-            Err(_) => Desk::push(&self.desk, host, command),
-        };
-        done.map_err(|error| self.failed(error)).is_ok()
     }
 }
 
@@ -127,21 +118,14 @@ pub unsafe extern "C" fn margay_send(
         margay.failed(format!("a flow of {bytes} bytes to host {dst}"));
         return -1;
     }
-    let Some(id) = caller::lock(&margay.desk).next_flow(src) else {
-        margay.failed(format!("no host {src}"));
-        return -1;
-    };
-    let call = Call::new(sent, context);
-    let sent = margay.act(
-        src,
-        Command::Send {
-            dst,
-            id,
-            bytes,
-            call,
-        },
-    );
-    if sent { id.into() } else { -1 }
+    let flow = caller::lock(&margay.desk).send(src, dst, bytes, Call::new(sent, context));
+    match flow {
+        Ok(id) => id.into(),
+        Err(error) => {
+            margay.failed(error);
+            -1
+        }
+    }
 }
 
 /// # Safety
@@ -156,7 +140,14 @@ pub unsafe extern "C" fn margay_schedule(
 ) -> c_int {
     let margay = unsafe { &*margay };
     let command = Command::After(Duration::from_ps(ps), Call::new(then, context));
-    if margay.act(host, command) { 0 } else { -1 }
+    let asked = caller::lock(&margay.desk).ask(host, command);
+    match asked {
+        Ok(()) => 0,
+        Err(error) => {
+            margay.failed(error);
+            -1
+        }
+    }
 }
 
 /// # Safety
@@ -168,8 +159,9 @@ pub unsafe extern "C" fn margay_run(margay: *mut Margay) -> c_int {
         margay.failed("a run goes on already");
         return -1;
     };
+    let asked = caller::lock(&margay.desk).asked();
     let ran = run
-        .run()
+        .run(asked)
         .and_then(|()| match caller::lock(&margay.desk).open {
             0 => Ok(()),
             open => {

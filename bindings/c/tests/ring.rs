@@ -204,6 +204,57 @@ fn a_deadlock_of_pfc_is_a_failure() {
     assert_eq!(run(100_000_000), (-1, Some(why.to_owned())));
 }
 
+/// flows of host 0: their context, which numbers have arrived at host 1, and which are sent
+struct Pair {
+    margay: *mut Margay,
+    arrived: Vec<u32>,
+    sent: u32,
+}
+
+extern "C" fn pair_sent(pair: *mut c_void) {
+    unsafe { &mut *pair.cast::<Pair>() }.sent += 1;
+}
+
+extern "C" fn pair_received(pair: *mut c_void, host: u32, from: u32, flow: u32) {
+    assert_eq!((host, from), (1, 0));
+    unsafe { &mut *pair.cast::<Pair>() }.arrived.push(flow);
+}
+
+/// the second flow, whoever asks for it first
+extern "C" fn send_second(pair: *mut c_void) {
+    let margay = unsafe { &*pair.cast::<Pair>() }.margay;
+    let flow = unsafe { margay_send(margay, 0, 1, 100, pair_sent, pair) };
+    assert_eq!(flow, 1);
+}
+
+/// a call at once, which starts a flow, asked for before another flow and after it. both
+/// flows start, in the order of their numbers
+#[test]
+fn flows_start_in_the_order_they_were_asked_for() {
+    for call_first in [true, false] {
+        let (topology, transport) = (CString::new(star()), CString::new("rocev2"));
+        let (topology, transport) = (topology.unwrap(), transport.unwrap());
+        let mut pair = Pair {
+            margay: unsafe { margay_new(topology.as_ptr(), transport.as_ptr(), 1) },
+            arrived: Vec::new(),
+            sent: 0,
+        };
+        let (margay, context) = (pair.margay, (&raw mut pair).cast::<c_void>());
+        let first = || unsafe { margay_send(margay, 0, 1, 100, pair_sent, context) };
+        let call = || unsafe { margay_schedule(margay, 0, 0, send_second, context) };
+        unsafe { margay_on_receive(margay, pair_received, context) };
+        let asked = if call_first {
+            [call().into(), first()]
+        } else {
+            [first(), call().into()]
+        };
+        assert_eq!(asked, [0, 0]);
+        assert_eq!(unsafe { margay_run(margay) }, 0);
+        assert_eq!((pair.arrived, pair.sent), (vec![0, 1], 2), "{call_first}");
+        unsafe { margay_free(margay) };
+    }
+}
+
 /// asks for a flow of another host
 extern "C" fn reach_over(margay: *mut c_void) {
     let null = std::ptr::null_mut();

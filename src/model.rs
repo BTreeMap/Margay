@@ -4,6 +4,7 @@ pub mod app;
 mod buffer;
 mod cbfc;
 mod directory;
+pub mod expresspass;
 mod fat_tree;
 mod format;
 pub mod homa;
@@ -17,10 +18,12 @@ mod packet;
 mod port;
 pub mod presets;
 pub mod program;
+mod psn;
 mod random;
 mod rate;
 pub mod roce;
 mod routes;
+mod scheduler;
 mod switch;
 mod switch_port;
 pub mod tcp;
@@ -33,6 +36,7 @@ pub use app::{Application, Host, RingAllReduce};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
 pub use directory::{Directory, HostId};
+pub use expresspass::ExpressPass;
 pub use fat_tree::FatTree;
 pub use format::FormatError;
 pub use homa::Homa;
@@ -52,9 +56,10 @@ pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
 pub use routes::Multipath;
+pub use scheduler::Shaper;
 pub use switch::Switch;
 pub use switch_port::SwitchPort;
-pub use tcp::Tcp;
+pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
@@ -144,7 +149,7 @@ pub trait Wire<P> {
     fn lost(&mut self, loss: impl Fn() -> Loss);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce() -> Hop, _packet: &mut Packet<P>) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Packet<P>) -> Hop, _packet: &mut Packet<P>) {}
 }
 
 impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>> {

@@ -289,7 +289,7 @@ impl<C: CongestionControl> Sender<C> {
         }
     }
 
-    fn srtt(&self) -> Duration {
+    pub fn srtt(&self) -> Duration {
         Duration::from_ps(self.path.srtt_rttvar.map_or(0, |(srtt, _)| srtt))
     }
 
@@ -331,12 +331,7 @@ impl<C: CongestionControl> Sender<C> {
             && let Some(seq) = self.next()
         {
             let len = u64::from(config.mss).min(self.flow.size - seq);
-            let window = self.path.cwnd.min(config.room());
-            let room = match &self.rack {
-                Some(rack) => window.saturating_sub(rack.board.in_flight()),
-                None => (self.snd_una + window).saturating_sub(self.snd_nxt),
-            };
-            if len > room || !self.on_pace(nic) {
+            if len > self.room(config) || !self.on_pace(nic) {
                 break;
             }
             self.send(seq, config, nic);
@@ -350,6 +345,36 @@ impl<C: CongestionControl> Sender<C> {
             self.schedule_probe(config, nic.now());
         }
         self.arm(nic);
+    }
+
+    /// bytes that cwnd lets out now
+    fn room(&self, config: &Config) -> u64 {
+        let window = self.path.cwnd.min(config.room());
+        match &self.rack {
+            Some(rack) => window.saturating_sub(rack.board.in_flight()),
+            None => (self.snd_una + window).saturating_sub(self.snd_nxt),
+        }
+    }
+
+    /// cwnd has room for a segment more than there is to send
+    pub fn is_short_of_data(&mut self, config: &Config) -> bool {
+        self.next().is_none() && self.room(config) >= config.mss.into()
+    }
+
+    /// the flow is `bytes` longer. it was a whole number of segments
+    pub fn extend(&mut self, bytes: u64) {
+        self.flow.size += bytes;
+        if let Some(rack) = &mut self.rack {
+            rack.board.extend(bytes);
+        }
+    }
+
+    /// as a sender beside it counts it (RFC 6356, 3): cwnd, or ssthresh in fast recovery
+    pub fn settled_window(&self) -> u64 {
+        match self.recovers() {
+            true => self.path.ssthresh,
+            false => self.path.cwnd,
+        }
     }
 
     /// first byte of the segment to send next, if there is one

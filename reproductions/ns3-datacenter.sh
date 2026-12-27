@@ -1,28 +1,29 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 #
-# build ns3-datacenter, the simulator of the PowerTCP authors, at one commit, and run its
-# incast program on a configuration of the HPCC authors' format.
+# build ns3-datacenter, the simulator of the PowerTCP and ABM authors, at one commit, and run
+# one of its programs.
 #
-#   reproductions/ns3-datacenter.sh <config> [arguments of the program]
+#   reproductions/ns3-datacenter.sh <program> [arguments of the program]
 #
-# first run fetches it into target/ns3-datacenter, applies ns3-datacenter.patch and builds
-# the program. NS3_DATACENTER names another place. program runs here, in the directory of
-# the caller.
+# program: PowerTCP/powertcp-evaluation-burst, which takes --conf=FILE in the format of the
+# HPCC authors, or another of simulator/ns-3.39/examples. first run fetches the simulator into
+# target/ns3-datacenter. ns3-datacenter.patch is applied to it. NS3_DATACENTER names another
+# place. the program runs here, in the directory of the caller.
 set -eu
 
 commit=4dd55d89a46e742e505a92dc7873f82ded6db638
 modules="core;network;internet;applications;point-to-point;traffic-control;flow-monitor;stats;mobility;csma;point-to-point-layout"
-program=powertcp-evaluation-burst
 
 [ $# -ge 1 ] || { sed -n '7p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=${NS3_DATACENTER:-$root/target/ns3-datacenter}
-config=$1
+patch=$root/reproductions/ns3-datacenter.patch
+directory=$(dirname "$1") program=$(basename "$1")
 shift
 
 "$root/reproductions/fetch.sh" "$tree" https://github.com/inet-tub/ns3-datacenter "$commit" \
-    "$root/reproductions/ns3-datacenter.patch"
+    "$patch"
 
 ns3=$tree/simulator/ns-3.39
 if [ ! -e "$tree/build/build.ninja" ]; then
@@ -33,4 +34,4 @@ if [ ! -e "$tree/build/build.ninja" ]; then
 fi
 ninja -C "$tree/build" "$program" >"$tree/build.log" 2>&1 || { echo "ninja failed: $tree/build.log" >&2; exit 1; }
 
-LD_LIBRARY_PATH=$ns3/build/lib exec "$ns3/build/examples/PowerTCP/ns3.39-$program-optimized" --conf="$config" "$@"
+LD_LIBRARY_PATH=$ns3/build/lib exec "$ns3/build/examples/$directory/ns3.39-$program-optimized" "$@"

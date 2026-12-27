@@ -15,7 +15,7 @@ margay targets the fabrics of AI training clusters as [Ultra Ethernet](https://u
 
 The state of a simulation is divided into nodes: hosts, switches or single switch ports, and optical circuit switches. Directed edges connect them. An edge has a minimum delay of at least 1 ps and delivers messages in the order they were sent. A node has a handler for messages, one for timers and one for input events. A handler can change the state of its node, send messages, set timers and write trace records, and nothing else.
 
-Simulated time is a 64-bit count of picoseconds, enough for 213 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
+Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
 
 A node receives its events in timestamp order. Ties are broken by source: input events first, then timers, then edges by number, then the order of sending. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
 
@@ -35,7 +35,7 @@ This is safe if every cycle of edges passes through a host. A switch that is a s
 
 A switch stays a single node if its queues share a buffer, if it sends PFC pauses, or if its program forwards packets. The lookahead is then about the delay of one link and the run is slower. `tests/port_by_port.rs` runs the same networks both ways and compares every flow, loss and counter.
 
-Within a pass, nodes are visited cluster by cluster: the downlinks of a switch, its hosts, their uplinks. A message is consumed soon after it is sent, while it is still in the cache. Idle nodes are not visited. Threads own clusters, and synchronize once per pass or more often if the order within a pass requires it. Messages more than 16 passes ahead, which only long links produce, wait in a heap.
+Within a pass, nodes are visited cluster by cluster: the downlinks of a switch, its hosts, their uplinks. A message is consumed soon after it is sent, while it is still in the cache. Idle nodes are not visited. Threads own clusters, and synchronize once per pass or more often if the order within a pass requires it. Events more than 16 passes ahead, such as packets on a long or slow link and retransmission timeouts, wait in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost per event does not grow with the number of events.
 
 The bound on each node comes from distances in the graph, as in [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) and Ayani (1989). [proof.md](proof.md#the-argument) has the argument. Optimistic execution would remove the need for lookahead, but every model would have to save and restore its state.
 
@@ -48,10 +48,10 @@ Each layer sees the one below it through one interface, so every application run
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
-| Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, NDP, Homa, open loop |
-| Switch program | `Asic` | forward, hold or drop a packet, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, INT, CSIG, circuit schedules, demand-aware circuits |
+| Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, open loop |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, ABM, INT, CSIG, circuit schedules, demand-aware circuits |
 
-Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. RoCEv2 algorithms implement `RateControl`. NSCC and RCCC are part of the Ultra Ethernet transport.
+Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
 ### Hosts
 
@@ -63,7 +63,7 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 A packet that finds its output port idle costs 1 event per hop. A packet that has to wait costs a second one, a timer for the moment when the port is free, because priorities and marking at dequeue depend on what arrives in the meantime. Switch latency is added to the delay of the incoming edge. It costs no event and increases the lookahead. The queues see a packet only at the end of that latency.
 
-Queues have a traffic class each. Classes are served by strict priority or deficit round robin. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer with dynamic thresholds, and a class can be lossless with PFC or credit-based flow control.
+Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control.
 
 A switch program passes on what it knows in 4 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), or in a message to a neighboring switch or host.
 

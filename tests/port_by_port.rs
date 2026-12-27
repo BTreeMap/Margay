@@ -4,11 +4,12 @@
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
-use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, uet_htsim_65ea315};
+use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp, Network,
-    PortCounters, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport, Trimming, Uet,
+    ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp,
+    Network, PortCounters, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport,
+    Trimming, Uet,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -189,6 +190,42 @@ fn uet_on_two_planes() {
         network
             .switch_down(us(30), made.spines[1], us(300))
             .unwrap();
+        network
+    }
+    alike(run(network(())), run(network(Whole)));
+}
+
+/// ExpressPass from every host to 2 others. shapers hold credits back, and drop them
+#[test]
+fn expresspass_on_a_fat_tree() {
+    use ns2_xpass_f4e38bc::{LINK, expresspass, queues};
+    fn network<S>(program: S) -> Network<ExpressPass, (), S>
+    where
+        S: Program<<ExpressPass as Transport>::Header>,
+    {
+        let mut network = Network::with_program(5, program);
+        network.multipath(Multipath::SourceRouting);
+        let host = |number| {
+            (
+                ExpressPass::new(expresspass(LINK.speed), Random::new(5, number, 0)),
+                (),
+            )
+        };
+        let switch = (Duration::ZERO, LINK);
+        let queues = &queues(LINK.speed)[..];
+        let tree = FatTree::new(&mut network, 4, switch, (queues, queues), host).unwrap();
+        for (host, from) in (0..).zip(&tree.hosts) {
+            for (id, to) in [(host % 4, 0), (4 + host % 4, (host + 5) % 16)] {
+                let flow = Flow {
+                    dst: tree.hosts[to as usize],
+                    id,
+                    size: 300_000,
+                };
+                if to != host {
+                    network.start(Time::ZERO, *from, flow).unwrap();
+                }
+            }
+        }
         network
     }
     alike(run(network(())), run(network(Whole)));

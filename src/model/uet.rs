@@ -12,7 +12,6 @@
 
 mod ccc;
 pub mod nscc;
-mod psn;
 pub mod rccc;
 mod spray;
 
@@ -21,10 +20,10 @@ pub use spray::Spraying;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
+use super::psn::PsnSet;
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
-use psn::PsnSet;
 use rccc::Pacer;
 use spray::{Feedback, Paths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

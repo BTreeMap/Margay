@@ -1,6 +1,6 @@
 # csg-htsim-841d9e7
 
-htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d9e7>. Read on 2026-12-25: `sim/datacenter/main_ndp.cpp`, `sim/ndp.cpp` and `sim/cbrpacket.h`. Read on 2026-12-26: `sim/datacenter/main_swift.cpp`, `sim/swift.cpp`, `sim/swiftpacket.h` and `sim/swift_scheduler.cpp`.
+htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d9e7>. Read on 2026-12-25: `sim/datacenter/main_ndp.cpp`, `sim/ndp.cpp` and `sim/cbrpacket.h`. Read on 2026-12-26: `sim/datacenter/main_swift.cpp`, `sim/swift.cpp`, `sim/swiftpacket.h` and `sim/swift_scheduler.cpp`. Read on 2026-12-27: `sim/datacenter/main_tcp.cpp`, `sim/tcp.cpp`, `sim/mtcp.cpp` and `sim/tcppacket.h`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -22,5 +22,10 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `swift(..).base_target` | 20 µs, and one `hop_target` | `_base_delay` there. It adds its `_h` for each link, one more than switches |
 | `swift(..).hop_target` | 3,053,435 ps | `_h` there, `_base_delay` over 6.55 |
 | `swift(..).flow_scaling` | 100 µs from 0.1 to 100 packets | `_fs_range`, `_fs_min_cwnd` and `_fs_max_cwnd` there |
+| `TCP.mss` and `.header` | 1,460 and 40 bytes | margay's split of packets of 1,500 bytes, `DEFAULTDATASIZE` in `network.cpp`, and ACKs of 40, `ACKSIZE` in `tcppacket.h`. There a packet is all payload |
+| `TCP.initial_window` | 10 packets | `_cwnd` in `tcp.cpp`. Its slow start ends at 100 packets, margay's at the first loss |
+| `TCP.recovery` | NewReno | `TcpSrc::receivePacket` in `tcp.cpp` |
+| `TCP`, minimum RTO | 250 ms | there too. The first RTO is 3 s there, and the minimum in margay |
+| `TCP.class` and `.ack_class` | 1 and 0 | margay's: its ACKs reach the sender at once, by no queue |
 
 [reproductions/ndp-2017](../../../reproductions/ndp-2017/README.md) and [reproductions/swift-2020](../../../reproductions/swift-2020/README.md) compare the simulators with these values.

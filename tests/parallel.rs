@@ -266,11 +266,16 @@ impl Node for Alone {
     }
 }
 
-/// one pass where no node hears of another, and 2^64 of them around a cycle of 1 ps
+/// one pass where no node hears of another, and 2^63 of them around a cycle of 1 ps. in one
+/// call, and with a stop
 #[test]
 fn a_run_goes_to_the_end_of_time() {
     let ps = Duration::from_ps;
-    for (cycle, step) in [(None, ps(u64::MAX)), (Some(ps(1)), ps(1))] {
+    let ways = [(None, ps(u64::MAX)), (Some(ps(1)), ps(1))];
+    for ((cycle, step), stop) in ways
+        .into_iter()
+        .flat_map(|way| [(way, None), (way, Some(40))])
+    {
         let mut inputs = Inputs::new();
         for node in 0..5 {
             let id = inputs.node(Alone).unwrap();
@@ -279,15 +284,22 @@ fn a_run_goes_to_the_end_of_time() {
         if let Some(cycle) = cycle {
             inputs.edge(NodeId(3), NodeId(3), cycle).unwrap();
         }
-        let last = Time::from_ps(u64::MAX - 1);
-        inputs.event(last, NodeId(3), 0).unwrap();
+        let end = Time::MAX.as_ps();
+        for before in [40, 17, 16, 2, 1] {
+            let time = Time::from_ps(end - before);
+            inputs.event(time, NodeId(3), 0).unwrap();
+        }
         let mut run = Both::on(inputs, &[1, 2, 3]);
         assert_eq!(run.pass().1, step);
         let mut trace = Vec::new();
-        run.run(Time::from_ps(40), &mut trace).unwrap();
-        run.run(Time::MAX, &mut trace).unwrap();
-        assert_eq!((run.now(), run.next_event()), (last, None));
-        assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 1);
+        for until in stop.map(Time::from_ps).into_iter().chain([Time::MAX]) {
+            run.run(until, &mut trace).unwrap();
+        }
+        assert_eq!(
+            (run.now(), run.next_event()),
+            (Time::from_ps(end - 1), None)
+        );
+        assert_eq!(trace.len(), 11 + 12 + 13 + 14 + 15 + 5);
     }
 }
 

@@ -1,11 +1,12 @@
 //! the sending end of a link: one queue per traffic class, strict priority or deficit round
-//! robin between them, one packet on the wire at a time. simplified: every packet has the same preamble and IFG, where
-//! real ports align packets to 8 bytes and let the IFG vary around 12
+//! robin between them, one packet on the wire at a time.
+//! simplified: every packet has the same preamble and IFG, where real ports align packets to
+//! 8 bytes and let the IFG vary around 12
 
 use super::packet::{Ecn, Frame, Packet, Trim};
 use super::program::Hop;
 use super::random::Random;
-use super::turns::Turns;
+use super::scheduler::{Scheduler, Shaper};
 use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
@@ -121,6 +122,8 @@ pub struct Queue {
     /// after it. classes next to each other that have one share their place by deficit round
     /// robin, and send this many bytes a turn on average
     pub quantum: Option<NonZeroU32>,
+    /// a class that has to wait for its shaper lets those after it go
+    pub shaper: Option<Shaper>,
 }
 
 impl Queue {
@@ -132,6 +135,7 @@ impl Queue {
             trimming: None,
             discipline: QueueDiscipline::Fifo,
             quantum: None,
+            shaper: None,
         }
     }
 }
@@ -275,8 +279,8 @@ pub struct Port<P> {
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     queues: Box<[Waiting<P>]>,
-    /// where classes have a quantum
-    turns: Option<Box<Turns>>,
+    /// where a class has a quantum or a shaper
+    scheduler: Option<Box<Scheduler>>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
     /// the far end is a host
@@ -289,12 +293,29 @@ pub struct Port<P> {
     leaving: (Time, u8, u32),
     /// a `Timer::TxDone` is pending
     armed: bool,
-    /// bit `c`: the far end has paused class `c`
-    paused: u32,
+    /// bit `c`: class `c` may not send, since the far end has paused it. always set for a
+    /// class with a shaper, of which `scheduler` knows more
+    held: u32,
     /// none if the link was never down. in a box, for a port that is short
     down: Option<Box<Down>>,
     random: Random,
     counters: PortCounters,
+}
+
+/// the first class that has a packet and is not held
+#[inline(always)]
+fn ready<P>(queues: &[Waiting<P>], held: u32) -> Option<usize> {
+    for (class, (_, queue, _)) in queues.iter().enumerate() {
+        if !queue.is_empty() && held >> class & 1 == 0 {
+            return Some(class);
+        }
+    }
+    None
+}
+
+/// bytes of the first packet of a class
+fn first<P>(queues: &[Waiting<P>]) -> impl Fn(usize) -> Option<u32> {
+    |class| queues[class].1.front().map(|packet| packet.bytes)
 }
 
 impl<P> Port<P> {
@@ -307,10 +328,17 @@ impl<P> Port<P> {
         );
         assert!(queues.len() <= 32, "a port has 32 classes at most");
         assert!(
-            (queues.iter())
-                .all(|queue| queue.quantum.is_none() || queue.discipline == QueueDiscipline::Fifo),
-            "a class with a quantum is first in, first out"
+            queues.iter().all(|queue| {
+                let strict = queue.quantum.is_none() && queue.shaper.is_none();
+                strict || queue.discipline == QueueDiscipline::Fifo
+            }),
+            "a class with a quantum or a shaper is first in, first out"
         );
+        assert!(
+            (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
+            "a class with a shaper does not trim"
+        );
+        let scheduler = Scheduler::new(queues);
         Port {
             number,
             link,
@@ -318,13 +346,13 @@ impl<P> Port<P> {
                 .iter()
                 .map(|class| (*class, VecDeque::new(), 0))
                 .collect(),
-            turns: Turns::new(queues).map(Box::new),
+            held: scheduler.as_ref().map_or(0, Scheduler::shaped),
+            scheduler: scheduler.map(Box::new),
             head: u32::MAX,
             faces_host: false,
             free_at: Time::ZERO,
             leaving: (Time::ZERO, 0, 0),
             armed: false,
-            paused: 0,
             down: None,
             random,
             counters: PortCounters::default(),
@@ -377,7 +405,10 @@ impl<P> Port<P> {
             class < self.queues.len(),
             "a packet of a class the port has no queue for"
         );
-        if now >= self.free_at && !self.armed && !self.is_paused(packet.class) {
+        if now >= self.free_at
+            && !self.armed
+            && (!self.is_held(packet.class) || self.passes(now, class, packet.bytes))
+        {
             self.transmit(now, packet, out);
             return Admission::Accepted;
         }
@@ -447,15 +478,22 @@ impl<P> Port<P> {
         let (_, queue, held) = &mut self.queues[usize::from(packet.class)];
         *held += u64::from(packet.bytes);
         queue.push_back(packet);
-        self.arm(now, out);
+        if !self.arm(now, out)
+            && let Some(delay) = self.wait(now)
+        {
+            out.tx_done(delay, self.number);
+        }
         offer
     }
 
     /// on `Timer::TxDone`: transmits the next packet. false if the port may not send yet:
-    /// an outage has moved that time since the timer was set
+    /// an outage has moved that time since the timer was set, or a shaper set the timer
     #[inline(always)]
     pub fn tx_done(&mut self, now: Time, out: &mut impl Wire<P>) -> bool {
         if now < self.free_at {
+            if self.queue_length() > 0 {
+                self.arm(now, out);
+            }
             return false;
         }
         self.armed = false;
@@ -467,21 +505,18 @@ impl<P> Port<P> {
     /// one that takes turns with it
     #[inline(always)]
     fn serve(&mut self, now: Time, out: &mut impl Wire<P>) {
-        let paused = self.paused;
+        let held = self.held;
         let queues = &mut self.queues;
-        let ready = |(class, (_, queue, _)): (usize, &Waiting<P>)| {
-            !queue.is_empty() && paused >> class & 1 == 0
+        let class = match &mut self.scheduler {
+            None => ready(queues, held),
+            Some(scheduler) => scheduler.pick(now, held, first(queues)),
         };
-        let Some(mut class) = queues.iter().enumerate().position(ready) else {
+        let Some(class) = class else {
+            if let Some(delay) = self.wait(now) {
+                out.tx_done(delay, self.number);
+            }
             return;
         };
-        if let Some(turns) = &mut self.turns {
-            let next = |class: usize| {
-                let first = queues[class].1.front().filter(|_| paused >> class & 1 == 0);
-                first.map(|packet| packet.bytes)
-            };
-            class = turns.pick(class, next);
-        }
         let (Queue { discipline, .. }, queue, held) = &mut queues[class];
         if let Some(mut packet) = discipline.next(queue) {
             *held -= u64::from(packet.bytes);
@@ -494,21 +529,40 @@ impl<P> Port<P> {
         }
     }
 
+    /// whether a packet of a class that is held goes at once on an idle port: its shaper lets
+    /// it
+    #[cold]
+    fn passes(&mut self, now: Time, class: usize, bytes: u32) -> bool {
+        let empty = self.queues[class].1.is_empty();
+        (self.scheduler.as_mut())
+            .is_some_and(|scheduler| empty && scheduler.passes(now, class, bytes))
+    }
+
+    /// until the first packet that waits for its shaper may go, if the port is idle and there
+    /// is one that no timer is set for
+    #[inline(always)]
+    fn wait(&mut self, now: Time) -> Option<Duration> {
+        let at = (self.scheduler.as_mut()?).wait(now, first(&self.queues))?;
+        Some(at - now)
+    }
+
     /// the far end pauses `class`, or lets it go on. the packet on the wire goes on
     pub fn pause(&mut self, now: Time, class: u8, paused: bool, out: &mut impl Wire<P>) {
-        let class = 1 << class;
+        self.hold(class, paused);
         if paused {
-            self.paused |= class;
             self.counters.pauses += 1;
-            return;
+        } else {
+            self.resume(now, out);
         }
-        self.paused &= !class;
-        self.resume(now, out);
     }
 
     /// keeps `class` from sending, or no longer. `resume` follows
     pub(super) fn hold(&mut self, class: u8, held: bool) {
-        self.paused = self.paused & !(1 << class) | u32::from(held) << class;
+        let paused = match &mut self.scheduler {
+            Some(scheduler) if scheduler.shapes(class) => &mut scheduler.paused,
+            _ => &mut self.held,
+        };
+        *paused = *paused & !(1 << class) | u32::from(held) << class;
     }
 
     /// an idle port sends its next packet, if one may leave. whether it was idle
@@ -516,6 +570,9 @@ impl<P> Port<P> {
         let idle = now >= self.free_at && !self.armed;
         if idle {
             self.serve(now, out);
+        } else if self.queue_length() > 0 {
+            // no timer is set if the packet on the wire left only paused classes behind
+            self.arm(now, out);
         }
         idle
     }
@@ -544,8 +601,8 @@ impl<P> Port<P> {
         self.link.preamble = self.link.preamble.wrapping_add_signed(bytes);
     }
 
-    fn is_paused(&self, class: u8) -> bool {
-        self.paused >> class & 1 != 0
+    fn is_held(&self, class: u8) -> bool {
+        self.held >> class & 1 != 0
     }
 
     /// sends `frame` ahead of every packet queued, once the packet on the wire has left.
@@ -664,13 +721,6 @@ impl<P> Port<P> {
         (self.leaving.1, self.leaving.2)
     }
 
-    /// bytes queued of `class`
-    pub(super) fn held(&self, class: u8) -> u64 {
-        self.queues
-            .get(usize::from(class))
-            .map_or(0, |queue| queue.2)
-    }
-
     /// bytes of the packet that `class` sends next, if it is a FIFO
     pub(super) fn next_bytes(&self, class: u8) -> Option<u32> {
         let (_, queue, _) = self.queues.get(usize::from(class))?;
@@ -690,20 +740,26 @@ impl<P> Port<P> {
         self.queues.iter().map(|(.., held)| held).sum()
     }
 
+    /// the same of one traffic class
+    pub fn class_queue_length(&self, class: u8) -> u64 {
+        self.queues
+            .get(usize::from(class))
+            .map_or(0, |queue| queue.2)
+    }
+
     pub fn counters(&self) -> PortCounters {
         self.counters
     }
 
     #[inline(always)]
     fn transmit(&mut self, now: Time, mut packet: Packet<P>, out: &mut impl Wire<P>) {
-        let packet_bytes = packet.bytes;
-        let trimmed = !matches!(packet.trim, Trim::Never | Trim::Trimmable);
-        let hop = || Hop {
+        let hop = |packet: &Packet<P>| Hop {
             now,
             port: self.number,
             speed: self.link.speed,
-            bytes: packet_bytes,
-            trimmed,
+            class: packet.class,
+            bytes: packet.bytes,
+            trimmed: !matches!(packet.trim, Trim::Never | Trim::Trimmable),
             queue_length: self.queue_length(),
             tx_bytes: self.counters.bytes,
         };
@@ -826,7 +882,7 @@ impl QueueDiscipline {
 mod tests {
     use super::super::packet::Address;
     use super::*;
-    use crate::model::CreditUpdate;
+    use crate::model::{CreditUpdate, Rate};
 
     /// what a port sent, by the ranks, and the ranks it dropped
     #[derive(Default)]
@@ -941,5 +997,107 @@ mod tests {
         assert!(port.tx_done(us(4), &mut log));
         assert_eq!(log.sent, [0, 1, 2]);
         assert_eq!(port.counters().pauses, 1);
+    }
+
+    /// a pause ends while a packet of another class is on the wire: what waited goes next, and
+    /// not whatever comes in once the port is free
+    #[test]
+    fn a_class_goes_on_after_the_packet_of_another() {
+        let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
+        let mut port = Port::new(0, link, &[Queue::new(1 << 20); 2], Random::new(0, 0, 0));
+        let mut log = Log::default();
+        let ns = |ns| Time::ZERO + Duration::from_ns(ns);
+        let data = Packet {
+            class: 1,
+            ..packet(0, 0, 0)
+        };
+        port.pause(ns(0), 1, true, &mut log);
+        port.enqueue(ns(0), data, &mut log);
+        port.enqueue(ns(0), packet(0, 0, 1), &mut log);
+        assert_eq!((log.sent.len(), log.timers.len()), (1, 0));
+        port.pause(ns(400), 1, false, &mut log);
+        assert_eq!(log.timers, [Duration::from_ns(600)]);
+        assert!(port.tx_done(ns(1_000), &mut log));
+        assert_eq!(log.sent, [1, 0]);
+    }
+
+    /// class 0 behind a bucket, class 1 without, and pauses of both. against a port and a bucket
+    /// kept here, nanosecond by nanosecond
+    #[test]
+    fn a_shaper_holds_a_class_back_and_nothing_else() {
+        let mut dice = Random::new(1, 0, 0);
+        let ns = |ns| Time::ZERO + Duration::from_ns(ns);
+        for burst in [92, 168, 1_000] {
+            let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
+            // a byte takes 1 ns on the link and 20 ns in the bucket
+            let shaped = Queue {
+                shaper: Some(Shaper {
+                    rate: Rate::mbps(400),
+                    burst,
+                }),
+                ..Queue::new(1 << 20)
+            };
+            let queues = [shaped, Queue::new(1 << 20)];
+            let mut port = Port::new(0, link, &queues, Random::new(0, 0, 0));
+            let mut log = Log::default();
+            let mut timers: Vec<u64> = Vec::new();
+            // what has come and not left, by class: bytes. and tokens, in twentieths
+            let mut waiting = [VecDeque::new(), VecDeque::new()];
+            let (mut tokens, mut free_at) = (20 * u64::from(burst), 0);
+            let mut paused = [false; 2];
+            for now in 0..200_000 {
+                let mut due = timers.iter().filter(|timer| **timer == now).count();
+                timers.retain(|timer| *timer > now);
+                let comes = dice.below(if now % 50_000 < 25_000 { 900 } else { 2_500 }) == 0;
+                if comes {
+                    let class = dice.below(2) as u8;
+                    let bytes = if class == 0 {
+                        76 + dice.below(17) as u32
+                    } else {
+                        1_000
+                    };
+                    waiting[usize::from(class)].push_back(bytes);
+                    let packet = Packet {
+                        class,
+                        bytes,
+                        ..packet(0, 0, u32::from(class) << 16 | bytes)
+                    };
+                    port.enqueue(ns(now), packet, &mut log);
+                }
+                if dice.below(10_000) == 0 {
+                    let class = dice.below(2) as usize;
+                    paused[class] = !paused[class];
+                    port.pause(ns(now), class as u8, paused[class], &mut log);
+                }
+                while due > 0 {
+                    due -= 1;
+                    port.tx_done(ns(now), &mut log);
+                }
+                timers.extend(
+                    log.timers
+                        .drain(..)
+                        .map(|delay| now + delay.as_ps() / 1_000),
+                );
+                tokens = (tokens + 1).min(20 * u64::from(burst));
+                let may = |class: usize| {
+                    let bytes = waiting[class].front().copied().filter(|_| !paused[class])?;
+                    (class == 1 || 20 * u64::from(bytes) <= tokens).then_some(bytes)
+                };
+                let next = (0..2).find_map(|class| Some((class, may(class)?)));
+                let next = next.filter(|_| now >= free_at);
+                let sent = log.sent.pop();
+                assert!(log.sent.is_empty());
+                assert_eq!(
+                    sent,
+                    next.map(|(class, bytes)| (class as u32) << 16 | bytes)
+                );
+                if let Some((class, bytes)) = next {
+                    waiting[class].pop_front();
+                    free_at = now + u64::from(bytes);
+                    tokens -= if class == 0 { 20 * u64::from(bytes) } else { 0 };
+                }
+            }
+            assert!(port.counters().packets > 100);
+        }
     }
 }

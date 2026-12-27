@@ -132,6 +132,11 @@ impl Board {
         }
     }
 
+    /// the flow is `bytes` longer. it was a whole number of segments
+    pub fn extend(&mut self, bytes: u64) {
+        self.size += bytes;
+    }
+
     /// from now on segments leave in `tdn`, and what is asked is about those that did
     pub fn use_tdn(&mut self, tdn: Tdn) {
         if let Some(other) = self.others.iter_mut().find(|lane| lane.tdn == tdn) {

@@ -1,6 +1,8 @@
-//! what a switch does beyond forwarding along shortest paths: load balancing, telemetry,
-//! messages from switch to switch. a program is to a switch what a transport is to a host
+//! what a switch does beyond forwarding along shortest paths: load balancing, buffer
+//! management, telemetry, messages from switch to switch. a program is to a switch what a
+//! transport is to a host
 
+pub mod abm;
 pub mod conga;
 pub mod csig;
 pub mod demand;
@@ -85,7 +87,8 @@ pub struct Hop {
     pub now: Time,
     pub port: u32,
     pub speed: Speed,
-    /// bytes of the packet
+    /// traffic class of the packet, and its bytes
+    pub class: u8,
     pub bytes: u32,
     /// a switch has trimmed it, here or before
     pub trimmed: bool,
@@ -106,7 +109,14 @@ pub trait Asic<H, S: Program<H>> {
     fn egress(&self, port: u32) -> &S::Egress;
     /// sends `packet` on as a switch without a program does
     fn forward(&mut self, packet: PacketOf<H, S>);
+    /// the port that `forward` picks for `packet`. a source route loses a step by it
+    fn route(&mut self, packet: &mut PacketOf<H, S>) -> Option<u32>;
     fn send(&mut self, port: u32, packet: PacketOf<H, S>);
+    /// `send`, with a threshold on the queue of the packet's class: a packet with which it
+    /// would hold more bytes is trimmed or dropped, as where it is full
+    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64);
+    /// bytes left of the buffer that the queues share, if they share one
+    fn free_buffer(&self) -> Option<u64>;
     /// the packet ends here: there is no room for it, or no route
     fn drop(&mut self, packet: PacketOf<H, S>);
     fn unroutable(&mut self, packet: PacketOf<H, S>);

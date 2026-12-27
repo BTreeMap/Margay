@@ -5,6 +5,7 @@ use super::Cause;
 use super::bbr::Bbr;
 use super::bbr3::Bbr3;
 use super::cubic::Cubic;
+use super::lia::Lia;
 use super::reno::{Increase, Reno};
 use super::vegas::Vegas;
 use crate::kernel::{Duration, Time};
@@ -33,6 +34,15 @@ pub struct Ack {
     pub ece: bool,
     /// of that segment's path
     pub signal: Option<Signal>,
+}
+
+/// one subflow of an MPTCP flow
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Subflow {
+    /// cwnd in bytes, or ssthresh in fast recovery
+    pub window: u64,
+    /// smoothed RTT, zero before there is one
+    pub srtt: Duration,
 }
 
 /// where loss recovery stands, in the names of Linux's `tcp_ca_state`
@@ -120,6 +130,9 @@ pub trait CongestionControl: Clone {
         None
     }
 
+    /// MPTCP: all subflows of the flow, before an ACK of this one is handled
+    fn on_subflows(&mut self, _subflows: &[Subflow]) {}
+
     /// slow start and congestion avoidance
     fn on_ack(&mut self, window: &mut Window, ack: &Ack);
 
@@ -138,11 +151,14 @@ pub enum Algorithm {
     Bbr(Bbr),
     Bbr3(Bbr3),
     Vegas(Vegas),
+    Lia(Lia),
 }
 
 impl Algorithm {
     /// RFC 5681 to the letter
     pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck, 1));
+    /// RFC 6356
+    pub const LIA: Algorithm = Algorithm::Lia(Lia::new());
 }
 
 impl CongestionControl for Algorithm {
@@ -168,9 +184,16 @@ impl CongestionControl for Algorithm {
         }
     }
 
+    fn on_subflows(&mut self, subflows: &[Subflow]) {
+        if let Algorithm::Lia(lia) = self {
+            lia.on_subflows(subflows);
+        }
+    }
+
     #[inline(always)]
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         match self {
+            Algorithm::Lia(lia) => lia.on_ack(window, ack),
             Algorithm::Reno(reno) => reno.on_ack(window, ack),
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
             Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
@@ -186,6 +209,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Vegas(vegas) => vegas.reduce(cause, window, flight, mss),
+            Algorithm::Lia(lia) => lia.reduce(cause, window, flight, mss),
         }
     }
 }

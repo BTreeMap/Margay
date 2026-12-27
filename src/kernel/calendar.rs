@@ -1,8 +1,7 @@
 //! which nodes each pass visits (see `plan`)
 
 use super::bounds::{Bounds, NEAR, Visit};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use super::wheel::Wheel;
 
 #[derive(Clone)]
 pub(super) struct Calendar {
@@ -15,8 +14,8 @@ pub(super) struct Calendar {
     /// for passes `pass..pass + NEAR`, by `pass % NEAR` and phase: how many nodes, and a bit
     /// for each place in `words` words
     near: Vec<(u32, Box<[u64]>)>,
-    /// later passes: pass, place
-    far: BinaryHeap<Reverse<(u64, u32)>>,
+    /// places, for later passes
+    far: Wheel<u32>,
 }
 
 impl Calendar {
@@ -35,7 +34,7 @@ impl Calendar {
             pass: 0,
             phases,
             near: (0..NEAR as usize * phases).map(|_| none()).collect(),
-            far: BinaryHeap::new(),
+            far: Wheel::default(),
         }
     }
 
@@ -66,7 +65,7 @@ impl Calendar {
     #[inline(always)]
     pub(super) fn add(&mut self, place: u32, pass: u64) {
         if pass >= self.pass + NEAR {
-            return self.far.push(Reverse((pass, place)));
+            return self.far.put(pass, place);
         }
         let slot = self.slot(pass, self.nodes[place as usize].phase);
         let (count, places) = &mut self.near[slot];
@@ -83,17 +82,17 @@ impl Calendar {
             (self.near[first..first + self.phases].iter()).any(|(count, _)| *count > 0)
         };
         let near = (pass..self.pass + NEAR).find(visits);
-        near.or_else(|| self.far.peek().map(|Reverse((pass, _))| *pass))
+        near.or_else(|| self.far.soonest())
     }
 
     /// goes on to `pass`. there is nothing to visit in the passes before it
     pub(super) fn turn(&mut self, pass: u64) {
         self.pass = pass;
-        while let Some(Reverse((later, place))) = self.far.peek().copied()
-            && later < pass + NEAR
-        {
-            self.far.pop();
-            self.add(place, later);
+        let last = pass + NEAR - 1;
+        if !self.far.skips(last) {
+            let mut far = std::mem::take(&mut self.far);
+            far.take(last, |pass, place| self.add(place, pass));
+            self.far = far;
         }
     }
 

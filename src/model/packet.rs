@@ -130,6 +130,21 @@ impl<H> Packet<H> {
         }
     }
 
+    /// the same packet with another header
+    pub(super) fn with<I>(&self, header: I) -> Packet<I> {
+        Packet {
+            dst: self.dst,
+            src: self.src,
+            bytes: self.bytes,
+            entropy: self.entropy,
+            rank: self.rank,
+            class: self.class,
+            ecn: self.ecn,
+            trim: self.trim,
+            header,
+        }
+    }
+
     /// the packet as switches see it, before any has
     #[inline(always)]
     pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {

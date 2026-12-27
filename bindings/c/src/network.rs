@@ -1,6 +1,6 @@
 //! a network from a topology and the name of a transport
 
-use crate::caller::{Caller, Command, Desk, Shared, lock};
+use crate::caller::{Caller, Desk, Shared, lock};
 use margay::kernel::{Duration, Inputs, Node, NodeId, Parallel, Time};
 use margay::model::presets::hpcc_2019 as hpcc_preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
@@ -20,9 +20,9 @@ type Fail = Box<dyn Error>;
 
 /// a run, whatever its transport
 pub trait Running {
-    fn run(&mut self) -> Result<(), Fail>;
-    /// at the earliest time an input event can still have
-    fn input(&mut self, host: u32, command: Command) -> Result<(), String>;
+    /// `asked`: hosts with something to do. they do it at the earliest time an input event can
+    /// still have
+    fn run(&mut self, asked: Vec<u32>) -> Result<(), Fail>;
     fn now(&self) -> Time;
 }
 
@@ -34,25 +34,22 @@ struct Run<N: Node> {
 
 impl<N, S> Running for Run<N>
 where
-    N: Node<Input = Input<Command, S>> + Send,
+    N: Node<Input = Input<(), S>> + Send,
     N::Message: Send,
     N::Timer: Send,
     N::Input: Send,
     N::Record: Send,
 {
-    fn run(&mut self) -> Result<(), Fail> {
-        Ok(self.run.run(Time::MAX, &mut ())?)
-    }
-
-    fn input(&mut self, host: u32, command: Command) -> Result<(), String> {
-        let node = self.hosts.get(host as usize);
-        let node = node.ok_or_else(|| format!("no host {host}"))?;
+    fn run(&mut self, asked: Vec<u32>) -> Result<(), Fail> {
         let time = match self.run.events() {
             0 => Time::ZERO,
             _ => self.run.now() + Duration::from_ps(1),
         };
-        let done = self.run.event(time, *node, Input::App(command));
-        done.map_err(|error| error.to_string())
+        for host in asked {
+            let node = self.hosts[host as usize];
+            self.run.event(time, node, Input::App(()))?;
+        }
+        Ok(self.run.run(Time::MAX, &mut ())?)
     }
 
     fn now(&self) -> Time {
@@ -86,12 +83,8 @@ where
 struct Failed(String);
 
 impl Running for Failed {
-    fn run(&mut self) -> Result<(), Fail> {
+    fn run(&mut self, _: Vec<u32>) -> Result<(), Fail> {
         Err(self.0.clone().into())
-    }
-
-    fn input(&mut self, _: u32, _: Command) -> Result<(), String> {
-        Err(self.0.clone())
     }
 
     fn now(&self) -> Time {

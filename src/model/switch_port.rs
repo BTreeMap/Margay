@@ -50,12 +50,16 @@ where
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<HeadersOf<H, S>>) {
+    fn departs(
+        &mut self,
+        hop: impl FnOnce(&Packet<HeadersOf<H, S>>) -> Hop,
+        packet: &mut Packet<HeadersOf<H, S>>,
+    ) {
+        let hop = Hop {
+            port: self.number,
+            ..hop(packet)
+        };
         if let Some((header, shim)) = packet.header.transport() {
-            let hop = Hop {
-                port: self.number,
-                ..hop()
-            };
             S::departs(self.state, &hop, header, shim);
         }
     }

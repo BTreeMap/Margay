@@ -4,12 +4,18 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::open_loop::Segment;
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
+use margay::model::program::abm::{self, Abm};
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Queue, QueueDiscipline, Record, Trimming, Xoff,
+    PortCounters, Program, Queue, QueueDiscipline, Record, Trimming, Xoff,
 };
+use std::convert::Infallible;
+use std::fmt::Debug;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 /// 800 Gb/s, 2 m
 const LINK: Link = ethernet(800, Duration::from_ns(10));
@@ -21,10 +27,13 @@ const PAYLOAD: u64 = 936;
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 /// one packet from host to host through the switch
 const ACROSS: Duration = Duration::from_ps(2 * 10 * 1_008 + 2 * 10_000 + 250_000);
-const QUEUES: [Queue; 2] = [Queue::new(1 << 40); 2];
+const QUEUES: [Queue; 2] = [Queue {
+    quantum: NonZeroU32::new(1_000),
+    ..Queue::new(1 << 40)
+}; 2];
 
-struct Ran {
-    run: Both<Device<OpenLoop>>,
+struct Ran<S: Program<Segment, Message = Infallible> = ()> {
+    run: Both<Device<OpenLoop, (), S>>,
     nodes: NodeMap,
     /// when each flow had arrived in full
     done: Vec<Time>,
@@ -32,11 +41,26 @@ struct Ran {
 
 /// hosts on one switch with this buffer. each `(from, to, packets)` is a flow from time zero
 fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ran {
-    let mut network = Network::new(1);
+    run_program((), &vec![1; hosts as usize], buffer, flows, until)
+}
+
+/// `classes`: that of what each host sends
+fn run_program<S>(
+    program: S,
+    classes: &[u8],
+    buffer: Buffer,
+    flows: &[(u32, u32, u64)],
+    until: Time,
+) -> Ran<S>
+where
+    S: Program<Segment, Message = Infallible, Record: Copy + PartialEq + Debug + Send> + Send,
+    S: Program<Segment, Shim: Send, Timer: Send, Input: Send, Egress: Send>,
+{
+    let mut network = Network::with_program(1, program);
     network.buffer(buffer);
     let switch = network.switch(LATENCY);
-    for _ in 0..hosts {
-        let host = OpenLoop::new(PACKET as u32, 64, 1, false);
+    for class in classes {
+        let host = OpenLoop::new(PACKET as u32, 64, *class, false);
         let queues = (&QUEUES[..], &QUEUES[..]);
         network.host(switch, LINK, queues, host, ()).unwrap();
     }
@@ -52,7 +76,7 @@ fn run(hosts: u32, buffer: Buffer, flows: &[(u32, u32, u64)], until: Time) -> Ra
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(until, &mut trace).unwrap();
-    let ended = |(time, _, record): &(Time, _, Record<_>)| match record {
+    let ended = |(time, _, record): &(Time, _, Record<_, _, _>)| match record {
         Record::Transport(_) => Some(*time),
         _ => None,
     };
@@ -102,6 +126,60 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
                 let off = (queued as f64 - want).abs() / PACKET as f64;
                 assert!(off <= step, "{alpha:?}, {k} ports: {queued}, want {want}");
             }
+        }
+    }
+}
+
+/// ABM bounds what a class holds, however many of its queues are congested: `k` of them hold
+/// together what one would, `alpha B / (1 + alpha)`. and where two classes share a link, each
+/// queue drains at half of its speed and may hold half
+#[test]
+fn abm_gives_the_queues_of_a_class_what_one_would_have() {
+    let (size, alpha) = (1_000_000, 0.5);
+    let abm = |congested: fn(u64, u64) -> u64| {
+        Abm::new(abm::Config {
+            alphas: Arc::new([Alpha(1, 2); 2]),
+            unscheduled: |_: &Segment| false,
+            unscheduled_alpha: Alpha(0, 1),
+            interval: Duration::from_us(2),
+            congested,
+        })
+    };
+    let until = Time::ZERO + Duration::from_us(90);
+    // of its link a queue fills 1,000 bytes in 1,020
+    let line = PACKET as f64 * 10.0 / SLOT.as_ps() as f64;
+    let share = |queued: u64, threshold: u64| 1_024 * u64::from(queued * 10 >= threshold * 9);
+    let bytes = |queued: u64, _: u64| queued.min(20_000) * 1_024 / 20_000;
+    for (name, congested) in [
+        ("0.9 of the threshold", share as fn(_, _) -> _),
+        ("20 kB", bytes),
+    ] {
+        for k in [1u32, 2, 4] {
+            let flows: Vec<_> = (0..k)
+                .flat_map(|to| [(k + 2 * to, to, 9_999), (k + 2 * to + 1, to, 9_999)])
+                .collect();
+            let classes = vec![1; 3 * k as usize];
+            let buffer = Buffer::new(size);
+            let ran = run_program(abm(congested), &classes, buffer, &flows, until);
+            let want = alpha * line * size as f64 / (1.0 + alpha * line) / f64::from(k);
+            let switch = ran.run.node(ran.nodes.switches[0][0]);
+            for port in 0..k {
+                let queued = switch.port(port).queue_length() as f64;
+                let off = (queued - want).abs() / PACKET as f64;
+                assert!(off <= 4.0, "{name}, {k}: {queued}, want {want}");
+            }
+        }
+        // four senders to one host, two in each class
+        let flows = [(1, 0, 9_999), (2, 0, 9_999), (3, 0, 9_999), (4, 0, 9_999)];
+        let classes = [1, 0, 0, 1, 1];
+        let ran = run_program(abm(congested), &classes, Buffer::new(size), &flows, until);
+        let share = alpha * line / 2.0;
+        let want = share * size as f64 / (1.0 + 2.0 * share);
+        let port = ran.run.node(ran.nodes.switches[0][0]).port(0);
+        for class in [0, 1] {
+            let queued = port.class_queue_length(class) as f64;
+            let off = (queued - want).abs() / PACKET as f64;
+            assert!(off <= 4.0, "{name}, class {class}: {queued}, want {want}");
         }
     }
 }

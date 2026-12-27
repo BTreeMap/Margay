@@ -27,6 +27,7 @@ pub const ROCE: Config = Config {
     ack_every: 1,
     nack_interval: Duration::from_us(500),
     rto: None,
+    irn: None,
     reschedule: false,
 };
 

@@ -258,11 +258,18 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
     let schedule = Arc::new(network.routing_schedule(preset::GUARD)?);
     network.program(Routing { schedule, labels });
 
+    let text = std::fs::read_to_string(flows)?;
+    let flow = |line: &str| -> Result<[u64; 4], Fail> {
+        let flow = numbers(line)?;
+        flow.try_into()
+            .map_err(|_| format!("not a flow: {line}").into())
+    };
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let mut flows: Vec<_> = lines.map(flow).collect::<Result<_, _>>()?;
+    // the ids of a host go up with time
+    flows.sort_by_key(|[.., start]| *start);
     let mut started = Vec::new();
-    for line in std::fs::read_to_string(flows)?.lines() {
-        let [from, to, size, start] = numbers::<u64>(line)?[..] else {
-            continue;
-        };
+    for [from, to, size, start] in flows {
         let at = Time::ZERO + Duration::from_ns(start);
         if at > how.until {
             continue;

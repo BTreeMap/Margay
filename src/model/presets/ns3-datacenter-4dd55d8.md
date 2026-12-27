@@ -1,6 +1,8 @@
 # ns3-datacenter-4dd55d8
 
-The simulator of the PowerTCP authors, an ns-3.39 with the RDMA model of the HPCC authors, <https://github.com/inet-tub/ns3-datacenter/tree/4dd55d8>. Read on 2026-12-25: `src/point-to-point/model/rdma-hw.cc`, `rdma-queue-pair.cc`, `switch-node.cc` and `switch-mmu.cc`, and in `examples/PowerTCP` the program `powertcp-evaluation-burst.cc` with `config-burst.txt` and `topology-256.txt`.
+The simulator that the authors of PowerTCP and ABM published, an ns-3.39 with the RDMA model of the HPCC authors, <https://github.com/inet-tub/ns3-datacenter/tree/4dd55d8>.
+
+Read on 2026-12-25 for PowerTCP: `src/point-to-point/model/rdma-hw.cc`, `rdma-queue-pair.cc`, `switch-node.cc` and `switch-mmu.cc`, and in `examples/PowerTCP` the program `powertcp-evaluation-burst.cc` with `config-burst.txt` and `topology-256.txt`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -26,3 +28,16 @@ The simulator of the PowerTCP authors, an ns-3.39 with the RDMA model of the HPC
 | `buffer(..)` | 4 MiB besides the headroom, a pause at 1/8 of what is free | `BUFFER_SIZE`, and `SetAlphaIngress` in the program. The headroom of a port is three times its bandwidth-delay product |
 
 margay's telemetry is exact, where the header there rounds a queue to 80 bytes, bytes sent to 128 and time to 1 ns.
+
+Read on 2026-12-26 for ABM: `src/traffic-control/model/gen-queue-disc.cc`, `src/internet/model/tcp-socket-base.cc`, and in `examples/ABM` the program `abm-evaluation.cc` with `run-main.sh` and `alphas`.
+
+| Preset | Value | Where it stands |
+| --- | --- | --- |
+| `abm()`, `alphas` | 1 for ACKs, 0.5 for data | the file `alphas` |
+| `abm()`, `unscheduled` | the first 100 kB of a flow, and ACKs | `RTTBytes`, and `AddSocketTags`, which marks a packet by the bytes its socket has sent |
+| `abm()`, `unscheduled_alpha` | 1,024 | default of `alphaUnsched`. The paper has 64 |
+| `abm()`, `congested` | in part up to 28 kB, in full from there on | default of `sat`: 20 packets of 1,400 bytes. The paper has 0.9 of the threshold |
+| `TCP`, `mss` and `header` | 1,400 and 66 bytes | `PACKET_SIZE`. PPP, IPv4, and TCP with timestamps |
+| `TCP`, `initial_window` | 46 segments | `InitialCwnd` is 55, but the window in the SYN ACK is 65,535 bytes at most. The first ACK lifts that |
+| `TCP`, minimum RTO | 10 ms | `rto` |
+| `TCP`, `class` | 1, and 0 for ACKs | `priority` of the applications |

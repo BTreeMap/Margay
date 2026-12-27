@@ -1,0 +1,389 @@
+diff --git a/classifier/classifier-mpath.cc b/classifier/classifier-mpath.cc
+index b95cf6d..379fba8 100644
+--- a/classifier/classifier-mpath.cc
++++ b/classifier/classifier-mpath.cc
+@@ -73,27 +73,9 @@ public:
+       }
+       hdr_ip* iph = hdr_ip::access(p);
+ 
+-      struct hkey {
+-        int fid;
+-        int nodetype;
+-        nsaddr_t lower_addr, higher_addr;
+-      };
+-      struct hkey buf_;
+-      nsaddr_t src = mshift(iph->saddr());
+-      nsaddr_t dst = mshift(iph->daddr());
+-      int* bufInteger;
+-      int bufLength;
+-      unsigned int ms_;
+-
+-      buf_.nodetype = nodetype_;
+-      buf_.lower_addr = (src < dst) ? src : dst;
+-      buf_.higher_addr = (src > dst) ? src : dst;
+-      buf_.fid = iph->flowid();
+-
+-      bufInteger = (int*) &buf_;
+-      bufLength = sizeof(hkey)/sizeof(int);
+-
+-      ms_ = (unsigned int)HashString(bufInteger, bufLength);
++      // bit 0 of the flow's number picks the aggregation switch, and the next 2 the core
++      unsigned int ms_ = iph->flowid();
++      if (maxslot_ == 3) ms_ /= 2;
+       ms_ %= (maxslot_ + 1);
+       unsigned int fail = ms_;
+       do {
+diff --git a/configure b/configure
+index 9031812..01d42fa 100755
+--- a/configure
++++ b/configure
+@@ -5641,6 +5641,7 @@ TCL_LIB_PLACES=" \
+                 $x_libs \
+                 /usr/lib64 \
+                 /usr/lib \
++		/usr/lib/$DEB_HOST_MULTIARCH \
+ 		"
+ 
+ 
+@@ -6208,7 +6209,9 @@ TK_LIB_PLACES=" \
+                 $x_libs/tk \
+                 $x_libs \
+                 /usr/lib64 \
+-                /usr/lib"
++                /usr/lib \
++		/usr/lib/$DEB_HOST_MULTIARCH \
++		"
+ 
+ 
+ NS_PACKAGE_tk_UNDERWAY=false
+@@ -6650,7 +6653,8 @@ TCLCL_H_PLACES="\
+                 /import/Tcl/include \
+                 /usr/local/include \
+                 /usr/contrib/include \
+-                /usr/include"
++                /usr/include \
++                /usr/include/tclcl"
+ TCLCL_H_PLACES_D="$d \
+  		$d/include"
+ TCLCL_LIB_PLACES="\
+@@ -7619,6 +7623,7 @@ then
+ fi
+ 
+ 
++V_CCOPT="$V_CCOPT -DUSE_INTERP_RESULT"
+ 
+ 
+ PERL_OPTIONAL=true
+diff --git a/mdart/mdart_adp.cc b/mdart/mdart_adp.cc
+index a96346e..6bb9225 100644
+--- a/mdart/mdart_adp.cc
++++ b/mdart/mdart_adp.cc
+@@ -105,7 +105,7 @@ void ADP::sendDarq(nsaddr_t reqId, int reqpktId) {
+ #ifdef DEBUG_ADP
+ 	fprintf(stdout, "%.9f\tADP::sendDarq(%d)\t\t\tin node %d\twith address %s\n", CURRENT_TIME, reqId, mdart_->id_, bitString(mdart_->address_));
+ #endif
+-	nsaddr_t dstAdd_ = hash(reqId);
++	nsaddr_t dstAdd_ = ::hash(reqId);
+ #ifdef DEBUG_ADP
+ 	fprintf(stdout, "\tsending darq for node %s\n", bitString(dstAdd_));
+ #endif
+@@ -393,7 +393,7 @@ void ADP::sendDaup() {
+ 	fprintf(stdout, "%.9f\tMDART::sendDaup()\t\t\t\tin node %d\twith address %s\n", CURRENT_TIME, mdart_->id_, bitString(mdart_->address_));
+ //	printDHT();
+ #endif
+-	nsaddr_t dstAdd_ = hash(mdart_->id_);
++	nsaddr_t dstAdd_ = ::hash(mdart_->id_);
+ #ifdef DEBUG_ADP
+ 	fprintf(stdout, "\tsending daup for node  %s\n", bitString(dstAdd_));
+ 	mdart_->routingTable_->print();
+diff --git a/packmime/packmime_OL.h b/packmime/packmime_OL.h
+index 59dce30..d4bc037 100644
+--- a/packmime/packmime_OL.h
++++ b/packmime/packmime_OL.h
+@@ -73,7 +73,7 @@ class PackMimeOpenLoop : public TrafficGenerator {
+ 	void init();
+ 	int size_;
+ 	int seqno_;
+-	int64_t maxpkts_;	
++	int maxpkts_;
+ 	
+ 	// statistics objects
+ 	RandomVariable* pm_pac_ia_;
+diff --git a/pushback/ident-tree.h b/pushback/ident-tree.h
+index 3a4be3a..192d72f 100644
+--- a/pushback/ident-tree.h
++++ b/pushback/ident-tree.h
+@@ -83,7 +83,7 @@ class DropHashTable {
+     Tcl_HashSearch searchPtr;
+     Tcl_HashEntry * he = Tcl_FirstHashEntry(hashTable_, &searchPtr);
+     while (he != NULL) {
+-      char * key = Tcl_GetHashKey(hashTable_, he);
++      char * key = (char *)Tcl_GetHashKey(hashTable_, he);
+       long value = (long)Tcl_GetHashValue(he);
+       printf("%s = %ld\n", key, value);
+       he = Tcl_NextHashEntry(&searchPtr);
+diff --git a/queue/xpass-drop-tail.cc b/queue/xpass-drop-tail.cc
+index 7b7b562..fded3c8 100644
+--- a/queue/xpass-drop-tail.cc
++++ b/queue/xpass-drop-tail.cc
+@@ -1,6 +1,15 @@
+ #include "xpass-drop-tail.h"
+ #include <algorithm>
+ 
++// of all queues that hold 250 packets at most, which are those of switches: the most bytes of
++// data that one held, and the time they all stood in queues
++static struct Queued {
++  int longest;
++  double time;
++  Queued(): longest(0), time(0) { }
++  ~Queued() { printf("queues %d %.6f\n", longest, time); }
++} queued;
++
+ static class XPassDropTailClass: public TclClass {
+ public:
+   XPassDropTailClass(): TclClass("Queue/XPassDropTail") {}
+@@ -46,6 +55,18 @@ void XPassDropTail::updateTokenBucket() {
+   token_bucket_clock_ += new_tokens / token_refresh_rate_;
+ }
+ 
++// Before the data queue changes: what it held since it last did.
++void XPassDropTail::count() {
++  if (data_q_limit_ > 250 * 1538)
++    return;
++  double now = Scheduler::instance().clock();
++  int held = data_q_->byteLength();
++  if (now > counted_ && held > queued.longest)
++    queued.longest = held;
++  queued.time += held * (now - counted_);
++  counted_ = now;
++}
++
+ // Enqueue when a new packet has arrived.
+ void XPassDropTail::enque(Packet* p) {
+   if (p == NULL) {
+@@ -64,6 +85,7 @@ void XPassDropTail::enque(Packet* p) {
+     }
+   }else {
+     // p is data packet.
++    count();
+     data_q_->enque(p);
+     if (data_q_->byteLength() > data_q_limit_) {
+       printf("Data packet will be dropped.\n");
+@@ -93,6 +115,7 @@ Packet* XPassDropTail::deque() {
+   // Data packet
+   if (data_q_->length() > 0) {
+     // Data packet should be forwarded.
++    count();
+     packet = data_q_->deque();
+     return packet;
+   }
+diff --git a/queue/xpass-drop-tail.h b/queue/xpass-drop-tail.h
+index 946ceaf..68756c7 100644
+--- a/queue/xpass-drop-tail.h
++++ b/queue/xpass-drop-tail.h
+@@ -16,7 +16,7 @@ protected:
+ class XPassDropTail: public Queue {
+   friend class CreditTimer;
+ public:
+-  XPassDropTail(): credit_timer_(this) {
++  XPassDropTail(): counted_(0), credit_timer_(this) {
+     // Separate Queues: data queue & credit queue
+     data_q_ = new PacketQueue;
+     credit_q_ = new PacketQueue;
+@@ -39,6 +39,9 @@ protected:
+   void enque(Packet*);
+   Packet* deque();
+   void updateTokenBucket();
++  void count();
++  // when that was last called
++  double counted_;
+   void expire();
+ 
+   // Queue Related Varaibles
+diff --git a/tcp/tcp-fack.cc b/tcp/tcp-fack.cc
+index 103d7fa..6f379ac 100644
+--- a/tcp/tcp-fack.cc
++++ b/tcp/tcp-fack.cc
+@@ -84,7 +84,7 @@ void FackTcpAgent::oldack(Packet* pkt)
+ 	 * retract maxseq_. The following line of code helps in those cases. For
+ 	 * versions of TCP, it is a NOP.
+ */
+-	maxseq_ = max(maxseq_, highest_ack_);
++	maxseq_ = max(int(maxseq_), int(highest_ack_));
+ 	if (t_seqno_ < last_ack_ + 1)
+ 		t_seqno_ = last_ack_ + 1;
+ 	newtimer(pkt);
+diff --git a/tcp/tcp-fs.cc b/tcp/tcp-fs.cc
+index 8511cf6..8ac96ff 100644
+--- a/tcp/tcp-fs.cc
++++ b/tcp/tcp-fs.cc
+@@ -65,7 +65,7 @@ TcpFsAgent::output_helper(Packet *pkt)
+ 	double now = Scheduler::instance().clock();
+ 	double idle_time = now - last_recv_time_;
+ 	double timeout = ((t_srtt_ >> 3) + t_rttvar_) * tcp_tick_ ;
+-	maxseq_ = max(maxseq_, highest_ack_);
++	maxseq_ = max(int(maxseq_), int(highest_ack_));
+ 
+ 	/* 
+ 	 * if the connection has been idle (with no outstanding data) for long 
+@@ -172,7 +172,7 @@ TcpFsAgent::recv_newack_helper(Packet *pkt)
+ 	else
+ 		ackcount = 1;
+ 	newack(pkt);
+-	maxseq_ = max(maxseq_, highest_ack_);
++	maxseq_ = max(int(maxseq_), int(highest_ack_));
+ 	if (t_exact_srtt_ != 0) {
+ 		delta = tao - t_exact_srtt_;
+ 		if (delta < 0)
+@@ -208,7 +208,7 @@ NewRenoTcpFsAgent::partialnewack_helper(Packet* pkt)
+ {
+ 	partialnewack(pkt);
+ 	/* Do this because we may have retracted maxseq_ */
+-	maxseq_ = max(maxseq_, highest_ack_);
++	maxseq_ = max(int(maxseq_), int(highest_ack_));
+ 	if (fs_mode_ && fast_loss_recov_) {
+ 		/* 
+ 		 * A partial new ack implies that more than one packet has been lost
+diff --git a/tcp/tcp-linux.cc b/tcp/tcp-linux.cc
+index 30e668b..6ce57b5 100644
+--- a/tcp/tcp-linux.cc
++++ b/tcp/tcp-linux.cc
+@@ -151,7 +151,7 @@ unsigned char LinuxTcpAgent::ack_processing(Packet* pkt, unsigned char flag)
+ 	if (flag&FLAG_DATA_ACKED) {
+ 		highest_ack_ = tcph->seqno();
+ 		linux_.snd_una = (highest_ack_+1)*linux_.mss_cache;
+-		maxseq_ = max(maxseq_, highest_ack_);
++		maxseq_ = max(int(maxseq_), int(highest_ack_));
+ 		if (t_seqno_ < highest_ack_ + 1) {
+ 			t_seqno_ = highest_ack_ + 1;
+ 			linux_.snd_nxt = t_seqno_*linux_.mss_cache;
+diff --git a/tools/queue-monitor.h b/tools/queue-monitor.h
+index 789c8db..aabb5e3 100644
+--- a/tools/queue-monitor.h
++++ b/tools/queue-monitor.h
+@@ -100,17 +100,10 @@ public:
+ 
+ 	int size() const { return (size_); }
+ 	int pkts() const { return (pkts_); }
+-#if defined(HAVE_INT64)
+-	int64_t parrivals() const { return (parrivals_); }	
+-	int64_t barrivals() const { return (barrivals_); }
+-	int64_t pdepartures() const { return (pdepartures_); }
+-	int64_t bdepartures() const { return (bdepartures_); }
+-#else /* no 64-bit integer */
+ 	int parrivals() const { return (parrivals_); }
+ 	int barrivals() const { return (barrivals_); }
+ 	int pdepartures() const { return (pdepartures_); }
+ 	int bdepartures() const { return (bdepartures_); }
+-#endif
+ 	int pdrops() const { return (pdrops_); }
+ 	int pmarks() const { return (pmarks_); }
+ 	int bdrops() const { return (bdrops_); }
+@@ -136,17 +129,10 @@ protected:
+ 	int size_;			// current queue size (bytes)
+ 	int pkts_;			// current queue size (packets)
+ 	// aggregate counters bytes/packets
+-#if defined(HAVE_INT64)
+-	int64_t parrivals_;
+-	int64_t barrivals_;
+-	int64_t pdepartures_;
+-	int64_t bdepartures_;
+-#else /* no 64-bit integer */
+ 	int parrivals_;
+ 	int barrivals_;
+ 	int pdepartures_;
+ 	int bdepartures_;
+-#endif
+ 	int pdrops_;
+ 	int pmarks_;
+ 	int bdrops_;
+diff --git a/webcache/pagepool.cc b/webcache/pagepool.cc
+index 384b125..7cc3ae8 100644
+--- a/webcache/pagepool.cc
++++ b/webcache/pagepool.cc
+@@ -658,7 +658,7 @@ int ClientPagePool::command(int argc, const char*const* argv)
+ 			for (he = Tcl_FirstHashEntry(namemap_, &hs); 
+ 			     he != NULL;
+ 			     he = Tcl_NextHashEntry(&hs)) {
+-				char* retVal = Tcl_GetHashKey(namemap_, he);
++				char* retVal = (char *)Tcl_GetHashKey(namemap_, he);
+ 				// Convert name to a PageID
+ 				PageID t1;
+ 				ClientPage::split_name (retVal, t1);
+diff --git a/xpass/xpass.cc b/xpass/xpass.cc
+index 576d6b8..f6a5e8c 100644
+--- a/xpass/xpass.cc
++++ b/xpass/xpass.cc
+@@ -1,6 +1,16 @@
+ #include "xpass.h"
+ #include "../tcp/template.h"
+ 
++// tclcl as Debian has it cannot bind a 64-bit variable, which TCP asks for
++bool TclObject::delay_bind(const char *var, const char *local, const char *own,
++                           int64_t *val, TclObject *tracer) {
++  double value = 0;
++  bool found = delay_bind(var, local, own, &value, tracer);
++  if (found)
++    *val = (int64_t)value;
++  return found;
++}
++
+ int hdr_xpass::offset_;
+ static class XPassHeaderClass: public PacketHeaderClass {
+ public:
+@@ -13,6 +23,10 @@ static class XPassClass: public TclClass {
+ public:
+   XPassClass(): TclClass("Agent/XPass") {}
+   TclObject* create(int, const char*const*) {
++    static bool seeded = false;
++    if (!seeded && getenv("SEED"))
++      srand(atoi(getenv("SEED")));
++    seeded = true;
+     return (new XPassAgent());
+   }
+ } class_xpass;
+@@ -180,6 +194,10 @@ void XPassAgent::recv_credit_request(Packet *pkt) {
+       } 
+       cur_credit_rate_ = (int)(lalpha * max_credit_rate_);
+       fst_ = xph->credit_sent_time();
++      if (asked_ == 0) {
++        packets_ = xph->sendbuffer_;
++        asked_ = fst_;
++      }
+       // need to start to send credits.
+       send_credit();
+         
+@@ -549,6 +567,10 @@ void XPassAgent::process_ack(Packet *pkt) {
+       receiver_retransmit_timer_.force_cancel();
+     }
+     recv_next_ += datalen;
++    if (packets_ > 0 && recv_next_ - 1 > (packets_ - 1) * (seq_t)max_segment()) {
++      printf("done %d %ld %.3f\n", fid_, (long)recv_next_ - 1, (now() - asked_) * 1e6);
++      packets_ = 0;
++    }
+   }
+ }
+ 
+diff --git a/xpass/xpass.h b/xpass/xpass.h
+index 64ad00a..2f012f1 100644
+--- a/xpass/xpass.h
++++ b/xpass/xpass.h
+@@ -102,7 +102,7 @@ public:
+                 fct_timer_(this), curseq_(1), t_seqno_(1), recv_next_(1),
+                 c_seqno_(1), c_recv_next_(1), rtt_(-0.0),
+                 credit_recved_(0), wait_retransmission_(false),
+-                credit_wasted_(0), credit_recved_rtt_(0), last_credit_recv_update_(0) { }
++                credit_wasted_(0), credit_recved_rtt_(0), last_credit_recv_update_(0), packets_(0), asked_(0) { }
+   virtual int command(int argc, const char*const* argv);
+   virtual void recv(Packet*, Handler*);
+ protected:
+@@ -184,6 +184,9 @@ protected:
+   double rtt_;
+   // flow start time
+   double fst_;
++  // of the flow as first asked for, and when. packets_ is 0 once they have arrived
++  int packets_;
++  double asked_;
+   double fct_;
+ 
+   // retransmission time out

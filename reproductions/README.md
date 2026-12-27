@@ -19,6 +19,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [HPCC](hpcc-2019/README.md), DCQCN, TIMELY and DCTCP, SIGCOMM 2019 | the HPCC authors' ns-3, 320 hosts | mean FCT slowdown within 3% at 30% and 50% load |
 | [DCQCN and PFC](dcqcn-2015/README.md), SIGCOMM 2015 | testbed at 40 Gb/s | a victim of PFC gets 9.3 Gb/s, and 10 on the testbed. With 2 more senders it gets 4.7 and 4.5 |
 | [PowerTCP](powertcp-2022/README.md) and 5 others, NSDI 2022 | the authors' ns-3, 10:1 incast | peak queue within 3%, average queue within 2% |
+| [IRN](irn-2018/README.md), SIGCOMM 2018 | the ConWeave authors' ns-3 with 2 rules corrected, 128 hosts | mean FCT within 4% for IRN and for go-back-N with PFC |
+| | the paper, 54 hosts | IRN beats RoCEv2 with PFC by 2.8x to 4.0x at 70% load, and by 2.8x to 3.7x in the paper |
 | [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 1.6% in incasts |
 
 ## Receiver-driven transports and priorities
@@ -28,14 +30,17 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [NDP](ndp-2017/README.md), SIGCOMM 2017 | htsim, 432 hosts | median, 99th percentile and max FCT within 0.5% |
 | [Homa](homa-2018/README.md), SIGCOMM 2018 | the authors' simulator on OMNeT++, 144 hosts | mean completion time within 0.5% for 3 workloads and 1.2% for 2 |
 | | the paper | 13 of 15 mean queue lengths identical |
+| [ExpressPass](expresspass-2017/README.md), SIGCOMM 2017 | the authors' ns-2, 192 hosts | mean FCT within 0.5%. Data rate of a link shared by 4 to 1,024 flows within 0.1 points |
 | [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | YAPS, 144 hosts | mean FCT within 0.2% |
 | | the paper, 10% to 80% load | mean FCT 0.7% to 11.1% above the ideal, and 0.7% to 17.8% in the paper |
 
-## Load balancing
+## Load balancing and buffer management
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 |
+| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.7, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 120 to 224, and 116 to 213 in ns-3 |
+| | the paper, 256 hosts | ABM lowers it by 91% and 93% at 40% and 80% load, and by 90% and 94% in the paper |
 
 ## Optical circuits
 
@@ -55,6 +60,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | testbed with 2 bottlenecks | throughput within 2.6% |
 | [BBRv3](draft-ietf-ccwg-bbr-07/README.md) beside CUBIC | testbed with Linux (Zeynali et al., PAM 2024) | Jain's index within 0.07 for 6 buffer sizes and 0.12 for 1 |
 | [BBRv1](bbr-2016/README.md), ACM Queue 2016 | ns-3.49 with a bug fixed | mean queue of 4.0 packets, and 3.1 in ns-3 |
+| [MPTCP](mptcp-2011/README.md), SIGCOMM 2011 | htsim, 128 hosts | mean goodput of a permutation within 2.8 points with 1 to 8 subflows |
+| | the paper | short flows take 25% to 36% longer beside MPTCP than beside TCP, and 24% in the paper |
 | [CUBIC](rfc-9438/README.md), RFC 9438 | the RFC's window function | within 2% in time and 1% in window from loss to loss |
 | [Vegas](low-2000/README.md), Low et al. 2000 | the paper's model | queue of 9.8 packets, and 10 in the model |
 | [Square root law](mathis-1997/README.md), Mathis et al. 1997 | the paper's constants | 1.3% to 2.3% below at a loss rate of 0.01% |

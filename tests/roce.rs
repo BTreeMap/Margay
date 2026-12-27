@@ -11,7 +11,7 @@ use margay::model::program::Hop;
 use margay::model::program::telemetry::{PathMetadata, Telemetry, TelemetryHeader};
 use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
-use margay::model::roce::{Config, Record, dcqcn, dctcp, hpcc, powertcp};
+use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
 use margay::model::{
     self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
     Xoff,
@@ -97,6 +97,15 @@ where
         self.trace.iter().filter_map(done).collect()
     }
 
+    /// of each flow that is done
+    fn retransmits(&self) -> Vec<u32> {
+        let done = |(_, record): &(Time, Record)| match record {
+            Record::Done { retransmits, .. } => Some(*retransmits),
+            _ => None,
+        };
+        self.trace.iter().filter_map(done).collect()
+    }
+
     fn went_back(&self) -> usize {
         self.trace.len() - self.done().len()
     }
@@ -175,6 +184,60 @@ fn a_loss_sends_a_flow_back() {
     // packet 51 left after 50 others
     let nack = PACKET.times(50) + RTT;
     assert_eq!(ran.done(), [nack + PACKET.times(10) + RTT]);
+    assert_eq!(ran.retransmits(), [11]);
+}
+
+/// 50 us with 3 packets or fewer in flight, and 500 us with more
+const IRN: Config = Config {
+    rto: Some(Duration::from_us(500)),
+    irn: Some(Irn {
+        cap: 1_000,
+        few: 3,
+        rto_low: Duration::from_us(50),
+    }),
+    ..CONFIG
+};
+
+/// the flow of the test before, and one that loses packets 20 and 40 of 45. each is sent again
+/// as the NACK for the packet after it is back
+#[test]
+fn irn_sends_again_what_is_lost() {
+    for (packets, nth, last_lost) in [(60, 50, 50), (45, 20, 40)] {
+        let link = (ROOMY.0, None, [LossModel::None, every(nth)]);
+        let flow = [(Duration::ZERO, packets * 1_000)];
+        let ran = run((IRN, FixedRate(LINE)), &flow, link, Time::MAX);
+        let lost = packets / nth;
+        assert_eq!(ran.went_back(), 1);
+        assert_eq!(ran.retransmits(), [lost as u32]);
+        assert_eq!(ran.receiver().0, packets);
+        let nack = PACKET.times(last_lost) + RTT;
+        assert_eq!(ran.done(), [nack + RTT]);
+    }
+}
+
+/// with every packet lost, the timer counts from the last one
+#[test]
+fn irn_waits_less_with_few_packets_in_flight() {
+    let link = (ROOMY.0, None, [LossModel::None, every(1)]);
+    for (packets, rto) in [(1, 50), (3, 50), (4, 500), (40, 500)] {
+        let flow = [(Duration::ZERO, packets * 1_000)];
+        let until = Time::ZERO + Duration::from_ms(1);
+        let ran = run((IRN, FixedRate(LINE)), &flow, link, until);
+        let last = PACKET.times(packets - 1);
+        assert_eq!(ran.trace[0].0, Time::ZERO + last + Duration::from_us(rto));
+    }
+}
+
+/// the first RTT carries 10 packets, and the ACK of each lets the next out
+#[test]
+fn irn_has_no_more_in_flight_than_its_cap() {
+    let config = Config {
+        irn: IRN.irn.map(|irn| Irn { cap: 10, ..irn }),
+        ..IRN
+    };
+    let flow = [(Duration::ZERO, 100_000)];
+    let ran = run((config, FixedRate(LINE)), &flow, ROOMY, Time::MAX);
+    assert_eq!(ran.done(), [RTT.times(10) + PACKET.times(9)]);
 }
 
 /// the last packet of a flow is lost: only the timeout finds out. it counts from when the
@@ -225,19 +288,27 @@ fn a_lost_ack_is_sent_again() {
 #[test]
 fn a_flow_ends_whatever_is_lost() {
     let tenth = LossModel::Bernoulli(u32::MAX / 10);
+    let irn = Irn {
+        cap: 40,
+        few: 3,
+        rto_low: Duration::from_us(10),
+    };
     for (window, ack_every) in [(1_000, 1), (3_000, 1), (5_000, 3_000), (50_000, 20_000)] {
-        let config = Config {
-            rto: Some(Duration::from_us(30)),
-            nack_interval: Duration::from_us(10),
-            ack_every,
-            ..CONFIG
-        };
-        let link = (ROOMY.0, None, [tenth, tenth]);
-        for size in [1, 1_000, 2_999, 60_000] {
-            let flows = [(Duration::ZERO, size); 2];
-            let until = Time::ZERO + Duration::from_ms(100);
-            let ran = run((config, Window(window)), &flows, link, until);
-            assert_eq!(ran.done().len(), 2, "{size} bytes, {window}, {ack_every}");
+        for irn in [None, Some(irn)] {
+            let config = Config {
+                rto: Some(Duration::from_us(30)),
+                nack_interval: Duration::from_us(10),
+                ack_every,
+                irn,
+                ..CONFIG
+            };
+            let link = (ROOMY.0, None, [tenth, tenth]);
+            for size in [1, 1_000, 2_999, 60_000] {
+                let flows = [(Duration::ZERO, size); 2];
+                let until = Time::ZERO + Duration::from_ms(100);
+                let ran = run((config, Window(window)), &flows, link, until);
+                assert_eq!(ran.done().len(), 2, "{size} bytes, {window}, {config:?}");
+            }
         }
     }
 }
@@ -274,6 +345,51 @@ fn a_lossless_class_loses_nothing() {
     );
     // seven flows lose their last packets, and there is no timeout to find out
     assert_eq!(ran.done().len(), 1);
+}
+
+/// two switches with four hosts each. all others send to host 4, which pauses the link between
+/// the switches, and hosts 5 to 7 send the other way, so that ACKs share that link in a class
+/// that is not paused. what waits out a pause leaves before what comes later, also if the
+/// pause ends while an ACK is on the wire, which they often are at the length of a data packet
+#[test]
+fn a_paused_flow_stays_in_order() {
+    let config = Config {
+        ack_class: 0,
+        ack_size: 1_048,
+        ..CONFIG
+    };
+    let mut network = Network::with_program(1, Telemetry);
+    network.buffer(Buffer {
+        pfc: Some(Pfc {
+            classes: 1 << 1,
+            xoff: Xoff::Bytes(20_000),
+            resume: 0,
+        }),
+        ..Buffer::new(1 << 24)
+    });
+    let switches = [(); 2].map(|()| network.switch(Duration::ZERO));
+    let queues = [ROOMY.0; 2];
+    (network.link(switches[0], switches[1], LINK, &queues)).unwrap();
+    for host in 0..8 {
+        let transport = Roce::new(config, FixedRate(LINE));
+        (network.host(switches[host / 4], LINK, (&queues, &queues), transport, ())).unwrap();
+    }
+    let incast = [0, 1, 2, 3, 5, 6, 7].map(|from| (from, 4, 0));
+    for (from, to, id) in incast.into_iter().chain([(5, 0, 1), (6, 1, 1), (7, 2, 1)]) {
+        let (dst, size) = (HostId(to), 500_000);
+        let flow = Flow { dst, id, size };
+        network.start(Time::ZERO, HostId(from), flow).unwrap();
+    }
+    let mut trace = Vec::new();
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    run.run(Time::MAX, &mut trace).unwrap();
+    let went_back = |(_, _, record): &(_, _, model::Record<Record>)| {
+        matches!(record, model::Record::Transport(Record::WentBack { .. }))
+    };
+    assert_eq!(
+        (trace.len(), trace.iter().filter(|r| went_back(r)).count()),
+        (10, 0)
+    );
 }
 
 /// one CNP, 1 us after the start, for a sender that looks every 4 us. alpha begins at 1 and
@@ -434,6 +550,7 @@ fn told<C: RateControl<Telemetry = PathMetadata>>(
         now,
         port: 0,
         speed: LINK.speed,
+        class: 0,
         bytes: 1_048,
         trimmed: false,
         queue_length: 2 * LINE.bytes(RTT),
@@ -516,6 +633,7 @@ impl Acks {
                 now: Time::ZERO,
                 port: 0,
                 speed: LINK.speed,
+                class: 1,
                 bytes: 1_048,
                 trimmed: false,
                 queue_length: 0,

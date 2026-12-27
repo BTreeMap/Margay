@@ -1,0 +1,250 @@
+Changes for conweave-ns3 at commit 236a801. ns-3 and what its authors add to it are under GPL-2.0.
+
+rdma-queue-pair.h, rdma-queue-pair.cc and rdma-hw.cc: the sender of the IRN paper (Section 3.1). A packet is lost if it is the first that is not acknowledged as a recovery begins, or if a later one has arrived. As published, a NACK sends every packet again that is not acknowledged, also those still in flight. With AS_PUBLISHED in the environment it does.
+switch-mmu.h and switch-mmu.cc: with PFC a queue has no threshold. As published it drops packets of a lossless class at the dynamic threshold of the egress queue.
+network-load-balance.cc: without PFC switches set no buffer aside for its headroom. At the end the program prints how many packets were lost and sent again, and how many timeouts there were.
+
+--- a/scratch/network-load-balance.cc
++++ b/scratch/network-load-balance.cc
+@@ -48,6 +48,7 @@
+ #include "ns3/rdma-hw.h"
+ #include "ns3/settings.h"
+ 
++namespace ns3 { extern std::unordered_map<unsigned, unsigned> acc_timeout_count; }
+ using namespace ns3;
+ using namespace std;
+ 
+@@ -209,6 +210,8 @@ void ReadFlowInput() {
+     }
+ }
+ 
++std::vector<uint64_t> flow_sizes;
++
+ /**
+  * Scheduling flows given in /config/L_XX....txt file
+  */
+@@ -229,6 +232,7 @@ void ScheduleFlowInputs(FILE *infile) {
+         dportNumber[dst] = dportNumber[dst] + 1;
+ 
+         target_len = flow_input.maxPacketCount;  // this is actually not packet-count, but bytes
++        flow_sizes.push_back(target_len);
+         if (target_len == 0) {
+             target_len = 1;
+         }
+@@ -1317,9 +1321,11 @@ int main(int argc, char *argv[]) {
+                 uint64_t delay =
+                     DynamicCast<QbbChannel>(dev->GetChannel())->GetDelay().GetTimeStep();
+                 uint32_t headroom = rate * delay / 8 / 1000000000 * 2 + 2 * sw->m_mmu->MTU;
++                if (!enable_pfc) headroom = 0;
+                 sw->m_mmu->ConfigHdrm(j, headroom);
+             }
+             sw->m_mmu->ConfigNPort(sw->GetNDevices() - 1);
++            sw->m_mmu->m_PFCenabled = enable_pfc;
+             sw->m_mmu->ConfigBufferSize(buffer_size * 1024 *
+                                         1024);  // default 0, specify in run.py!!
+             sw->m_mmu->node_id = sw->GetId();
+@@ -1797,6 +1803,12 @@ int main(int argc, char *argv[]) {
+     /*-----------------------------------------------------------------------------*/
+     Simulator::Destroy();
+     NS_LOG_INFO("Total number of packets: " << RdmaHw::nAllPkts);
++    uint64_t timeouts = 0, needed = 0;
++    for (auto& flow : acc_timeout_count) timeouts += flow.second;
++    for (uint64_t bytes : flow_sizes) needed += (bytes + packet_payload_size - 1) / packet_payload_size;
++    fprintf(stderr, "margay: %u packets lost, %lu sent again, %lu timeouts\n",
++            Settings::dropped_pkt_sw_ingress + Settings::dropped_pkt_sw_egress,
++            (uint64_t)RdmaHw::nAllPkts - needed, timeouts);
+     NS_LOG_INFO("Done.");
+     endt = clock();
+     std::cerr << (double)(endt - begint) / CLOCKS_PER_SEC << "\n";
+--- a/src/point-to-point/model/rdma-hw.cc
++++ b/src/point-to-point/model/rdma-hw.cc
+@@ -477,10 +477,11 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
+             // handle NACK
+             NS_ASSERT(ch.l3Prot == 0xFD);
+ 
++            if (qp->paper.on) qp->PaperAck(m_mtu, ch.ack.irnNack, ch.ack.irnNackSize != 0);
+             // for bdp-fc calculation update m_irn_maxAck
+             if (seq > qp->irn.m_highest_ack) qp->irn.m_highest_ack = seq;
+ 
+-            if (ch.ack.irnNackSize != 0) {
++            if (!qp->paper.on && ch.ack.irnNackSize != 0) {
+                 // ch.ack.irnNack contains the seq triggered this NACK
+                 qp->irn.m_sack.sack(ch.ack.irnNack, ch.ack.irnNackSize);
+             }
+@@ -527,7 +528,7 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
+                                                qp->GetRto(m_mtu));
+     }
+ 
+-    if (m_irn) {
++    if (m_irn && !qp->paper.on) {
+         if (ch.ack.irnNackSize != 0) {
+             if (!qp->irn.m_recovery) {
+                 qp->irn.m_recovery_seq = qp->snd_nxt;
+@@ -540,7 +541,7 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
+             }
+         }
+ 
+-    } else if (ch.l3Prot == 0xFD)  // NACK
++    } else if (!m_irn && ch.l3Prot == 0xFD)  // NACK
+         RecoverQueue(qp);
+ 
+     // handle cnp
+@@ -820,7 +821,10 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp) {
+     }
+ 
+     // // update state
+-    if (proceed_snd_nxt) qp->snd_nxt += payload_size;
++    if (qp->irn.m_enabled && qp->paper.on)
++        qp->PaperSent(m_mtu);
++    else if (proceed_snd_nxt)
++        qp->snd_nxt += payload_size;
+ 
+     qp->m_ipid++;
+ 
+@@ -871,7 +875,10 @@ void RdmaHw::HandleTimeout(Ptr<RdmaQueuePair> qp, Time rto) {
+ 
+     if (qp->irn.m_enabled) qp->irn.m_recovery = true;
+ 
+-    RecoverQueue(qp);
++    if (qp->irn.m_enabled && qp->paper.on)
++        qp->PaperRecover();
++    else
++        RecoverQueue(qp);
+     dev->TriggerTransmit();
+ }
+ 
+--- a/src/point-to-point/model/rdma-queue-pair.cc
++++ b/src/point-to-point/model/rdma-queue-pair.cc
+@@ -72,6 +72,9 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
+     irn.m_highest_ack = 0;
+     irn.m_max_seq = 0;
+     irn.m_recovery = false;
++    paper.on = getenv("AS_PUBLISHED") == NULL;
++    paper.una = paper.next = paper.named_end = paper.first = paper.until = paper.scan = 0;
++    paper.recovery = false;
+ 
+     m_timeout = MilliSeconds(4);
+ }
+@@ -91,7 +94,50 @@ void RdmaQueuePair::SetFlowId(int32_t v) {
+ 
+ void RdmaQueuePair::SetTimeout(Time v) { m_timeout = v; }
+ 
++int64_t RdmaQueuePair::PaperNext(uint32_t mtu) {
++    paper.acked.resize((m_size + mtu - 1) / mtu + 1);
++    if (paper.recovery) {
++        while (paper.scan < paper.next && paper.acked[paper.scan]) paper.scan++;
++        if (paper.scan < paper.next &&
++            (paper.scan < paper.named_end || paper.scan == paper.first))
++            return paper.scan;
++    }
++    if ((uint64_t)paper.next * mtu < m_size && (paper.next - paper.una) * mtu < irn.m_bdp)
++        return paper.next;
++    return -1;
++}
++
++void RdmaQueuePair::PaperSent(uint32_t mtu) {
++    if (snd_nxt / mtu == paper.next)
++        paper.next++;
++    else
++        paper.scan = snd_nxt / mtu + 1;
++}
++
++void RdmaQueuePair::PaperAck(uint32_t mtu, uint64_t nack, bool named) {
++    paper.acked.resize((m_size + mtu - 1) / mtu + 1);
++    while ((uint64_t)paper.una * mtu < snd_una) paper.acked[paper.una++] = true;
++    if (paper.recovery && paper.una >= paper.until) paper.recovery = false;
++    if (named) {
++        paper.acked[nack / mtu] = true;
++        paper.named_end = std::max<uint32_t>(paper.named_end, nack / mtu + 1);
++        if (!paper.recovery) PaperRecover();
++    }
++}
++
++void RdmaQueuePair::PaperRecover() {
++    paper.recovery = true;
++    paper.first = paper.scan = paper.una;
++    paper.until = paper.next;
++}
++
+ uint64_t RdmaQueuePair::GetBytesLeft() {
++    if (irn.m_enabled && paper.on) {
++        int64_t packet = PaperNext(1000);
++        if (packet < 0) return 0;
++        snd_nxt = packet * 1000;
++        return m_size - snd_nxt;
++    }
+     if (irn.m_enabled) {
+         uint32_t sack_seq, sack_sz;
+         if (irn.m_sack.peekFrontBlock(&sack_seq, &sack_sz)) {
+@@ -127,6 +173,7 @@ void RdmaQueuePair::Acknowledge(uint64_t ack) {
+ }
+ 
+ uint64_t RdmaQueuePair::GetOnTheFly() {
++    if (irn.m_enabled && paper.on) return paper.next - paper.una;
+     NS_ASSERT(snd_nxt >= snd_una);
+     return snd_nxt - snd_una;
+ }
+@@ -161,6 +208,7 @@ uint64_t RdmaQueuePair::HpGetCurWin() {
+ }
+ 
+ bool RdmaQueuePair::IsFinished() {
++    if (irn.m_enabled && paper.on) return snd_una >= m_size;
+     if (irn.m_enabled) {
+         uint32_t sack_seq, sack_sz;
+         if (irn.m_sack.peekFrontBlock(&sack_seq, &sack_sz)) {
+--- a/src/point-to-point/model/rdma-queue-pair.h
++++ b/src/point-to-point/model/rdma-queue-pair.h
+@@ -127,6 +127,20 @@ class RdmaQueuePair : public Object {
+         uint32_t m_recovery_seq;
+     } irn;
+ 
++    // the sender of the IRN paper, in packets: a NACK or a timeout begins a recovery. it sends
++    // the first packet not acknowledged again, and others once a later one is acknowledged
++    struct {
++        bool on;
++        std::vector<bool> acked;
++        uint32_t una, next, named_end;
++        bool recovery;
++        uint32_t first, until, scan;
++    } paper;
++    int64_t PaperNext(uint32_t mtu);
++    void PaperSent(uint32_t mtu);
++    void PaperAck(uint32_t mtu, uint64_t nack, bool named);
++    void PaperRecover();
++
+     struct {
+         uint64_t txTotalPkts{0};
+         uint64_t txTotalBytes{0};
+@@ -178,6 +192,7 @@ class RdmaQueuePair : public Object {
+     }
+ 
+     inline bool CanIrnTransmit(uint32_t mtu) const {
++        if (paper.on) return true;  // GetBytesLeft has seen to it
+         uint64_t len_left = m_size >= snd_nxt ? m_size - snd_nxt : 0;
+ 
+         return !irn.m_enabled ||
+--- a/src/point-to-point/model/switch-mmu.cc
++++ b/src/point-to-point/model/switch-mmu.cc
+@@ -166,6 +166,8 @@ bool SwitchMmu::CheckEgressAdmission(uint32_t port, uint32_t qIndex, uint32_t ps
+ 
+     // PFC OFF Nothing
+     bool threshold = true;
++    // a queue of a lossless class has no threshold
++    if (m_PFCenabled) return true;
+     if (m_usedEgressSPBytes[GetEgressSP(port, qIndex)] + psize >
+         m_op_buffer_shared_limit_cell)  // exceed the sp limit
+     {
+--- a/src/point-to-point/model/switch-mmu.h
++++ b/src/point-to-point/model/switch-mmu.h
+@@ -116,9 +116,10 @@ class SwitchMmu : public Object {
+     /*------------ ConWeave Objects-------------*/
+     ConWeaveRouting m_conweaveRouting;
+ 
+-   private:
+     bool m_PFCenabled;
+ 
++   private:
++
+     uint32_t m_maxBufferBytes{0};
+     uint32_t m_usedTotalBytes{0};
+ 

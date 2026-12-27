@@ -4,16 +4,14 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it come the 2 mechanisms that may still change an interface: buffer management by a switch program (ABM), and a flow over several subflows (MPTCP).
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it come mechanisms that may still change an interface: packets that a switch sends back to the sender (Bolt), and queues that are assigned to flows and paused one by one (BFC).
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [26 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [30 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. [ABM](https://doi.org/10.1145/3544216.3544252), SIGCOMM 2022, against the authors' ns-3: active buffer management on 256 hosts, 4:1 oversubscribed.
-2. [MPTCP](https://doi.org/10.1145/2018436.2018467), SIGCOMM 2011, against htsim: with 8 subflows most flows of a permutation on 128 hosts get 90% of their link, where TCP with ECMP gets less than half of the capacity.
-3. IRN and ExpressPass.
-4. The collectives of the MRC paper over RoCEv2.
+1. Bolt and BFC. Neither paper names a public simulator, so we compare with the numbers in the papers.
+2. The collectives of the MRC paper over RoCEv2.
 
 ## Models
 

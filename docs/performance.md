@@ -1,12 +1,12 @@
 # Performance
 
-margay is 2.6x to 25x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 59 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 105 ns with 8,192 hosts on 1 thread. On 2 threads it takes 34 and 58 ns. A program written by hand for this one fabric takes 12 to 20 ns.
+margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 61 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 102 ns with 8,192 hosts on 1 thread. On 2 threads it takes 35 and 56 ns. A program written by hand for this one fabric takes 12 to 17 ns.
 
 ## Method
 
 The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1 and mimalloc 3.7.3. Other simulators run as their authors ship them, in the same session as margay.
 
-Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the minimum of 3 runs, and the rows of a table come from one session. In the longer scenarios the other simulator runs once. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
+Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the minimum of 3 runs. Times that are to be compared come from one session: all rows of margay's own tables, and the 2 times of a row in the table of other simulators. In the longer scenarios the other simulator runs once. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
 
 ## Beside other simulators
 
@@ -14,24 +14,28 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 
 | Reproduction | Scenario | Simulator | Time | margay | Speedup | Range |
 | --- | --- | --- | --- | --- | --- | --- |
-| [Ultra Ethernet](../reproductions/ue-1.1/README.md) | permutation of 1,024 hosts, 2 MB each | uet-htsim | 13.8 s | 1.61 s | 8.6x | 2.6x to 9.4x |
-| [NDP](../reproductions/ndp-2017/README.md) | permutation of 432 hosts, 20 MB each | htsim | 12.1 s | 1.95 s | 6.2x | 5.4x to 6.9x |
-| [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 5.1 s | 0.66 s | 7.7x | 2.9x to 25x |
+| [Ultra Ethernet](../reproductions/ue-1.1/README.md) | permutation of 1,024 hosts, 2 MB each | uet-htsim | 9.3 s | 0.71 s | 13x | 2.5x to 13x |
+| [NDP](../reproductions/ndp-2017/README.md) | permutation of 432 hosts, 20 MB each | htsim | 9.2 s | 1.78 s | 5.2x | 5.2x to 7.2x |
+| [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 4.2 s | 0.69 s | 6.1x | 2.7x to 24x |
+| [MPTCP](../reproductions/mptcp-2011/README.md) | permutation of 128 hosts, 8 subflows each | htsim | 23.5 s | 17.4 s | 1.4x | 1.4x to 1.6x |
 | [Opera](../reproductions/opera-2020/README.md) | 648 hosts at 10% load for 100 ms | opera-sim, from htsim | 99 s | 32 s | 3.1x | 3.1x to 9.9x |
 | [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | YAPS | 6.6 s | 1.67 s | 3.9x | 2.8x to 3.9x |
+| [ExpressPass](../reproductions/expresspass-2017/README.md) | 192 hosts at 60% load for 100 ms | ns-2.35 | 27.1 s | 2.7 s | 10x | 10x |
 | [Router buffers](../reproductions/appenzeller-2004/README.md) | 400 TCP flows for 400 s at 155 Mb/s | ns-2.35 | 12.2 s | 2.5 s | 4.8x | 4.3x to 5.1x |
 | [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 141 s | 5.9 s | 24x | 24x to 35x |
+| [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 22.3 s | 0.65 s | 34x | 34x to 40x |
+| [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 125 s | 1.21 s | 103x | 103x to 115x |
 | [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 136 s | 2.7 s | 50x | 46x to 50x |
 | [DCTCP](../reproductions/dctcp-2010/README.md) | 40 flows for 1 s at 10 Gb/s | ns-3.49 | 14.1 s | 0.20 s | 70x | 61x to 70x |
 | [BBR](../reproductions/bbr-2016/README.md) | 1 flow for 60 s at 100 Mb/s, 0.01% loss | ns-3.49 | 22.4 s | 0.14 s | 162x | 65x to 162x |
 | [ASTRA-sim](../bindings/README.md#astra-sim) | all-gather of 1 MB, 16 ranks | ns-3 | 7.0 s | 0.07 s | 102x | 102x to 134x |
 | [Homa](../reproductions/homa-2018/README.md) | 144 hosts at 80% load for 50 ms, W5 | HomaSimulation, on OMNeT++ | 400 s | 3.9 s | 103x | 86x to 143x |
 
-htsim is the closest to margay in what it does for a packet. ns-3 does more: it writes real headers into byte buffers and passes them through an IP layer and a socket, so it can write capture files and talk to real hosts.
+htsim is the closest to margay in what it does for a packet, except that its TCP returns ACKs to the sender without the network, so margay simulates more packets in the runs of MPTCP. ns-3 does more: it writes real headers into byte buffers and passes them through an IP layer and a socket, so it can write capture files and talk to real hosts.
 
 The range leaves out 2 extreme cases. At 1% loss the run of BBR takes 629 s in ns-3 and 0.16 s in margay, because `TcpTxBuffer` of ns-3 searches the list of all segments in flight for every segment it sends. And our ns-2 script for [TCP incast](../reproductions/vasudevan-2009/README.md) spends its time polling in Tcl.
 
-On 2 threads the first 2 rows take 0.59 s and 1.26 s. The run of Opera takes 34 s, as long as on 1, because its ToRs run a program that forwards ([short cycles](#short-cycles)).
+On 2 threads the first 2 rows take 0.40 s and 1.04 s. The run of Opera takes 34 s, as long as on 1, because its ToRs run a program that forwards ([short cycles](#short-cycles)).
 
 ## Network size
 
@@ -39,15 +43,15 @@ On 2 threads the first 2 rows take 0.59 s and 1.26 s. The run of Opera takes 34 
 
 | Hosts | Switches | 1 thread, ns per packet-hop | 2 threads | `Sequential` |
 | --- | --- | --- | --- | --- |
-| 256 | 32 | 59 | 34 | 296 |
-| 2,048 | 96 | 72 | 39 | 641 |
-| 8,192 | 192 | 105 | 58 | 1,247 |
+| 256 | 32 | 61 | 35 | 251 |
+| 2,048 | 96 | 59 | 36 | 709 |
+| 8,192 | 192 | 102 | 56 | 1,236 |
 
 `Sequential` is the reference that tests compare with, a plain binary heap of all events.
 
-Neither instructions nor cache misses per packet-hop grow with the network: about 800 instructions with 4.0 L1 misses and 2.6 to 3.0 L2 misses at all 3 sizes. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2.
+Neither instructions nor cache misses per packet-hop grow with the network: about 800 instructions with 4.0 L1 misses and 2.5 to 3.0 L2 misses at all 3 sizes. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2.
 
-The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes 68, 82 and 142 ns.
+The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes 63, 65 and 99 ns.
 
 At 100 ns per packet-hop a study of 100,000 endpoints that send 1 GB each, in packets of 4 KiB over 4 links, takes 2.7 core-hours for its 9.8 × 10^10 packet-hops. One simulated second of those endpoints at 800 Gb/s is 100 times as much. We have measured up to 8,192 hosts and 2 threads.
 
@@ -57,9 +61,9 @@ How fast could a simulator be? `benches/floor.rs` is the same leaf-spine fabric 
 
 | Hosts | Floor, ns | margay, ns | Ratio | Floor, instructions | margay, instructions |
 | --- | --- | --- | --- | --- | --- |
-| 256 | 12 | 59 | 4.9 | 166 | 808 |
-| 2,048 | 16 | 72 | 4.6 | 174 | 803 |
-| 8,192 | 20 | 105 | 5.4 | 180 | 797 |
+| 256 | 12 | 61 | 5.2 | 166 | 795 |
+| 2,048 | 15 | 59 | 4.0 | 174 | 790 |
+| 8,192 | 17 | 102 | 6.2 | 180 | 784 |
 
 We think that 3 things explain most of the distance:
 
@@ -69,23 +73,23 @@ We think that 3 things explain most of the distance:
 
 ## Short cycles
 
-Passes only pay off if the lookahead is much longer than the time between the events of a node. `benches/relay.rs` is the opposite: a random graph in which every node forwards tokens on 8 edges with delays of 5 to 500 ns. A node then has 1 event per pass or none, and `Parallel` is little faster than `Sequential`.
+Passes only pay off if the lookahead is much longer than the time between the events of a node. `benches/relay.rs` is the opposite: a random graph in which every node forwards tokens on 8 edges with delays of 5 to 500 ns. A node then has 1 event per pass or none, and on 1 thread `Parallel` is 1.3x to 1.8x faster than `Sequential`, where it is 4.1x to 12x faster on the leaf-spine fabric.
 
 | Nodes | Pending events | 1 thread, ns per event | 2 threads | `Sequential` |
 | --- | --- | --- | --- | --- |
-| 1,000 | 100,000 | 193 | 151 | 209 |
-| 100,000 | 1,000,000 | 524 | 438 | 877 |
+| 1,000 | 100,000 | 147 | 118 | 190 |
+| 100,000 | 1,000,000 | 426 | 317 | 745 |
 
 Packet networks have no such cycles if switches run port by port. If switches share a buffer or run a program that forwards, the lookahead is the delay of one link, and the cost is in between. The run of Opera above is such a case.
 
 ## Long links
 
-`benches/long.rs` connects 2 sites, each a switch with 16 hosts at 800 Gb/s, with one link and sends one flow at line rate. On a link of 1,000 km most packets are thousands of passes ahead of the far end. They wait in a heap until they are 16 passes away, which costs the difference between the rows.
+`benches/long.rs` connects 2 sites, each a switch with 16 hosts at 800 Gb/s, with one link and sends one flow at line rate. On a link of 1,000 km most packets are thousands of passes ahead of the far end. They wait in a timing wheel until they are 16 passes away, which costs the difference between the rows.
 
 | Link, km | Passes ahead | ns per packet-hop |
 | --- | --- | --- |
-| 0 | 0 | 40 |
-| 1 | 6 | 43 |
-| 10 | 64 | 66 |
-| 100 | 649 | 72 |
-| 1,000 | 6,493 | 85 |
+| 0 | 0 | 31 |
+| 1 | 6 | 33 |
+| 10 | 64 | 48 |
+| 100 | 649 | 52 |
+| 1,000 | 6,493 | 56 |

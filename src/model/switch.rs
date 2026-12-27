@@ -249,12 +249,13 @@ impl<H, S: Program<H>> Switch<H, S> {
 const NONE: u32 = u32::MAX;
 
 impl<H, S: Program<H>> Chassis<H, S> {
-    /// queues at port `to` a packet that came in at port `from`
+    /// queues at port `to` a packet that came in at port `from`, if its queue then holds
+    /// `threshold` bytes at most
     #[inline(always)]
     fn enqueue(
         &mut self,
         now: Time,
-        (from, to): (u32, u32),
+        (from, to, threshold): (u32, u32, u64),
         packet: Packet<HeadersOf<H, S>>,
         out: &mut impl Wire<HeadersOf<H, S>>,
     ) {
@@ -263,12 +264,15 @@ impl<H, S: Program<H>> Chassis<H, S> {
             state: &mut self.egress,
             out,
         };
+        let (class, bytes) = (packet.class, packet.bytes);
+        // not of the class that a trimmed packet is queued in
+        let within = |of| if of == class { threshold } else { u64::MAX };
         let Some(shared) = &mut self.buffer else {
-            port.enqueue(now, packet, wire);
+            port.admit(now, packet, |class, _| within(class), wire);
             return;
         };
-        let (class, bytes, before) = (packet.class, packet.bytes, port.queue_length());
-        let limit = |class, held| shared.limit(class, held);
+        let before = port.queue_length();
+        let limit = |class, held| shared.limit(class, held).min(within(class));
         let admission = match &mut self.credits {
             None => port.admit(now, packet, limit, wire),
             Some(credits) => credits.admit(now, (from, to), port, packet, limit, wire),
@@ -413,7 +417,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         };
         if let Some(shared) = &mut self.buffer {
             for class in 0..at.classes() as u8 {
-                shared.changed(class, at.held(class), 0);
+                shared.changed(class, at.class_queue_length(class), 0);
             }
         }
         let freed = at.link_down(now, outage, wire);
@@ -454,9 +458,13 @@ impl<H, S: Program<H>, O: Wire<HeadersOf<H, S>>> Wire<HeadersOf<H, S>> for Egres
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce() -> Hop, packet: &mut Packet<HeadersOf<H, S>>) {
+    fn departs(
+        &mut self,
+        hop: impl FnOnce(&Packet<HeadersOf<H, S>>) -> Hop,
+        packet: &mut Packet<HeadersOf<H, S>>,
+    ) {
+        let hop = hop(packet);
         if let Some((header, shim)) = packet.header.transport() {
-            let hop = hop();
             S::departs(&mut self.state[hop.port as usize], &hop, header, shim);
         }
     }
@@ -490,11 +498,16 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     #[inline(always)]
     fn forward(&mut self, mut packet: PacketOf<H, S>) {
-        let toward = self.chassis.routes.toward(&mut packet);
-        match toward.filter(|port| (*port as usize) < self.chassis.ports.len()) {
+        match self.route(&mut packet) {
             Some(port) => self.send(port, packet),
             None => self.unroutable(packet),
         }
+    }
+
+    #[inline(always)]
+    fn route(&mut self, packet: &mut PacketOf<H, S>) -> Option<u32> {
+        let toward = self.chassis.routes.toward(packet);
+        toward.filter(|port| (*port as usize) < self.chassis.ports.len())
     }
 
     fn unroutable(&mut self, packet: PacketOf<H, S>) {
@@ -511,7 +524,17 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: PacketOf<H, S>) {
-        (self.chassis).enqueue(self.now, (self.from, port), packet, self.out);
+        self.send_within(port, packet, u64::MAX);
+    }
+
+    #[inline(always)]
+    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) {
+        let way = (self.from, port, threshold);
+        (self.chassis).enqueue(self.now, way, packet, self.out);
+    }
+
+    fn free_buffer(&self) -> Option<u64> {
+        Some(self.chassis.buffer.as_ref()?.free())
     }
 
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
@@ -523,7 +546,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
             class,
             ..Packet::new(here, here, bytes, Headers::Message(message))
         };
-        (self.chassis).enqueue(self.now, (NONE, port), packet, self.out);
+        (self.chassis).enqueue(self.now, (NONE, port, u64::MAX), packet, self.out);
     }
 
     fn connect(&mut self, port: u32, connections: Connections) {

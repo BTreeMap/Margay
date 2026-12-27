@@ -144,7 +144,7 @@ fn main() -> Result<(), Fail> {
             _ => return Err(format!("{line}: neither a flow nor a slow link").into()),
         }
     }
-    // the file is in no order, and the ids of a host go up with time
+    // the ids of a host go up with time
     flows.sort_by_key(|[.., start]| *start);
     let scenario = Scenario {
         leaves: option("leaves", 4)? as u32,

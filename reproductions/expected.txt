@@ -103,6 +103,20 @@ queues, KiB       mean     max
 rack to spine       1.4    26.4
 spine to rack       1.4    22.2
 rack to host       10.9    61.0
+$ for flows in 4 16; do expresspass_2017 dumbbell $flows ms=4; done
+4 flows: data take 95.0% of the link, queue 1.54 KB at most, Jain's index 0.933
+16 flows: data take 93.1% of the link, queue 1.54 KB at most, Jain's index 0.906
+$ expresspass_2017 parking-lot 3 ms=4
+4 flows: data take 94.8% 94.1% 92.5% of the link, queue 6.15 KB at most, Jain's index 0.909
+$ expresspass_2017 convergence >joins && sed -n '4p;14p;54p' joins
+200 7.94 1.17
+1200 5.84 3.27
+5200 4.91 4.09
+$ expresspass_2017 flows us=2000 >flows.txt
+$ expresspass_2017 fat-tree flows.txt queues=1 2>&1 >fcts && awk '{ sum += $5 } END { print NR, sum }' fcts
+0 packets of data lost, 614 credits found nothing to send
+queues of switches hold 0.00 KB on average and 9.23 KB at most
+56 145794
 $ pfabric_2013 ms=5
 dropped 0.17% at the last hop and 0.00% before
 318 of 318 flows completed, the last at 37.036 ms, normalized FCT: mean 1.103, up to 100 kB mean 1.038 and 99th 1.379, above 10 MB mean 1.266
@@ -115,6 +129,32 @@ $ for lb in ecmp letflow conga drill; do conga_2014 flows.txt lb=$lb >$lb; awk '
 200 349557594
 200 353086303
 200 360691497
+$ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
+3157 packets dropped, 138 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.81   19.01  124.49
+up to 100 kB         121    1.02    1.96    8.09
+from 1 MB             62    1.98    2.62    7.42
+3802 packets dropped, 155 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.82   21.04  128.39
+up to 100 kB         121    1.02    2.61    9.50
+from 1 MB             62    2.12    2.63    8.10
+5298 packets dropped, 113 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.87   16.84  122.23
+up to 100 kB         121    1.09    3.18   26.35
+from 1 MB             62    2.18    3.08   11.75
+6064 packets dropped, 16 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    8.32    7.68    9.81
+up to 100 kB         121    0.89    1.14    3.76
+from 1 MB             62    2.61    3.50   12.76
+4593 packets dropped, 1 timeouts
+FCT slowdown       flows  median    mean     99%
+answers             1280    7.61    7.28   10.45
+up to 100 kB         121    1.00    1.70    6.66
+from 1 MB             62    2.22    2.68    9.32
 $ retcp_2020 cubic 16 16 0 100
 circuit utilization 48.0%, goodput 10.95 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 11, max 14), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
@@ -185,3 +225,24 @@ $ enachescu_2006 paced 40 100 10 1000 32 100 300 1
 0.923
 $ vasudevan_2009 16 1000 50 33000 1
 915
+$ awk 'BEGIN { print "Nodes 16"; for (s = 0; s < 16; s++) printf "%d->%d start 0 size 1\n", s, (s * 5 + 3) % 16 }' >permutation.cm
+$ for n in 1 2 4; do mptcp_2011 permutation 4 permutation.cm subflows=$n from=200 until=600; done
+goodput, % of a link: mean 88.0, min 0.0, 10% 34.3, median 97.4
+of 16 flows 13 get 90% or more, and 2 less than 50%
+goodput, % of a link: mean 94.1, min 71.0, 10% 81.8, median 97.4
+of 16 flows 14 get 90% or more, and 0 less than 50%
+goodput, % of a link: mean 95.9, min 83.8, 10% 92.4, median 96.9
+of 16 flows 15 get 90% or more, and 0 less than 50%
+$ mptcp_2011 short until=400
+464 short flows completed, FCT 57 ms on average, standard deviation 59 ms
+core utilization 68%
+$ irn_2018 flows us=400 load=70 >flows.txt
+$ for t in irn roce; do irn_2018 leaf-spine $t flows.txt >$t 2>&1; tail -1 $t; awk '{ sum += $5 } END { print NR, sum }' $t; done
+211 packets lost, 211 sent again, 3 timeouts
+251 61033691
+0 packets lost, 0 sent again, 0 timeouts
+251 66036261
+$ for t in irn irn-pfc roce; do irn_2018 fat-tree $t ms=4 load=90; done
+3436 of 3436 flows: mean slowdown 3.52, FCT 0.38 ms, 99th percentile 4.0 ms, 0.8% of the packets lost
+3436 of 3436 flows: mean slowdown 3.74, FCT 0.39 ms, 99th percentile 4.0 ms, 0.0% of the packets lost
+3436 of 3436 flows: mean slowdown 8.12, FCT 0.64 ms, 99th percentile 5.9 ms, 0.0% of the packets lost
