@@ -144,7 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         [flows, seconds] => return time(flows.parse()?, seconds.parse()?),
         _ => return Err("usage: dctcp_2010 [flows seconds]".into()),
     }
-    println!("flows  most queued (analysis)  swing (analysis)  period in round trips (analysis)");
+    println!("flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)");
     let held = |dctcp| Dctcp {
         reduction: Reduction::Cwr,
         ..dctcp
@@ -163,14 +163,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         (
             with(held(ns_3_49::DCTCP), ns_3_49::TCP),
             ns_3_49::RENO,
-            "ns-3.49, the window cut at once:",
+            "ns-3.49, immediate reduction:",
         ),
         (ns_3_49::TCP_DCTCP, ns_3_49::RENO, "ns-3.49:"),
         (linux_6_18::TCP_DCTCP, linux_6_18::RENO, "linux-6.18:"),
         (
             with(held(dctcp_2010::DCTCP), paper),
             Algorithm::RENO,
-            "dctcp-2010, the window held for a round trip after a cut:",
+            "dctcp-2010, no growth for an RTT after a reduction:",
         ),
     ];
     for (config, growth, name) in senders {
@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             // a round trip takes the queue's time too
             let trip = 100.0 + seen.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
             println!(
-                "{flows:>5} {:>12} ({:>3}) {:>11} ({swing:>4.1}) {:>18.2} ({period:.2})",
+                "{flows:>5} {:>10} ({:>3})      {:>10} ({swing:>4.1})     {:>10.2} ({period:.2})",
                 seen.most,
                 MARK_ABOVE + u64::from(flows),
                 seen.high - seen.low,

@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if ended < flows.len() {
-        return Err(format!("{ended} of {} flows ended", flows.len()).into());
+        return Err(format!("{ended} of {} flows completed", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!("flows {} events {events} checksum {checksum}", flows.len());

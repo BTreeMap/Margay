@@ -113,7 +113,7 @@ where
         );
         ended += 1;
     }
-    eprintln!("{ended} of {} flows ended", started.len());
+    eprintln!("{ended} of {} flows completed", started.len());
     Ok(())
 }
 

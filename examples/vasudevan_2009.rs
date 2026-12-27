@@ -151,7 +151,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    println!("servers  RTO of 200 ms, 10 ms, 1 ms and 200 us at least");
+    println!("servers  goodput in Mb/s with a minimum RTO of 200 ms, 10 ms, 1 ms and 200 us");
     for servers in [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128] {
         print!("{servers:>7}");
         for rto in [200_000, 10_000, 1_000, 200] {

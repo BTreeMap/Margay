@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .fold((0.0, 0.0), |(sum, squares), x| (sum + x, squares + x * x));
     println!(
-        "fairness: {:.3}",
+        "Jain's index: {:.3}",
         sum * sum / (squares * goodputs.len() as f64)
     );
     let (_, counters) = bottleneck(&run);
@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let bdp = (option("mbps", 100)? * option("rtt", 100)? * 125) as f64;
         let [median, late, most] = [last / 2, last * 99 / 100, last].map(|at| queues[at]);
         println!(
-            "queue: median {:.2}, 99th percentile {:.2}, highest {:.2} RTTs",
+            "queue: median {:.2}, 99th percentile {:.2}, max {:.2} RTTs",
             median as f64 / bdp,
             late as f64 / bdp,
             most as f64 / bdp

@@ -133,11 +133,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let senders = [
         ((paper(1), pairs), "dctcp-2010"),
-        ((paper(2), pairs), "dctcp-2010, two segments kept"),
+        ((paper(2), pairs), "dctcp-2010, minimum window of 2"),
         ((linux_6_18::TCP_DCTCP, linux_6_18::RENO), "linux-6.18"),
     ];
     println!(
-        "Mb/s of a sender: mean (least to most)     S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
+        "Mb/s per sender: mean (min to max)         S1 (paper 46)     S3 (paper 54)    S2 (paper 475)"
     );
     for (sender, name) in senders {
         let [s1, s2, s3] = run(sender, timers)?;

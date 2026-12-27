@@ -111,8 +111,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 let of = |share: f64| 100.0 * share / (windows + 1 - ROW) as f64;
                 println!(
-                    "{per_receiver} to a receiver, windows of {window} base RTTs, {percent}%: \
-                     a flow {:.0}%, a receiver's {:.0}%, all {:.0}%",
+                    "{per_receiver} flows per receiver, windows of {window} base RTTs, within {percent}%: \
+                     1 flow {:.0}%, all of a receiver {:.0}%, all {:.0}%",
                     of(shares[0]),
                     of(shares[1]),
                     of(shares[2])

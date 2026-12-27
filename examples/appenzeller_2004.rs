@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Result<_, _>>()?;
     if let [flows, buffer, least, most, seed] = arguments[..] {
         let (used, dropped) = run(flows as u32, buffer, (least, most), seed)?;
-        println!("used {:.2}%, {dropped} dropped", used * 100.0);
+        println!("utilization {:.2}%, {dropped} dropped", used * 100.0);
         return Ok(());
     }
     println!("flows  buffer  packets | model   ns-2  router | margay");

@@ -295,6 +295,6 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
         }
     }
     let (flows, events) = (started.len(), run.events());
-    eprintln!("{ended} of {flows} flows ended, {lost} packets lost, {events} events");
+    eprintln!("{ended} of {flows} flows completed, {lost} packets lost, {events} events");
     Ok(())
 }

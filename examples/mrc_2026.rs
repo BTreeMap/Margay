@@ -107,7 +107,7 @@ fn watch(
             .iter()
             .map(|(from, to)| uet(*from).given_up(*to).sum::<usize>())
             .sum();
-        println!("  EVs given up {given_up}");
+        println!("  EVs retired {given_up}");
     }
     Ok(())
 }
@@ -243,7 +243,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             });
             let took: Vec<_> = took.collect();
             if took.len() != members as usize {
-                return Err(format!("{} of {members} members ended", took.len()).into());
+                return Err(format!("{} of {members} members completed", took.len()).into());
             }
             let took = took.into_iter().max().expect("64 members");
             let sent = bytes / u64::from(members) * u64::from(steps);

@@ -122,7 +122,7 @@ fn main() -> Result<(), Fail> {
     let figure = arguments.first().map(String::as_str);
     let wanted = |name: &str| figure.is_none_or(|figure| figure == name);
     if wanted("1") {
-        println!("Figure 1: 40 flows on 100 Mb/s\npackets of buffer   Reno  paced");
+        println!("Figure 1: utilization, 40 flows, 100 Mb/s\nbuffer, packets  NewReno  paced");
         for buffer in [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000] {
             let [reno, paced] = [RENO, PACED].map(|config| {
                 Scenario {
@@ -132,12 +132,12 @@ fn main() -> Result<(), Fail> {
                 }
                 .run()
             });
-            println!("{buffer:>17} {:>6.3} {:>6.3}", reno?, paced?);
+            println!("{buffer:>15} {:>8.3} {:>6.3}", reno?, paced?);
         }
     }
     if wanted("3") {
         println!(
-            "Figure 3: a load of 80%, 10 packets of buffer\nflows   Reno  paced  Reno behind 5 Mb/s"
+            "Figure 3: throughput at 80% load, buffer of 10 packets\nflows  NewReno  paced  NewReno, 5 Mb/s access links"
         );
         for flows in [10, 40, 100, 200, 400] {
             // 32 packets an RTT of 100 ms from each flow are 80% of the link
@@ -155,15 +155,15 @@ fn main() -> Result<(), Fail> {
                 ..scenario
             }
             .run()?;
-            println!("{flows:>5} {:>6.3} {:>6.3} {slow:>20.3}", reno?, paced?);
+            println!("{flows:>5} {:>8.3} {:>6.3} {slow:>28.3}", reno?, paced?);
         }
     }
     if wanted("4") {
         println!(
-            "Figure 4: paced, on 100 Mb/s\npackets of buffer    20     40    100    200 flows"
+            "Figure 4: utilization, paced, 100 Mb/s\nbuffer, packets    20     40    100    200 flows"
         );
         for buffer in [1, 2, 5, 10, 20, 50, 100, 1_000] {
-            print!("{buffer:>17}");
+            print!("{buffer:>15}");
             for flows in [20, 40, 100, 200] {
                 let scenario = Scenario {
                     config: PACED,
@@ -178,7 +178,7 @@ fn main() -> Result<(), Fail> {
     }
     if wanted("5b") {
         println!(
-            "Figure 5(b): Reno with windows of 10,000 on 1 Gb/s, 10 packets of buffer\naccess Mb/s   100    200 flows"
+            "Figure 5(b): utilization, NewReno, windows of up to 10,000, 1 Gb/s, buffer of 10 packets\naccess Mb/s   100    200 flows"
         );
         for mbps in [1, 2, 4, 6, 8, 10, 12, 14, 16, 18] {
             print!("{mbps:>11}");

@@ -73,14 +73,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         cbfc: Some(credits),
         ..Buffer::new(8 * each)
     };
-    println!("metres  PFC: one  dropped of seven  CBFC: one  dropped of seven");
+    println!("meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1");
     for metres in [2, 50, 100, 150, 200, 300, 500] {
         let [one, other] = [pfc, cbfc].map(|buffer| {
             let alone = run(buffer, metres, 1).map(|(share, _)| 100.0 * share);
             alone.and_then(|share| Ok((share, run(buffer, metres, 7)?.1)))
         });
         let ((pfc, pfc_dropped), (cbfc, cbfc_dropped)) = (one?, other?);
-        println!("{metres:>6}  {pfc:>7.1}%  {pfc_dropped:>16}  {cbfc:>8.1}%  {cbfc_dropped:>16}");
+        println!("{metres:>6}  {pfc:>12.1}%  {pfc_dropped:>12}  {cbfc:>13.1}%  {cbfc_dropped:>12}");
     }
     Ok(())
 }

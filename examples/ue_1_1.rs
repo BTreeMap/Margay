@@ -156,7 +156,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let Arrival { src, dst, .. } = flows[done.flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
             println!(
-                "uet::Flow uet_{src}_{dst} finished at {micros:.3} sent again {} trimmed {} \
+                "uet::Flow uet_{src}_{dst} finished at {micros:.3} retransmissions {} trimmed {} \
                  missed {} timeouts {}",
                 done.retransmits, done.trimmed, done.missed, done.timeouts
             );
@@ -164,7 +164,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if ended < flows.len() {
-        return Err(format!("{ended} of {} flows ended", flows.len()).into());
+        return Err(format!("{ended} of {} flows completed", flows.len()).into());
     }
     let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
     println!(
