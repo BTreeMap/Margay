@@ -3,6 +3,7 @@
 //! transport is to a host
 
 pub mod abm;
+pub mod bolt;
 pub mod conga;
 pub mod csig;
 pub mod demand;
@@ -120,6 +121,8 @@ pub trait Asic<H, S: Program<H>> {
     /// the packet ends here: there is no room for it, or no route
     fn drop(&mut self, packet: PacketOf<H, S>);
     fn unroutable(&mut self, packet: PacketOf<H, S>);
+    /// a packet of the switch's own, to the transport of host `packet.dst`
+    fn originate(&mut self, packet: Packet<H>);
     /// a packet of `bytes` with `message`, to what is at the far end of `port`
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
     /// a command to the optical circuit switch at the far end of `port`. it goes ahead of

@@ -8,11 +8,11 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::expresspass;
 use margay::model::presets::{
-    bbr_2016, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
+    bbr_2016, bolt_2023, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
     ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, ue_1_1,
     uet_htsim_65ea315 as htsim,
 };
-use margay::model::program::telemetry::Telemetry;
+use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, Recovery, Tcp};
@@ -199,7 +199,13 @@ fn tcp_ends_every_flow() {
     tcp("BBRv3", bbr_2016::TCP, &draft_ietf_ccwg_bbr_07::bbr3(1));
 }
 
-fn roce<C: RateControl<Telemetry: Send> + Send>(name: &str, control: impl Fn(Rate, Duration) -> C) {
+fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
+where
+    C: RateControl<Telemetry: Send> + Send,
+    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible, Egress: Send>,
+    S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
+    S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
+{
     for case in (0..12).map(Case::draw) {
         let line = Rate(8_000_000_000_000 / case.link.speed.byte().as_ps());
         for ack_every in [1, 4_000] {
@@ -211,7 +217,7 @@ fn roce<C: RateControl<Telemetry: Send> + Send>(name: &str, control: impl Fn(Rat
             };
             let queues = [Queue::new(1 << 30), Queue::new(case.queue)];
             let control = control(line, case.base_rtt);
-            case.check(name, Telemetry, &queues, |_| {
+            case.check(name, program.clone(), &queues, |_| {
                 Roce::new(config, control.clone())
             });
         }
@@ -220,18 +226,31 @@ fn roce<C: RateControl<Telemetry: Send> + Send>(name: &str, control: impl Fn(Rat
 
 #[test]
 fn rocev2_ends_every_flow() {
-    roce("fixed rate", |line, _| roce::control::FixedRate(line));
-    roce("DCQCN", |line, _| dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line)));
-    roce("TIMELY", |line, _| {
+    roce("fixed rate", Telemetry, |line, _| {
+        roce::control::FixedRate(line)
+    });
+    roce("DCQCN", Telemetry, |line, _| {
+        dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line))
+    });
+    roce("TIMELY", Telemetry, |line, _| {
         timely::Timely::new(hpcc_2019::timely(line))
     });
-    roce("DCTCP", |line, rtt| {
+    roce("DCTCP", Telemetry, |line, rtt| {
         dctcp::Dctcp::new(hpcc_2019::dctcp(line, rtt))
     });
-    roce("HPCC", |line, rtt| {
+    roce("HPCC", Telemetry, |line, rtt| {
         hpcc::Hpcc::new(hpcc_2019::hpcc(line, rtt))
     });
-    roce("PowerTCP", |line, base_rtt| {
+    let switch = program::bolt::Bolt::new(bolt_2023::switch(1_048));
+    roce("Bolt", switch, |line_rate, base_rtt| {
+        let config = roce::bolt::Config {
+            line_rate,
+            mss: 1_000,
+            ..bolt_2023::bolt(bolt_2023::SPEED, base_rtt, 1_048)
+        };
+        roce::bolt::Bolt::new(config)
+    });
+    roce("PowerTCP", Telemetry, |line, base_rtt| {
         let config = powertcp::Config {
             base_rtt,
             ..ns3::powertcp(line)

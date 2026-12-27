@@ -14,7 +14,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - Routes are shortest paths and do not change after a failure. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns.
 - A switch cuts through only from links that are as fast as its fastest port. From a slower link it stores and forwards.
 - Switch latency is the same for all packets of a switch.
-- Not implemented: per-flow queues with backpressure as in BFC, and packets that a switch sends back to the sender.
+- Not implemented: per-flow queues with backpressure as in BFC.
 
 ## Links
 

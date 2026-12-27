@@ -11,14 +11,12 @@ use std::num::NonZeroU32;
 /// a header with room for telemetry
 pub trait TelemetryHeader {
     /// `port` is a number of its own for each port of the network
-    fn add_hop(&mut self, port: u64, hop: &Hop);
+    #[inline(always)]
+    fn add_hop(&mut self, _port: u64, _hop: &Hop) {}
 }
 
 /// one without
-impl TelemetryHeader for () {
-    #[inline(always)]
-    fn add_hop(&mut self, _: u64, _: &Hop) {}
-}
+impl TelemetryHeader for () {}
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Telemetry;

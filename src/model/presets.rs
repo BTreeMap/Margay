@@ -8,6 +8,7 @@
 pub mod abm_2022;
 pub mod appenzeller_2004;
 pub mod bbr_2016;
+pub mod bolt_2023;
 pub mod c_through_2010;
 pub mod conga_2014;
 pub mod conweave_ns3_236a801;
@@ -56,10 +57,11 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 34] = [
+pub const ALL: [&Source; 35] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
+    &bolt_2023::SOURCE,
     &c_through_2010::SOURCE,
     &conga_2014::SOURCE,
     &conweave_ns3_236a801::SOURCE,

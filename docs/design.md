@@ -49,7 +49,7 @@ Each layer sees the one below it through one interface, so every application run
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, open loop |
-| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, message a neighbor, set a timer | CONGA, LetFlow, DRILL, ABM, INT, CSIG, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ABM, INT, CSIG, Bolt, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
@@ -65,7 +65,7 @@ A packet that finds its output port idle costs 1 event per hop. A packet that ha
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control.
 
-A switch program passes on what it knows in 4 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), or in a message to a neighboring switch or host.
+A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a neighboring switch or host.
 
 ### Optical circuit switches
 

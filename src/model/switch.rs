@@ -537,6 +537,17 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         Some(self.chassis.buffer.as_ref()?.free())
     }
 
+    fn originate(&mut self, packet: Packet<H>) {
+        let mut packet = packet.seal(S::Shim::default());
+        match self.route(&mut packet) {
+            Some(port) => {
+                let way = (NONE, port, u64::MAX);
+                (self.chassis).enqueue(self.now, way, packet, self.out);
+            }
+            None => self.unroutable(packet),
+        }
+    }
+
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
         let here = Address {
             switch: self.chassis.number,

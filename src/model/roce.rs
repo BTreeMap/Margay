@@ -3,6 +3,7 @@
 //! several ports sends each flow on one of those that lead to the receiver, by its id.
 //! simplified: an ACK says that a packet arrived marked, where a NIC sends a CNP of its own
 
+pub mod bolt;
 pub mod control;
 pub mod dcqcn;
 pub mod dctcp;
@@ -18,7 +19,7 @@ use super::program::Hop;
 use super::program::telemetry::TelemetryHeader;
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
-use control::{Feedback, RateControl};
+use control::{Feedback, Progress, RateControl};
 use std::collections::BTreeMap;
 use std::hash::Hash;
 
@@ -166,6 +167,8 @@ enum Kind {
         marked: bool,
         arrived: u64,
     },
+    /// a congestion notification, from a switch to the sender
+    Notification,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -288,7 +291,10 @@ impl<C: RateControl> Roce<C> {
                     size: flow.size,
                 },
                 left: nic.now(),
-                telemetry: C::Telemetry::default(),
+                telemetry: sending.control.stamp(Progress {
+                    at,
+                    size: flow.size,
+                }),
             },
         };
         sending.sent += 1;
@@ -584,6 +590,20 @@ impl<C: RateControl> Transport for Roce<C> {
             } => {
                 self.acknowledged(packet.header, (expected, marked, Some(arrived)), nic);
             }
+            Kind::Notification => {
+                let Header {
+                    flow,
+                    left,
+                    telemetry,
+                    ..
+                } = packet.header;
+                if let Some(sending) = self.sending.get_mut(&flow) {
+                    (sending.control).on_notification(nic.now(), left, &telemetry);
+                    let port = sending.port;
+                    self.schedule(flow, port, nic.now());
+                    self.serve(port, nic);
+                }
+            }
         }
     }
 
@@ -625,6 +645,24 @@ impl<C: RateControl> Transport for Roce<C> {
     fn port_idle<N: Nic<Roce<C>>>(&mut self, port: u32, nic: &mut N) {
         self.ports[port as usize].busy = false;
         self.serve(port, nic);
+    }
+}
+
+impl<T> Header<T> {
+    pub fn is_data(&self) -> bool {
+        matches!(self.kind, Kind::Data { .. })
+    }
+
+    /// of what a switch sends to the sender of this one. its congestion control gets
+    /// `telemetry`
+    pub fn notification(&self, telemetry: T) -> Header<T> {
+        Header {
+            src: self.src,
+            flow: self.flow,
+            kind: Kind::Notification,
+            left: self.left,
+            telemetry,
+        }
     }
 }
 

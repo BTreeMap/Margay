@@ -246,3 +246,18 @@ $ for t in irn irn-pfc roce; do irn_2018 fat-tree $t ms=4 load=90; done
 3436 of 3436 flows: mean slowdown 3.52, FCT 0.38 ms, 99th percentile 4.0 ms, 0.8% of the packets lost
 3436 of 3436 flows: mean slowdown 3.74, FCT 0.39 ms, 99th percentile 4.0 ms, 0.0% of the packets lost
 3436 of 3436 flows: mean slowdown 8.12, FCT 0.64 ms, 99th percentile 5.9 ms, 0.0% of the packets lost
+$ bolt_2023 incast
+5000 flows: 99th percentile of the queueing delay 12.01 ms, of the slowdown 4704
+$ bolt_2023 completions runs=5
+proactive ramp-up false, supply matching false: 88.5% (85.3% to 92.2%)
+proactive ramp-up true , supply matching false: 91.5% (89.4% to 94.4%)
+proactive ramp-up false, supply matching true : 89.8% (87.6% to 92.3%)
+proactive ramp-up true , supply matching true : 91.3% (89.3% to 93.4%)
+$ for e in join leave; do for cc in bolt hpcc; do bolt_2023 $e cc=$cc runs=5; done; done
+queue 63.0 (63.0 to 64.5) KB at most and gone 10.7 (10.6 to 11.1) us later, 3.8 (3.5 to 3.9) us of the next 400 idle
+queue 99.0 (99.0 to 99.0) KB at most and gone 16.8 (15.9 to 18.1) us later, 21.9 (21.2 to 21.9) us of the next 400 idle
+95% busy after 7.8 (6.1 to 7.8) us, 3.0 (2.3 to 3.1) us of the next 400 idle
+95% busy after 14.6 (13.9 to 16.0) us, 25.3 (25.2 to 25.5) us of the next 400 idle
+$ for sm in 1 0; do bolt_2023 reroute sm=$sm runs=5; done
+95% busy after 15.2 (14.4 to 15.8) us, 6.4 (5.8 to 6.8) us of the next 400 idle
+95% busy after 220.7 (212.9 to 226.0) us, 60.2 (56.6 to 63.0) us of the next 400 idle

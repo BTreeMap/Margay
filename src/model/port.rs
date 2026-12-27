@@ -18,7 +18,7 @@ pub const fn cable(metres: u64) -> Duration {
 }
 
 /// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Speed(Duration);
 
 impl Speed {

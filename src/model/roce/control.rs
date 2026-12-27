@@ -20,12 +20,28 @@ pub struct Feedback<'a, T> {
     pub telemetry: &'a T,
 }
 
+/// of a flow, as a packet leaves
+#[derive(Clone, Copy, Debug)]
+pub struct Progress {
+    /// first payload byte of the packet
+    pub at: u64,
+    /// of the flow
+    pub size: u64,
+}
+
 /// of one flow. an algorithm with timers works out what they did when it is next asked
 pub trait RateControl: Clone {
     /// what a data packet collects on its way and its ACK brings back
     type Telemetry: Clone + Hash + Default + TelemetryHeader;
 
+    /// what a data packet leaves with
+    #[inline(always)]
+    fn stamp(&mut self, _: Progress) -> Self::Telemetry {
+        Self::Telemetry::default()
+    }
     fn on_ack(&mut self, feedback: &Feedback<Self::Telemetry>);
+    /// a switch answers a packet that left at `left`, by `Header::notification`
+    fn on_notification(&mut self, _now: Time, _left: Time, _notification: &Self::Telemetry) {}
     /// a NACK or a timeout sends the flow back
     fn on_loss(&mut self, _now: Time) {}
     fn rate(&mut self, now: Time) -> Rate;
