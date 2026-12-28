@@ -42,7 +42,7 @@ The paper leaves 3 timers open: the RTO, the reordering window and the probe int
 
 At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has 196 to 256 of its 256 paths retired, against about 40 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 240 Gb/s.
 
-margay's ring starts a step when the previous one has ended. We think that NCCL overlaps steps, which would explain why the paper is ahead at 1 GB without loss.
+The paper does not describe the software that runs its ring. margay's ring waits for the ACK of each chunk before it sends the next one (`window=1`). NCCL sends data on as soon as it has arrived, with up to [8 sends](https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/transport/net.cc#L1381) on their way. With `window=8` and the same timers margay is within 2% of the paper at 1 GB and 4 GB without loss, and 28% to 52% above it for shorter messages, where the time that a GPU takes to reduce a chunk would count. margay leaves that at 0. With loss it is 4% to 66% above the paper.
 
 ## Beside RoCEv2
 
@@ -114,7 +114,7 @@ The standard's example lets a receiver report each arrival once, from the lowest
 ```console
 $ cargo run --release --features mimalloc --example mrc_2026 -- ports
 $ cargo run --release --features mimalloc --example mrc_2026 -- incast steps=1000
-$ cargo run --release --features mimalloc --example mrc_2026 -- ring megabytes=64 permille=10
+$ cargo run --release --features mimalloc --example mrc_2026 -- ring megabytes=64 permille=10 window=8
 $ cargo run --release --features mimalloc --example mrc_2026_roce -- 10 40
 $ cargo run --release --features mimalloc --example mrc_2026_collectives -- ring mb=64 qps=16 permille=1 seed=1
 $ cargo run --release --features mimalloc --example mrc_2026_collectives -- all-to-all mb=64 transport=mrc permille=10

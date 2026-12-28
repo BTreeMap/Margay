@@ -49,14 +49,14 @@ Spraying balances the uplinks, so a run might keep only the first and the last l
 
 | Flows | Mean | 99th percentile | 90% of flows | Packet-hops, of the full run |
 | --- | --- | --- | --- | --- |
-| Web search at 40% load | 0.0% | +0.8% | -2.3% to +1.7% | 52% |
-| Web search at 80% load | -0.4% | -0.4% | -13% to +8.4% | 53% |
+| Web search at 40% load | 0.0% | 0.0% | -2.3% to +1.6% | 52% |
+| Web search at 80% load | -0.3% | +1.6% | -12% to +8.6% | 53% |
 | Permutation, 100 kB | -1.3% | -2.7% | -2.3% to -0.5% | 49% |
 | Permutation, 2 MB | -11% | -16% | -15% to -6.0% | 50% |
 | Permutation, 20 MB | -4.9% | -8.5% | -6.8% to -3.6% | 47% |
 | 8:1 incasts, 1 MB | -8.5% | -4.3% | -31% to +1.6% | 58% |
 
-Half of the packet-hops go away. For web search flows the mean and the 99th percentile stay within 1%. A permutation at line rate fills the core, where sprayed packets collide and their ECN marks slow NSCC down. Without a core it completes too early. Collectives send this way, so training workloads need the core, or a model that marks in its place.
+Half of the packet-hops go away. For web search flows the mean stays within 1% and the 99th percentile within 2%. A permutation at line rate fills the core, where sprayed packets collide and their ECN marks slow NSCC down. Without a core it completes too early. Collectives send this way, so training workloads need the core, or a model that marks in its place.
 
 ## Computing the whole path at once
 

@@ -70,7 +70,7 @@ lto = "fat"
 codegen-units = 1
 ```
 
-In our benchmarks mimalloc makes runs 1% to 14% faster and the profile about 15%. Leave mimalloc out if your program sets its own allocator.
+In our benchmarks runs take up to 21% longer without mimalloc and 24% to 62% longer without the profile. Leave mimalloc out if your program sets its own allocator.
 
 ## Example
 
