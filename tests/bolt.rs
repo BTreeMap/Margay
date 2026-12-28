@@ -32,6 +32,7 @@ const CONFIG: Config = Config {
     ack_class: 0,
     ack_every: 1,
     nack_interval: Duration::from_us(5),
+    cnp_with_nack: false,
     rto: None,
     irn: None,
     reschedule: false,

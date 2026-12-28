@@ -99,6 +99,7 @@ impl Scenario {
             ack_class: 0,
             ack_every: 1,
             nack_interval: self.base_rtt,
+            cnp_with_nack: false,
             // queues have no end, so nothing is lost
             rto: None,
             irn: None,

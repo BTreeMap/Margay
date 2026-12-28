@@ -54,7 +54,7 @@ As in the paper, HPCC gains most in the tail of short flows. For flows up to 10 
 
 ## Differences
 
-- DCTCP is 1% to 2% slower in margay for every flow size. This is not traced.
+- DCTCP is 1% to 2% slower in margay for every flow size, because ns-3 counts time in whole nanoseconds. A packet of 1,048 bytes takes 83 ns there at 100 Gb/s, not 83.84, and 20 ns at 400 Gb/s, not 20.96. With `ns=1`, which gives margay's links these speeds, the mean slowdown of DCTCP is 1.36 at 30% load and 1.61 at 50%, as in ns-3.
 - The 99th percentile of DCQCN for flows up to 100 kB is higher in margay at 50% load (7.3 to 8.1 against 7.0) and lower at 30% (4.9 against 5.5). Few flows decide it, and ns-3 has 1 seed.
 - With DCQCN, 1 of 2,297 flows in ns-3 and 1 to 3 in margay had not completed when the runs stop at 12 ms. They are left out.
 - Not run: Hadoop flows, 70% load, and the paper's testbed.
