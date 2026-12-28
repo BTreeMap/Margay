@@ -7,7 +7,7 @@ margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circ
 ## Features
 
 - The same seed gives the same events on 1 thread or many, on x86-64 and on ARM64. CI checks this on every commit.
-- Every packet is simulated on every link. There is no global event queue: each switch port runs ahead by the minimum delay from host to host, which makes a run faster on 1 thread as well.
+- Every packet is simulated on every link. There is no global event queue: a switch gets all packets of the next stretch of time at once and serves one port after the other, which makes a run faster on 1 thread as well.
 - A run can be copied at any time. Warm up a network once, then fail a link, add a flow or reconfigure a circuit in each copy.
 - Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state and message its neighbors.
 - Presets hold the parameters of papers, standards, kernels and other simulators, with a note that says where each value was read.

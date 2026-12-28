@@ -1,5 +1,5 @@
-//! the messages to come. `Sequential` has them in one queue. `Parallel` has them by node and
-//! pass: a visit takes all that a node has for its pass, and sorts keys for them
+//! the messages to come. `Sequential` has them in one queue. `Parallel` has them by part and
+//! pass: a visit takes all that a part has for its pass, and sorts keys for them
 
 use super::bounds::{self, END, NEAR, Now};
 use super::calendar::Calendar;
@@ -11,10 +11,10 @@ use std::collections::BinaryHeap;
 /// the time of what is not to come: `Time::MAX`
 pub(super) const NEVER: u64 = END;
 
-/// the pass of a node that has nothing to do unless something comes
+/// the pass of a part that has nothing to do unless something comes
 const NONE: u64 = u64::MAX;
 
-/// passes whose messages are with their node, the one in progress first: from the least to the
+/// passes whose messages are with their part, the one in progress first: from the least to the
 /// most, a power of 2. what is for later ones waits in a wheel. the end of a long link has
 /// thousands under way
 const LEAST: u64 = 8;
@@ -23,14 +23,14 @@ const MOST: u64 = NEAR;
 /// bits of size of the least memory for messages
 const SMALL: u32 = 2;
 
-/// what is to come to one node
+/// what is to come to one part of a node
 #[derive(Clone)]
 struct Cell<M> {
     /// `Visit::lag`
     lag: u64,
     /// when it has something to do though no message comes: an input, or what it has set
     next: u64,
-    /// the pass that the calendar has the node for on that account
+    /// the pass that the calendar has the part for on that account
     listed: u64,
     /// for each pass kept, by its number modulo how many they are, in the order they were sent
     /// here. one that is empty has no memory
@@ -82,7 +82,7 @@ impl<M> Clone for Free<M> {
 /// its times, and its messages
 pub(super) type Visit<M> = ((u64, u64), Vec<Delivery<M>>);
 
-/// what the nodes of one thread have to come, by place
+/// what the parts on one thread have to come, by place
 #[derive(Clone)]
 pub(super) struct Cells<M> {
     pub(super) thread: u32,
@@ -127,29 +127,39 @@ impl<M> Cells<M> {
 }
 
 impl<M: Copy> Cells<M> {
-    /// where to add a message to a node of this thread that arrives at `time`. none if it has to
-    /// be `put_off`
+    /// the slot for a message to a part on this thread that arrives at `time`, and the time from
+    /// which on it is another. none if the message has to be `put_off`
     #[inline(always)]
-    pub(super) fn near(&mut self, place: u32, time: u64) -> Option<&mut Vec<Delivery<M>>> {
+    pub(super) fn near(&mut self, place: u32, time: u64) -> Option<(u32, u64)> {
         let cell = &mut self.cells[place as usize];
-        let pass = self.calendar.bounds.pass_of(cell.lag, time);
+        let bounds = self.calendar.bounds;
+        let pass = bounds.pass_of(cell.lag, time);
         let last = cell.items.len() - 1;
         if pass - self.now.pass >= last as u64 {
             return None;
         }
-        let items = &mut cell.items[pass as usize & last];
+        let slot = pass as usize & last;
+        if cell.items[slot].is_empty() {
+            self.calendar.add(place, pass);
+        }
+        let (_, until) = bounds.now(pass).window(bounds.base, cell.lag);
+        Some((slot as u32, until + 1))
+    }
+
+    /// where a message for this slot of a part is written
+    #[inline(always)]
+    pub(super) fn room(&mut self, place: u32, slot: u32) -> &mut Vec<Delivery<M>> {
+        let cell = &mut self.cells[place as usize];
+        let items = &mut cell.items[slot as usize];
         if items.len() == items.capacity() {
-            if items.is_empty() {
-                self.calendar.add(place, pass);
-            }
             self.free.widen(items, cell.size);
         }
-        Some(items)
+        items
     }
 
     pub(super) fn push(&mut self, place: u32, item: Delivery<M>) {
         match self.near(place, item.time.as_ps()) {
-            Some(items) => items.push(item),
+            Some((slot, _)) => self.room(place, slot).push(item),
             None => self.put_off(place, item),
         }
     }
@@ -184,9 +194,9 @@ impl<M: Copy> Cells<M> {
         self.calendar.soonest(pass).into_iter().chain(far).min()
     }
 
-    /// begins the visit of a node: the first and the last time that it is for, and the messages
+    /// begins the visit of a part: the first and the last time that it is for, and the messages
     /// of these. `until`: when the run ends, which may be within the pass, or before it for this
-    /// node, and then there is no visit
+    /// part, and then there is no visit
     #[inline(always)]
     pub(super) fn open(&mut self, place: u32, until: u64) -> Option<Visit<M>> {
         let cell = &mut self.cells[place as usize];
@@ -205,7 +215,7 @@ impl<M: Copy> Cells<M> {
         Some(((from, last.min(until)), items))
     }
 
-    /// ends it. `next`: when the node has something to do if no message comes. `items`: from
+    /// ends it. `next`: when the part has something to do if no message comes. `items`: from
     /// `open`, for its memory
     #[inline(always)]
     pub(super) fn close(&mut self, place: u32, next: u64, items: Vec<Delivery<M>>) {
@@ -247,13 +257,13 @@ impl<M: Copy> Cells<M> {
         }
     }
 
-    /// the node has an input at `time`. between runs
+    /// the part has an input at `time`. between runs
     pub(super) fn expect(&mut self, place: u32, time: u64) {
         let next = &mut self.cells[place as usize].next;
         *next = time.min(*next);
     }
 
-    /// the node gets nothing more
+    /// the part gets nothing more
     pub(super) fn silence(&mut self, place: u32) {
         let cell = &mut self.cells[place as usize];
         cell.items.fill_with(Vec::new);
@@ -271,7 +281,7 @@ impl<M: Copy> Cells<M> {
     }
 }
 
-/// all that is to come, least first: messages, and nodes that have something to do
+/// all that is to come, least first: messages, and parts that have something to do
 #[derive(Clone)]
 pub(super) struct Queue<M> {
     pending: BinaryHeap<Waiting<M>>,
@@ -281,7 +291,7 @@ pub(super) struct Queue<M> {
 #[derive(Clone)]
 struct Waiting<M> {
     time: u64,
-    node: u32,
+    part: u32,
     /// in the order pushed, which for one edge is the order sent
     order: u64,
     item: Option<Delivery<M>>,
@@ -295,44 +305,44 @@ impl<M: Copy> Queue<M> {
         }
     }
 
-    fn add(&mut self, time: u64, node: u32, item: Option<Delivery<M>>) {
+    fn add(&mut self, time: u64, part: u32, item: Option<Delivery<M>>) {
         self.pushed += 1;
         self.pending.push(Waiting {
             time,
-            node,
+            part,
             order: self.pushed,
             item,
         });
     }
 
-    pub(super) fn push(&mut self, node: u32, item: Delivery<M>) {
-        self.add(item.time.as_ps(), node, Some(item));
+    pub(super) fn push(&mut self, part: u32, item: Delivery<M>) {
+        self.add(item.time.as_ps(), part, Some(item));
     }
 
-    /// the node has something to do at `time`
-    pub(super) fn wake(&mut self, node: u32, time: u64) {
-        self.add(time, node, None);
+    /// the part has something to do at `time`
+    pub(super) fn wake(&mut self, part: u32, time: u64) {
+        self.add(time, part, None);
     }
 
-    /// time and node of the least
+    /// time and part of the least
     pub(super) fn peek(&self) -> Option<(u64, u32)> {
-        self.pending.peek().map(|least| (least.time, least.node))
+        self.pending.peek().map(|least| (least.time, least.part))
     }
 
-    /// drops what is no longer so from the front. `next`: by node, when it has something to do
+    /// drops what is no longer so from the front. `next`: by part, when it has something to do
     pub(super) fn forget(&mut self, next: &[u64]) {
         while let Some(least) = self.pending.peek()
             && least.item.is_none()
-            && next[least.node as usize] != least.time
+            && next[least.part as usize] != least.time
         {
             self.pending.pop();
         }
     }
 
-    /// puts the messages to `node` at `time` in `items`, in the order it gets them
-    pub(super) fn take(&mut self, time: u64, node: u32, items: &mut Vec<Delivery<M>>) {
+    /// puts the messages to `part` at `time` in `items`, in the order it gets them
+    pub(super) fn take(&mut self, time: u64, part: u32, items: &mut Vec<Delivery<M>>) {
         items.clear();
-        while self.peek() == Some((time, node)) {
+        while self.peek() == Some((time, part)) {
             items.extend(self.pending.pop().and_then(|least| least.item));
         }
         if items.len() > 1 {
@@ -344,7 +354,7 @@ impl<M: Copy> Queue<M> {
 
 impl<M> Waiting<M> {
     fn key(&self) -> (u64, u32, u64) {
-        (self.time, self.node, self.order)
+        (self.time, self.part, self.order)
     }
 }
 

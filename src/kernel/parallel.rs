@@ -8,10 +8,10 @@ use super::calendar::Calendar;
 use super::cells::{Cells, NEVER};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
-use super::error::{InputError, Violation};
+use super::error::{InputError, Rule, Violation};
 use super::inbox::{Inbox, Order as InOrder};
-use super::inputs::{Inputs, instant};
-use super::node::{Away, Entry, Mail, Node, NodeId, Outbox, OutboxOf};
+use super::inputs::{Inputs, instant, own_parts};
+use super::node::{At, Away, Entry, Mail, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
 use super::trace::Sink;
@@ -25,8 +25,10 @@ use std::thread;
 pub struct Parallel<N: Node> {
     /// one per thread
     crews: Vec<Crew<N>>,
-    /// per node: its thread, and its place there
+    /// per part: its thread, and its place there. those of a node next to each other
     home: Arc<[(u32, u32)]>,
+    /// per node, its first part
+    first: Arc<[u32]>,
     phases: usize,
     step: u64,
     stopped: Option<Violation>,
@@ -34,6 +36,7 @@ pub struct Parallel<N: Node> {
 
 /// the nodes of one thread
 struct Crew<N: Node> {
+    nodes: Vec<N>,
     /// by place
     seats: Vec<Seat<N>>,
     out: OutboxOf<N>,
@@ -41,17 +44,19 @@ struct Crew<N: Node> {
     /// for its memory
     order: InOrder,
     /// the first here
-    violation: Option<Violation>,
+    broken: Option<Broken>,
 }
 
-/// a node, and what a visit needs beside what is to come to it
+/// a violation, with its part
+type Broken = (u64, Part, Rule);
+
+/// a part, and what a visit needs beside what is to come to it
 struct Seat<N: Node> {
-    node: N,
-    id: NodeId,
-    /// how many edges lead to it
+    /// which of `Crew::nodes`
+    node: u32,
+    /// how many edges lead to that
     fan_in: u32,
-    /// for `Outbox::begin`
-    edges: (u32, u32),
+    at: At,
     /// those not yet given, and the time of the first. `NEVER`: none
     inputs: VecDeque<(u64, N::Input)>,
     input: u64,
@@ -77,10 +82,10 @@ struct Turn {
 
 /// what the threads found in a pass
 struct Report<N: Node> {
-    /// the next pass that visits a node
+    /// the next pass that has a visit
     soonest: Option<u64>,
-    violation: Option<Violation>,
-    /// of the times that every node has passed
+    broken: Option<Broken>,
+    /// of the times that every part has passed
     records: Vec<Entry<N::Record>>,
 }
 
@@ -97,7 +102,8 @@ impl<N: Node> Parallel<N> {
 
     fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
         let mut sealed = inputs.seal();
-        let threads = threads.clamp(1, sealed.nodes.len().max(1));
+        let count = sealed.nodes.len();
+        let threads = threads.clamp(1, count.max(1));
         let plan = plan(&sealed, threads);
         assert!(
             plan.is_safe(&sealed),
@@ -113,21 +119,41 @@ impl<N: Node> Parallel<N> {
         let home: Arc<[(u32, u32)]> = home.into();
         let last = visits.iter().map(|visit| visit.lag).max().unwrap_or(0);
         let mut by_place: Vec<u32> = (0..home.len() as u32).collect();
-        by_place.sort_unstable_by_key(|node| home[*node as usize]);
+        by_place.sort_unstable_by_key(|part| home[*part as usize]);
+        let mut first = Vec::with_capacity(count);
+        first.extend(
+            (0..)
+                .zip(&sealed.parts)
+                .filter_map(|(at, part)| (part.number == 0).then_some(at)),
+        );
         let mut nodes: Vec<Option<N>> = sealed.nodes.drain(..).map(Some).collect();
+        // by node, once it has one: its place among those of its thread, and where its edges begin
+        let mut own: Vec<Option<(u32, u32)>> = vec![None; count];
         let crew = |thread: u32| {
-            let (mut edges, mut seats) = (Edges::default(), Vec::new());
+            let (mut edges, mut here, mut seats) = (Edges::default(), Vec::new(), Vec::new());
             let (mut order, mut far) = (Vec::new(), Vec::new());
-            let here = |node: &&u32| home[**node as usize].0 == thread;
-            for node in by_place.iter().filter(here) {
-                let at = *node as usize;
+            let is_here = |part: &&u32| home[**part as usize].0 == thread;
+            for part in by_place.iter().filter(is_here) {
+                let (at, this) = (*part as usize, sealed.parts[*part as usize]);
+                let node = this.node.0 as usize;
+                let (place, own) = *own[node].get_or_insert_with(|| {
+                    here.extend(nodes[node].take());
+                    (
+                        here.len() as u32 - 1,
+                        edges.node(sealed.edges(this.node), &home),
+                    )
+                });
                 order.push(visits[at]);
                 far.push(ahead[at]);
                 seats.push(Seat {
-                    node: nodes[at].take().expect("each has one place"),
-                    id: NodeId(*node),
-                    fan_in: sealed.fan_in[at],
-                    edges: edges.node(sealed.from(*node), &home),
+                    node: place,
+                    fan_in: sealed.fan_in[node],
+                    at: At {
+                        part: this,
+                        place: home[at].1,
+                        next: sealed.next(*part).map(|next| home[next as usize].1),
+                        edges: own,
+                    },
                     inputs: VecDeque::new(),
                     input: NEVER,
                 });
@@ -136,16 +162,17 @@ impl<N: Node> Parallel<N> {
             let cells = Cells::new(thread, calendar, &far);
             let away = Away::Threads((0..threads).map(|_| Vec::new()).collect());
             Crew {
+                nodes: here,
                 checksums: checksum.then(|| Checksums::new(seats.len())),
                 seats,
                 out: Outbox::new(edges, cells, away),
                 order: InOrder::default(),
-                violation: None,
+                broken: None,
             }
         };
         let mut crews: Vec<Crew<N>> = (0..threads as u32).map(crew).collect();
-        for (time, node, input) in sealed.events {
-            let (thread, place) = home[node as usize];
+        for (time, part, input) in sealed.events {
+            let (thread, place) = home[part as usize];
             let crew = &mut crews[thread as usize];
             crew.out.cells.expect(place, time);
             crew.seats[place as usize].expect(time, input);
@@ -153,6 +180,7 @@ impl<N: Node> Parallel<N> {
         Parallel {
             crews,
             home,
+            first: first.into(),
             phases,
             step,
             stopped: None,
@@ -191,8 +219,11 @@ impl<N: Node> Parallel<N> {
     /// assert!(both.now() > alone.now());
     /// ```
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
-        let home = self.home.get(node.0 as usize);
-        let (thread, place) = *home.ok_or(InputError::NoSuchNode(node))?;
+        let parts = own_parts(&self.first, self.home.len(), node)?;
+        let number = self.node(node).part(&input);
+        let part = parts.clone().nth(number as usize);
+        let part = part.ok_or(InputError::NoSuchPart(Part { node, number }))?;
+        let (thread, place) = self.home[part];
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
@@ -221,13 +252,14 @@ impl<N: Node> Parallel<N> {
     }
 
     pub fn node(&self, id: NodeId) -> &N {
-        let (thread, place) = self.home[id.0 as usize];
-        &self.crews[thread as usize].seats[place as usize].node
+        let (thread, place) = self.home[self.first[id.0 as usize] as usize];
+        let crew = &self.crews[thread as usize];
+        &crew.nodes[crew.seats[place as usize].node as usize]
     }
 
     /// in the order added
     pub fn nodes(&self) -> impl Iterator<Item = &N> {
-        (0..self.home.len() as u32).map(|id| self.node(NodeId(id)))
+        (0..self.first.len() as u32).map(|id| self.node(NodeId(id)))
     }
 
     /// `None` unless made by `with_checksum`
@@ -250,7 +282,7 @@ impl<N: Node> Parallel<N> {
         self.phases
     }
 
-    /// the simulated time that a pass takes every node further
+    /// the simulated time that a pass takes every part further
     pub fn lookahead(&self) -> Duration {
         Duration::from_ps(self.step)
     }
@@ -275,6 +307,7 @@ where
         for crew in &mut self.crews {
             crew.out.recording = sink.keeps();
             crew.out.cells.restart(first.as_ps());
+            crew.out.edges.restart();
         }
         let turn = Turn {
             pass: 0,
@@ -290,7 +323,11 @@ where
             report.records.append(&mut crew.out.records);
         }
         report.write(sink);
-        self.stopped = report.violation;
+        self.stopped = report.broken.map(|(time, part, rule)| Violation {
+            time: Time::from_ps(time),
+            node: part.node,
+            rule,
+        });
         self.stopped.map_or(Ok(()), Err)
     }
 }
@@ -303,20 +340,21 @@ where
 {
     fn clone(&self) -> Parallel<N> {
         let seat = |seat: &Seat<N>| Seat {
-            node: seat.node.clone(),
             inputs: seat.inputs.clone(),
             ..*seat
         };
         let crew = |crew: &Crew<N>| Crew {
+            nodes: crew.nodes.clone(),
             seats: crew.seats.iter().map(seat).collect(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
             order: InOrder::default(),
-            violation: crew.violation,
+            broken: crew.broken,
         };
         Parallel {
             crews: self.crews.iter().map(crew).collect(),
             home: self.home.clone(),
+            first: self.first.clone(),
             phases: self.phases,
             step: self.step,
             stopped: self.stopped,
@@ -418,15 +456,16 @@ impl<N: Node> Crew<N> {
         }
     }
 
-    /// has the node do all that is due in the pass in progress, up to and including `until`
+    /// has a part do all that is due in the pass in progress, up to and including `until`
     #[inline(always)]
     fn visit(&mut self, place: u32, until: u64) {
         let Crew {
+            nodes,
             seats,
             out,
             checksums,
             order,
-            violation,
+            broken,
         } = self;
         let at = place as usize;
         let seat = &mut seats[at];
@@ -434,18 +473,14 @@ impl<N: Node> Crew<N> {
             return;
         };
         let (inputs, given) = (&mut seat.inputs, (&mut items[..], seat.fan_in));
-        let mut inbox = Inbox::new((from, limit), (inputs, seat.input), given, order);
+        let (part, times) = (seat.at.part.number, (from, limit));
+        let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);
-        out.begin(from, seat.id, seat.edges);
-        let next = seat.node.visit(&mut inbox, out).as_ps();
+        out.begin(from, seat.at);
+        let next = nodes[seat.node as usize].visit(&mut inbox, out).as_ps();
         if let Some((time, rule)) = out.broken.take() {
-            let broken = Violation {
-                time: Time::from_ps(time),
-                node: seat.id,
-                rule,
-            };
-            *violation = first(*violation, Some(broken));
+            *broken = first(*broken, Some((time, seat.at.part, rule)));
             out.cells.silence(place);
             seat.inputs.clear();
             seat.input = NEVER;
@@ -467,7 +502,7 @@ impl<N: Node> Crew<N> {
         let covered = cells.calendar.bounds.covered(turn.pass);
         let soonest = cells.soonest(turn.pass + 1);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
-        report.violation = first(report.violation, self.violation);
+        report.broken = first(report.broken, self.broken);
         if let Some(covered) = covered {
             let passed = |entry: &mut Entry<N::Record>| entry.0 <= covered;
             (report.records).extend(self.out.records.extract_if(.., passed));
@@ -477,9 +512,7 @@ impl<N: Node> Crew<N> {
     /// what follows the pass, from the reports of all threads
     fn next(&mut self, turn: Turn, report: &mut Report<N>) -> Turn {
         let bounds = self.out.cells.calendar.bounds;
-        let until = (report.violation).map_or(turn.until, |violation| {
-            turn.until.min(violation.time.as_ps())
-        });
+        let until = (report.broken).map_or(turn.until, |(time, ..)| turn.until.min(time));
         let soonest = report.soonest.take();
         let next = soonest.filter(|pass| bounds.covered(pass - 1) < Some(until));
         Turn {
@@ -491,29 +524,30 @@ impl<N: Node> Crew<N> {
 }
 
 /// the one `Sequential` meets first
-fn first(a: Option<Violation>, b: Option<Violation>) -> Option<Violation> {
-    let when = |violation: &Violation| (violation.time, violation.node);
-    a.into_iter().chain(b).min_by_key(when)
+fn first(a: Option<Broken>, b: Option<Broken>) -> Option<Broken> {
+    a.into_iter()
+        .chain(b)
+        .min_by_key(|(time, part, _)| (*time, *part))
 }
 
 impl<N: Node> Report<N> {
     fn new() -> Report<N> {
         Report {
             soonest: None,
-            violation: None,
+            broken: None,
             records: Vec::new(),
         }
     }
 
     /// hands the records to `sink` in the order of `Sequential`, those before the violation
     fn write(&mut self, sink: &mut impl Sink<N::Record>) {
-        // stable: the records of a node are from one thread, those of a lane in order
+        // stable: the records of a part are from one thread, those of a lane in order
         self.records
-            .sort_by_key(|(time, node, lane, _)| (*time, *node, *lane));
-        let end = (self.violation).map(|violation| (violation.time.as_ps(), violation.node));
-        for (time, node, _, record) in self.records.drain(..) {
-            if end.is_none_or(|end| (time, node) < end) {
-                sink.record(Time::from_ps(time), node, record);
+            .sort_by_key(|(time, part, lane, _)| (*time, *part, *lane));
+        let end = self.broken.map(|(time, part, _)| (time, part));
+        for (time, part, _, record) in self.records.drain(..) {
+            if end.is_none_or(|end| (time, part) < end) {
+                sink.record(Time::from_ps(time), part.node, record);
             }
         }
     }

@@ -29,7 +29,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 ## 2. Same inputs, same run
 
-- Node sees its state and what comes in, nothing else. Where a visit ends leaves no trace: 2 in a row = 1 that goes as far. `Handler` keeps to it by itself. Node that takes its messages in another order = test beside one that takes them in order.
+- Node sees its state and what comes in, nothing else. Where a visit ends leaves no trace: 2 in a row = 1 that goes as far. `Handler` keeps to it by itself. Node that takes its messages in another order = test beside one that takes them in order. Part of a node (`Inputs::divide`) = shares nothing that changes with the others.
 - Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.

@@ -363,7 +363,13 @@ pub struct Port {
 impl Transmitter {
     /// `behind`: bytes that stay queued
     #[inline(always)]
-    fn transmit(&mut self, now: Time, queued: &Queued, behind: u64, out: &mut impl Wire) {
+    fn transmit(
+        &mut self,
+        now: Time,
+        (packet, headers): (&Packet<()>, Slot),
+        behind: u64,
+        out: &mut impl Wire,
+    ) {
         let hop = |packet: &Packet<()>| Hop {
             now,
             port: self.number,
@@ -374,8 +380,7 @@ impl Transmitter {
             queue_length: behind,
             tx_bytes: self.counters.bytes,
         };
-        out.departs(hop, queued);
-        let Queued { packet, headers } = queued;
+        out.departs(hop, packet, headers);
         let bytes = u64::from(packet.bytes);
         let (speed, preamble) = (self.link.speed, u64::from(self.link.preamble));
         let sent = speed.time(preamble + bytes);
@@ -390,7 +395,7 @@ impl Transmitter {
         (self.on_wire, self.class) = (packet.bytes, packet.class);
         // a corrupted packet takes its time on the wire all the same
         if !whole {
-            out.free(*headers);
+            out.free(headers);
             return out.lost(now, || Loss::Corrupted {
                 dst: packet.dst,
                 src: packet.src,
@@ -401,7 +406,7 @@ impl Transmitter {
             true => begins + speed.time(preamble + u64::from(self.head)),
             false => self.until,
         };
-        let (frame, headers) = (Frame::Packet(*packet), Some(*headers));
+        let (frame, headers) = (Frame::Packet(*packet), Some(headers));
         let times = (now, heard + self.link.delay);
         out.send(times, OutEdge(self.number), &frame, headers);
     }
@@ -520,11 +525,11 @@ impl Port {
     pub(super) fn admit(
         &mut self,
         now: Time,
-        arrival: &Queued,
+        (packet, headers): (&Packet<()>, Slot),
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let Packet { class, bytes, .. } = arrival.packet;
+        let Packet { class, bytes, .. } = *packet;
         // checked while the port is idle too: a class it lacks is a mistake in the set-up,
         // and would otherwise show as drops under load
         assert!(
@@ -535,18 +540,19 @@ impl Port {
             && !self.armed
             && (!self.is_held(class) || self.passes(now, usize::from(class), bytes))
         {
-            self.tx.transmit(now, arrival, self.queued, out);
+            (self.tx).transmit(now, (packet, headers), self.queued, out);
             return Admission::Accepted;
         }
         if self.down().is_some_and(|down| down.drops(now)) {
-            return self.lose(now, arrival, out);
+            return self.lose(now, (packet, headers), out);
         }
         let plain = self.queues[usize::from(class)].config.marking.is_none();
         if plain && self.fits(now, (class, bytes), &limit) {
-            self.push(now, arrival, out);
+            self.push(now, (packet, headers), out);
             return Admission::Accepted;
         }
-        self.admit_with_care(now, *arrival, &limit, out)
+        let packet = *packet;
+        self.admit_with_care(now, Queued { packet, headers }, &limit, out)
     }
 
     /// where a queue marks, or has no room
@@ -562,20 +568,21 @@ impl Port {
         if !self.fits(now, (class, bytes), limit) {
             admission = self.make_room(now, &mut arrival, limit, out);
             if admission == Admission::Dropped {
-                return self.lose(now, &arrival, out);
+                return self.lose(now, (&arrival.packet, arrival.headers), out);
             }
         }
         let found = self.found(now, arrival.packet.class);
         self.mark(now, MarkAt::Enqueue, found, &mut arrival.packet);
-        self.push(now, &arrival, out);
+        self.push(now, (&arrival.packet, arrival.headers), out);
         admission
     }
 
     #[inline(always)]
-    fn push(&mut self, now: Time, queued: &Queued, out: &mut impl Wire) {
-        let Packet { class, bytes, .. } = queued.packet;
+    fn push(&mut self, now: Time, (packet, headers): (&Packet<()>, Slot), out: &mut impl Wire) {
+        let Packet { class, bytes, .. } = *packet;
         let queue = &mut self.queues[usize::from(class)];
-        queue.packets.push_back(*queued);
+        let packet = *packet;
+        queue.packets.push_back(Queued { packet, headers });
         queue.bytes += u64::from(bytes);
         self.queued += u64::from(bytes);
         self.waiting |= 1 << class;
@@ -605,7 +612,7 @@ impl Port {
                 match ranks.max_by_key(|(_, rank)| *rank) {
                     Some((last, greatest)) if greatest > rank => {
                         let evicted = self.remove(class, last);
-                        self.lose(now, &evicted, out);
+                        self.lose(now, (&evicted.packet, evicted.headers), out);
                     }
                     _ => return Admission::Dropped,
                 }
@@ -711,7 +718,8 @@ impl Port {
             let bytes = u64::from(first.packet.bytes);
             queue.bytes -= bytes;
             self.queued -= bytes;
-            self.tx.transmit(now, first, self.queued, out);
+            let sent = (&first.packet, first.headers);
+            self.tx.transmit(now, sent, self.queued, out);
             queue.packets.pop_front();
             if queue.packets.is_empty() {
                 queue.packets.clear();
@@ -735,7 +743,8 @@ impl Port {
         let mut queued = self.remove(class, next);
         let left = self.queues[usize::from(class)].bytes;
         self.mark(now, MarkAt::Dequeue, left, &mut queued.packet);
-        self.tx.transmit(now, &queued, self.queued, out);
+        let sent = (&queued.packet, queued.headers);
+        self.tx.transmit(now, sent, self.queued, out);
     }
 
     /// the class that sends next, where strict priority alone may not say
@@ -922,7 +931,7 @@ impl Port {
             for class in 0..self.queues.len() {
                 self.queues[class].bytes = 0;
                 for queued in std::mem::take(&mut self.queues[class].packets) {
-                    self.lose(now, &queued, out);
+                    self.lose(now, (&queued.packet, queued.headers), out);
                 }
             }
         }
@@ -1088,10 +1097,14 @@ impl Port {
         bytes > kmin && (bytes > kmax || ramp())
     }
 
-    fn lose(&mut self, now: Time, queued: &Queued, out: &mut impl Wire) -> Admission {
-        let Queued { packet, headers } = queued;
+    fn lose(
+        &mut self,
+        now: Time,
+        (packet, headers): (&Packet<()>, Slot),
+        out: &mut impl Wire,
+    ) -> Admission {
         self.tx.counters.dropped += 1;
-        out.free(*headers);
+        out.free(headers);
         out.lost(now, || Loss::Dropped {
             dst: packet.dst,
             src: packet.src,

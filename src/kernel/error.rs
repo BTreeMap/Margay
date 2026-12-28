@@ -1,6 +1,6 @@
 //! what the kernel refuses: bad input before a run, a broken rule during one
 
-use super::node::{NodeId, OutEdge};
+use super::node::{NodeId, OutEdge, Part};
 use super::time::{Duration, Time};
 use std::error::Error;
 use std::fmt;
@@ -9,6 +9,9 @@ use std::fmt;
 #[non_exhaustive]
 pub enum InputError {
     NoSuchNode(NodeId),
+    NoSuchPart(Part),
+    /// too late to divide it
+    HasEdges(NodeId),
     ZeroDelay {
         from: NodeId,
         to: NodeId,
@@ -33,6 +36,8 @@ pub struct Violation {
 #[non_exhaustive]
 pub enum Rule {
     NoSuchEdge(OutEdge),
+    /// the last part of a node passes a message on
+    NoNextPart,
     ShortDelay {
         edge: OutEdge,
         delay: Duration,
@@ -56,6 +61,12 @@ impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             InputError::NoSuchNode(node) => write!(f, "no node {}", node.0),
+            InputError::NoSuchPart(part) => {
+                write!(f, "node {} has no part {}", part.node.0, part.number)
+            }
+            InputError::HasEdges(node) => {
+                write!(f, "node {} has edges, and is divided before that", node.0)
+            }
             InputError::ZeroDelay { from, to } => {
                 write!(f, "edge from node {} to node {} has no delay", from.0, to.0)
             }
@@ -78,6 +89,7 @@ impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Rule::NoSuchEdge(edge) => write!(f, "no outgoing edge {}", edge.0),
+            Rule::NoNextPart => write!(f, "message passed on by the last part"),
             Rule::ShortDelay {
                 edge,
                 delay,

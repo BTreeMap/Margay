@@ -1,154 +1,226 @@
-//! a node whose parts share nothing does all of one part before the next. it is then the node
-//! that handles one event after the other, whatever the visits
+//! a node of groups that share nothing can do all of one group before the next, and can be
+//! taken in parts. it is then the node that handles one event after the other, whatever the
+//! visits
 
 mod common;
 
 use common::Both;
 use margay::kernel::{
-    Checksum, Delivery, Duration, EffectsOf, Events, Handler, Inbox, InboxOf, Inputs, Node, NodeId,
-    OutEdge, OutboxOf, Time,
+    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, OutEdge, OutboxOf, Parallel,
+    Part, Rule, Time, Violation,
 };
 use std::convert::Infallible;
 
-const PARTS: u32 = 5;
+const GROUPS: u32 = 5;
 const LEAST: Duration = Duration::from_ns(50);
 
-/// each part mixes what comes for it into one number, and passes that on over its own edge
+/// a group mixes what comes for it into one number, and sends that on over its own edge
 #[derive(Clone)]
-struct Parts([u64; PARTS as usize]);
+struct Groups {
+    numbers: [u64; GROUPS as usize],
+    /// it goes group by group where it can
+    divides: bool,
+    parts: u32,
+}
 
-/// which part it is for is in its number, as is how far it still goes
-type Number = u64;
+#[derive(Clone, Copy, Hash)]
+struct Token {
+    /// that it is for: of the level of the group that sends it, or a higher one
+    group: u32,
+    /// how far it still goes
+    hops: u32,
+    number: u64,
+}
+
+fn level(group: u32) -> u32 {
+    group / 2
+}
 
 fn mix(a: u64, b: u64) -> u64 {
     let x = (a ^ b).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     x ^ x >> 29
 }
 
-fn part(number: Number) -> u32 {
-    (number % u64::from(PARTS)) as u32
-}
-
-/// when it passes on what, after `now`
-type Sends = Option<(Time, Number)>;
-
-impl Parts {
-    fn heard(&mut self, now: Time, from: u32, number: Number) -> (u64, Sends) {
-        let state = &mut self.0[part(number) as usize];
-        *state = mix(*state, number ^ now.as_ps() ^ u64::from(from));
-        // the delay is that of the edge, so that nothing overtakes
-        let goes_on = number >> 60 > 0;
-        let next = (*state >> 4) | ((number >> 60).saturating_sub(1) << 60);
-        (*state, goes_on.then_some((now + LEAST, next)))
+impl Groups {
+    /// each level is a part, as far as there are parts
+    fn part_of(&self, group: u32) -> u32 {
+        level(group).min(self.parts - 1)
     }
-}
 
-/// in order
-impl Handler for Parts {
-    type Message = Number;
-    type Body = Infallible;
-    type Timer = Infallible;
-    type Input = Number;
-    type Record = (u32, u64);
-
-    fn message(&mut self, delivery: &Delivery<Number>, out: &mut EffectsOf<Parts>) {
-        let (from, number) = (delivery.from.0, delivery.message);
-        let (state, sends) = self.heard(delivery.time, from, number);
-        let part = part(number);
-        // as the other does, in the lane of the part
-        out.outbox().record(delivery.time, part, || (part, state));
-        if let Some((at, next)) = sends {
-            let edge = OutEdge(part);
-            out.outbox().send((delivery.time, at), edge, &next, None);
+    fn hear(&mut self, now: Time, from: u32, token: Token, out: &mut OutboxOf<Groups>) {
+        let group = token.group;
+        let number = &mut self.numbers[group as usize];
+        *number = mix(*number, token.number ^ now.as_ps() ^ u64::from(from));
+        let number = *number;
+        // in the lane of the group: the groups do not take turns in time
+        out.record(now, group, || (group, number));
+        let lowest = 2 * level(group);
+        if let Some(hops) = token.hops.checked_sub(1) {
+            let group = lowest + (number >> 40) as u32 % (GROUPS - lowest);
+            let next = Token {
+                group,
+                hops,
+                number,
+            };
+            // the delay is that of the edge, so that nothing overtakes
+            out.send((now, now + LEAST), OutEdge(token.group), &next, None);
         }
     }
 
-    fn timer(&mut self, _: Time, timer: Infallible, _: &mut EffectsOf<Parts>) {
-        match timer {}
-    }
-
-    fn input(&mut self, now: Time, number: Number, out: &mut EffectsOf<Parts>) {
-        for edge in 0..PARTS {
-            let next = mix(number, edge.into()) >> 4 | 15 << 60;
-            out.send(OutEdge(edge), LEAST, next, None);
+    fn take(&mut self, part: u32, delivery: &Delivery<Token>, out: &mut OutboxOf<Groups>) {
+        let token = delivery.message;
+        if self.part_of(token.group) > part {
+            return out.pass_on(delivery);
         }
-        let _ = now;
+        assert_eq!(self.part_of(token.group), part);
+        self.hear(delivery.time, delivery.from.0, token, out);
     }
 }
 
-/// part by part
-#[derive(Clone)]
-struct Apart(Events<Parts>);
-
-impl Node for Apart {
-    type Message = Number;
+impl Node for Groups {
+    type Message = Token;
     type Body = Infallible;
-    type Input = Number;
+    type Input = Token;
     type Record = (u32, u64);
 
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
-        if !inbox.can_divide() {
-            return self.0.visit(inbox, out);
-        }
-        inbox.divide(PARTS, |_, number| part(*number));
-        for group in 0..PARTS {
-            for delivery in Inbox::group(inbox, group) {
-                let number = delivery.message;
-                assert_eq!(part(number), group);
-                let (state, sends) = (self.0.handler).heard(delivery.time, delivery.from.0, number);
-                out.record(delivery.time, group, || (group, state));
-                if let Some((at, next)) = sends {
-                    out.send((delivery.time, at), OutEdge(group), &next, None);
+        let part = inbox.part();
+        if self.divides && inbox.can_divide(GROUPS) {
+            inbox.divide(GROUPS, |_, token| token.group);
+            for group in 0..GROUPS {
+                for delivery in inbox.group(group) {
+                    assert_eq!(delivery.message.group, group);
+                    self.take(part, delivery, out);
                 }
             }
+            return Time::MAX;
         }
-        Time::MAX
+        inbox.sort();
+        loop {
+            if inbox.next_input() <= inbox.next_message() {
+                let Some((now, token)) = inbox.input() else {
+                    return Time::MAX;
+                };
+                self.hear(now, u32::MAX, token, out);
+            } else if let Some(delivery) = inbox.message() {
+                self.take(part, delivery, out);
+            }
+        }
+    }
+
+    fn part(&self, token: &Token) -> u32 {
+        self.part_of(token.group)
     }
 }
 
-/// `nodes` of them, each with an edge from every part to a node of its own choice
-fn inputs<N: Node<Input = Number>>(nodes: u32, node: impl Fn(Parts) -> N) -> Inputs<N> {
+/// `nodes` of them, each with an edge from every group to a node of its own choice
+fn inputs(nodes: u32, divides: bool, parts: u32) -> Inputs<Groups> {
     let mut inputs = Inputs::new();
+    let node = |number: u32| Groups {
+        numbers: [number.into(); GROUPS as usize],
+        divides,
+        parts,
+    };
     for number in 0..nodes {
-        let state = [u64::from(number); PARTS as usize];
-        inputs.node(node(Parts(state))).unwrap();
+        let id = inputs.node(node(number)).unwrap();
+        inputs.divide(id, parts).unwrap();
     }
     for from in 0..nodes {
-        for part in 0..PARTS {
-            let to = NodeId((from * 7 + part * 3 + 1) % nodes);
-            inputs.edge(NodeId(from), to, LEAST).unwrap();
+        for group in 0..GROUPS {
+            let to = NodeId((from * 7 + group * 3 + 1) % nodes);
+            let number = node(from).part_of(group);
+            let ends = [NodeId(from), to].map(|node| Part { node, number });
+            inputs.edge(ends[0], ends[1], LEAST).unwrap();
         }
         for nth in 0..20 {
             let at = Time::ZERO + Duration::from_ps(u64::from(nth * 1_700 + from % 3));
-            inputs
-                .event(at, NodeId(from), u64::from(from * 100 + nth))
-                .unwrap();
+            let token = Token {
+                group: nth % GROUPS,
+                hops: 15,
+                number: u64::from(from * 100 + nth),
+            };
+            inputs.event(at, NodeId(from), token).unwrap();
         }
     }
     inputs
 }
 
-type Seen = (u32, u64);
+type Trace = Vec<(Time, NodeId, (u32, u64))>;
 
-fn run<N>(inputs: Inputs<N>) -> (Vec<(Time, NodeId, Seen)>, Option<Checksum>)
-where
-    N: Node<Input = Number, Record = Seen, Body = Infallible> + Clone + Send,
-    N::Message: Send,
-{
+fn run(inputs: Inputs<Groups>) -> (Trace, u64) {
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::ZERO + Duration::from_ns(333), &mut trace)
         .unwrap();
     run.run(Time::MAX, &mut trace).unwrap();
-    (trace, run.checksum())
+    (trace, run.events())
 }
 
 #[test]
-fn part_by_part_is_in_order() {
+fn group_by_group_and_part_by_part_is_in_order() {
     for nodes in [1, 2, 9, 40] {
-        let in_order = run(inputs(nodes, Events::new));
-        let apart = run(inputs(nodes, |parts| Apart(Events::new(parts))));
-        assert!(in_order.0.len() > 1_000);
-        assert!(in_order == apart, "{nodes} nodes");
+        let in_order = run(inputs(nodes, false, 1));
+        assert!(in_order.0.len() > 300, "{} records", in_order.0.len());
+        for (divides, parts) in [(true, 1), (false, 2), (true, 2), (false, 3), (true, 3)] {
+            let other = run(inputs(nodes, divides, parts));
+            assert!(in_order == other, "{nodes} nodes in {parts} parts");
+        }
     }
+}
+
+/// a rack: two hosts at a switch, and one more switch behind it. `parts`: of the first one
+fn rack(parts: u32) -> Inputs<Groups> {
+    let mut inputs = Inputs::new();
+    let mut node = |parts| {
+        let numbers = [0; GROUPS as usize];
+        let id = inputs.node(Groups {
+            numbers,
+            divides: true,
+            parts,
+        });
+        inputs.divide(id.unwrap(), parts).unwrap();
+        id.unwrap()
+    };
+    let (leaf, hosts, spine) = (node(parts), [node(1), node(1)], node(1));
+    let [up, down] = [0, parts - 1].map(|number| Part { node: leaf, number });
+    let (long, short) = (Duration::from_ns(400), Duration::from_ns(10));
+    for host in hosts {
+        inputs.edge(host, up, long).unwrap();
+        inputs.edge(down, host, long).unwrap();
+    }
+    inputs.edge(up, spine, short).unwrap();
+    inputs.edge(spine, down, short).unwrap();
+    inputs
+}
+
+#[test]
+fn a_loop_that_no_message_takes_does_not_shorten_a_pass() {
+    let lookahead = |parts| Parallel::new(rack(parts), 1).lookahead();
+    assert_eq!(lookahead(1), Duration::from_ns(20));
+    assert_eq!(lookahead(2), Duration::from_ns(800));
+}
+
+#[test]
+fn a_part_has_its_own_edges() {
+    let mut inputs = rack(2);
+    let leaf = NodeId(0);
+    let part = Part {
+        node: leaf,
+        number: 2,
+    };
+    let refused = inputs.edge(part, leaf, LEAST);
+    assert_eq!(refused, Err(InputError::NoSuchPart(part)));
+    assert_eq!(inputs.divide(leaf, 3), Err(InputError::HasEdges(leaf)));
+    // the token is for the first part, and its group has the edge of the second
+    let token = |group| Token {
+        group,
+        hops: 1,
+        number: 0,
+    };
+    inputs.event(Time::ZERO, leaf, token(0)).unwrap();
+    let broken = Both::new(inputs).run(Time::MAX, &mut ());
+    let rule = Rule::NoSuchEdge(OutEdge(0));
+    let time = Time::ZERO;
+    let node = leaf;
+    assert_eq!(broken, Err(Violation { time, node, rule }));
 }

@@ -4,7 +4,7 @@ use super::app::{Application, Host};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Frame, Headers, Packet};
-use super::port::{Admission, Outage, Port, Queued};
+use super::port::{Admission, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, PortTimer, Record, RecordOf, Wire};
 use crate::kernel::{
@@ -530,7 +530,7 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
     fn enqueue(&mut self, port: u32, packet: Packet<HeadersOf<T::Header, S>>) -> Admission {
         let (packet, headers) = packet.take();
         let headers = self.out.bodies().put(headers);
-        let packet = &Queued { packet, headers };
+        let packet = (&packet, headers);
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
         match credits {

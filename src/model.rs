@@ -34,6 +34,7 @@ pub mod tcp;
 mod topology;
 mod turns;
 pub mod uet;
+mod uplinks;
 pub mod workload;
 
 pub use app::{Application, Host, RingAllReduce};
@@ -72,7 +73,6 @@ pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
 use crate::kernel::{Effects, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
-use port::Queued;
 use program::HeadersOf;
 use std::convert::Infallible;
 
@@ -151,7 +151,7 @@ trait Wire {
     fn free(&mut self, headers: Slot);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce(&Packet<()>) -> Hop, _packet: &Queued) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Packet<()>) -> Hop, _: &Packet<()>, _headers: Slot) {}
 }
 
 /// a timer of a node that has ports
@@ -258,6 +258,13 @@ where
             Device::Host(host) => host.visit(inbox, out),
             Device::Switch(switch) => switch.visit(inbox, out),
             Device::Ocs(ocs) => ocs.visit(inbox, out),
+        }
+    }
+
+    fn part(&self, input: &Self::Input) -> u32 {
+        match (self, input) {
+            (Device::Switch(switch), Input::LinkDown { port, .. }) => switch.part(*port),
+            _ => 0,
         }
     }
 }

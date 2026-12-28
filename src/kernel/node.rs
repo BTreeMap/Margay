@@ -13,6 +13,21 @@ use std::hash::Hash;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct NodeId(pub u32);
 
+/// of a node, which `Inputs::divide` can give several. what changes in one must not matter to
+/// another
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Part {
+    pub node: NodeId,
+    pub number: u32,
+}
+
+/// the first part, for most nodes the only one
+impl From<NodeId> for Part {
+    fn from(node: NodeId) -> Part {
+        Part { node, number: 0 }
+    }
+}
+
 /// in the order the node's incoming edges were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct InEdge(pub u32);
@@ -35,9 +50,15 @@ pub trait Node {
     /// entry of the trace
     type Record;
 
-    /// does all that is due up to and including `inbox.until()`. returns when the node next has
-    /// something to do if nothing comes in, a later time, and `Time::MAX` for never
+    /// does all that is due at one part (`inbox.part()`) up to and including `inbox.until()`.
+    /// returns when it next has something to do if nothing comes in, a later time, and
+    /// `Time::MAX` for never
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time;
+
+    /// the part that an input is for
+    fn part(&self, _input: &Self::Input) -> u32 {
+        0
+    }
 }
 
 pub type InboxOf<'a, N> = Inbox<'a, <N as Node>::Message, <N as Node>::Input>;
@@ -59,13 +80,24 @@ pub struct Outbox<M, B, R> {
     /// time of the last event, and how many there were
     pub(super) last: u64,
     pub(super) events: u64,
-    /// the node being visited, and the first time that it has not run to before
-    id: NodeId,
+    /// what is being visited, and the first time that it has not run to before
+    at: At,
     began: u64,
 }
 
-/// with its time, its node, and its lane there
-pub(super) type Entry<R> = (u64, NodeId, u32, R);
+/// what an executor knows of a part
+#[derive(Clone, Copy)]
+pub(super) struct At {
+    pub(super) part: Part,
+    /// its place among those of its thread, and that of the next part of the node, if any
+    pub(super) place: u32,
+    pub(super) next: Option<u32>,
+    /// where the edges of its node begin (`Edges::node`)
+    pub(super) edges: u32,
+}
+
+/// with its time, its part, and its lane there
+pub(super) type Entry<R> = (u64, Part, u32, R);
 
 #[derive(Clone)]
 pub(super) enum Away<M, B> {
@@ -89,16 +121,20 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             broken: None,
             last: 0,
             events: 0,
-            id: NodeId(0),
+            at: At {
+                part: NodeId(0).into(),
+                place: 0,
+                next: None,
+                edges: 0,
+            },
             began: 0,
             from: 0,
         }
     }
 
     #[inline(always)]
-    pub(super) fn begin(&mut self, from: u64, id: NodeId, own: (u32, u32)) {
-        self.edges.begin(own);
-        (self.from, self.began, self.id) = (from, from, id);
+    pub(super) fn begin(&mut self, from: u64, at: At) {
+        (self.from, self.began, self.at) = (from, from, at);
     }
 
     /// `message` leaves at `now`, a time of this visit, and arrives at `arrival`: no sooner than
@@ -115,10 +151,11 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         if times.0 < self.from {
             return self.refuse(times, edge);
         }
-        let to = match self.edges.send(edge, times) {
-            Ok(to) => to,
+        let edge = match self.edges.send(&self.at, edge, times) {
+            Ok(edge) => edge,
             Err(rule) => return self.breaks(times.0, rule),
         };
+        let to = edge.to;
         let item = || Delivery {
             time: arrival,
             from: InEdge(to.rank),
@@ -128,10 +165,34 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         if to.thread != self.cells.thread {
             return self.leave(to, item());
         }
+        if times.1 >= edge.until {
+            let Some(next) = self.cells.near(to.place, times.1) else {
+                return self.cells.put_off(to.place, item());
+            };
+            (edge.slot, edge.until) = next;
+        }
         // made where it stays, and not copied there
-        match self.cells.near(to.place, times.1) {
-            Some(items) => items.push(item()),
-            None => self.cells.put_off(to.place, item()),
+        self.cells.room(to.place, edge.slot).push(item());
+    }
+
+    /// hands a message to the next part of the node, which gets it as if it had come there
+    #[inline(never)]
+    pub fn pass_on(&mut self, delivery: &Delivery<M>) {
+        let now = delivery.time.as_ps();
+        let Some(next) = self.at.next else {
+            return self.breaks(now, Rule::NoNextPart);
+        };
+        if now < self.began {
+            self.breaks(now, Rule::Past(delivery.time));
+        }
+        if now < self.from {
+            return;
+        }
+        // it counts once
+        self.events -= 1;
+        match &mut self.away {
+            Away::Queue(queue) => queue.push(next, *delivery),
+            Away::Threads(_) => self.cells.push(next, *delivery),
         }
     }
 
@@ -153,7 +214,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     fn refuse(&mut self, (now, arrival): (u64, u64), edge: OutEdge) {
         let rule = match now < self.began {
             true => Some(Rule::Past(Time::from_ps(arrival))),
-            false => self.edges.send(edge, (now, arrival)).err(),
+            false => (self.edges.send(&self.at, edge, (now, arrival))).err(),
         };
         if let Some(rule) = rule {
             self.breaks(now, rule);
@@ -219,7 +280,8 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     #[inline(always)]
     pub fn record(&mut self, now: Time, lane: u32, record: impl Fn() -> R) {
         if self.recording && self.broken.is_none() {
-            self.records.push((now.as_ps(), self.id, lane, record()));
+            self.records
+                .push((now.as_ps(), self.at.part, lane, record()));
         }
     }
 }

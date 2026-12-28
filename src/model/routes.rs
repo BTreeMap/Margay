@@ -119,6 +119,11 @@ impl Routes {
         &ports[first as usize..][..count as usize]
     }
 
+    /// asked twice for a packet, it says the same
+    pub(super) fn is_by_hash(&self) -> bool {
+        self.multipath == Multipath::Ecmp
+    }
+
     /// the port `packet` leaves at. none if there is no route. `turn`: the last pick under
     /// `Multipath::RoundRobin`
     #[inline(always)]

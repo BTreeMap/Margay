@@ -1,14 +1,17 @@
-//! a switch whose ports share nothing serves each on its own. a program that needs all events
-//! of the switch in order, here one that does nothing, has them in order. every packet fares
-//! the same in both
+//! a switch whose ports share nothing serves each on its own, and the kernel takes it in two
+//! parts where that makes its steps longer. a program that needs all events of the switch in
+//! order, here one that does nothing, has them in order. every packet fares the same in both
 
-use margay::kernel::{Duration, Sequential, Time};
+mod common;
+
+use common::Both;
+use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
     ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp,
-    Network, PortCounters, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport,
+    Network, PortCounters, PortId, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport,
     Trimming, Uet,
 };
 use std::convert::Infallible;
@@ -25,6 +28,17 @@ impl<H> Program<H> for Whole {
     type Record = Infallible;
     type Egress = ();
 }
+
+/// a program that does nothing
+trait Idle<H>:
+    Program<H, Shim = (), Message = Infallible, Timer = Infallible, Input = Infallible>
+    + Program<H, Record = Infallible, Egress = ()>
+    + Send
+{
+}
+
+impl<H> Idle<H> for () {}
+impl<H> Idle<H> for Whole {}
 
 const LINK: Link = ethernet(100, Duration::from_ns(500));
 
@@ -53,13 +67,27 @@ struct Outcome<R> {
     ports: Vec<Vec<PortCounters>>,
 }
 
-fn run<T, S>(network: Network<T, (), S>) -> (u64, Outcome<T::Record>)
+/// step of the kernel, events, outcome
+type Ran<R> = (Duration, u64, Outcome<R>);
+
+/// `far`: hosts take 2 us to send, longer than a packet goes between two switches
+fn run<T, S>(mut network: Network<T, (), S>, far: bool) -> Ran<T::Record>
 where
-    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
-    S: Program<T::Header>,
+    T: MessageHandler<Infallible> + Clone + Send,
+    T::Header: Clone + Send,
+    T::Timer: Clone + Send,
+    T::Record: Clone + Send + PartialEq + Debug,
+    S: Idle<T::Header>,
 {
+    let ports = (0..16).flat_map(|host| [0, 1].map(|port| PortId::Host(HostId(host), port)));
+    for port in ports.filter(|_| far) {
+        if let Ok(link) = network.link_from(port) {
+            link.delay = link.delay + Duration::from_us(2);
+        }
+    }
     let (inputs, nodes) = network.build().unwrap();
-    let mut run = Sequential::new(inputs);
+    let mut run = Both::on(inputs, &[1, 2]);
+    let (_, step) = run.pass();
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let (mut done, mut losses) = (Vec::new(), Vec::new());
@@ -84,13 +112,14 @@ where
         losses,
         ports,
     };
-    (run.events(), outcome)
+    (step, run.events(), outcome)
 }
 
-fn alike<R: PartialEq + Debug>(apart: (u64, Outcome<R>), whole: (u64, Outcome<R>)) {
-    assert_eq!(apart.0, whole.0, "events");
-    assert!(apart.1.done.len() > 10 && !apart.1.losses.is_empty());
-    assert_eq!(apart.1, whole.1);
+fn alike<R: PartialEq + Debug>(far: bool, apart: Ran<R>, whole: Ran<R>) {
+    assert_eq!(apart.0 > whole.0, far, "{:?} and {:?}", apart.0, whole.0);
+    assert_eq!(apart.1, whole.1, "events");
+    assert!(apart.2.done.len() > 10 && !apart.2.losses.is_empty());
+    assert_eq!(apart.2, whole.2);
 }
 
 /// 15 senders to one receiver and a permutation at once. queues of eight packets trim, and
@@ -123,7 +152,9 @@ fn ndp_on_a_fat_tree() {
             .unwrap();
         network
     }
-    alike(run(network(())), run(network(Whole)));
+    for far in [false, true] {
+        alike(far, run(network(()), far), run(network(Whole), far));
+    }
 }
 
 /// DCTCP by ECMP between two leaves. links lose packets now and then
@@ -157,7 +188,9 @@ fn dctcp_on_a_leaf_spine() {
         }
         network
     }
-    alike(run(network(())), run(network(Whole)));
+    for far in [false, true] {
+        alike(far, run(network(()), far), run(network(Whole), far));
+    }
 }
 
 /// UET sprayed over two planes of cut-through switches, all hosts to all others, with a
@@ -191,7 +224,9 @@ fn uet_on_two_planes() {
             .unwrap();
         network
     }
-    alike(run(network(())), run(network(Whole)));
+    for far in [false, true] {
+        alike(far, run(network(()), far), run(network(Whole), far));
+    }
 }
 
 /// ExpressPass from every host to 2 others. shapers hold credits back, and drop them
@@ -227,5 +262,49 @@ fn expresspass_on_a_fat_tree() {
         }
         network
     }
-    alike(run(network(())), run(network(Whole)));
+    for far in [false, true] {
+        alike(far, run(network(()), far), run(network(Whole), far));
+    }
+}
+
+/// leaves 1 and 2 have no spine in common, so what one sends the other goes down to leaf 0 and
+/// up again. that leaf has to be taken whole
+#[test]
+fn dctcp_down_and_up_again() {
+    fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
+        let mut network = Network::with_program(6, program);
+        let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+        let queues = [Queue {
+            marking: Some(dctcp_2010::MARKING_10G),
+            ..Queue::new(100_000)
+        }];
+        let [spine, other, both, one, two] = [(); 5].map(|()| network.switch(Duration::ZERO));
+        for (leaf, spine) in [(both, spine), (both, other), (one, spine), (two, other)] {
+            network.link(leaf, spine, LINK, &queues).unwrap();
+        }
+        let mut hosts = Vec::new();
+        for leaf in [both, one, two].into_iter().cycle().take(9) {
+            let transport = Tcp::new(config, Algorithm::RENO);
+            let queues = (&queues[..], &ROOMY[..1]);
+            hosts.push(network.host(leaf, LINK, queues, transport, ()).unwrap());
+        }
+        for (host, from) in (0..).zip(&hosts) {
+            for id in 0..3 {
+                let flow = Flow {
+                    dst: hosts[(host + 1 + id) % 9],
+                    id: id as u32,
+                    size: 1_000_000,
+                };
+                network.start(Time::ZERO, *from, flow).unwrap();
+            }
+        }
+        network
+    }
+    let step = |far| {
+        let (apart, whole) = (run(network(()), far), run(network(Whole), far));
+        let step = apart.0;
+        alike(false, apart, whole);
+        step
+    };
+    assert_eq!(step(false), step(true));
 }

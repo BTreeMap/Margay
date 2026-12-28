@@ -24,7 +24,7 @@ pub use error::{InputError, Rule, Violation};
 pub use handler::{Effects, EffectsOf, Events, Handler, handle};
 pub use inbox::{Delivery, Inbox};
 pub use inputs::Inputs;
-pub use node::{InEdge, InboxOf, Node, NodeId, OutEdge, Outbox, OutboxOf};
+pub use node::{InEdge, InboxOf, Node, NodeId, OutEdge, Outbox, OutboxOf, Part};
 pub use parallel::Parallel;
 pub use sequential::Sequential;
 pub use store::{Slot, Store};

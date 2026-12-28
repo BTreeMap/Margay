@@ -1,20 +1,25 @@
 //! all a run starts from: nodes, edges, input events. checked as given
 
 use super::error::InputError;
-use super::node::{InEdge, Node, NodeId, OutEdge};
+use super::node::{InEdge, Node, NodeId, OutEdge, Part};
 use super::time::{Duration, Time};
+use std::ops::Range;
 
 /// a copy runs the same
 pub struct Inputs<N: Node> {
     nodes: Vec<N>,
-    edges: Vec<(u32, Edge)>,
+    /// per node, how many
+    parts: Vec<u32>,
+    edges: Vec<(Part, Part, Edge)>,
     fan_out: Vec<u32>,
     fan_in: Vec<u32>,
-    events: Vec<(u64, u32, N::Input)>,
+    events: Vec<(u64, Part, N::Input)>,
 }
 
-#[derive(Clone, Copy)]
+/// between two parts, by their places among all
+#[derive(Clone, Copy, Default)]
 pub(super) struct Edge {
+    pub(super) from: u32,
     pub(super) to: u32,
     /// place of the edge among those that lead to its node
     pub(super) rank: u32,
@@ -27,21 +32,52 @@ pub(super) fn instant(time: Time) -> Result<u64, InputError> {
     time.ok_or(InputError::TimeOverflow)
 }
 
-/// edges grouped by sender: those of node `n` are `edges[first[n]..first[n + 1]]`
+/// the places of a node's parts among all. `first`: by node, that of its first
+pub(super) fn own_parts(
+    first: &[u32],
+    all: usize,
+    node: NodeId,
+) -> Result<Range<usize>, InputError> {
+    let at = node.0 as usize;
+    let start = *first.get(at).ok_or(InputError::NoSuchNode(node))?;
+    let end = first.get(at + 1).map_or(all, |next| *next as usize);
+    Ok(start as usize..end)
+}
+
 pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
-    pub(super) first: Vec<u32>,
-    pub(super) edges: Vec<Edge>,
+    /// those of a node next to each other, in order
+    pub(super) parts: Vec<Part>,
+    /// those of node `n` are `edges[first[n]..first[n + 1]]`
+    first: Vec<u32>,
+    edges: Vec<Edge>,
     /// by node: how many edges lead to it
     pub(super) fan_in: Vec<u32>,
-    /// in order of time and node, and as given
+    /// in order of time and part, and as given
     pub(super) events: Vec<(u64, u32, N::Input)>,
 }
 
 impl<N: Node> Sealed<N> {
-    /// the edges from `node`
-    pub(super) fn from(&self, node: u32) -> &[Edge] {
-        &self.edges[self.first[node as usize] as usize..self.first[node as usize + 1] as usize]
+    /// the edges from a node, by number
+    pub(super) fn edges(&self, node: NodeId) -> &[Edge] {
+        &self.edges[self.first[node.0 as usize] as usize..self.first[node.0 as usize + 1] as usize]
+    }
+
+    /// all ways on from a part: its edges, and to the next part of its node, which takes no time
+    pub(super) fn from(&self, part: u32) -> impl Iterator<Item = Edge> {
+        let next = self.next(part).map(|to| Edge {
+            from: part,
+            to,
+            ..Edge::default()
+        });
+        let edges = self.edges(self.parts[part as usize].node).iter().copied();
+        edges.filter(move |edge| edge.from == part).chain(next)
+    }
+
+    /// the next part of the same node
+    pub(super) fn next(&self, part: u32) -> Option<u32> {
+        let next = self.parts.get(part as usize + 1)?;
+        (next.node == self.parts[part as usize].node).then_some(part + 1)
     }
 }
 
@@ -52,6 +88,7 @@ where
     fn clone(&self) -> Inputs<N> {
         Inputs {
             nodes: self.nodes.clone(),
+            parts: self.parts.clone(),
             edges: self.edges.clone(),
             fan_out: self.fan_out.clone(),
             fan_in: self.fan_in.clone(),
@@ -64,6 +101,7 @@ impl<N: Node> Default for Inputs<N> {
     fn default() -> Inputs<N> {
         Inputs {
             nodes: Vec::new(),
+            parts: Vec::new(),
             edges: Vec::new(),
             fan_out: Vec::new(),
             fan_in: Vec::new(),
@@ -80,43 +118,73 @@ impl<N: Node> Inputs<N> {
     pub fn node(&mut self, node: N) -> Result<NodeId, InputError> {
         let id = u32::try_from(self.nodes.len()).map_err(|_| InputError::TooLarge)?;
         self.nodes.push(node);
+        self.parts.push(1);
         self.fan_out.push(0);
         self.fan_in.push(0);
         Ok(NodeId(id))
     }
 
-    /// returns the edge's number at each end
+    /// divides a node that has no edges yet into so many parts, one at least. a message goes on
+    /// from the part it came to, or is passed on to the next. so a loop that no message takes
+    /// is none for the kernel, whose steps are as long as the shortest loop
+    pub fn divide(&mut self, node: NodeId, parts: u32) -> Result<(), InputError> {
+        self.known(node)?;
+        let at = node.0 as usize;
+        if self.fan_out[at] + self.fan_in[at] > 0 {
+            return Err(InputError::HasEdges(node));
+        }
+        self.parts[at] = parts.max(1);
+        Ok(())
+    }
+
+    fn has(&self, part: Part) -> Result<(), InputError> {
+        self.known(part.node)?;
+        match part.number < self.parts[part.node.0 as usize] {
+            true => Ok(()),
+            false => Err(InputError::NoSuchPart(part)),
+        }
+    }
+
+    /// from a node to a node, or from a part to a part. returns the edge's number at each end,
+    /// among all of the node
     pub fn edge(
         &mut self,
-        from: NodeId,
-        to: NodeId,
+        from: impl Into<Part>,
+        to: impl Into<Part>,
         minimum: Duration,
     ) -> Result<(OutEdge, InEdge), InputError> {
-        self.known(from)?;
-        self.known(to)?;
+        let (from, to) = (from.into(), to.into());
+        self.has(from)?;
+        self.has(to)?;
         if minimum == Duration::ZERO {
-            return Err(InputError::ZeroDelay { from, to });
+            return Err(InputError::ZeroDelay {
+                from: from.node,
+                to: to.node,
+            });
         }
         if self.edges.len() >= u32::MAX as usize {
             return Err(InputError::TooLarge);
         }
-        let out = &mut self.fan_out[from.0 as usize];
-        let into = &mut self.fan_in[to.0 as usize];
+        let out = &mut self.fan_out[from.node.0 as usize];
+        let into = &mut self.fan_in[to.node.0 as usize];
         let ends = (OutEdge(*out), InEdge(*into));
         (*out, *into) = (*out + 1, *into + 1);
         let edge = Edge {
-            to: to.0,
             rank: ends.1.0,
             minimum: minimum.as_ps(),
+            ..Edge::default()
         };
-        self.edges.push((from.0, edge));
+        self.edges.push((from, to, edge));
         Ok(ends)
     }
 
     /// simultaneous input events of a node keep the order given
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         self.known(node)?;
-        self.events.push((instant(time)?, node.0, input));
+        let number = self.nodes[node.0 as usize].part(&input);
+        let part = Part { node, number };
+        self.has(part)?;
+        self.events.push((instant(time)?, part, input));
         Ok(())
     }
 
@@ -135,14 +203,29 @@ impl<N: Node> Inputs<N> {
             total += count;
         }
         first.push(total);
+        let (mut parts, mut own) = (Vec::new(), Vec::with_capacity(self.nodes.len()));
+        for (node, count) in (0..).map(NodeId).zip(&self.parts) {
+            own.push(parts.len() as u32);
+            parts.extend((0..*count).map(|number| Part { node, number }));
+        }
+        let place = |part: Part| own[part.node.0 as usize] + part.number;
         // both stable: an edge's number at its sender is its place in the group
-        let (mut edges, mut events) = (self.edges, self.events);
-        edges.sort_by_key(|(from, _)| *from);
-        events.sort_by_key(|(time, node, _)| (*time, *node));
+        let (mut edges, nodes) = (self.edges, self.nodes);
+        edges.sort_by_key(|(from, ..)| from.node);
+        let edges = edges.into_iter().map(|(from, to, edge)| Edge {
+            from: place(from),
+            to: place(to),
+            ..edge
+        });
+        let events = self.events.into_iter();
+        let events = events.map(|(time, part, input)| (time, place(part), input));
+        let (edges, mut events) = (edges.collect(), events.collect::<Vec<_>>());
+        events.sort_by_key(|(time, part, _)| (*time, *part));
         Sealed {
-            nodes: self.nodes,
+            nodes,
+            parts,
             first,
-            edges: edges.into_iter().map(|(_, edge)| edge).collect(),
+            edges,
             fan_in: self.fan_in,
             events,
         }

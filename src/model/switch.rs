@@ -5,10 +5,11 @@
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::packet::{Address, Connections, Frame, Headers, Packet};
-use super::port::{Admission, Outage, Port, Queued};
+use super::port::{Admission, Outage, Port};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
+use super::uplinks::{Ports, has};
 use super::{Input, Loss, NO_PORT, Record, Wire};
 use crate::kernel::{
     Delivery, Duration, Effects, Inbox, OutEdge, Outbox, Slot, Store, Time, Timers,
@@ -23,7 +24,16 @@ use std::marker::PhantomData;
 pub struct Switch<H, S: Program<H> = ()> {
     pipeline: Pipeline<H, S>,
     timers: Timers<Timer<S::Timer>>,
+    /// one for each part (`uplinks`)
+    sides: [Side; 2],
+}
+
+/// what a part of a switch keeps
+#[derive(Clone)]
+struct Side {
     dues: Dues,
+    /// the ports that are not of this part. none: all are
+    beyond: Option<Ports>,
 }
 
 /// `S`: of the program
@@ -156,6 +166,8 @@ pub(super) struct Made {
     pub credits: Option<Box<Credits>>,
     pub random: Random,
     pub turns: Box<[u16]>,
+    /// the ports of the first part, if it has two
+    pub up: Option<Ports>,
 }
 
 /// the switch below its program, for one call
@@ -191,6 +203,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             credits,
             random,
             turns,
+            up,
         } = made;
         assert!(
             Port::are_numbered(ports.iter()),
@@ -198,7 +211,18 @@ impl<H, S: Program<H>> Switch<H, S> {
         );
         let egress = |port| program.egress(number, port);
         let egress = (0..ports.len() as u32).map(egress).collect();
-        let waiting = vec![0; ports.len().div_ceil(64)].into();
+        let side = |beyond| Side {
+            dues: Dues {
+                waiting: vec![0; ports.len().div_ceil(64)].into(),
+                due: BinaryHeap::new(),
+                until: Time::ZERO,
+            },
+            beyond,
+        };
+        let down = up
+            .as_ref()
+            .map(|up| up.iter().map(|ports| !ports).collect());
+        let sides = [side(down), side(up)];
         let chassis = Chassis {
             number,
             egress,
@@ -217,12 +241,18 @@ impl<H, S: Program<H>> Switch<H, S> {
         Switch {
             pipeline: Pipeline { program, chassis },
             timers: Timers::default(),
-            dues: Dues {
-                waiting,
-                due: BinaryHeap::new(),
-                until: Time::ZERO,
-            },
+            sides,
         }
+    }
+
+    /// the part that has a port
+    pub(super) fn part(&self, port: u32) -> u32 {
+        let is_beyond = |ports: &Ports| {
+            ports
+                .get(port as usize / 64)
+                .is_some_and(|_| has(ports, port))
+        };
+        u32::from(self.sides[0].beyond.as_ref().is_some_and(is_beyond))
     }
 
     pub fn ports(&self) -> &[Port] {
@@ -252,7 +282,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
-        if !S::PORT_BY_PORT || !inbox.can_divide() {
+        let ports = self.pipeline.chassis.ports.len() as u32;
+        if !S::PORT_BY_PORT || !inbox.can_divide(ports + 1) {
             return self.in_order(inbox, out);
         }
         // ports that share nothing need no common order of events
@@ -279,7 +310,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let until = inbox.until();
-        let (chassis, waiting) = (&mut self.pipeline.chassis, &mut self.dues.waiting);
+        let Side { dues, beyond } = &mut self.sides[inbox.part() as usize];
+        let (chassis, waiting) = (&mut self.pipeline.chassis, &mut dues.waiting);
         let ports = chassis.ports.len() as u32;
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
         // a packet without a route is of no port, and what is no packet is about the port it
@@ -289,19 +321,23 @@ impl<H, S: Program<H>> Switch<H, S> {
                 Frame::Packet(packet) => routes.after(packet, &mut turns[from.0 as usize]),
                 _ => Some(from.0),
             };
-            let Some(port) = port.filter(|port| *port < ports) else {
-                return ports;
-            };
-            waiting[port as usize / 64] |= 1 << (port % 64);
-            port
+            port.map_or(ports, |port| port.min(ports))
         });
         let mut next = Time::MAX;
         for word in 0..waiting.len() {
-            let mut left = waiting[word];
+            let mut left = waiting[word] | inbox.busy(word);
+            if word as u32 == ports / u64::BITS {
+                // what is of no port comes last
+                left &= !(1 << (ports % u64::BITS));
+            }
             while left != 0 {
                 let port = word as u32 * u64::BITS + left.trailing_zeros();
                 let bit = left & left.wrapping_neg();
                 left ^= bit;
+                if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
+                    inbox.group(port).for_each(|delivery| out.pass_on(delivery));
+                    continue;
+                }
                 let state = &mut chassis.egress[port as usize];
                 let at = &mut chassis.ports[port as usize];
                 let mut alone = Alone::<SHARED, H, S, R, A> {
@@ -320,8 +356,9 @@ impl<H, S: Program<H>> Switch<H, S> {
                     shared.rose(alone.most - before);
                 }
                 let due = alone.at.due();
-                if due == Time::MAX {
-                    waiting[word] ^= bit;
+                match due < Time::MAX {
+                    true => waiting[word] |= bit,
+                    false => waiting[word] &= !bit,
                 }
                 next = next.min(due);
             }
@@ -349,8 +386,9 @@ impl<H, S: Program<H>> Switch<H, S> {
         let Switch {
             pipeline,
             timers,
-            dues,
+            sides,
         } = self;
+        let Side { dues, beyond } = &mut sides[inbox.part() as usize];
         let until = inbox.until();
         inbox.sort();
         dues.begin(until, &pipeline.chassis.ports);
@@ -395,6 +433,12 @@ impl<H, S: Program<H>> Switch<H, S> {
                     None => {}
                 }
             } else if let Some(delivery) = inbox.message() {
+                if let Some(beyond) = beyond
+                    && pipeline.chassis.leaves_by(delivery, beyond)
+                {
+                    out.pass_on(delivery);
+                    continue;
+                }
                 let bus = &mut Bus {
                     effects: Effects::new(now, timers, out),
                     dues,
@@ -507,11 +551,9 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
         let before = at.queue_length();
         match (&delivery.message, delivery.body) {
             (Frame::Packet(packet), Some(headers)) => {
-                let packet = *packet;
-                let queued = &Queued { packet, headers };
-                let admission = at.admit(now, queued, |_, _| u64::MAX, wire);
+                let admission = at.admit(now, (packet, headers), |_, _| u64::MAX, wire);
                 if SHARED && let Some(shared) = &mut self.shared {
-                    let Packet { class, bytes, .. } = packet;
+                    let Packet { class, bytes, .. } = *packet;
                     let after = at.queue_length();
                     shared.count((now, 1 + from), before, after);
                     self.most = self.most.max(after);
@@ -581,11 +623,16 @@ impl<H, S: Program<H>, R, A> Wire for Lane<'_, H, S, R, A> {
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce(&Packet<()>) -> Hop, queued: &Queued) {
+    fn departs(
+        &mut self,
+        hop: impl FnOnce(&Packet<()>) -> Hop,
+        packet: &Packet<()>,
+        headers: Slot,
+    ) {
         if S::DEPARTS {
-            let headers = self.out.bodies.get_mut(queued.headers);
+            let headers = self.out.bodies.get_mut(headers);
             if let Some((header, shim)) = headers.transport() {
-                S::departs(self.state, &hop(&queued.packet), header, shim);
+                S::departs(self.state, &hop(packet), header, shim);
             }
         }
     }
@@ -752,8 +799,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let mut packet = *packet;
         match self.route(from.0, &mut packet) {
             Some(port) => {
-                let queued = &Queued { packet, headers };
-                self.enqueue(now, (from, port, u64::MAX), queued, out);
+                self.enqueue(now, (from, port, u64::MAX), (&packet, headers), out);
             }
             None => {
                 let dst = packet.dst;
@@ -761,6 +807,16 @@ impl<H, S: Program<H>> Chassis<H, S> {
                 out.lost(now, || Loss::Unroutable { dst });
             }
         }
+    }
+
+    /// whether it is a packet that goes to one of `ports`
+    fn leaves_by(&self, delivery: &Delivery<Frame>, ports: &Ports) -> bool {
+        let Frame::Packet(mut packet) = delivery.message else {
+            return false;
+        };
+        let mut turn = self.turns[delivery.from.0 as usize];
+        let toward = self.routes.after(&mut packet, &mut turn);
+        toward.is_some_and(|port| (port as usize) < self.ports.len() && has(ports, port))
     }
 
     /// the port a packet that came in at port `from` leaves at
@@ -779,7 +835,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         &mut self,
         now: Time,
         (from, to, threshold): ((u32, u8), u32, u64),
-        queued: &Queued,
+        (packet, headers): (&Packet<()>, Slot),
         out: &mut impl Out<H, S>,
     ) -> Admission {
         let port = &mut self.ports[to as usize];
@@ -789,18 +845,18 @@ impl<H, S: Program<H>> Chassis<H, S> {
             departed: &mut self.departed,
             out,
         };
-        let Packet { class, bytes, .. } = queued.packet;
+        let Packet { class, bytes, .. } = *packet;
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
         let Some(shared) = &mut self.buffer else {
-            return port.admit(now, queued, |class, _| within(class), wire);
+            return port.admit(now, (packet, headers), |class, _| within(class), wire);
         };
         let before = port.queue_length();
         shared.longest = shared.longest.max(bytes);
         let limit = |class, held| shared.limit(class, held).min(within(class));
         let admission = match &mut self.credits {
-            None => port.admit(now, queued, limit, wire),
-            Some(credits) => credits.admit(now, to, port, queued, limit, wire),
+            None => port.admit(now, (packet, headers), limit, wire),
+            Some(credits) => credits.admit(now, to, port, (packet, headers), limit, wire),
         };
         let after = port.queue_length();
         shared.changed(class, before, after);
@@ -1032,15 +1088,20 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
     }
 
     #[inline(always)]
-    fn departs(&mut self, hop: impl FnOnce(&Packet<()>) -> Hop, queued: &Queued) {
+    fn departs(
+        &mut self,
+        hop: impl FnOnce(&Packet<()>) -> Hop,
+        packet: &Packet<()>,
+        headers: Slot,
+    ) {
         if !S::DEPARTURES && !S::DEPARTS {
             return;
         }
-        let hop = hop(&queued.packet);
+        let hop = hop(packet);
         if S::DEPARTURES {
             self.departed.push((hop.port, hop.class));
         }
-        let headers = self.out.headers().get_mut(queued.headers);
+        let headers = self.out.headers().get_mut(headers);
         if let Some((header, shim)) = headers.transport() {
             S::departs(&mut self.state[hop.port as usize], &hop, header, shim);
         }
@@ -1052,7 +1113,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Below<'_, H, S, O> {
     fn enqueue(&mut self, way: ((u32, u8), u32, u64), packet: PacketOf<H, S>) -> Admission {
         let (packet, headers) = packet.take();
         let headers = self.out.headers().put(headers);
-        (self.chassis).enqueue(self.now, way, &Queued { packet, headers }, self.out)
+        (self.chassis).enqueue(self.now, way, (&packet, headers), self.out)
     }
 }
 

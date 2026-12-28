@@ -14,8 +14,9 @@ use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
 use super::routes::{Draft, Multipath, Routes, Table};
 use super::switch::{Made, Switch};
+use super::uplinks::{Way, has, uplinks};
 use super::{Device, Input};
-use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
+use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1151,7 +1152,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let mut ports: Vec<Vec<Port>> = Vec::new();
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
-        let mut edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
+        // both ways of a cable next to each other
+        let mut edges: Vec<(End, Way)> = Vec::new();
         // as `ports`, with credits: the delay of a control ordered set. their edges come last
         let mut sets: Vec<Vec<Duration>> = vec![Vec::new(); ports.len()];
         let mut set_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
@@ -1183,7 +1185,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                             loss: link.loss,
                             management: path.management,
                         });
-                        edges.push((node(near), node(far), link.delay));
+                        let (from, minimum) = ((None, 0), link.delay);
+                        edges.push((near, Way { from, minimum }));
                         continue;
                     }
                 };
@@ -1213,7 +1216,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     0 => Duration::ZERO,
                     bytes => link.speed.time((link.preamble + bytes).into()),
                 };
-                edges.push((node(near), node(far), link.delay + least));
+                let switch = match near {
+                    End::Switch(switch) => Some(switch),
+                    _ => None,
+                };
+                let (from, minimum) = ((switch, number), link.delay + least);
+                edges.push((near, Way { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
                 let port = Port::new(number, link, queues, random);
                 let port = match (far, head) {
@@ -1225,6 +1233,36 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             }
         }
 
+        let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
+        // ports that share nothing, and links that nothing but packets cross
+        let is_plain = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
+        let up = match is_plain {
+            true => {
+                let ways = edges.as_chunks::<2>().0.iter();
+                let ways = ways.map(|[there, back]| [there.1, back.1]);
+                uplinks(&ways.collect::<Vec<_>>(), &routes, &counts)
+            }
+            false => vec![None; hosts],
+        };
+        // a switch in two parts sends by its uplinks from the first, and what comes in over
+        // those is for the second
+        let part = |end: End, port: u32, sends: bool| {
+            let up = match end {
+                End::Switch(switch) => up[switch as usize].as_ref(),
+                _ => None,
+            };
+            let number = up.map_or(0, |up| u32::from(has(up, port) != sends));
+            let node = node(end);
+            Part { node, number }
+        };
+        let mut ends: Vec<(Part, Part, Duration)> = Vec::new();
+        for [a, b] in edges.as_chunks::<2>().0 {
+            for [(near, there), (far, back)] in [[*a, *b], [*b, *a]] {
+                let from = part(near, there.from.1, true);
+                ends.push((from, part(far, back.from.1, false), there.minimum));
+            }
+        }
+
         let mut inputs = Inputs::new();
         let mut switches = Vec::new();
         let mut sets = sets.into_iter();
@@ -1233,7 +1271,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             cbfc.map(|cbfc| Box::new(Credits::new(cbfc, delays, ports)))
         };
         let mut ports = ports.into_iter();
-        for (number, (routes, turns)) in (0..).zip(routes.into_iter().zip(turns)) {
+        for (number, ((routes, turns), up)) in (0..).zip(routes.into_iter().zip(turns).zip(up)) {
             let ports = ports.next().unwrap_or_default();
             let made = Made {
                 number,
@@ -1245,9 +1283,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 random: Random::new(self.seed, number, PROGRAM),
                 turns: turns.into_iter().chain([0]).collect(),
                 ports,
+                up,
             };
+            let parts = made.up.as_ref().map_or(1, |_| 2);
             let switch = Switch::new(self.program.clone(), made);
-            switches.push(inputs.node(Device::Switch(Box::new(switch)))?);
+            let node = inputs.node(Device::Switch(Box::new(switch)))?;
+            inputs.divide(node, parts)?;
+            switches.push(node);
         }
         let mut hosts = Vec::new();
         for (id, ((addresses, transport, app), ports)) in
@@ -1275,7 +1317,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             ocs.push(inputs.node(Device::Ocs(Box::new(made)))?);
         }
         // an edge each way per link, in the order the ports were numbered
-        for (from, to, delay) in edges.into_iter().chain(set_edges) {
+        for (from, to, delay) in ends {
+            inputs.edge(from, to, delay)?;
+        }
+        for (from, to, delay) in set_edges {
             inputs.edge(from, to, delay)?;
         }
         for (at, port, packets) in dark {

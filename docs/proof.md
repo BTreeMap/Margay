@@ -4,7 +4,7 @@ margay proves one property of its parallel executor: no message arrives late, th
 
 ```console
 $ proofs/verify.sh
-37 verified, 0 errors
+36 verified, 0 errors
 ```
 
 Building or using margay does not need Verus.
@@ -20,6 +20,7 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 | `Parallel` gives the events, trace and checksum of `Sequential` | tested: every test runs on `Sequential` and on `Parallel` with 1, 2 and 3 threads |
 | `Sequential` delivers everything once and in order | by reading its 200 lines |
 | A switch that serves its ports one after the other behaves like one that does all in order of time | tested on 4 networks, and with a shared buffer: every flow, loss and counter |
+| A node in 2 parts behaves like the whole one | tested on nodes that mix all they get into one number, and on 4 networks of switches |
 | A message respects the minimum delay and the order of its edge | checked on every send |
 | The input is well formed | checked before the first event |
 | What a node does depends only on its state and on what comes in, and not on where its visits end | the first is assumed. The second holds for every `Handler`, and is tested for switches: `Sequential` visits a node for one time only, and `Parallel` for many. Lints forbid the wall clock, the environment, thread-local state and hash maps with random order |
@@ -31,7 +32,7 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 
 After p passes a node with lag g has done everything before p × L - g. Call this time run(p). A message that a node sends in the next pass leaves at run(p) or later, so over an edge with delay d it arrives at run(p) + d or later. By then its receiver has had p passes, or p + 1 if a pass visits it before the sender. The edge is safe if run(p) + d of the sender is not less than what the receiver has run. Both sides grow by L per pass, so this is one comparison for all passes: the lag of the sender must not exceed that of the receiver plus d, or if the receiver comes first, the lag plus L must not.
 
-`Parallel` makes this comparison for every edge before a run and refuses a plan that fails. The code that makes the plan is long, and it does not have to be trusted: an error in it stops the run or slows it down, but cannot make it wrong.
+A node in parts has a lag for each, and what one part passes on to the next goes over an edge with a delay of 0. `Parallel` makes this comparison for every edge before a run and refuses a plan that fails. The code that makes the plan is long, and it does not have to be trusted: an error in it stops the run or slows it down, but cannot make it wrong.
 
 The number of the pass that covers a time is a quotient. The kernel needs it for every message, and gets it from 2 multiplications and a comparison, because a division takes longer. That this is the quotient for all 64-bit values is part of the proof.
 

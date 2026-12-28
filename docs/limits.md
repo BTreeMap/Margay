@@ -50,4 +50,4 @@ This page lists what margay leaves out, within each section by how much we expec
 
 - The largest network we have run is a leaf-spine fabric with 100,000 hosts and 1,100 switches, with open-loop traffic. No other transport has run with more than 1,024 hosts.
 - Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
-- If switches share a buffer, use PFC or run a program that forwards, the lookahead is the delay of one link, and a run is slower and gains less from threads.
+- If switches share a buffer, use PFC or run a program that forwards, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

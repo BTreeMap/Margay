@@ -1,4 +1,4 @@
-//! which nodes each pass visits (see `plan`)
+//! which parts each pass visits (see `plan`)
 
 use super::bounds::{Bounds, NEAR, Visit};
 use super::wheel::Wheel;
@@ -7,11 +7,11 @@ use super::wheel::Wheel;
 pub(super) struct Calendar {
     pub(super) bounds: Bounds,
     /// per place
-    nodes: Vec<Visit>,
+    parts: Vec<Visit>,
     /// the pass in progress, or the last
     pass: u64,
     phases: usize,
-    /// for passes `pass..pass + NEAR`, by `pass % NEAR` and phase: how many nodes, and a bit
+    /// for passes `pass..pass + NEAR`, by `pass % NEAR` and phase: how many parts, and a bit
     /// for each place in `words` words
     near: Vec<(u32, Box<[u64]>)>,
     /// bit `pass % NEAR`: that pass has a visit, or had one
@@ -21,13 +21,13 @@ pub(super) struct Calendar {
 }
 
 impl Calendar {
-    /// `nodes`: by place. `last`: the greatest lag of any node, on this thread or not
-    pub(super) fn new((step, last): (u64, u64), phases: usize, nodes: Vec<Visit>) -> Calendar {
-        let words = nodes.len().div_ceil(64);
+    /// `parts`: by place. `last`: the greatest lag of any, on this thread or not
+    pub(super) fn new((step, last): (u64, u64), phases: usize, parts: Vec<Visit>) -> Calendar {
+        let words = parts.len().div_ceil(64);
         let none = || (0, vec![0; words].into_boxed_slice());
         Calendar {
             bounds: Bounds::new(0, step, last),
-            nodes,
+            parts,
             pass: 0,
             phases,
             near: (0..NEAR as usize * phases).map(|_| none()).collect(),
@@ -49,7 +49,7 @@ impl Calendar {
 
     /// by place
     pub(super) fn visits(&self) -> &[Visit] {
-        &self.nodes
+        &self.parts
     }
 
     fn slot(&self, pass: u64, phase: u32) -> usize {
@@ -61,16 +61,16 @@ impl Calendar {
         if pass >= self.pass + NEAR {
             return self.far.put(pass, place);
         }
-        let slot = self.slot(pass, self.nodes[place as usize].phase);
+        let slot = self.slot(pass, self.parts[place as usize].phase);
         let (count, places) = &mut self.near[slot];
         let (word, bit) = (&mut places[place as usize / 64], 1 << (place % 64));
-        // it is set for a node that was put off to this pass, came sooner, and comes again
+        // it is set for a part that was put off to this pass, came sooner, and comes again
         *count += u32::from(*word & bit == 0);
         *word |= bit;
         self.filled |= 1 << (pass % NEAR);
     }
 
-    /// the first pass from `pass` on that visits a node
+    /// the first pass from `pass` on that has a visit
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
         // those behind the one in progress are of passes ahead
         let behind = self.filled.rotate_right((pass % NEAR) as u32);

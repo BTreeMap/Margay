@@ -7,9 +7,9 @@
 //! a packet that a program holds back takes no room
 
 use super::Wire;
-use super::packet::Frame;
-use super::port::{Admission, Port, Queued};
-use crate::kernel::{Duration, OutEdge, Time};
+use super::packet::{Frame, Packet};
+use super::port::{Admission, Port};
+use crate::kernel::{Duration, OutEdge, Slot, Time};
 use std::collections::VecDeque;
 
 /// the same at every port of a network
@@ -194,11 +194,11 @@ impl Credits {
         now: Time,
         to: u32,
         port: &mut Port,
-        packet: &Queued,
+        (packet, headers): (&Packet<()>, Slot),
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let (class, bytes) = (packet.packet.class, packet.packet.bytes);
+        let Packet { class, bytes, .. } = *packet;
         let lossless = self.cbfc.is_lossless(class);
         assert!(
             !lossless || self.cbfc.credits(bytes) <= self.cbfc.limit.credits(),
@@ -208,7 +208,7 @@ impl Credits {
             port.hold(class, !self.allows(to, class, bytes));
         }
         let before = port.counters().packets;
-        let admission = port.admit(now, packet, limit, out);
+        let admission = port.admit(now, (packet, headers), limit, out);
         if port.counters().packets > before {
             self.sent(now, to, port, out);
         } else if lossless && admission == Admission::Accepted {

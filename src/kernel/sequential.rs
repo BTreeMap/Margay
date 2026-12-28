@@ -6,21 +6,23 @@ use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
 use super::inbox::{Delivery, Inbox, Order};
-use super::inputs::{Inputs, instant};
-use super::node::{Away, Node, NodeId, Outbox, OutboxOf};
+use super::inputs::{Inputs, instant, own_parts};
+use super::node::{At, Away, Node, NodeId, Outbox, OutboxOf, Part};
 use super::time::Time;
 use super::trace::Sink;
 use std::collections::VecDeque;
 
-/// visits a node for each time at which something is due there, in order of time and node
+/// visits a node for each time at which something is due there, in order of time and node, and
+/// each of its parts by itself
 pub struct Sequential<N: Node> {
     nodes: Vec<N>,
     out: OutboxOf<N>,
-    /// by node, for `Outbox::begin`
-    edges: Vec<(u32, u32)>,
-    /// by node, those not yet given
+    /// all parts, those of a node next to each other. and by node, its first
+    parts: Vec<At>,
+    first: Vec<u32>,
+    /// by part, those not yet given
     inputs: Vec<VecDeque<(u64, N::Input)>>,
-    /// by node: when it has something to do though no message comes
+    /// by part: when it has something to do though no message comes
     next: Vec<u64>,
     checksums: Option<Checksums>,
     /// of a visit, for their memory
@@ -41,25 +43,36 @@ impl<N: Node> Sequential<N> {
 
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
-        let count = sealed.nodes.len();
-        let home: Vec<(u32, u32)> = (0..count as u32).map(|node| (0, node)).collect();
-        let mut all = Edges::default();
-        let edges = (0..count as u32).map(|node| all.node(sealed.from(node), &home));
-        let edges = edges.collect();
+        let count = sealed.parts.len();
+        let home: Vec<(u32, u32)> = (0..count as u32).map(|part| (0, part)).collect();
+        let (mut edges, mut first, mut parts) = (Edges::default(), Vec::new(), Vec::new());
+        for (place, part) in (0..).zip(&sealed.parts) {
+            if part.number == 0 {
+                let own = edges.node(sealed.edges(part.node), &home);
+                first.push((place, own));
+            }
+            parts.push(At {
+                part: *part,
+                place,
+                next: sealed.next(place),
+                edges: first.last().map_or(0, |(_, own)| *own),
+            });
+        }
         let mut run = Sequential {
             checksums: checksum.then(|| Checksums::new(count)),
             nodes: sealed.nodes,
-            out: Outbox::new(all, Cells::none(), Away::Queue(Queue::new())),
-            edges,
+            out: Outbox::new(edges, Cells::none(), Away::Queue(Queue::new())),
+            parts,
+            first: first.into_iter().map(|(place, _)| place).collect(),
             inputs: (0..count).map(|_| VecDeque::new()).collect(),
             next: vec![NEVER; count],
             items: Vec::new(),
             order: Order::default(),
             stopped: None,
         };
-        for (time, node, input) in sealed.events {
-            run.inputs[node as usize].push_back((time, input));
-            run.wake(node, time.min(run.next[node as usize]));
+        for (time, part, input) in sealed.events {
+            run.inputs[part as usize].push_back((time, input));
+            run.wake(part, time.min(run.next[part as usize]));
         }
         run
     }
@@ -71,11 +84,11 @@ impl<N: Node> Sequential<N> {
         }
     }
 
-    /// the node has something to do at `time`, and at no other time that was said before
-    fn wake(&mut self, node: u32, time: u64) {
-        let next = std::mem::replace(&mut self.next[node as usize], time);
+    /// the part has something to do at `time`, and at no other time that was said before
+    fn wake(&mut self, part: u32, time: u64) {
+        let next = std::mem::replace(&mut self.next[part as usize], time);
         if time != next && time < NEVER {
-            self.queue().wake(node, time);
+            self.queue().wake(part, time);
         }
         let Sequential { next, out, .. } = self;
         if let Away::Queue(queue) = &mut out.away {
@@ -94,27 +107,27 @@ impl<N: Node> Sequential<N> {
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         self.out.recording = sink.keeps();
         while self.stopped.is_none() {
-            let Some((time, node)) = self.least().filter(|least| least.0 <= until.as_ps()) else {
+            let Some((time, part)) = self.least().filter(|least| least.0 <= until.as_ps()) else {
                 break;
             };
-            self.visit(time, node);
+            self.visit(time, part);
             self.out.records.sort_by_key(|(.., lane, _)| *lane);
-            for (time, node, _, record) in self.out.records.drain(..) {
-                sink.record(Time::from_ps(time), node, record);
+            for (time, part, _, record) in self.out.records.drain(..) {
+                sink.record(Time::from_ps(time), part.node, record);
             }
         }
         self.stopped.map_or(Ok(()), Err)
     }
 
-    fn visit(&mut self, time: u64, node: u32) {
-        let at = node as usize;
+    fn visit(&mut self, time: u64, part: u32) {
+        let at = part as usize;
         if self.next[at] <= time {
             self.next[at] = NEVER;
         }
         let Sequential {
             nodes,
             out,
-            edges,
+            parts,
             inputs,
             checksums,
             items,
@@ -122,21 +135,23 @@ impl<N: Node> Sequential<N> {
             ..
         } = self;
         if let Away::Queue(queue) = &mut out.away {
-            queue.take(time, node, items);
+            queue.take(time, part, items);
         }
         let given = (&mut items[..], u32::MAX);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
-        let mut inbox = Inbox::new((time, time), (inputs, input), given, order);
+        let (this, times) = (parts[at], (time, time));
+        let node = this.part.node;
+        let mut inbox = Inbox::new(this.part.number, times, (inputs, input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);
-        out.begin(time, NodeId(node), edges[at]);
-        let next = nodes[at].visit(&mut inbox, out).as_ps();
+        out.begin(time, this);
+        let next = nodes[node.0 as usize].visit(&mut inbox, out).as_ps();
         if let Some((now, rule)) = out.broken {
             out.records.clear();
             self.stopped = Some(Violation {
                 time: Time::from_ps(now),
-                node: NodeId(node),
+                node,
                 rule,
             });
             return;
@@ -146,23 +161,24 @@ impl<N: Node> Sequential<N> {
             "a node does all that is due"
         );
         let input = inputs.front().map_or(NEVER, |(time, _)| *time);
-        self.wake(node, next.min(input));
+        self.wake(part, next.min(input));
     }
 
     /// one more input, later than all that has happened. the same as if it had been given at
     /// the start, after the others of its node at that time
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
-        if node.0 as usize >= self.nodes.len() {
-            return Err(InputError::NoSuchNode(node));
-        }
+        let mut parts = own_parts(&self.first, self.parts.len(), node)?;
+        let number = self.nodes[node.0 as usize].part(&input);
+        let part = parts.nth(number as usize);
+        let part = part.ok_or(InputError::NoSuchPart(Part { node, number }))?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
         let time = instant(time)?;
-        let inputs = &mut self.inputs[node.0 as usize];
+        let inputs = &mut self.inputs[part];
         let at = inputs.partition_point(|(other, _)| *other <= time);
         inputs.insert(at, (time, input));
-        self.wake(node.0, time.min(self.next[node.0 as usize]));
+        self.wake(part as u32, time.min(self.next[part]));
         Ok(())
     }
 
@@ -207,7 +223,8 @@ where
         Sequential {
             nodes: self.nodes.clone(),
             out: self.out.copy(),
-            edges: self.edges.clone(),
+            parts: self.parts.clone(),
+            first: self.first.clone(),
             inputs: self.inputs.clone(),
             next: self.next.clone(),
             checksums: self.checksums.clone(),

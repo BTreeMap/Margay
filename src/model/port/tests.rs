@@ -44,7 +44,7 @@ impl Wire for Log {
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
     let (packet, number) = packet.take();
     let headers = log.numbers.put(number);
-    port.admit(now, &Queued { packet, headers }, |_, _| u64::MAX, log)
+    port.admit(now, (&packet, headers), |_, _| u64::MAX, log)
 }
 
 /// packet `number` of the flow `entropy`
@@ -314,7 +314,7 @@ impl Port {
             Told::Send(packet) => {
                 let (packet, number) = packet.take();
                 let headers = far.numbers.put(number);
-                self.admit(now, &Queued { packet, headers }, |_, _| u64::MAX, far);
+                self.admit(now, (&packet, headers), |_, _| u64::MAX, far);
             }
             Told::Down(outage) => {
                 self.link_down(now, outage, far);

@@ -11,6 +11,8 @@ use std::hash::Hash;
 /// inputs and messages. at one time inputs come first, and then messages by the edge that
 /// brought them, those over one edge as they were sent
 pub struct Inbox<'a, M, I> {
+    /// that the visit is for
+    part: u32,
     /// the first time of the visit, and the last
     from: u64,
     until: u64,
@@ -31,15 +33,17 @@ pub struct Inbox<'a, M, I> {
 /// the order in which a node gets its messages. kept from visit to visit for its memory
 #[derive(Default)]
 pub(super) struct Order {
-    /// time, edge and place of each message in the bits of one number
+    /// time, edge and place of each message in the bits of one number, and its group above
     keys: Vec<u64>,
-    /// the bits that are the place
+    /// the bits that are the place, and how far to shift a key for its group
     places: u64,
-    /// of few messages in groups: how far to shift a key for its group. else 64, and by
-    /// message, the group it is in, and by group, where its keys end
     group: u32,
-    groups: Vec<u32>,
+    /// by group, where its keys end. none if there are few keys: they are in order of group
     ends: Vec<u32>,
+    /// a bit for each group that has any
+    busy: Vec<u64>,
+    /// memory for keys on their way
+    unsorted: Vec<u64>,
 }
 
 /// a message to a node
@@ -94,16 +98,18 @@ fn bits(most: u64) -> u32 {
 }
 
 impl<'a, M: Copy, I> Inbox<'a, M, I> {
-    /// `input`: time of the first of `inputs`. `items`: all of times from `from` to `until`,
-    /// those over one edge as they were sent
+    /// of part `part`. `input`: time of the first of `inputs`. `items`: all of times from `from`
+    /// to `until`, those over one edge as they were sent
     #[inline(always)]
     pub(super) fn new(
+        part: u32,
         (from, until): (u64, u64),
         (inputs, input): (&'a mut VecDeque<(u64, I)>, u64),
         (items, edges): (&'a mut [Delivery<M>], u32),
         order: &'a mut Order,
     ) -> Inbox<'a, M, I> {
         Inbox {
+            part,
             from,
             until,
             input: if input <= until { input } else { END },
@@ -115,6 +121,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             order,
             taken: 0,
         }
+    }
+
+    /// the number of the part that is visited. 0 for a node that has one
+    #[inline(always)]
+    pub fn part(&self) -> u32 {
+        self.part
     }
 
     /// the last time of the visit
@@ -202,9 +214,10 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// whether it can `divide`: messages alone are due, and their times are not far apart
     #[inline(always)]
-    pub fn can_divide(&self) -> bool {
+    pub fn can_divide(&self, groups: u32) -> bool {
         let key = Key::new((self.from, self.until), self.edges, self.items.len());
-        self.input == END && key.is_some()
+        let fits = |key: Key| key.bits + bits(groups.into()) <= u64::BITS;
+        self.input == END && key.is_some_and(fits)
     }
 
     /// for a node whose parts share nothing: puts each message in one of `groups` groups, and
@@ -215,41 +228,52 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         const MANY: usize = 12;
         let count = self.items.len();
         let key = Key::new((self.from, self.until), self.edges, count).expect("`can_divide`");
-        let order = &mut *self.order;
-        order.places = key.places();
-        order.groups.clear();
-        let which = |item: &mut Delivery<M>| which(item.from, &mut item.message);
-        order.groups.extend(self.items.iter_mut().map(which));
-        let items = (0..).zip(&*self.items).zip(&order.groups);
-        if count < MANY && key.bits + bits(groups.into()) < u64::BITS {
-            // the group is the first part of a key, and the keys of one are next to each other
-            order.group = key.bits;
-            let key = |((at, item), group): ((u64, &Delivery<M>), &u32)| {
-                u64::from(*group) << key.bits | key.of(at, item)
-            };
-            order.keys.clear();
-            order.keys.extend(items.map(key));
-            order.keys.sort_unstable();
-            return;
-        }
-        order.group = u64::BITS;
-        order.ends.clear();
-        order.ends.resize(groups as usize, 0);
-        for group in &order.groups {
-            order.ends[*group as usize] += 1;
+        let Order {
+            keys,
+            places,
+            group: shift,
+            ends,
+            busy,
+            unsorted,
+        } = &mut *self.order;
+        (*places, *shift) = (key.places(), key.bits);
+        let is_many = count >= MANY;
+        ends.clear();
+        ends.resize(if is_many { groups as usize } else { 0 }, 0);
+        busy.clear();
+        busy.resize(groups.div_ceil(u64::BITS) as usize, 0);
+        unsorted.clear();
+        unsorted.extend((0..).zip(&mut *self.items).map(|(at, item)| {
+            let group = which(item.from, &mut item.message);
+            match is_many {
+                true => ends[group as usize] += 1,
+                false => busy[group as usize / 64] |= 1 << (group % 64),
+            }
+            u64::from(group) << key.bits | key.of(at, item)
+        }));
+        if !is_many {
+            unsorted.sort_unstable();
+            return std::mem::swap(keys, unsorted);
         }
         let mut before = 0;
-        for end in &mut order.ends {
+        for (group, end) in ends.iter_mut().enumerate() {
+            busy[group / 64] |= u64::from(*end > 0) << (group % 64);
             before += std::mem::replace(end, before);
         }
-        if order.keys.len() < count {
-            order.keys.resize(count, 0);
+        if keys.len() < count {
+            keys.resize(count, 0);
         }
-        for ((at, item), group) in items {
-            let end = &mut order.ends[*group as usize];
-            order.keys[*end as usize] = key.of(at, item);
+        for key in &*unsorted {
+            let end = &mut ends[(key >> *shift) as usize];
+            keys[*end as usize] = *key;
             *end += 1;
         }
+    }
+
+    /// a bit for each of the groups from 64 `word` on that has messages
+    #[inline(always)]
+    pub fn busy(&self, word: usize) -> u64 {
+        self.order.busy.get(word).copied().unwrap_or(0)
     }
 
     /// the messages of a group, in order. each group once, those before it first, and none left
@@ -263,7 +287,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             ends,
             ..
         } = &mut *self.order;
-        let keys = if *shift < u64::BITS {
+        let keys = if ends.is_empty() {
             let left = &keys[self.taken..];
             let own = left.iter().take_while(|key| *key >> *shift == group.into());
             &left[..own.count()]
