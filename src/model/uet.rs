@@ -1,7 +1,7 @@
 //! the Ultra Ethernet transport (UE 1.1), its unordered delivery (RUD), with what MRC adds
 //! against failed paths and ports.
-//! everything one host sends another is one PDC, whose flows take turns. PDS numbers its
-//! packets and repairs loss: coalesced ACKs with a SACK bitmap, a NACK for a packet that
+//! everything one host sends another is one PDC, one flow after the other (3.5.8.1). PDS numbers
+//! its packets and repairs loss: coalesced ACKs with a SACK bitmap, a NACK for a packet that
 //! arrives trimmed, an RTO. CMS limits what it sends, by a window at the sender (NSCC),
 //! credit from the receiver (RCCC) or both, and gives each packet an entropy value (EV),
 //! which picks the path. with several ports it sends on every plane: an idle port takes the
@@ -234,8 +234,8 @@ struct Sender {
     dst: HostId,
     /// flows not acknowledged in full, by `Flow::id`
     flows: BTreeMap<u32, Sending>,
-    /// those with packets never sent, in the order of their turns
-    turns: VecDeque<u32>,
+    /// those with packets never sent, the one in progress first
+    unsent: VecDeque<u32>,
     acked: PsnSet,
     /// lowest PSN not acknowledged: the packet of `sent[0]`
     una: u32,
@@ -355,7 +355,7 @@ impl Sender {
         Sender {
             dst,
             flows: BTreeMap::new(),
-            turns: VecDeque::new(),
+            unsent: VecDeque::new(),
             acked: PsnSet::default(),
             una: 0,
             sent: VecDeque::new(),
@@ -443,15 +443,15 @@ impl Sender {
             None => {
                 let psn = (self.una.checked_add(self.sent.len() as u32))
                     .expect("each of the 2^32 PSNs of a PDC is used once");
-                let flow = self.turns.pop_front().expect("asked by `may_send`");
+                let flow = *self.unsent.front().expect("asked by `may_send`");
                 let sending = self.flows.get_mut(&flow).expect("it has packets left");
                 let before = u64::from(sending.sent) * u64::from(config.mss);
                 let payload = (sending.flow.size - before).min(config.mss.into());
                 let bytes = config.header + payload as u32;
                 sending.sent += 1;
                 let last = sending.sent == sending.packets;
-                if !last {
-                    self.turns.push_back(flow);
+                if last {
+                    self.unsent.pop_front();
                 }
                 self.sent.push_back(Sent {
                     at: now,
@@ -1114,7 +1114,7 @@ impl Transport for Uet {
             missed: 0,
         };
         sender.flows.insert(flow.id, sending);
-        sender.turns.push_back(flow.id);
+        sender.unsent.push_back(flow.id);
         sender.keep_probing(&self.config, nic);
         self.wake(flow.dst, nic);
     }
