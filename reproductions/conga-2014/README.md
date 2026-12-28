@@ -43,7 +43,8 @@ The patch fixes a crash: CONGA erases map entries while it iterates over them, a
 ## Differences
 
 - DRILL remembers the best queue of its last decision. The reference keeps one per destination host, and margay one per destination leaf, as the paper does per set of next hops. At 70% load margay's mean is 7% to 9% lower on 3 sets of flows. With one per host it is 2% to 3% lower.
-- For flows up to 100 kB the mean is 6% to 16% lower under DRILL in margay, and 7% to 17% higher under CONGA at 70% load. This is not traced.
+- For flows up to 100 kB the mean is 6% to 16% lower under DRILL in margay. This is not traced.
+- For the same flows the mean is 7% to 17% higher under CONGA in margay at 70% load. The reference counts a packet as load when it is queued, and margay when it is sent, as the CONGA paper has it. In a copy of margay that counts at the queue the mean is 1% to 5% higher.
 - ECMP on asymmetric links depends most on the seed, because a few long flows that hash to the slow link dominate the mean. Up to 13 of 1,384 flows had not completed after 0.8 s at 40% load in margay, and 28 to 65 of 2,462 at 70% load, where ns-3 has 43.
 - The testbed results of the CONGA paper use CUBIC and are not compared. Its finding that a failed link hurts ECMP far more than CONGA holds here.
 

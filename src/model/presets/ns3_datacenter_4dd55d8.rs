@@ -46,6 +46,7 @@ pub const fn roce(header: u32, ack_size: u32, reschedule: bool) -> Config {
         ack_class: 1,
         ack_every: 1,
         nack_interval: Duration::from_us(500),
+        cnp_with_nack: false,
         rto: None,
         irn: None,
         reschedule,
@@ -173,7 +174,7 @@ pub const TCP: tcp::Config = tcp::Config {
     mss: 1_400,
     header: 66,
     initial_window: 46,
-    recovery: Recovery::Rack,
+    recovery: Recovery::Sack,
     class: 1,
     ..tcp::Config::new(Duration::from_ms(10), None)
 };

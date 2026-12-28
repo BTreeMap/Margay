@@ -16,6 +16,8 @@
 //! fabric: runs them, and prints source, destination, bytes, start and FCT in ns of each.
 //! table: prints the FCT slowdown by size from that output
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, LINK, SHAPE, queues};
 use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{ROCE, SWITCH};
@@ -24,8 +26,9 @@ use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETR
 use margay::model::program::{Program, bfc::Bfc, telemetry::Telemetry};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{self, Config, hpcc};
-use margay::model::workload::exponential;
+use margay::model::workload::{exponential, lognormal};
 use margay::model::{Buffer, Device, Flow, LeafSpine, Network, Queue, Random, Rate, Record, Roce};
+use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
 
@@ -33,18 +36,6 @@ type Fail = Box<dyn Error>;
 
 /// bytes of a full packet
 const PACKET: u32 = ROCE.mss + ROCE.header;
-
-struct Options(Vec<String>);
-
-impl Options {
-    fn number(&self, name: &str, default: u64) -> Result<u64, Fail> {
-        Ok(self.word(name).map_or(Ok(default), str::parse)?)
-    }
-
-    fn word(&self, name: &str) -> Option<&str> {
-        (self.0.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-    }
-}
 
 /// flow sizes in steps: a size, and the share of flows up to it
 struct Sizes(Vec<(u64, f64)>);
@@ -91,29 +82,6 @@ fn uniform(random: &mut Random) -> f64 {
     (random.next() >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// by its series and squares, which gives the same bits on every machine
-fn exp(x: f64) -> f64 {
-    let small = x / 1024.0;
-    let series = 1.0 + small * (1.0 + small / 2.0 * (1.0 + small / 3.0 * (1.0 + small / 4.0)));
-    (0..10).fold(series, |power, _| power * power)
-}
-
-/// lognormal with a sigma of 2
-fn gap(mean: f64, random: &mut Random) -> Duration {
-    // a normal number: a point of the plane, by the square of its distance and its direction
-    let square =
-        2.0 * exponential(Duration::from_ps(1 << 40), random).as_ps() as f64 / (1u64 << 40) as f64;
-    let (x, length) = loop {
-        let (x, y) = (2.0 * uniform(random) - 1.0, 2.0 * uniform(random) - 1.0);
-        let length = x * x + y * y;
-        if length > 0.0 && length <= 1.0 {
-            break (x, length);
-        }
-    };
-    let normal = x * (square / length).sqrt();
-    Duration::from_ps((mean * exp(2.0 * normal - 2.0)) as u64)
-}
-
 struct Start {
     at: Time,
     from: u32,
@@ -133,7 +101,7 @@ fn arrivals(
     let mean = sizes.mean() * 8_000.0 / (gbps * payload);
     let (mut at, mut flows) = (Time::ZERO, Vec::new());
     loop {
-        at = at + gap(mean, random);
+        at = at + Duration::from_ps((mean * lognormal(2.0, random)) as u64);
         if at >= until {
             return flows;
         }
@@ -497,13 +465,16 @@ fn table(file: &str, options: &Options) -> Result<(), Fail> {
 }
 
 fn main() -> Result<(), Fail> {
-    let options = Options(std::env::args().skip(1).collect());
-    let words: Vec<&str> = options.0.iter().map(String::as_str).collect();
-    match words[..] {
-        ["link", ..] => link(&options),
-        ["flows", ..] => write_flows(&options),
-        ["fabric", file, ..] => fabric(file, &options),
-        ["table", file, ..] => table(file, &options),
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match &words[..] {
+        ["link", rest @ ..] => {
+            let names = "cc load ms warm pairs sizes seed threads";
+            link(&Options::new(rest, names)?)
+        }
+        ["flows", rest @ ..] => write_flows(&Options::new(rest, "load incast us sizes seed")?),
+        ["fabric", file, rest @ ..] => fabric(file, &Options::new(rest, "cc seed threads")?),
+        ["table", file, rest @ ..] => table(file, &Options::new(rest, "warm")?),
         _ => Err("bfc_2022 link, flows, fabric FLOWS or table FILE".into()),
     }
 }

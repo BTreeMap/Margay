@@ -22,6 +22,8 @@
 //! each, in microseconds. with [queues=1] it samples the queues of switches every microsecond,
 //! and prints the mean and the longest
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::expresspass::Config;
 use margay::model::presets::hpcc_2019::WEB_SEARCH;
@@ -31,37 +33,26 @@ use margay::model::{
     Address, Device, ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NodeMap, Queue,
     Random, Rate, Record, SwitchId,
 };
+use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
 
 const EXPRESSPASS: Config = expresspass(LINK.speed);
 
-struct Options(Vec<String>);
+fn config(options: &Options) -> Result<Config, Fail> {
+    Ok(Config {
+        alpha: 1.0 / options.number("alpha", 2)? as f64,
+        w_init: 1.0 / options.number("w", 16)? as f64,
+        credit_spread: options.number("spread", 8)? as u32,
+        ..EXPRESSPASS
+    })
+}
 
-impl Options {
-    fn number(&self, name: &str, default: u64) -> Result<u64, Fail> {
-        Ok(self.word(name).map_or(Ok(default), str::parse)?)
-    }
-
-    fn word(&self, name: &str) -> Option<&str> {
-        (self.0.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-    }
-
-    fn config(&self) -> Result<Config, Fail> {
-        Ok(Config {
-            alpha: 1.0 / self.number("alpha", 2)? as f64,
-            w_init: 1.0 / self.number("w", 16)? as f64,
-            credit_spread: self.number("spread", 8)? as u32,
-            ..EXPRESSPASS
-        })
-    }
-
-    fn queues(&self) -> Result<[Queue; 2], Fail> {
-        let [mut credits, data] = queues(LINK.speed);
-        credits.size = self.number("credits", 8)? * u64::from(EXPRESSPASS.credit);
-        Ok([credits, data])
-    }
+fn queues_with(options: &Options) -> Result<[Queue; 2], Fail> {
+    let [mut credits, data] = queues(LINK.speed);
+    credits.size = options.number("credits", 8)? * u64::from(EXPRESSPASS.credit);
+    Ok([credits, data])
 }
 
 /// switches in a row, and flows that have no end, each between two hosts of its own
@@ -78,7 +69,7 @@ struct Row {
 
 impl Row {
     fn new(switches: u32, options: &Options) -> Result<Row, Fail> {
-        let (seed, queues) = (options.number("seed", 1)?, options.queues()?);
+        let (seed, queues) = (options.number("seed", 1)?, queues_with(options)?);
         let link = Link {
             delay: Duration::from_us(options.number("delay", 16)?),
             ..LINK
@@ -92,7 +83,7 @@ impl Row {
         }
         Ok(Row {
             network,
-            config: options.config()?,
+            config: config(options)?,
             link,
             queues,
             seed,
@@ -266,8 +257,8 @@ fn write_flows(options: &Options) -> Result<(), Fail> {
 
 fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
     let (pods, cores, aggregation, tors, rack) = SHAPE;
-    let (config, seed) = (options.config()?, options.number("seed", 1)?);
-    let queues = &options.queues()?;
+    let (config, seed) = (config(options)?, options.number("seed", 1)?);
+    let queues = &queues_with(options)?;
     let mut network = Network::new(seed);
     // half of the cores are linked to the first aggregation switch of each pod, and half to
     // the second. bit 0 of a flow's id picks one, and the next 2 the core
@@ -375,14 +366,20 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
 
 fn main() -> Result<(), Fail> {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let options = Options(words.clone());
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        ["dumbbell", flows, ..] => dumbbell(flows.parse()?, &options),
-        ["parking-lot", links, ..] => parking_lot(links.parse()?, &options),
-        ["convergence", ..] => convergence(&options),
-        ["flows", ..] => write_flows(&options),
-        ["fat-tree", flows, ..] => fat_tree(&std::fs::read_to_string(flows)?, &options),
+    let row = "ms delay alpha w credits spread seed";
+    match &words[..] {
+        ["dumbbell", flows, rest @ ..] => dumbbell(flows.parse()?, &Options::new(rest, row)?),
+        ["parking-lot", links, rest @ ..] => parking_lot(links.parse()?, &Options::new(rest, row)?),
+        ["convergence", rest @ ..] => {
+            let names = "delay alpha w credits spread seed";
+            convergence(&Options::new(rest, names)?)
+        }
+        ["flows", rest @ ..] => write_flows(&Options::new(rest, "load us sizes seed")?),
+        ["fat-tree", flows, rest @ ..] => {
+            let options = Options::new(rest, "alpha w credits spread queues seed")?;
+            fat_tree(&std::fs::read_to_string(flows)?, &options)
+        }
         _ => Err("expresspass_2017 dumbbell <flows>, parking-lot <links>, convergence, flows, or fat-tree <flows>".into()),
     }
 }

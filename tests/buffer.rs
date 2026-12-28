@@ -10,11 +10,10 @@ use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Program, Queue, QueueDiscipline, Record, Trimming, Xoff,
+    PortCounters, Program, Queue, QueueDiscipline, Record, RoundRobin, Trimming, Xoff,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 /// 800 Gb/s, 2 m
@@ -28,7 +27,7 @@ const SLOT: Duration = Duration::from_ps(10 * 1_020);
 /// one packet from host to host through the switch
 const ACROSS: Duration = Duration::from_ps(2 * 10 * 1_008 + 2 * 10_000 + 250_000);
 const QUEUES: [Queue; 2] = [Queue {
-    quantum: NonZeroU32::new(1_000),
+    round_robin: Some(RoundRobin::Deficit(1_000)),
     ..Queue::new(1 << 40)
 }; 2];
 

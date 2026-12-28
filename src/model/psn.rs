@@ -49,6 +49,13 @@ impl PsnSet {
         true
     }
 
+    /// the first PSN from `from` on that is not in the set, or, with none below `end`, the
+    /// lowest
+    pub fn missing(&self, from: u32, end: u32) -> u32 {
+        let from = from.max(self.next);
+        (from..end).find(|psn| !self.has(*psn)).unwrap_or(self.next)
+    }
+
     /// one past the highest PSN in the set
     pub fn end(&self) -> u32 {
         match self.words.back() {
@@ -96,6 +103,9 @@ mod tests {
                 assert_eq!(set.end(), highest + 1);
                 assert_eq!(set.last_word(), highest.max(next) / 64);
                 assert!((0..400).all(|psn| set.has(psn) == plain.contains(&psn)));
+                let from = random.below(300) as u32;
+                let missing = (from..300).chain(0..).find(|psn| !plain.contains(psn));
+                assert_eq!(Some(set.missing(from, 300)), missing);
             }
         }
     }

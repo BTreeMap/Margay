@@ -6,7 +6,7 @@ use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
 use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
-use super::ocs::{Fiber, Ocs, RotorSchedule};
+use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL};
 use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
 use super::program::Program;
@@ -146,9 +146,14 @@ pub enum NetworkError {
     FatTree(u32),
     /// a cable of a `Topology` between two nodes that are both hosts
     Cable(u32, u32),
-    /// no matching, one that is not mutual, or a first change later than one slot. of
-    /// `routing_schedule`: no rotation, or rotations that never start over together
+    /// no matching, one that is not mutual or has a management port, or a first change later
+    /// than one slot. of `routing_schedule`: no rotation, or rotations that never start over
+    /// together
     RotorSchedule,
+    /// of `routing_schedule`: rotations that start over together only after so many slots
+    Cycle {
+        slots: u64,
+    },
     /// this switch cannot keep a class lossless: its buffer has less room than its credits
     /// stand for, or a fiber leads from it to one switch now and to another later, which knows
     /// nothing of the first one's pauses and credits
@@ -163,6 +168,8 @@ pub enum NetworkError {
     Planes(HostId, HostId),
     /// `QueueDiscipline::Pfabric` with `Multipath::SourceRouting`
     Pfabric,
+    /// the program of the switches does not go with the transport or the multipath
+    Program(&'static str),
     Input(InputError),
 }
 
@@ -196,6 +203,12 @@ impl std::fmt::Display for NetworkError {
                 )
             }
             NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
+            NetworkError::Cycle { slots } => {
+                write!(
+                    f,
+                    "rotor switches that start over together after {slots} slots, more than {MAX_SLOTS}"
+                )
+            }
             NetworkError::Circuit(ocs, a, b) => {
                 write!(
                     f,
@@ -221,6 +234,7 @@ impl std::fmt::Display for NetworkError {
                 f,
                 "the queues of pFabric tell flows apart by what source routing uses up"
             ),
+            NetworkError::Program(why) => write!(f, "the program of the switches {why}"),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -236,6 +250,10 @@ const PROGRAM: u32 = u32::MAX - 1;
 const FIBER: u32 = u32::MAX - 2;
 /// with the number of a port
 const TURN: u32 = 1 << 31;
+
+/// of all rotor switches together, in the cycle of a `routing_schedule`. each has two slices,
+/// with routes for every switch
+const MAX_SLOTS: u64 = 1 << 20;
 
 impl<T: Transport, A: Application> Network<T, A> {
     /// `seed` is the one source of its randomness
@@ -929,13 +947,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             slot,
             matchings,
         } = &rotation;
+        let data: Vec<bool> = optical.ports.iter().map(|port| !port.management).collect();
         let well_made = |peers: &Vec<Option<u32>>| {
-            let mutual = |(port, peer): (u32, &Option<u32>)| {
+            let mutual = |((port, data), peer): ((u32, &bool), &Option<u32>)| {
                 peer.is_none_or(|peer| {
-                    peer != port && peers.get(peer as usize).copied().flatten() == Some(port)
+                    let back = peers.get(peer as usize).copied().flatten();
+                    *data && peer != port && back == Some(port)
                 })
             };
-            peers.len() == ports && (0..).zip(peers).all(mutual)
+            peers.len() == ports && (0..).zip(&data).zip(peers).all(mutual)
         };
         let starts = first.as_ps() <= slot.as_ps() && *slot > Duration::ZERO;
         if matchings.is_empty() || !starts || !matchings.iter().all(well_made) {
@@ -946,6 +966,32 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
         optical.rotation = Some(rotation);
         Ok(())
+    }
+
+    /// the circuits of every switch over the schedules given by `rotate`, for `RotorLb`
+    pub fn circuit_schedule(&self) -> CircuitSchedule {
+        let uplink = |(port, end): (u32, &End)| {
+            let End::Ocs(ocs, at) = *end else {
+                return None;
+            };
+            let optical = &self.optical[ocs as usize];
+            let rotation = optical.rotation.as_ref()?;
+            let far = |port: u32| optical.ports[port as usize].switch;
+            let lock = optical.ports[at as usize].lock;
+            Some(Uplink {
+                port,
+                first: rotation.first,
+                slot: rotation.slot,
+                dark: optical.reconfiguration + lock,
+                peers: (rotation.matchings.iter())
+                    .map(|peers| peers[at as usize].map(far))
+                    .collect(),
+            })
+        };
+        let uplinks = |(_, ends): &(_, Vec<End>)| (0..).zip(ends).filter_map(uplink).collect();
+        CircuitSchedule {
+            uplinks: self.switches.iter().map(uplinks).collect(),
+        }
     }
 
     /// the routes of every switch over the schedule given by `rotate`, for the program
@@ -964,6 +1010,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         });
         let cycle = cycle.filter(|_| !rotations.is_empty());
         let cycle = cycle.ok_or(NetworkError::RotorSchedule)?;
+        let slots = rotations.iter().map(|(all, _)| cycle / all.slot.as_ps());
+        let slots = slots.fold(0, u64::saturating_add);
+        if slots > MAX_SLOTS {
+            return Err(NetworkError::Cycle { slots });
+        }
         let mut starts = BTreeSet::new();
         for (rotation, dark) in &rotations {
             for slot in 0..cycle / rotation.slot.as_ps() {
@@ -972,6 +1023,16 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 starts.insert((ends + cycle - guard.as_ps() % cycle) % cycle);
             }
         }
+        // where the last rotor is lit that is dark there in later cycles
+        let opening = rotations.iter().map(|(rotation, dark)| {
+            (rotation.first + *dark)
+                .as_ps()
+                .saturating_sub(rotation.slot.as_ps())
+        });
+        let opening = opening.max().unwrap_or(0);
+        let mut openings = BTreeSet::from([0]);
+        openings.extend(starts.range(..opening));
+        openings.retain(|start| *start < opening);
         let edges: Vec<usize> = (0..self.switches.len())
             .filter(|switch| {
                 let ports = &self.switches[*switch].1;
@@ -981,15 +1042,20 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let mut tables = BTreeSet::new();
         let mut circuits = self.circuits();
         let mut routes = Vec::new();
-        for start in &starts {
+        let first = openings.iter().map(|start| (*start, true));
+        for (start, first) in first.chain(starts.iter().map(|start| (*start, false))) {
             for (optical, circuits) in self.optical.iter().zip(&mut circuits) {
                 let Some(rotation) = &optical.rotation else {
                     continue;
                 };
                 let lock = optical.ports.iter().map(|port| port.lock).max();
                 let dark = optical.reconfiguration + lock.unwrap_or(Duration::ZERO);
-                let (at, held) = rotation.at(Time::from_ps(start + cycle));
-                let lasts = held >= dark && held + guard < rotation.slot;
+                let (at, held) = match first {
+                    true => rotation.at(Time::from_ps(start)),
+                    false => rotation.at(Time::from_ps(start + cycle)),
+                };
+                let lit = held >= dark || first && start < rotation.first.as_ps();
+                let lasts = lit && held + guard < rotation.slot;
                 circuits.clone_from(&rotation.matchings[at]);
                 if !lasts {
                     circuits.fill(None);
@@ -1007,6 +1073,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             routes.push(self.finish(drafts, &mut tables));
         }
         Ok(RoutingSchedule {
+            opening: (
+                Time::from_ps(opening),
+                openings.into_iter().map(Time::from_ps).collect(),
+            ),
             cycle: Duration::from_ps(cycle),
             starts: starts.into_iter().map(Duration::from_ps).collect(),
             routes,
@@ -1072,6 +1142,16 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         if T::SYMMETRIC_ROUTING {
             self.check_symmetry(&routes, &directory)?;
         }
+        if T::SYMMETRIC_ROUTING && S::PICKS_NEXT_HOPS {
+            return Err(NetworkError::Program(
+                "picks next hops itself, and the transport needs symmetric routes",
+            ));
+        }
+        if S::FLOWS_BY_ENTROPY && self.multipath == Multipath::SourceRouting {
+            return Err(NetworkError::Program(
+                "tells flows apart by entropy values, which source routing uses up",
+            ));
+        }
         let directory = Arc::new(directory);
         let mut nodes = 0;
         let mut take = |count: usize| {
@@ -1127,13 +1207,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     End::Ocs(ocs, port) => {
                         // the light that comes in is that of the switch
                         let sent = cable.links[0];
+                        let path = &self.optical[ocs as usize].ports[port as usize];
                         fibers[ocs as usize].push(Fiber {
                             speed: sent.speed,
                             preamble: sent.preamble,
                             delay: link.delay,
                             latency: self.latency(far),
-                            lock: self.optical[ocs as usize].ports[port as usize].lock,
+                            lock: path.lock,
                             loss: link.loss,
+                            management: path.management,
                         });
                         edges.push((node(near, port), node(far, 0).into(), link.delay));
                         continue;

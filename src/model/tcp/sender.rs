@@ -4,7 +4,8 @@ use super::board::Board;
 use super::congestion::{
     Ack, CaState, CongestionControl, Delivery, LostSegment, RateSample, Window,
 };
-use super::{Cause, Config, Dctcp, Record, Recovery, Reduction, Segment, Tcp, Tdn, Timer};
+use super::repath::Entropy;
+use super::{Cause, Config, Dctcp, Rank, Record, Recovery, Reduction, Segment, Tcp, Tdn, Timer};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
@@ -31,10 +32,13 @@ pub(super) struct Sender<C> {
     rto: Duration,
     /// when the RTO expires, if anything is unacknowledged
     rto_at: Option<Time>,
+    /// how often it did since the last ACK
+    silent: u32,
     /// a timer is pending for this time
     timer: Option<Time>,
     /// with SACK
     rack: Option<Box<Rack>>,
+    entropy: Entropy,
     pacing_rate: Option<Rate>,
     /// when the next segment may leave by the pace, and whether a timer is pending for it
     paced_until: Time,
@@ -86,6 +90,7 @@ pub(super) struct Kept<C> {
     path: Path<C>,
     others: Vec<Path<C>>,
     rto: Duration,
+    entropy: Entropy,
 }
 
 /// RFC 8985
@@ -183,8 +188,11 @@ impl<C: CongestionControl> Sender<C> {
             others: (1..config.tdns).map(path).collect(),
             dupacks: 0,
             safe_ack: false,
-            rto: config.min_rto,
+            rto: (config.handshake_rtt.map_or(Duration::ZERO, |rtt| rtt * 3))
+                .max(config.min_rto)
+                .min(config.max_rto),
             rto_at: None,
+            silent: 0,
             timer: None,
             rack: (config.recovery != Recovery::NewReno).then(|| {
                 Box::new(Rack {
@@ -193,6 +201,7 @@ impl<C: CongestionControl> Sender<C> {
                     probe: None,
                 })
             }),
+            entropy: Entropy::new(flow.id),
             pacing_rate: None,
             paced_until: began,
             waits: false,
@@ -249,10 +258,13 @@ impl<C: CongestionControl> Sender<C> {
             path: self.path,
             others: self.others,
             rto: self.rto,
+            entropy: self.entropy,
         }
     }
 
     pub fn go_on(&mut self, config: &Config, mut kept: Kept<C>) {
+        self.entropy = kept.entropy;
+        self.entropy.idle(config, self.began);
         if self.pacing_rate.is_some() {
             return;
         }
@@ -299,15 +311,16 @@ impl<C: CongestionControl> Sender<C> {
             dst: self.dst,
             src: nic.address(0),
             bytes: len + config.header,
-            entropy: self.flow.id,
-            rank: match &self.rack {
-                Some(rack) if config.srpt => {
-                    let left = self.flow.size - rack.board.delivered();
-                    u32::try_from(left).unwrap_or(u32::MAX)
+            entropy: self.entropy.value,
+            rank: match config.rank {
+                Rank::None => 0,
+                Rank::Srpt => {
+                    let delivered = self.rack.as_ref().map_or(0, |rack| rack.board.delivered());
+                    u32::try_from(self.flow.size - delivered).unwrap_or(u32::MAX)
                 }
-                _ => 0,
+                Rank::Las => u32::try_from(seq).unwrap_or(u32::MAX),
             },
-            class: config.class,
+            class: config.class + config.demotion.partition_point(|after| *after < seq) as u8,
             ecn: match config.dctcp {
                 Some(_) => Ecn::Ect,
                 None => Ecn::NotEct,
@@ -326,16 +339,19 @@ impl<C: CongestionControl> Sender<C> {
     /// sends what cwnd and the pace allow. `acked`: an ACK has come
     pub fn fill(&mut self, config: &Config, acked: bool, nic: &mut impl Nic<Tcp<C>>) {
         let most = config.max_burst.unwrap_or(u32::MAX);
-        let mut burst = most;
+        let mut burst = if self.probes(config) { 0 } else { most };
         while burst > 0
             && let Some(seq) = self.next()
         {
             let len = u64::from(config.mss).min(self.flow.size - seq);
-            if len > self.room(config) || !self.on_pace(nic) {
+            if len > self.room(seq, config) || !self.on_pace(nic) {
                 break;
             }
             self.send(seq, config, nic);
             burst -= 1;
+        }
+        if config.recovery == Recovery::Sack {
+            self.send_again(config, burst, nic);
         }
         let flight = self.flight();
         if flight > self.path.peak.0 || self.snd_una >= self.path.peak.1 {
@@ -347,18 +363,25 @@ impl<C: CongestionControl> Sender<C> {
         self.arm(nic);
     }
 
-    /// bytes that cwnd lets out now
-    fn room(&self, config: &Config) -> u64 {
+    /// in the probe mode of pFabric
+    fn probes(&self, config: &Config) -> bool {
+        (config.probe_after).is_some_and(|rtos| self.silent >= rtos)
+    }
+
+    /// bytes that cwnd lets out now, from `seq` on
+    fn room(&self, seq: u64, config: &Config) -> u64 {
         let window = self.path.cwnd.min(config.room());
         match &self.rack {
-            Some(rack) => window.saturating_sub(rack.board.in_flight()),
-            None => (self.snd_una + window).saturating_sub(self.snd_nxt),
+            Some(rack) if config.recovery != Recovery::Timeout => {
+                window.saturating_sub(rack.board.in_flight())
+            }
+            _ => (self.snd_una + window).saturating_sub(seq),
         }
     }
 
     /// cwnd has room for a segment more than there is to send
     pub fn is_short_of_data(&mut self, config: &Config) -> bool {
-        self.next().is_none() && self.room(config) >= config.mss.into()
+        self.next().is_none() && self.room(self.snd_max, config) >= config.mss.into()
     }
 
     /// the flow is `bytes` longer. it was a whole number of segments
@@ -418,6 +441,25 @@ impl<C: CongestionControl> Sender<C> {
             self.paced_until = self.paced_until.max(nic.now()) + pace.time(end - seq);
         }
         (self.snd_nxt, self.snd_max) = (end, self.snd_max.max(end));
+    }
+
+    /// RFC 6675, `NextSeg`, rule 3 as ns-3 has it: a fast recovery with nothing lost and
+    /// nothing new to send sends again what may still arrive, each segment once
+    fn send_again(&mut self, config: &Config, burst: u32, nic: &mut impl Nic<Tcp<C>>) {
+        for _ in 0..burst {
+            let recovers = matches!(self.path.state, State::Fast(_)) && self.next().is_none();
+            let board = self.rack.as_mut().filter(|_| recovers);
+            let Some(seq) = board.and_then(|rack| rack.board.left_once()) else {
+                return;
+            };
+            let len = u64::from(config.mss).min(self.flow.size - seq);
+            if len > self.room(seq, config) {
+                return;
+            }
+            self.send(seq, config, nic);
+            // both count as in flight, and the board has one
+            self.path.cwnd -= len;
+        }
     }
 
     fn retransmit(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
@@ -516,7 +558,9 @@ impl<C: CongestionControl> Sender<C> {
         if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
             let fraction = alpha.seen.1 * ONE / alpha.seen.0;
             alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
-            (alpha.seen, alpha.window_end) = ((0, 0), self.snd_max);
+            let (acked, marked) = std::mem::take(&mut alpha.seen);
+            alpha.window_end = self.snd_max;
+            self.entropy.round(config, (marked, acked), nic.now());
         }
         if ece && self.snd_una > alpha.cwr_end && !self.repairs() {
             self.path.dctcp.cwr_end = self.snd_max;
@@ -630,6 +674,7 @@ impl<C: CongestionControl> Sender<C> {
         else {
             return false;
         };
+        self.silent = 0;
         if self.rack.is_some() {
             self.with_rack(config, (ack, sack), (ts_echo, ece, tdn), nic);
         } else {
@@ -773,7 +818,7 @@ impl<C: CongestionControl> Sender<C> {
             }
         }
         let lost = match config.recovery {
-            Recovery::Rack => self.find_lost(mss, nic),
+            Recovery::Rack | Recovery::Sack => self.find_lost(config, nic),
             _ => 0,
         };
         self.safe_ack = heard.advanced && lost == 0;
@@ -853,8 +898,8 @@ impl<C: CongestionControl> Sender<C> {
         true
     }
 
-    /// what RACK takes for lost now, in bytes. the first of it begins a fast recovery
-    fn find_lost(&mut self, mss: u64, nic: &mut impl Nic<Tcp<C>>) -> u64 {
+    /// what is taken for lost now, in bytes. the first of it begins a fast recovery
+    fn find_lost(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) -> u64 {
         let (repairs, srtt, before) = (self.repairs(), self.srtt(), self.window());
         let overdue = match self.path.srtt_rttvar {
             Some(_) => self.slowest(|srtt, rttvar| srtt + rttvar * 4),
@@ -863,13 +908,17 @@ impl<C: CongestionControl> Sender<C> {
         let Some(rack) = &mut self.rack else {
             return 0;
         };
+        let by_count = config.recovery == Recovery::Sack;
         let window = rack.board.reordering_window(repairs, srtt);
         let tell = |lost: &LostSegment| self.path.congestion.on_loss(&before, lost);
-        let lost = rack.board.detect(nic.now(), (window, overdue), tell);
+        let lost = match by_count {
+            true => rack.board.detect_by_count(nic.now(), tell),
+            false => rack.board.detect(nic.now(), (window, overdue), tell),
+        };
         if lost > 0 && !repairs {
-            self.path.undo = Some(Undo::new(before, self.snd_una, &rack.board));
+            self.path.undo = (!by_count).then(|| Undo::new(before, self.snd_una, &rack.board));
             let prior_cwnd = self.path.cwnd;
-            self.path.ssthresh = self.reduced(Cause::Rack, mss);
+            self.path.ssthresh = self.reduced(Cause::Rack, config.mss.into());
             self.path.state = State::Fast(Prr::new(self.path.ssthresh, prior_cwnd));
             self.path.recover = self.snd_max;
             self.record(Cause::Rack, self.path.ssthresh.min(prior_cwnd), nic);
@@ -894,6 +943,7 @@ impl<C: CongestionControl> Sender<C> {
         }
         if due(self.rto_at) {
             self.timeouts += 1;
+            self.entropy.timeout(config, now);
             if config.recovery == Recovery::Rack
                 && !self.repairs()
                 && let Some(rack) = &self.rack
@@ -919,12 +969,28 @@ impl<C: CongestionControl> Sender<C> {
             self.rto = (self.rto * 2).min(config.max_rto);
             self.rto_at = None;
             self.record(Cause::Timeout, self.path.cwnd, nic);
+            self.silent += 1;
+            if self.probes(config) {
+                let probe = Segment::Data {
+                    flow: self.flow.id,
+                    seq: self.snd_una,
+                    len: 0,
+                    ts: now,
+                    fin: false,
+                };
+                let packet = Packet {
+                    bytes: config.header + 1,
+                    header: probe,
+                    ..self.packet(config, self.snd_una, nic)
+                };
+                nic.send(0, packet);
+            }
         } else if let Some(rack) = &self.rack {
             let (reorder, probe) = (due(rack.board.due()), due(rack.probe_at));
             let mut lost = false;
             if reorder {
                 self.in_each_tdn(|sender| {
-                    if sender.find_lost(mss, nic) > 0 {
+                    if sender.find_lost(config, nic) > 0 {
                         sender.prr(mss, mss);
                         lost = true;
                     }
@@ -950,7 +1016,9 @@ impl<C> Path<C> {
             state: State::Open,
             recover: 0,
             undo: None,
-            srtt_rttvar: None,
+            srtt_rttvar: config
+                .handshake_rtt
+                .map(|rtt| (rtt.as_ps(), rtt.as_ps() / 2)),
             dctcp: Alpha {
                 value: config.dctcp.map_or(0, alpha),
                 ..Alpha::default()

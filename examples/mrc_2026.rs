@@ -17,14 +17,19 @@
 //! an all-reduce over a ring of 64 hosts whose NICs drop `permille` in a thousand of the
 //! packets that come in (Figure 16)
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Done;
-use margay::model::presets::mrc_2026::{self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH};
+use margay::model::presets::mrc_2026::{
+    self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH, base_rtt,
+};
 use margay::model::uet;
 use margay::model::{
     Application, Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue,
-    Random, Record, RingAllReduce, Speed, SwitchId, Trimming, Uet,
+    Random, Record, RingAllReduce, Speed, SwitchId, Uet,
 };
+use options::Options;
 use std::error::Error;
 
 const PORT: Speed = Speed::gbps(100);
@@ -40,13 +45,6 @@ fn link(speed: Speed, delay: Duration) -> Link {
     }
 }
 
-/// a full packet across a T1 and its ACK back, with nothing queued
-fn base_rtt(port: Speed) -> Duration {
-    let wire = |bytes: u32| port.time(u64::from(8 + bytes)) * 4;
-    let one_way = (NIC_LINK + FABRIC_LINK) * 2 + SWITCH * 3;
-    wire(MSS + HEADER) + wire(HEADER) + one_way * 2
-}
-
 /// `planes` planes of T0s, T1s and hosts per T0, with source routing
 fn fabric<A: Application>(
     (planes, port, shape): (u32, Speed, (u32, u32, u32)),
@@ -54,18 +52,6 @@ fn fabric<A: Application>(
     seed: u64,
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpine), Box<dyn Error>> {
-    let bdp = base_rtt(port).as_ps() / port.byte().as_ps();
-    let control = Queue::new(u64::MAX);
-    let data = Queue {
-        marking: Some(mrc_2026::marking(bdp)),
-        trimming: Some(Trimming {
-            bytes: HEADER,
-            class: 0,
-            newest: false,
-            last_hop: true,
-        }),
-        ..Queue::new(bdp)
-    };
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
     let made = LeafSpine::multi_plane(
@@ -73,7 +59,7 @@ fn fabric<A: Application>(
         planes,
         shape,
         (SWITCH, link(port, NIC_LINK), link(port, FABRIC_LINK)),
-        (&[control, data, data], &[control; 3]),
+        (&mrc_2026::queues(port), &[Queue::new(u64::MAX); 3]),
         |host| (Uet::new(config, Random::new(seed, host, 0)), app(host)),
     )?;
     Ok((network, made))
@@ -139,16 +125,15 @@ fn at(step: u64) -> Time {
     Time::ZERO + STEP * step
 }
 
+const USAGE: &str =
+    "mrc_2026 ports, cables, t0, t1, path, incast [steps=24], balance [steps=24] or ring";
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let option = |name: &str, default: u64| {
-        let value = args
-            .iter()
-            .find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-        value.map_or(Ok(default), str::parse)
-    };
-    let seed = option("seed", 1)?;
-    match args.first().map_or("", String::as_str) {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let (what, rest) = words.split_first().ok_or(USAGE)?;
+    let options = Options::new(rest, "seed steps megabytes permille")?;
+    let seed = options.number("seed", 1)?;
+    match what.as_str() {
         "ports" => {
             let (mut network, fabric, flows) = pair(None, None, seed)?;
             let host = fabric.hosts[0];
@@ -188,7 +173,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let shape = (4, 4, 4);
             let (mut network, fabric) = fabric((1, speed, shape), config, seed, |_| ())?;
             let hosts = &fabric.hosts;
-            let flows = if args[0] == "balance" {
+            let flows = if what == "balance" {
                 (0..8).map(|host| (hosts[host], hosts[host + 8])).collect()
             } else {
                 // hosts 0 to 3 share a rack: 0 is the target, 1 the victim's
@@ -204,10 +189,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 };
                 network.start(at(2 * number), *from, flow)?;
             }
-            watch(network, option("steps", 24)?, &flows)
+            watch(network, options.number("steps", 24)?, &flows)
         }
         "ring" => {
-            let (bytes, permille) = (option("megabytes", 64)? << 20, option("permille", 0)?);
+            let (bytes, permille) = (
+                options.number("megabytes", 64)? << 20,
+                options.number("permille", 0)?,
+            );
             let loss = LossModel::Bernoulli(((permille << 32) / 1_000) as u32);
             let config = mrc_2026::mrc(4, PORT, base_rtt(PORT));
             let (leaves, spines, per_leaf) = (4, 64, 16);
@@ -256,9 +244,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
             Ok(())
         }
-        _ => Err(
-            "usage: mrc_2026 <ports | cables | t0 | t1 | path | incast | balance | ring> [seed=1]"
-                .into(),
-        ),
+        _ => Err(USAGE.into()),
     }
 }

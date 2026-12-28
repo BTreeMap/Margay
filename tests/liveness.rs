@@ -6,11 +6,10 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::expresspass;
 use margay::model::presets::{
-    bbr_2016, bfc_2022, bolt_2023, draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000,
-    ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, ue_1_1,
-    uet_htsim_65ea315 as htsim,
+    bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
+    draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000, ns2_xpass_f4e38bc as ns2_xpass,
+    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, ue_1_1, uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
@@ -18,9 +17,10 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, ExpressPass, Flow, Host, HostId, Link, LossModel, Network, Program, Queue, Random,
-    Rate, Record, Roce, Speed, Transport, Trimming,
+    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
+    Phost, Program, Queue, Random, Rate, Record, Roce, Speed, Transport, Trimming,
 };
+use margay::model::{dcpim, expresspass};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -69,6 +69,8 @@ struct Case {
     base_rtt: Duration,
     /// bytes a queue holds
     queue: u64,
+    /// between two leaves that share the hosts. without spines all are at one switch
+    spines: u32,
 }
 
 impl Case {
@@ -87,6 +89,7 @@ impl Case {
             },
             base_rtt: delay * 4 + speed.time(2 * (4_150 + 64)),
             queue: pick([12_000, 60_000, 1 << 30]),
+            spines: 0,
         }
     }
 
@@ -96,15 +99,25 @@ impl Case {
     where
         T: Transport<Header: Send, Timer: Send> + Clone + Send,
         T: Transport<Record: Copy + PartialEq + Debug + Send>,
-        S: Program<T::Header, Shim = (), Message = Infallible, Timer = Infallible> + Send,
-        S: Program<T::Header, Input = Infallible, Record = Infallible, Egress: Send>,
+        S: Program<T::Header, Shim: Send, Message: Send, Timer: Send, Egress: Send> + Send,
+        S: Program<T::Header, Input = Infallible, Record = Infallible>,
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let mut network = Network::with_program(self.seed, program);
-        let switch = network.switch(Duration::ZERO);
+        let leaves: Vec<_> = (0..1 + self.spines.min(1))
+            .map(|_| network.switch(Duration::ZERO))
+            .collect();
+        for _ in 0..self.spines {
+            let spine = network.switch(Duration::ZERO);
+            for leaf in &leaves {
+                network.link(*leaf, spine, self.link, queues).unwrap();
+            }
+        }
         let own = vec![Queue::new(1 << 30); queues.len()];
         for number in 0..HOSTS {
+            let leaf = leaves[number as usize % leaves.len()];
             let queues = (queues, &own[..]);
-            (network.host(switch, self.link, queues, transport(number), Listener)).unwrap();
+            (network.host(leaf, self.link, queues, transport(number), Listener)).unwrap();
         }
         let mut dice = Random::new(self.seed, 0, 1);
         // of every second case, each for up to 100 us
@@ -112,8 +125,11 @@ impl Case {
             let mut us = |most| Duration::from_us(dice.below(most));
             let from = Time::ZERO + us(300);
             let until = from + us(100);
-            let host = HostId(dice.below(HOSTS.into()) as u32);
-            network.cable_down(from, (host, 0), until).unwrap();
+            match dice.below(u64::from(HOSTS + self.spines)) as u32 {
+                host @ 0..HOSTS => network.cable_down(from, (HostId(host), 0), until),
+                spine => network.cable_down(from, (leaves[0], spine - HOSTS), until),
+            }
+            .unwrap();
         }
         let mut want = BTreeMap::new();
         let mut starts: Vec<u64> = (0..FLOWS).map(|_| 20 * dice.below(10)).collect();
@@ -170,7 +186,12 @@ fn tcp<C: CongestionControl + Send>(name: &str, config: tcp::Config, control: &C
 
 #[test]
 fn tcp_ends_every_flow() {
-    let recoveries = [Recovery::NewReno, Recovery::Rack, Recovery::Timeout];
+    let recoveries = [
+        Recovery::NewReno,
+        Recovery::Sack,
+        Recovery::Rack,
+        Recovery::Timeout,
+    ];
     for recovery in recoveries {
         let config = tcp::Config {
             recovery,
@@ -194,6 +215,12 @@ fn tcp_ends_every_flow() {
         };
         tcp("CUBIC with DCTCP", kept, &cubic);
     }
+    let probes = tcp::Config {
+        max_rto: Duration::from_ms(1),
+        probe_after: Some(2),
+        ..pfabric_2013::PFABRIC
+    };
+    tcp("pFabric", probes, &Algorithm::RENO);
     tcp("Vegas", low_2000::TCP, &low_2000::VEGAS);
     tcp("BBR", bbr_2016::TCP, &bbr_2016::bbr(1));
     tcp("BBRv3", bbr_2016::TCP, &draft_ietf_ccwg_bbr_07::bbr3(1));
@@ -212,6 +239,7 @@ where
             let config = roce::Config {
                 rto: Some(case.base_rtt * 4 + Duration::from_us(20)),
                 nack_interval: case.base_rtt,
+                cnp_with_nack: false,
                 ack_every,
                 ..ns3::roce(48, 60, true)
             };
@@ -266,6 +294,7 @@ fn bfc_ends_every_flow() {
         let config = roce::Config {
             rto: Some(case.base_rtt * 4 + Duration::from_us(20)),
             nack_interval: case.base_rtt,
+            cnp_with_nack: false,
             classes: 3,
             ..ns3::roce(48, 60, true)
         };
@@ -280,6 +309,79 @@ fn bfc_ends_every_flow() {
         case.check("BFC", program::bfc::Bfc::new(switch), &queues, |_| {
             Roce::new(config, roce::control::FixedRate(line))
         });
+    }
+}
+
+/// RoCEv2 and TCP at every host, whose packets share the buffer of a switch
+#[test]
+fn both_end_every_flow_in_one_buffer() {
+    use margay::model::presets::reverie_2024::{reverie, sonic};
+    use margay::model::{Both as Transports, RoundRobin};
+    for case in (0..16).map(Case::draw) {
+        let ps = case.link.delay.as_ps() / case.link.speed.byte().as_ps();
+        let headroom = 2 * ps + 5_000;
+        for sharing in [reverie::<()>().sharing, sonic::<()>().sharing] {
+            let switch = program::mmu::Config {
+                size: 4 * headroom + 100_000,
+                lossless: 1 << 2,
+                lossy: 1 << 1,
+                headroom,
+                sharing,
+                ..reverie()
+            };
+            let turns = Queue {
+                round_robin: Some(RoundRobin::Packet),
+                ..Queue::new(u64::MAX)
+            };
+            let config = roce::Config {
+                rto: Some(Duration::from_ms(1)),
+                nack_interval: Duration::from_us(100),
+                class: 2,
+                ack_class: 0,
+                ..ns3::roce(48, 60, true)
+            };
+            let line = Rate::of(case.link.speed);
+            let program = program::mmu::Mmu::new(switch);
+            case.check("both", program, &[turns, turns, turns], |_| {
+                let roce = Roce::new(config, roce::control::FixedRate(line));
+                let tcp = tcp::Config {
+                    class: 1,
+                    ..tcp::Config::new(Duration::from_ms(1), None)
+                };
+                let tcp = Tcp::new(tcp, Algorithm::RENO);
+                Transports::new(roce, tcp, |flow| flow.id.is_multiple_of(3))
+            });
+        }
+    }
+}
+
+/// a leaf holds packets that a lost TAIL never lets go
+#[test]
+fn conweave_ends_every_flow() {
+    for case in (0..24).map(Case::draw) {
+        let case = Case { spines: 3, ..case };
+        for irn in [None, Some(conweave::IRN.irn.unwrap())] {
+            let config = roce::Config {
+                rto: Some(case.base_rtt * 8 + Duration::from_us(50)),
+                nack_interval: case.base_rtt * 2,
+                irn,
+                ..conweave::ROCE
+            };
+            let switch = program::conweave::Config {
+                paths: 3,
+                reply: case.base_rtt * 2,
+                inactive: case.base_rtt * 8,
+                ..conweave::CONWEAVE
+            };
+            let marking = Some(conweave::MARKING);
+            let queue = Queue::new(case.queue);
+            let queues = [Queue::new(1 << 30), Queue { marking, ..queue }];
+            let line = Rate::of(case.link.speed);
+            let program = program::conweave::ConWeave::new(switch);
+            case.check("ConWeave", program, &queues, |_| {
+                Roce::new(config, dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line)))
+            });
+        }
     }
 }
 
@@ -339,6 +441,35 @@ fn expresspass_ends_every_flow() {
         let queues = [credits, Queue::new(case.queue)];
         case.check("ExpressPass", (), &queues, |number| {
             ExpressPass::new(config, Random::new(case.seed, number, 2))
+        });
+    }
+}
+
+/// nothing is lost but what a queue for data has no room for: they send nothing else again
+#[test]
+fn phost_and_dcpim_end_every_flow() {
+    // cases with an odd seed cut cables
+    for case in (0..48).step_by(2).map(Case::draw) {
+        let mut case = case;
+        case.link.loss = LossModel::None;
+        let mut queues = [Queue::new(case.queue); 7];
+        queues[0].size = 1 << 30;
+        let config = phost_2015::phost(case.link.speed);
+        case.check("pHost", (), &queues, |_| Phost::new(config));
+        let slot = case.link.speed.time(1_500);
+        let bdp = (case.base_rtt.as_ps() / slot.as_ps()) as u32 + 2;
+        let config = dcpim::Config {
+            slot,
+            round: case.base_rtt * 2,
+            free: bdp,
+            window: bdp * 2,
+            pause: slot * u64::from(bdp),
+            resend: slot * u64::from(bdp),
+            grace: case.base_rtt,
+            ..dcpim_2022::DCPIM
+        };
+        case.check("dcPIM", (), &queues, |number| {
+            Dcpim::new(config, Random::new(case.seed, number, 2))
         });
     }
 }

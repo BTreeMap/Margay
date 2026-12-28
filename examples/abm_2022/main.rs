@@ -26,12 +26,11 @@ use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Segment, Tcp
 use margay::model::workload::exponential;
 use margay::model::{
     Address, Alpha, Application, Buffer, Flow, Host, HostId, LeafSpine, Network, Queue, Random,
-    Record,
+    Record, RoundRobin,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error;
-use std::num::NonZeroU32;
 
 type Fail = Box<dyn Error>;
 
@@ -204,7 +203,7 @@ where
     let shape = (racks, SPINES, HOSTS);
     // ACKs, and data
     let queues = [Queue {
-        quantum: NonZeroU32::new(1_466),
+        round_robin: Some(RoundRobin::Deficit(1_466)),
         ..Queue::new(u64::MAX)
     }; 2];
     let fabric = LeafSpine::new(&mut network, shape, links, (&queues, &queues), host)?;

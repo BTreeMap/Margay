@@ -43,6 +43,8 @@ pub struct Config {
     pub ack_every: u64,
     /// minimum time between two NACKs for the same byte, with go-back-N
     pub nack_interval: Duration,
+    /// a NACK says that a packet came marked: NICs slow down for one that comes out of order
+    pub cnp_with_nack: bool,
     /// nothing newly acknowledged for this long: back to the first byte that is not.
     /// without it a flow that loses its last packet never ends
     pub rto: Option<Duration>,
@@ -393,7 +395,7 @@ impl<C: RateControl> Roce<C> {
                 state.nack = Some((state.expected, now));
                 let kind = Kind::Nack {
                     expected: state.expected,
-                    marked: std::mem::take(&mut state.marked),
+                    marked: std::mem::take(&mut state.marked) || self.config.cnp_with_nack,
                     arrived: at,
                 };
                 let nack = reply(kind, packet.header.telemetry.clone());

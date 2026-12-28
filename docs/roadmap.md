@@ -4,13 +4,15 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. What is left is a review of every public trait, type and name.
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it the architecture is reviewed for performance, from the memory layout to the parallel executor, and the benchmarks are measured again. Then every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [32 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [40 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. The collectives of the MRC paper over RoCEv2.
+1. EQDS, NSDI 2022.
+2. Short and bulk flows at the same time on Opera.
+3. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
 
 ## Models
 
@@ -34,6 +36,7 @@ Items are in order of work, without dates.
 - DCTCP: the period of the queue oscillations is 7% to 8% from ns-3 with PRR at 2 and 40 flows.
 - Ultra Ethernet: 2% to 6% more retransmissions than uet-htsim in the 15:1 incast.
 - NDP: 2% to 3% fewer retransmissions than htsim at 10 Gb/s.
-- CONGA and DRILL: at 70% load flows up to 100 kB take 7% to 17% longer than in ns-3 under CONGA and 14% to 16% less under DRILL.
+- DRILL: flows up to 100 kB take 6% to 16% less than in ns-3.
+- MRC collectives: at 1% loss the all-to-all is up to 5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
 - reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas utilizes the circuit 28 points less than on the testbed.
 - CUBIC: 1.4% to 2.4% below the function of RFC 9438. Square root law: 3% to 5% below the fits in its paper.

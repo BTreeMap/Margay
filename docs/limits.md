@@ -11,9 +11,13 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Switches
 
-- Routes are shortest paths and do not change after a failure. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns.
+- Routes are shortest paths and do not change after a failure. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns, or with `protective_reroute` until an RTO moves it to a path that works.
 - A switch cuts through only from links that are as fast as its fastest port. From a slower link it stores and forwards.
 - Switch latency is the same for all packets of a switch.
+- Packets that a ConWeave switch holds for reordering take no room in its shared buffer.
+- ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
+- BFC and the buffer model of SONiC and Reverie need FIFO queues.
+- BFC, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 
 ## Links
 
@@ -33,13 +37,17 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Transports
 
 - Ultra Ethernet: RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
-- TCP: no handshake. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
-- MPTCP: a flow has all its subflows from the start. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
+- TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
+- Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
+- MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
 - ExpressPass: credits have to return along the path of the data. With several paths that needs `Multipath::SourceRouting` in a Clos network whose switches are wired alike. Other networks are refused.
+- pHost, Fastpass and dcPIM: a lost RTS, request, allocation or ACK is not sent again, as in the simulators of their authors. The arbiter of Fastpass takes no time to compute and picks no paths.
+- PIAS: each class has the whole buffer of a port, where the classes would share it.
+- RotorLB: hosts have the clock of the rotor switches and know their schedule, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 
 ## Scale
 
-- The largest network we have run has 8,192 hosts. The design target of 100,000 endpoints is not tested.
+- The largest network we have run is a leaf-spine fabric with 100,000 hosts and 1,100 switches, with open-loop traffic. No other transport has run with more than 1,024 hosts.
 - Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
 - If switches share a buffer, use PFC or run a program that forwards, the lookahead is the delay of one link, and a run is slower and gains less from threads.

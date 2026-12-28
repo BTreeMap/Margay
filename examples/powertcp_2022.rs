@@ -6,6 +6,8 @@
 //! receiver's port and its queue every 6.96 us, as that simulator does.
 //! ALGORITHM is hpcc, powertcp, theta-powertcp, timely, dcqcn or dctcp
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
@@ -13,6 +15,7 @@ use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::{Device, Flow, HostId, Link, Network, Queue, Roce, Speed, cable};
+use options::Options;
 use std::error::Error;
 
 const GBPS: u64 = 25;
@@ -85,11 +88,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [_, algorithm, rest @ ..] = &args[..] else {
         return Err("usage: powertcp_2022 <algorithm> [senders=10] [each=0]".into());
     };
-    let option = |name: &str, default: u64| {
-        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        (rest.iter().find_map(word)).map_or(Ok(default), |word| word.parse())
-    };
-    let burst = (option("senders", 10)? as u32, option("each", 0)?);
+    let options = Options::new(rest, "senders each")?;
+    let burst = (
+        options.number("senders", 10)? as u32,
+        options.number("each", 0)?,
+    );
     let line = Rate::gbps(GBPS);
     let telemetry = preset::roce(
         preset::HEADER + preset::TELEMETRY,

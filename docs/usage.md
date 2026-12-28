@@ -13,7 +13,7 @@ network.link(tor, spine, ethernet(800, cable(50)), &queues)?;
 let host = network.host(tor, ethernet(800, cable(2)), (&queues, &queues), transport, ())?;
 ```
 
-A `Queue` has a size and optionally ECN marking, trimming, a rank order, a round robin quantum or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and the program `Abm` manages it as ABM does. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
+A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and a program can manage it: `Abm` as ABM does, and `Mmu` as SONiC or Reverie. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
 
 ## Parameters
 
@@ -64,6 +64,12 @@ let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 | `trafficgenerator_8e7c516::DATA_MINING` | a data mining cluster, for the VL2 paper | 12.7 MB | 1 GB |
 
 `FlowSizeCdf::new` takes a distribution of your own. Sizes between 2 points of a CDF are interpolated linearly, as in HPCC's generator.
+
+`Both` runs 2 transports at a host, and a function says which of them sends a flow. Their packets take turns at the port of the host:
+
+```rust
+let transport = Both::new(roce, tcp, |flow| flow.id < 1_000_000);
+```
 
 A flow that depends on earlier ones needs an `Application`. `RingAllReduce` is one: a member starts a step when the previous one has completed. An application sees its `Host`, which starts flows and sets timers, and hears when a flow it sent is acknowledged and when a flow for it has arrived.
 

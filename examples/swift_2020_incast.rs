@@ -9,6 +9,8 @@
 //! Jain's index over the flows, or with two flows the goodput of each. without arguments it
 //! runs the cases of the paper
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::csg_htsim_841d9e7::{SWIFT, swift};
 use margay::model::program::telemetry::Telemetry;
@@ -16,6 +18,7 @@ use margay::model::roce::Config;
 use margay::model::roce::control::{Feedback, RateControl};
 use margay::model::roce::swift::{Hops, Swift};
 use margay::model::{Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
+use options::Options;
 use std::error::Error;
 
 const GBPS: u64 = 50;
@@ -170,17 +173,15 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        let option = |name: &str| {
-            let mut words = args.iter();
-            words.find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-        };
-        let number = |name, default: u64| option(name).map_or(Ok(default), str::parse);
+        let names = "near far flows target min flow hop buffer over";
+        let options = Options::new(&args, names)?;
+        let number = |name, default| options.number(name, default);
         return run(Case {
             near: number("near", 50)? as u32,
             far: number("far", 0)? as u32,
             flows: number("flows", 100)? as u32,
             target: number("target", 25)?,
-            min: option("min").map_or(Ok(INCAST.min), str::parse)?,
+            min: options.word("min").map_or(Ok(INCAST.min), str::parse)?,
             flow: number("flow", 1)? == 1,
             hop: number("hop", 1)? == 1,
             buffer: number("buffer", 0)?,

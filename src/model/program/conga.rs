@@ -191,6 +191,9 @@ impl<H> Program<H> for Conga {
     type Record = Infallible;
     type Egress = Dre;
 
+    const PICKS_NEXT_HOPS: bool = true;
+    const FLOWS_BY_ENTROPY: bool = true;
+
     fn egress(&self, _: u32, _: u32) -> Dre {
         Dre::new(self.config)
     }

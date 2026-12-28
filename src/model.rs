@@ -1,10 +1,13 @@
 //! packet networks on the kernel: packets, ports, switches, hosts, transports, applications
 
 pub mod app;
+mod both;
 mod buffer;
 mod cbfc;
+pub mod dcpim;
 mod directory;
 pub mod expresspass;
+pub mod fastpass;
 mod fat_tree;
 mod format;
 pub mod homa;
@@ -15,6 +18,7 @@ mod network;
 mod ocs;
 pub mod open_loop;
 mod packet;
+pub mod phost;
 mod port;
 pub mod presets;
 pub mod program;
@@ -22,6 +26,7 @@ mod psn;
 mod random;
 mod rate;
 pub mod roce;
+pub mod rotor_lb;
 mod routes;
 mod scheduler;
 mod switch;
@@ -33,10 +38,13 @@ pub mod uet;
 pub mod workload;
 
 pub use app::{Application, Host, RingAllReduce};
+pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
+pub use dcpim::Dcpim;
 pub use directory::{Directory, HostId};
 pub use expresspass::ExpressPass;
+pub use fastpass::Fastpass;
 pub use fat_tree::FatTree;
 pub use format::FormatError;
 pub use homa::Homa;
@@ -44,17 +52,19 @@ pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::LeafSpine;
 pub use ndp::Ndp;
 pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
-pub use ocs::{Fiber, Ocs, OcsCounters, RotorSchedule};
+pub use ocs::{Circuit, CircuitSchedule, Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
+pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
-    QueueDiscipline, Speed, Trimming, WhileDown, cable,
+    QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
 pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
+pub use rotor_lb::RotorLb;
 pub use routes::Multipath;
 pub use scheduler::Shaper;
 pub use switch::Switch;
@@ -82,6 +92,9 @@ pub enum Timer<T, A = Infallible, S = Infallible> {
     /// the port of this number may send its next credit update
     Credits(u32, CreditUpdate),
 }
+
+/// where a packet came in that a program made or held back
+const NO_PORT: u32 = u32::MAX;
 
 /// input event
 #[derive(Clone, Hash)]

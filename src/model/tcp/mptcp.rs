@@ -7,7 +7,7 @@
 
 use super::congestion::{Algorithm, CongestionControl, Subflow};
 use super::sender::Sender;
-use super::{Receiver, Tcp, Tdn};
+use super::{Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, Transport};
@@ -127,7 +127,7 @@ struct Piece {
     len: u32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Incoming {
     /// each with the port its segments come in at, and where from
     subflows: BTreeMap<u8, (Receiver, u32, Address)>,
@@ -224,6 +224,9 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     fn queue_length(&self, _: u32) -> u64 {
         self.nic.queue_length(self.port)
     }
+    fn class_queue_length(&self, _: u32, class: u8) -> u64 {
+        self.nic.class_queue_length(self.port, class)
+    }
     fn is_up(&self, _: u32) -> bool {
         self.nic.is_up(self.port)
     }
@@ -235,6 +238,9 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     }
     fn notify_idle(&mut self, _: u32) {
         self.nic.notify_idle(self.port);
+    }
+    fn notify_sent(&mut self, _: u32) {
+        self.nic.notify_sent(self.port);
     }
     fn timer(&mut self, delay: Duration, tcp: super::Timer) {
         let subflow = self.subflow;
@@ -339,8 +345,18 @@ impl<C: CongestionControl> Mptcp<C> {
     pub fn new(config: Config, congestion: C) -> Mptcp<C> {
         assert!(config.subflows > 0, "a flow has a subflow at least");
         assert!(
-            config.tcp.tdns == 1 && !config.tcp.persistent_connections && !config.tcp.srpt,
-            "MPTCP has one TDN, new connections, and no ranks"
+            config.tcp.tdns == 1 && !config.tcp.persistent_connections,
+            "MPTCP has one TDN and new connections"
+        );
+        assert!(
+            config.tcp.rank == Rank::None
+                && config.tcp.probe_after.is_none()
+                && config.tcp.demotion.is_empty(),
+            "MPTCP has neither the ranks and probes of pFabric nor the classes of PIAS"
+        );
+        assert!(
+            config.tcp.repathing.is_none() && !config.tcp.protective_reroute,
+            "a subflow of MPTCP keeps its path"
         );
         // checks the rest
         Tcp::new(config.tcp, congestion.clone());
@@ -399,7 +415,10 @@ impl<C: CongestionControl> Mptcp<C> {
                     acknowledge(&config.tcp, &packet, &mut below);
                     return;
                 }
-                None => new.insert(Incoming::default()),
+                None => new.insert(Incoming {
+                    subflows: BTreeMap::new(),
+                    data: Receiver::new(0),
+                }),
             },
         };
         if fin {
@@ -408,7 +427,7 @@ impl<C: CongestionControl> Mptcp<C> {
         incoming.data.take(seq, end);
         let received = incoming.data.rcv_nxt;
         below.end = End::Receiver(received);
-        let new = (Receiver::default(), port, packet.src);
+        let new = (Receiver::new(packet.entropy), port, packet.src);
         let at = incoming.subflows.entry(subflow).or_insert(new);
         (at.1, at.2) = (port, packet.src);
         let segment = packet.with(tcp);

@@ -3,7 +3,7 @@
 #
 # run load balancing in a leaf-spine fabric on ns3-load-balance, the ns-3 of the Hermes authors.
 #
-#   reproductions/conga-2014/ns-3.sh <ECMP|LetFlow|Conga|DRILL> <load> [slow] [launch] [end]
+#   reproductions/conga-2014/ns-3.sh <ECMP|LetFlow|Conga|DRILL|FlowBender> <load> [slow] [launch] [end]
 #
 # load: of the links between leaves and spines, such as 0.4. slow: true if the link of leaf 0
 # and spine 0 has a fifth of the speed. flows start for launch seconds, 0.3 unless told, and

@@ -1,10 +1,11 @@
 //! the packet buffer of a switch, shared by the queues of its ports, and priority flow
-//! control from what each port has put into it. for the classes of `Cbfc` each port has room
-//! of its own.
+//! control from what each port has put into it. a packet counts for the port and the class that
+//! it came in with, also where a program sends it on in another class. for the classes of
+//! `Cbfc` each port has room of its own.
 //! simplified: a packet counts from its last bit in until its transmission begins
 
+use super::NO_PORT;
 use super::cbfc::Cbfc;
-use super::packet::Frame;
 use super::port::Port;
 use std::collections::VecDeque;
 
@@ -89,9 +90,12 @@ pub(super) struct Shared {
     peak: u64,
     /// per port and lossless class
     ingress: Vec<Ingress>,
-    /// per port and lossless class, the packets queued: ingress port, bytes
+    /// per port and lossless class, the packets queued: place in `ingress`, bytes
     queued: Vec<VecDeque<(u32, u32)>>,
 }
+
+/// no place in `Shared::ingress`, for a packet that came in at no port or without PFC
+const NOWHERE: u32 = u32::MAX;
 
 impl Shared {
     pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
@@ -166,50 +170,55 @@ impl Shared {
         self.peak = self.peak.max(self.used + self.credited);
     }
 
-    /// a packet of `bytes` that came in at port `from` was queued at port `to`. a pause to
-    /// send on `from`
-    pub(super) fn stored<P>(
+    /// a packet of `bytes` that came in at one port and class was queued at another. whether
+    /// that pauses the class it came in with, at the far end of the port it came in at
+    pub(super) fn stored(
         &mut self,
-        (from, to): (u32, u32),
-        class: u8,
+        (from, came): (u32, u8),
+        (to, class): (u32, u8),
         bytes: u32,
-    ) -> Option<Frame<P>> {
-        let pfc = self.lossless(class)?;
-        let (from_slot, to_slot) = (self.slot(from, class), self.slot(to, class));
-        self.queued[to_slot].push_back((from, bytes));
-        // a packet a program made or held back came in at no port
-        let ingress = self.ingress.get_mut(from_slot)?;
+    ) -> bool {
+        let Some(pfc) = self.lossless(class) else {
+            return false;
+        };
+        let to_slot = self.slot(to, class);
+        if from == NO_PORT || self.lossless(came).is_none() {
+            self.queued[to_slot].push_back((NOWHERE, bytes));
+            return false;
+        }
+        let from_slot = self.slot(from, came);
+        self.queued[to_slot].push_back((from_slot as u32, bytes));
+        let ingress = &mut self.ingress[from_slot];
         ingress.bytes += u64::from(bytes);
         let (held, paused) = (ingress.bytes, ingress.paused);
         let pause = !paused && held > self.xoff(pfc);
         self.ingress[from_slot].paused |= pause;
-        pause.then_some(Frame::Pause {
-            class,
-            paused: true,
-        })
+        pause
     }
 
-    /// the oldest packet of `class` at `port` left. the ingress port it came from, and what
+    /// the oldest packet of `class` at `port` left. the port and class it came in with, if that
     /// lifts the pause there
-    pub(super) fn released<P>(&mut self, port: u32, class: u8) -> Option<(u32, Frame<P>)> {
+    pub(super) fn released(&mut self, port: u32, class: u8) -> Option<(u32, u8)> {
         let pfc = self.lossless(class)?;
         let slot = self.slot(port, class);
         let (from, bytes) = self.queued[slot].pop_front()?;
         let xoff = self.xoff(pfc);
-        let slot = self.slot(from, class);
-        let ingress = self.ingress.get_mut(slot)?;
+        let ingress = self.ingress.get_mut(from as usize)?;
         ingress.bytes -= u64::from(bytes);
         let resume = ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.resume <= xoff);
         ingress.paused &= !resume;
-        let lifted = Frame::Pause {
-            class,
-            paused: false,
-        };
-        resume.then_some((from, lifted))
+        let classes = self.classes as u32;
+        resume.then_some((from / classes, (from % classes) as u8))
+    }
+
+    /// PFC has paused `class` at the far end of `port`
+    pub(super) fn pauses(&self, port: u32, class: u8) -> bool {
+        let ingress = self.ingress.get(self.slot(port, class));
+        self.lossless(class).is_some() && ingress.is_some_and(|ingress| ingress.paused)
     }
 
     /// `port` dropped all it had queued. call until it gives nothing: the pauses that lifts
-    pub(super) fn emptied<P>(&mut self, port: u32) -> Option<(u32, Frame<P>)> {
+    pub(super) fn emptied(&mut self, port: u32) -> Option<(u32, u8)> {
         let classes = if self.queued.is_empty() {
             0
         } else {

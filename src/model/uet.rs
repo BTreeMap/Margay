@@ -824,7 +824,7 @@ impl Uet {
         let (port, dst) = if up(&port) {
             (port, to)
         } else {
-            let mut others = (0..nic.ports()).filter(up);
+            let mut others = nic.directory().ports(nic.host(), peer).filter(up);
             let other = |port| Some((port, nic.directory().address(peer, port)?));
             match others.find_map(other) {
                 Some(other) => other,

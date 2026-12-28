@@ -1,21 +1,29 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 #
-# run pFabric on YAPS, the simulator of the pHost paper (Gao et al., CoNEXT 2015).
+# run pFabric, pHost or Fastpass on YAPS, the simulator of the pHost paper (Gao et al., CoNEXT 2015).
 #
-#   reproductions/pfabric-2013/yaps.sh <flows>
+#   reproductions/phost-2015/yaps.sh <flows> [pfabric, phost or fastpass]
 #
 # flows: a file that examples/pfabric_2013.rs wrote with write=. prints the number of each
 # flow and its flow completion time in ns, as the example does with each=1. 144 hosts,
-# 0.2 us a cable and no delay in the hosts: host=0 in the example. first run fetches YAPS
-# into target/yaps and builds it.
+# 0.2 us a cable and no delay in the hosts: paper=phost-2015 in the example. first run fetches
+# YAPS into target/yaps and builds it.
 set -eu
 
 commit=179b64ef7a78c3e1c3b95006b96a35f8fc0cff01
-[ $# -eq 1 ] || { sed -n '6p' "$0" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '6p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tree=${YAPS:-$root/target/yaps}
 flows=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+# the arbiter of its Fastpass begins after a second, and so do the flows
+after=0
+case ${2:-pfabric} in
+pfabric) flow=2 host=1 ;;
+phost) flow=112 host=12 ;;
+fastpass) flow=114 host=14 after=1 ;;
+*) echo "no transport $2" >&2; exit 2 ;;
+esac
 
 "$root/reproductions/fetch.sh" "$tree" https://github.com/NetSys/simulator "$commit"
 if [ ! -x "$tree/simulator" ]; then
@@ -28,6 +36,7 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+awk '{ $2 = sprintf("%.12f", $2 + '$after'); print }' "$flows" >"$work/flows"
 cat >"$work/conf" <<CONF
 init_cwnd: 12
 max_cwnd: 15
@@ -36,10 +45,17 @@ queue_size: 36000
 propagation_delay: 0.0000002
 bandwidth: 10000000000.0
 queue_type: 2
-flow_type: 2
-host_type: 1
+flow_type: $flow
+host_type: $host
+capability_timeout: 1.5
+capability_resend_timeout: 9
+capability_initial: 8
+capability_window: 8
+capability_window_timeout: 25
+capability_third_level: 1
+capability_prio_thresh: 8
 num_flow: 0
-flow_trace: $flows
+flow_trace: $work/flows
 use_flow_trace: 1
 cut_through: 0
 load_balancing: 0

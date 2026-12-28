@@ -15,10 +15,12 @@ pub mod c_through_2010;
 pub mod conga_2014;
 pub mod conweave_ns3_236a801;
 pub mod csg_htsim_841d9e7;
+pub mod dcpim_2022;
 pub mod dcqcn_2015;
 pub mod dctcp_2010;
 pub mod draft_ietf_ccwg_bbr_07;
 pub mod enachescu_2006;
+pub mod flowbender_2014;
 pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
@@ -34,8 +36,12 @@ pub mod ns3_load_balance_41a1350;
 pub mod ns_3_49;
 pub mod opera_sim_c098613;
 pub mod pfabric_2013;
+pub mod phost_2015;
+pub mod pias_2015;
 pub mod retcp_2020;
+pub mod reverie_2024;
 pub mod rfc_9438;
+pub mod rotornet_2017;
 pub mod tdtcp_2022;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
@@ -59,7 +65,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 37] = [
+pub const ALL: [&Source; 43] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -70,10 +76,12 @@ pub const ALL: [&Source; 37] = [
     &conga_2014::SOURCE,
     &conweave_ns3_236a801::SOURCE,
     &csg_htsim_841d9e7::SOURCE,
+    &dcpim_2022::SOURCE,
     &dcqcn_2015::SOURCE,
     &dctcp_2010::SOURCE,
     &draft_ietf_ccwg_bbr_07::SOURCE,
     &enachescu_2006::SOURCE,
+    &flowbender_2014::SOURCE,
     &homa_2018::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
@@ -89,8 +97,12 @@ pub const ALL: [&Source; 37] = [
     &ns3_load_balance_41a1350::SOURCE,
     &opera_sim_c098613::SOURCE,
     &pfabric_2013::SOURCE,
+    &phost_2015::SOURCE,
+    &pias_2015::SOURCE,
     &retcp_2020::SOURCE,
+    &reverie_2024::SOURCE,
     &rfc_9438::SOURCE,
+    &rotornet_2017::SOURCE,
     &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,

@@ -10,7 +10,7 @@ use super::scheduler::{Scheduler, Shaper};
 use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 /// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
@@ -131,9 +131,8 @@ pub struct Queue {
     pub trimming: Option<Trimming>,
     pub discipline: QueueDiscipline,
     /// without it the class goes by strict priority: after those before it, and before those
-    /// after it. classes next to each other that have one share their place by deficit round
-    /// robin, and send this many bytes a turn on average
-    pub quantum: Option<NonZeroU32>,
+    /// after it. classes next to each other that have one share their place, and take turns
+    pub round_robin: Option<RoundRobin>,
     /// a class that has to wait for its shaper lets those after it go
     pub shaper: Option<Shaper>,
 }
@@ -146,10 +145,20 @@ impl Queue {
             marking: None,
             trimming: None,
             discipline: QueueDiscipline::Fifo,
-            quantum: None,
+            round_robin: None,
             shaper: None,
         }
     }
+}
+
+/// what a class sends in its turn
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RoundRobin {
+    /// a packet
+    Packet,
+    /// this many bytes on average: deficit round robin (Shreedhar and Varghese, SIGCOMM 1995)
+    Deficit(u32),
 }
 
 /// which packet of a queue is sent next, and which is dropped when it is full
@@ -191,6 +200,8 @@ pub enum MarkAt {
     Enqueue,
     /// what the packet leaves behind, as Ultra Ethernet
     Dequeue,
+    /// what the packet finds in all classes together: ECN per port, not per queue
+    Port,
 }
 
 /// packet trimming: a packet that does not fit is cut to its header
@@ -227,7 +238,7 @@ pub enum Admission {
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct PortCounters {
-    /// packets put on the wire
+    /// packets put on the wire, and their bytes: once each, also with link layer retry
     pub packets: u64,
     pub bytes: u64,
     /// packets marked CE
@@ -291,7 +302,7 @@ pub struct Port<P> {
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     queues: Box<[Waiting<P>]>,
-    /// where a class has a quantum or a shaper
+    /// where a class takes turns or has a shaper
     scheduler: Option<Box<Scheduler>>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
@@ -344,10 +355,10 @@ impl<P> Port<P> {
         assert!(queues.len() <= CLASSES, "a port has 32 classes at most");
         assert!(
             queues.iter().all(|queue| {
-                let strict = queue.quantum.is_none() && queue.shaper.is_none();
+                let strict = queue.round_robin.is_none() && queue.shaper.is_none();
                 strict || queue.discipline == QueueDiscipline::Fifo
             }),
-            "a class with a quantum or a shaper is first in, first out"
+            "a class that takes turns or has a shaper is first in, first out"
         );
         assert!(
             (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
@@ -489,7 +500,7 @@ impl<P> Port<P> {
             out.lost(|| Loss::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
-        self.mark(MarkAt::Enqueue, found, &mut packet);
+        self.mark(now, MarkAt::Enqueue, found, &mut packet);
         let (_, queue, held) = &mut self.queues[usize::from(packet.class)];
         *held += u64::from(packet.bytes);
         queue.push_back(packet);
@@ -536,7 +547,7 @@ impl<P> Port<P> {
         if let Some(mut packet) = discipline.next(queue) {
             *held -= u64::from(packet.bytes);
             let left = *held;
-            self.mark(MarkAt::Dequeue, left, &mut packet);
+            self.mark(now, MarkAt::Dequeue, left, &mut packet);
             self.transmit(now, packet, out);
             if self.queue_length() > 0 {
                 self.arm(now, out);
@@ -855,14 +866,23 @@ impl<P> Port<P> {
         queued + if on_wire { u64::from(bytes) } else { 0 }
     }
 
-    /// marks `packet` if its class marks at this moment and `bytes` are enough
+    /// marks `packet` if its class marks at this moment and `bytes`, those of its class, or
+    /// those of the port are enough
     #[inline(always)]
-    fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<P>) {
+    fn mark(&mut self, now: Time, at: MarkAt, bytes: u64, packet: &mut Packet<P>) {
         let (class, ..) = &self.queues[usize::from(packet.class)];
         let Some(marking) = class.marking else {
             return;
         };
-        let here = marking.at == at && (marking.last_hop || !self.faces_host);
+        let bytes = if marking.at == at {
+            bytes
+        } else if marking.at == MarkAt::Port && at == MarkAt::Enqueue {
+            let (until, _, on_wire) = self.leaving;
+            self.queue_length() + if now < until { on_wire.into() } else { 0 }
+        } else {
+            return;
+        };
+        let here = marking.last_hop || !self.faces_host;
         if here && packet.ecn == Ecn::Ect && self.marks(marking, bytes) {
             packet.ecn = Ecn::Ce;
             self.counters.marked += 1;

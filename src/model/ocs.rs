@@ -20,10 +20,12 @@ pub struct Fiber {
     /// of what leaves here. the port at the far end sees to the other way.
     /// simplified: link layer retry goes by the loss of the sender's fiber alone
     pub loss: LossModel,
+    /// it brings commands, and has no circuit
+    pub management: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Circuit {
+struct Lightpath {
     peer: u32,
     lit: Time,
     /// the receiver has locked: packets that begin earlier are lost
@@ -37,11 +39,11 @@ struct Port {
     sent: u64,
     /// the fiber is cut until then
     cut: Time,
-    circuit: Option<Circuit>,
+    circuit: Option<Lightpath>,
     /// the last circuit that ended after light had returned on it, and when it ended.
     /// one is enough: a packet passes on an ended circuit only at the moment it ended, and
     /// of the circuits that end at one moment only the one made before it was lit
-    was: Option<(Circuit, Time)>,
+    was: Option<(Lightpath, Time)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -85,6 +87,64 @@ impl RotorSchedule {
         let slots = (since / u128::from(slot)) as usize;
         let within = (since % u128::from(slot)) as u64;
         (slots % self.matchings.len(), Duration::from_ps(within))
+    }
+}
+
+/// to which switch each switch has a circuit, by the schedules of rotor switches. made by
+/// `Network::circuit_schedule`. the default has none
+#[derive(Clone, Default, Debug)]
+pub struct CircuitSchedule {
+    /// by switch
+    pub(super) uplinks: Vec<Vec<Uplink>>,
+}
+
+/// from a switch to a rotor switch
+#[derive(Clone, Debug)]
+pub(super) struct Uplink {
+    pub port: u32,
+    /// as in `RotorSchedule`
+    pub first: Time,
+    pub slot: Duration,
+    /// how long after the start of a slot its circuit is there
+    pub dark: Duration,
+    /// by matching: the switch at the far end
+    pub peers: Vec<Option<u32>>,
+}
+
+/// what one uplink of a switch has in one slot
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Circuit {
+    /// of the switch
+    pub port: u32,
+    /// the switch at the far end, if there is one
+    pub peer: Option<u32>,
+    /// when it is lit and locked, and when it ends
+    pub from: Time,
+    pub until: Time,
+}
+
+impl CircuitSchedule {
+    /// how many ports of `switch` lead to rotor switches. they go by number, from 0 on
+    pub fn uplinks(&self, switch: u32) -> u32 {
+        self.uplinks.get(switch as usize).map_or(0, Vec::len) as u32
+    }
+
+    /// that of the slot which `now` is in
+    pub fn circuit(&self, switch: u32, uplink: u32, now: Time) -> Circuit {
+        let uplink = &self.uplinks[switch as usize][uplink as usize];
+        let since = now.as_ps() + uplink.slot.as_ps() - uplink.first.as_ps();
+        let slot = since / uplink.slot.as_ps();
+        let matching = (slot % uplink.peers.len() as u64) as usize;
+        Circuit {
+            port: uplink.port,
+            peer: uplink.peers[matching],
+            // the first matching is there from the start
+            from: match slot {
+                0 => Time::ZERO,
+                _ => uplink.first + uplink.slot * (slot - 1) + uplink.dark,
+            },
+            until: uplink.first + uplink.slot * slot,
+        }
     }
 }
 
@@ -179,7 +239,7 @@ impl Ocs {
             return;
         };
         end.cut = end.cut.max(until);
-        if let Some(Circuit { peer, lit, .. }) = end.circuit
+        if let Some(Lightpath { peer, lit, .. }) = end.circuit
             && now < end.cut
         {
             self.disconnect(now, port);
@@ -189,7 +249,7 @@ impl Ocs {
     }
 
     /// the circuits, for `show`
-    fn before(&self) -> Vec<Option<Circuit>> {
+    fn before(&self) -> Vec<Option<Lightpath>> {
         let told = self.loss_of_signal.map(|_| &self.ports);
         let ports = told.into_iter().flatten();
         ports.map(|port| port.circuit).collect()
@@ -197,7 +257,7 @@ impl Ocs {
 
     /// tells the far end of each port whose circuit is not that of `before`, if they detect
     /// loss of signal
-    fn show<P>(&self, before: &[Option<Circuit>], out: &mut impl Wire<P>) {
+    fn show<P>(&self, before: &[Option<Lightpath>], out: &mut impl Wire<P>) {
         let Some(packets) = self.loss_of_signal else {
             return;
         };
@@ -207,7 +267,7 @@ impl Ocs {
             }
             let Fiber { delay, latency, .. } = port.fiber;
             // the link is up again once both receivers have locked
-            let up = |Circuit { peer, lit, .. }| {
+            let up = |Lightpath { peer, lit, .. }| {
                 let lock = self.lock(number, peer)?.max(self.lock(peer, number)?);
                 lit.checked_add(delay - latency + lock)
             };
@@ -223,7 +283,13 @@ impl Ocs {
     /// each of `a` and `b` leaves the peer it had. light returns at `lit`. connected
     /// already, they stay as they are
     fn connect(&mut self, now: Time, (a, b): (u32, u32), lit: Option<Time>) {
-        if a == b || a.max(b) as usize >= self.ports.len() || self.peer(a) == Some(b) {
+        // the commands of a program are not checked before
+        let data = |port| (self.ports.get(port as usize)).is_some_and(|at| !at.fiber.management);
+        assert!(
+            a != b && data(a) && data(b),
+            "a circuit between ports {a} and {b}, which are not two data ports"
+        );
+        if self.peer(a) == Some(b) {
             return;
         }
         for port in [a, b] {
@@ -242,7 +308,7 @@ impl Ocs {
                 Some(lit) => lit.checked_add(lock),
                 None => Some(Time::ZERO),
             });
-            self.ports[port as usize].circuit = Some(Circuit {
+            self.ports[port as usize].circuit = Some(Lightpath {
                 peer,
                 lit: lit.unwrap_or(Time::ZERO),
                 since: since.unwrap_or(Time::MAX),
@@ -337,6 +403,7 @@ mod tests {
         latency: Duration::ZERO,
         lock: Duration::ZERO,
         loss: LossModel::None,
+        management: false,
     };
     const PACKET: u64 = 10_080;
 

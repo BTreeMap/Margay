@@ -1,8 +1,9 @@
 //! Congestion Signaling (CSIG) of UE 1.1, section 4.2: the tag of a packet has the signal of
 //! the bottleneck on its path, and which port that is. the receiver's answer reflects both
-//! to the sender. simplified: every packet has a tag, a tag takes no bytes on the wire, and
-//! values are not quantized. not written: max(Delay), and queue depth, which the standard
-//! leaves optional
+//! to the sender. the load of a port is that of its packets, each counted once: what the MAC
+//! sends is left out (4.2.9.1.2), pause frames as well as retries of the link layer.
+//! simplified: every packet has a tag, a tag takes no bytes on the wire, and values are not
+//! quantized. not written: max(Delay), and queue depth, which the standard leaves optional
 
 use super::{Hop, Program, Signal};
 use crate::kernel::Duration;

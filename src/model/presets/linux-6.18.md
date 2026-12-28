@@ -1,6 +1,6 @@
 # linux-6.18
 
-The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18>. Read on 2026-12-25: `include/net/tcp.h`, `net/ipv4/tcp_cong.c`, `net/ipv4/tcp_dctcp.c` and `net/ipv4/tcp_input.c`.
+The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18>. Read on 2026-12-25: `include/net/tcp.h`, `net/ipv4/tcp_cong.c`, `net/ipv4/tcp_dctcp.c` and `net/ipv4/tcp_input.c`, and on 2026-12-27 `net/ipv4/tcp_plb.c`, `net/ipv4/tcp_timer.c` and `net/ipv4/tcp_ipv4.c`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -11,6 +11,8 @@ The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18
 | `TCP.initial_window` | 10 segments | `TCP_INIT_CWND` in `tcp.h` |
 | `TCP.min_rto` | 200 ms | `TCP_RTO_MIN` is HZ/5. Linux's first timeout is 1 s (`TCP_TIMEOUT_INIT`), and margay has one number for both |
 | `TCP.delayed_ack` | 40 ms | `TCP_DELACK_MIN` is HZ/25. Linux's wait moves between that and 200 ms (`TCP_DELACK_MAX`) and it ACKs at once in some states. margay holds a lone segment for one fixed time |
+| `TCP.protective_reroute` | yes | `tcp_write_timeout` picks a new `sk_txhash`, and with it a new IPv6 flow label, unless `net.core.txrehash` is 0. A receiver does when a segment comes again with another flow label (`tcp_rcv_spurious_retrans`), the first time already. margay's does the second time, as the paper says |
+| `PLB` | 12 RTTs with half the packets marked, 3 if nothing is in flight, and none for 60 s after an RTO | `tcp_plb_rehash_rounds`, `tcp_plb_cong_thresh`, `tcp_plb_idle_rehash_rounds` and `tcp_plb_suspend_rto_sec`. Linux adds a random time of up to 60 s. `tcp_plb_enabled` is 0 |
 | `RENO.abc_limit` | no limit | `tcp_slow_start` and `tcp_cong_avoid_ai` in `tcp_cong.c` grow a window by the packets an acknowledgement covers, however many |
 | `RENO` | `Increase::PerWindow`, the count starting again at a cut | `tcp_cong_avoid_ai` adds a packet once `snd_cwnd_cnt` reaches the window, and `tcp_init_cwnd_reduction` and `tcp_enter_loss` set that count to 0 (`tcp_input.c`) |
 | `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not Linux's: margay's packet of 1,500 bytes |

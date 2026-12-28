@@ -2,7 +2,7 @@
 
 [Ultra Ethernet](https://ultraethernet.org/) 1.1 sprays the packets of a connection over many paths and controls congestion for all of them together: with a window at the sender that reacts to ECN marks and delay (NSCC), with credit from the receiver (RCCC), or with both. We compare margay with [uet-htsim](https://github.com/ultraethernet/uet-htsim), the simulator of the Ultra Ethernet Consortium, on the same flows.
 
-With NSCC, the median and the maximum flow completion time (FCT) have overlapping ranges over 4 seeds in all 12 scenarios below. So do 4 packet spraying schemes around slow links, [REPS](https://doi.org/10.1145/3767295.3769320) (Bonato et al., EuroSys 2026) among them. With RCCC, alone or with NSCC, the ranges overlap or are less than 1% apart.
+With NSCC, the median and the maximum flow completion time (FCT) have overlapping ranges over 4 seeds in all 12 scenarios below. So do the durations of 8 all-to-alls, and 4 packet spraying schemes around slow links, [REPS](https://doi.org/10.1145/3767295.3769320) (Bonato et al., EuroSys 2026) among them. With RCCC, alone or with NSCC, the ranges overlap or are less than 1% apart.
 
 ## Setup
 
@@ -30,6 +30,23 @@ Every flow is 2 MB. FCT is in µs, and each entry is the range over 4 seeds. EVs
 | 15:1, no trimming, early loss detection | 2,049 to 2,149 | 1,954 to 2,184 | 2,448 to 2,469 | 2,468 to 2,477 | 431 to 450 | 424 to 435 |
 
 In the last row uet-htsim runs with `-sleek`, which counts packets that arrived out of order, and margay with a reordering window of 18 µs, 1.5 base RTTs.
+
+## All-to-all
+
+Every host sends 1 MB to each other host, the host after it first, and a fixed number of transfers at a time. When one ends the next begins. The table shows when the last transfer ended in ms, as the range over 4 seeds.
+
+| Hosts | Transfers at a time | Duration, uet-htsim | margay | Retransmissions, uet-htsim | margay |
+| --- | --- | --- | --- | --- | --- |
+| 16 | 1 | 1.53 to 1.56 | 1.53 to 1.54 | 0 | 0 |
+| 16 | 2 | 1.37 to 1.40 | 1.37 to 1.39 | 333 to 499 | 355 to 524 |
+| 16 | 4 | 1.32 to 1.37 | 1.31 to 1.34 | 411 to 649 | 335 to 514 |
+| 16 | 15 | 1.24 to 1.32 | 1.24 to 1.35 | 0 to 141 | 0 to 162 |
+| 128 | 1 | 32.8 to 34.8 | 31.9 to 35.8 | 133,194 to 166,006 | 144,399 to 175,531 |
+| 128 | 2 | 19.2 to 21.4 | 20.5 to 21.0 | 258,957 to 265,586 | 249,487 to 261,665 |
+| 128 | 4 | 17.2 to 18.6 | 17.6 to 18.3 | 254,840 to 282,223 | 269,292 to 287,474 |
+| 128 | 16 | 11.6 to 11.8 | 11.5 to 11.8 | 97,223 to 99,934 | 94,224 to 103,101 |
+
+With 1 transfer at a time the 128 hosts need 3x as long as with 16. They start in step, drift apart, and then several of them send to one receiver while others have none.
 
 ## Packet spraying around slow links
 
@@ -98,6 +115,7 @@ $ htsim_uec -tm connection_matrices/incast.cm -sender_cc_only -end 30000 -seed 1
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
 $ cargo run --release --features mimalloc --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
+$ cargo run --release --features mimalloc --example ue_1_1 -- 8 all-to-all peers=2 seed=1 write=all-to-all.cm
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18
 $ cargo run --release --features mimalloc --example ue_1_1 -- 16 perm_1024n_1024c_0u_2000000b.cm seed=1 spraying=reps evs=128 ack=4000 slow=8
 $ cargo run --release --features mimalloc --example ue_1_1_cbfc

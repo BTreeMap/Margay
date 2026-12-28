@@ -2,7 +2,8 @@
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
 //! switches, and as the least example of a `Transport`. a flow that loses a packet never
 //! completes: `OpenLoop::received` has what came of it.
-//! on a host with several ports, the entropy value of a packet picks its port
+//! on a host with several ports, the entropy value of a packet picks one that leads to the
+//! receiver
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
@@ -36,6 +37,8 @@ struct Waiting {
     /// payload bytes not yet sent
     left: u64,
     began: Time,
+    /// that lead to its receiver, by bit
+    ports: u64,
     /// where port 0 of its receiver attaches: read once, since most hosts have one port
     first: Address,
 }
@@ -95,13 +98,17 @@ impl OpenLoop {
     }
 
     /// entropy value of the next packet of `flow`, and the port it picks
-    fn pick(&self, flow: &Flow, ports: u32) -> (u32, u32) {
+    fn pick(&self, flow: &Flow, mut ports: u64) -> (u32, u32) {
         let entropy = if self.spray { self.sent } else { flow.id };
-        match ports {
-            // spares two divisions a packet
-            1 => (entropy, 0),
-            ports => (entropy / ports, entropy % ports),
+        // spares two divisions a packet
+        if ports == 1 {
+            return (entropy, 0);
         }
+        let count = ports.count_ones();
+        for _ in 0..entropy % count {
+            ports &= ports - 1;
+        }
+        (entropy / count, ports.trailing_zeros())
     }
 
     /// gives each port that is free its next packet
@@ -110,11 +117,12 @@ impl OpenLoop {
             flow,
             packets,
             began,
+            ports,
             first,
             ..
         }) = self.waiting.front().copied()
         {
-            let (entropy, port) = self.pick(&flow, nic.ports());
+            let (entropy, port) = self.pick(&flow, ports);
             if self.busy & (1 << port) != 0 {
                 return;
             }
@@ -177,18 +185,26 @@ impl Transport for OpenLoop {
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
+        let first = resolve(flow.dst, 0, nic);
+        let ports = match nic.ports() {
+            1 => 1,
+            _ => {
+                (nic.directory().ports(nic.host(), flow.dst)).fold(0, |bits, port| bits | 1 << port)
+            }
+        };
         self.waiting.push_back(Waiting {
             flow,
             packets: flow.packets(self.packet - self.header),
             left: flow.size,
             began: nic.now(),
-            first: resolve(flow.dst, 0, nic),
+            ports,
+            first,
         });
         if self.waiting.len() > 1 {
             return;
         }
         // the last packet of an earlier flow may be queued there still, and `busy` unset
-        let (_, port) = self.pick(&flow, nic.ports());
+        let (_, port) = self.pick(&flow, ports);
         match nic.queue_length(port) {
             0 => self.fill(nic),
             _ => self.wait_for(port, nic),

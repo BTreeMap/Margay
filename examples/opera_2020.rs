@@ -1,21 +1,27 @@
-//! web search flows over Opera (Mellette et al., NSDI 2020, figure 9): racks joined by
-//! rotor switches, NDP on the paths that the circuits of the moment make:
-//!   cargo run --release --features mimalloc --example opera_2020 -- TOPOLOGY FLOWS [until=100] [window=20] [paths=0] [seed=1] [threads=1]
+//! Opera (Mellette et al., NSDI 2020): racks joined by rotor switches. web search flows by NDP on
+//! the paths that the circuits of the moment make (figure 9), or bulk flows by RotorLB, which
+//! waits for direct circuits (figure 8):
+//!   cargo run --release --features mimalloc --example opera_2020 -- TOPOLOGY FLOWS [bulk=0] [until=100] [window=20] [paths=0] [indirect=0] [seed=1] [threads=1]
 //! TOPOLOGY and FLOWS are files of the authors' simulator, `topologies/dynexp_*.txt` and
-//! `Figure9_websearch/opera/traffic_gen/*.htsim`. `paths=1`: every packet takes the path
-//! that the topology file names for its racks. without it the network works out all
-//! shortest paths over the circuits of the moment, and packets are sprayed over them. runs
-//! until `until` milliseconds and prints a line for each flow that ended, as that simulator
-//! does: source, destination, bytes, FCT and start in milliseconds
+//! `Figure*/opera/traffic_gen/*.htsim`. `paths=1`: every packet of NDP takes the path that the
+//! topology file names for its racks. without it the network works out all shortest paths over
+//! the circuits of the moment, and packets are sprayed over them. `bulk=1`: all flows go by
+//! RotorLB, over one hop, or with `indirect=1` over two where there is room. runs until `until`
+//! milliseconds and prints a line for each flow that ended, as that simulator does: source,
+//! destination, bytes, FCT and start in milliseconds
+
+mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::opera_sim_c098613 as preset;
 use margay::model::program::PacketOf;
 use margay::model::program::scheduled::RoutingSchedule;
+use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::{
     Asic, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record, RotorSchedule,
-    SwitchId, ndp,
+    SwitchId, Transport, ndp,
 };
+use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
 use std::io::{BufRead, BufReader};
@@ -46,8 +52,10 @@ struct Topology {
     hosts: usize,
     racks: usize,
     rotors: usize,
-    /// a third of the slices: each ends with the reconfiguration of one rotor
+    /// a third of the slices: each ends with the reconfiguration of one rotor, `guard` after
+    /// its start
     period: Duration,
+    guard: Duration,
     /// per slice, rack and rotor: the rack at the other end, or -1
     circuits: Vec<Vec<i32>>,
     labels: Labels,
@@ -85,6 +93,8 @@ impl<H> Program<H> for Routing {
     type Input = Infallible;
     type Record = Infallible;
     type Egress = ();
+
+    const PICKS_NEXT_HOPS: bool = true;
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
@@ -138,8 +148,8 @@ fn topology(path: &str) -> Result<Topology, Fail> {
         return Err("want the number of slices and three times".into());
     };
     let guard = Duration::from_ps(epsilon + delta);
-    if (guard, Duration::from_ps(dark)) != (preset::GUARD, preset::RECONFIGURATION) {
-        return Err("a schedule with other times than the preset's".into());
+    if Duration::from_ps(dark) != preset::RECONFIGURATION {
+        return Err("rotors with another reconfiguration time than the preset's".into());
     }
     let circuits = (0..slices).map(|_| numbers::<i32>(&line()?));
     let circuits = circuits.collect::<Result<_, _>>()?;
@@ -163,6 +173,7 @@ fn topology(path: &str) -> Result<Topology, Fail> {
         racks,
         rotors,
         period,
+        guard,
         circuits,
         labels: Labels {
             period,
@@ -201,7 +212,7 @@ impl Topology {
             peers.collect()
         };
         Ok(RotorSchedule {
-            first: Time::ZERO + self.period.times(first as u64) + preset::GUARD,
+            first: Time::ZERO + self.period.times(first as u64) + self.guard,
             slot: self.period.times(every as u64),
             matchings: (0..ends.len()).map(matching).collect(),
         })
@@ -212,24 +223,30 @@ fn main() -> Result<(), Fail> {
     let args: Vec<String> = std::env::args().collect();
     let [_, circuits, flows, rest @ ..] = &args[..] else {
         return Err(
-            "usage: opera_2020 <topology> <flows> [until=100] [window=20] [paths=0] [seed=1] \
-             [threads=1]"
+            "usage: opera_2020 <topology> <flows> [bulk=0] [until=100] [window=20] [paths=0] \
+             [indirect=0] [seed=1] [threads=1]"
                 .into(),
         );
     };
-    let option = |name: &str, default: u64| {
-        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        (rest.iter().find_map(word)).map_or(Ok(default), |word| word.parse())
-    };
+    let options = Options::new(rest, "bulk until window paths indirect seed threads")?;
     let topology = topology(circuits)?;
     let how = How {
-        until: Time::ZERO + Duration::from_ms(option("until", 100)?),
-        window: option("window", 20)? as u32,
-        seed: option("seed", 1)?,
-        threads: option("threads", 1)? as usize,
+        until: Time::ZERO + Duration::from_ms(options.number("until", 100)?),
+        window: options.number("window", 20)? as u32,
+        seed: options.number("seed", 1)?,
+        threads: options.number("threads", 1)? as usize,
     };
-    let labels = (option("paths", 0)? != 0).then(|| topology.labels.clone());
-    run(&topology, flows, how, labels)
+    let indirect = options.number("indirect", 0)? > 0;
+    if options.number("bulk", 0)? > 0 {
+        let network = direct(&topology, how.seed, indirect)?;
+        return run(network, flows, &how, |record: rotor_lb::Done| record.flow);
+    }
+    if indirect {
+        return Err("indirect=1 is for bulk=1".into());
+    }
+    let labels = (options.number("paths", 0)? != 0).then(|| topology.labels.clone());
+    let network = expander(&topology, &how, labels)?;
+    run(network, flows, &how, |record: ndp::Done| record.flow)
 }
 
 struct How {
@@ -239,29 +256,88 @@ struct How {
     threads: usize,
 }
 
-fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Result<(), Fail> {
+/// NDP over the expander that the circuits of the moment make
+fn expander(
+    topology: &Topology,
+    how: &How,
+    labels: Option<Labels>,
+) -> Result<Network<Ndp, (), Routing>, Fail> {
     let mut network = Network::with_program(how.seed, Routing::default());
     network.min_packet(preset::ndp(0).header);
     let racks: Vec<SwitchId> = (0..topology.racks)
         .map(|_| network.switch(Duration::ZERO))
         .collect();
-    let mut hosts = Vec::new();
     for number in 0..topology.hosts {
         let rack = racks[number / (topology.hosts / topology.racks)];
         let random = Random::new(how.seed, number as u32, 0);
         let ndp = Ndp::new(preset::ndp(how.window), random);
-        hosts.push(network.host(rack, LINK, (&preset::QUEUES, &HOST), ndp, ())?);
+        network.host(rack, LINK, (&preset::QUEUES, &HOST), ndp, ())?;
     }
+    rotors(&mut network, topology, &racks, &preset::QUEUES)?;
+    let schedule = Arc::new(network.routing_schedule(topology.guard)?);
+    network.program(Routing { schedule, labels });
+    Ok(network)
+}
+
+/// RotorLB over direct circuits, or over two of them
+fn direct(
+    topology: &Topology,
+    seed: u64,
+    indirect: bool,
+) -> Result<Network<RotorLb, (), Direct>, Fail> {
+    let mut network = Network::with_program(seed, Direct::default());
+    let racks: Vec<SwitchId> = (0..topology.racks)
+        .map(|_| network.switch(Duration::ZERO))
+        .collect();
+    rotors(&mut network, topology, &racks, &HOST)?;
+    let circuits = Arc::new(network.circuit_schedule());
+    for number in 0..topology.hosts {
+        let rack = racks[number / (topology.hosts / topology.racks)];
+        let config = rotor_lb::Config {
+            indirect,
+            ..preset::ROTOR_LB
+        };
+        let random = Random::new(seed, number as u32, 0);
+        let host = RotorLb::new(config, circuits.clone(), random);
+        network.host(rack, LINK, (&HOST, &HOST), host, ())?;
+    }
+    network.program(Direct(circuits));
+    Ok(network)
+}
+
+/// joins the racks by rotor switches
+fn rotors<T, S>(
+    network: &mut Network<T, (), S>,
+    topology: &Topology,
+    racks: &[SwitchId],
+    queues: &[Queue],
+) -> Result<(), Fail>
+where
+    T: Transport,
+    S: Program<T::Header>,
+{
     for rotor in 0..topology.rotors {
         let ocs = network.ocs(preset::RECONFIGURATION);
-        for rack in &racks {
-            network.fiber(*rack, ocs, FIBER, &preset::QUEUES, Duration::ZERO)?;
+        for rack in racks {
+            network.fiber(*rack, ocs, FIBER, queues, Duration::ZERO)?;
         }
         network.rotate(ocs, topology.rotation(rotor)?)?;
     }
-    let schedule = Arc::new(network.routing_schedule(preset::GUARD)?);
-    network.program(Routing { schedule, labels });
+    Ok(())
+}
 
+/// has the flows of a file over `network`. `ended`: the flow whose end a record tells
+fn run<T, S>(
+    mut network: Network<T, (), S>,
+    flows: &str,
+    how: &How,
+    ended: impl Fn(T::Record) -> u32,
+) -> Result<(), Fail>
+where
+    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
+    S: Program<T::Header, Message = Infallible, Record = Infallible> + Send,
+    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, Egress: Send>,
+{
     let text = std::fs::read_to_string(flows)?;
     let flow = |line: &str| -> Result<[u64; 4], Fail> {
         let flow = numbers(line)?;
@@ -283,22 +359,22 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
             id: started.len() as u32,
             size,
         };
-        network.start(at, hosts[from as usize], flow)?;
+        network.start(at, HostId(from as u32), flow)?;
         started.push((from, to, size, at));
     }
     let (inputs, _) = network.build()?;
     let mut run = Parallel::new(inputs, how.threads);
     let mut trace = Vec::new();
     run.run(how.until, &mut trace)?;
-    let (mut ended, mut lost) = (0, 0);
-    for (_, _, record) in trace {
+    let (mut done, mut lost) = (0, 0);
+    for (time, _, record) in trace {
         match record {
-            Record::Transport(ndp::Done { flow, fct, .. }) => {
-                let (from, to, size, at) = started[flow as usize];
+            Record::Transport(record) => {
+                let (from, to, size, at) = started[ended(record) as usize];
                 let ms = |ps: u64| ps as f64 / 1e9;
-                let (fct, at) = (ms(fct.as_ps()), ms(at.as_ps()));
+                let (fct, at) = (ms((time - at).as_ps()), ms(at.as_ps()));
                 println!("FCT {from} {to} {size} {fct:.6} {at:.6}");
-                ended += 1;
+                done += 1;
             }
             Record::Loss(Loss::Trimmed { .. }) => {}
             Record::Loss(_) => lost += 1,
@@ -306,6 +382,6 @@ fn run(topology: &Topology, flows: &str, how: How, labels: Option<Labels>) -> Re
         }
     }
     let (flows, events) = (started.len(), run.events());
-    eprintln!("{ended} of {flows} flows completed, {lost} packets lost, {events} events");
+    eprintln!("{done} of {flows} flows completed, {lost} packets lost, {events} events");
     Ok(())
 }

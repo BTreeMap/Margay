@@ -298,6 +298,7 @@ fn a_flow_ends_whatever_is_lost() {
             let config = Config {
                 rto: Some(Duration::from_us(30)),
                 nack_interval: Duration::from_us(10),
+                cnp_with_nack: false,
                 ack_every,
                 irn,
                 ..CONFIG

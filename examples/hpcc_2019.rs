@@ -1,14 +1,17 @@
 //! the input files of the HPCC authors' simulator (Li et al., SIGCOMM 2019), and of those
 //! made from it:
-//!   cargo run --release --features mimalloc --example hpcc_2019 -- TOPOLOGY FLOWS ALGORITHM [until=20000] [seed=1] [threads=1] [ack=0]
+//!   cargo run --release --features mimalloc --example hpcc_2019 -- TOPOLOGY FLOWS ALGORITHM [until=20000] [seed=1] [threads=1] [ack=0] [ns=0]
 //!   cargo run --release --features mimalloc --example hpcc_2019 -- TOPOLOGY flows [load=50] [us=2000] [seed=1]
 //! TOPOLOGY and FLOWS are in the format of its `mix/fat.txt` and `mix/flow.txt`. ALGORITHM
 //! is hpcc, dcqcn, timely or dctcp, with the settings of its `run.py`. `ack=1` puts the ACKs
-//! of DCQCN and TIMELY in the class of data, as switches there do. runs until `until`
+//! of DCQCN and TIMELY in the class of data, as switches there do. `ns=1` has links as fast as
+//! there, where time is in whole ns: 1,048 bytes take 83 at 100 Gb/s. runs until `until`
 //! microseconds and prints a line for each flow that ended, as its `fct.txt` has them:
 //! source, destination, size, start and FCT in nanoseconds, and the least FCT there can be.
 //! the second form prints FLOWS: web search sizes arriving as a Poisson process for `us`
 //! microseconds from 100 on, at `load` percent of each host's link
+
+mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::Rate;
@@ -21,6 +24,7 @@ use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
 use margay::model::{Cable, Flow, Link, Marking, Network, Queue, Record, Roce, Speed, Topology};
+use options::Options;
 use std::collections::BTreeMap;
 use std::error::Error;
 
@@ -52,11 +56,17 @@ fn flows(text: &str) -> Result<Vec<Asked>, Fail> {
     Ok(flows)
 }
 
+/// at which a full packet takes whole ns, to the nearest ps a byte
+fn whole_ns(speed: Speed, bytes: u64) -> Speed {
+    let ns = speed.time(bytes).as_ps() / 1_000;
+    Speed::per_byte(Duration::from_ps((ns * 1_000 + bytes / 2) / bytes))
+}
+
 fn run<C: RateControl + Send>(
     (topology, flows): (&Topology, &[Asked]),
     (config, control): (Config, C),
     marking: fn(u64) -> Marking,
-    (until, seed, threads): (Time, u64, usize),
+    (until, seed, threads, in_ns): (Time, u64, usize, bool),
 ) -> Result<(), Fail>
 where
     C::Telemetry: Send,
@@ -64,7 +74,11 @@ where
     let mut network = Network::with_program(seed, Telemetry);
     network.buffer(preset::buffer(nic(topology)?));
     let wire = |cable: &Cable| {
-        let link = Link::new(Speed::gbps(cable.gbps), cable.delay);
+        let speed = match in_ns {
+            true => whole_ns(Speed::gbps(cable.gbps), (config.mss + config.header).into()),
+            false => Speed::gbps(cable.gbps),
+        };
+        let link = Link::new(speed, cable.delay);
         let data = Queue {
             marking: Some(marking(cable.gbps)),
             ..Queue::new(u64::MAX)
@@ -140,34 +154,33 @@ fn generate(topology: &Topology, nic: u64, (load, us, seed): (u64, u64, u64)) {
 fn main() -> Result<(), Fail> {
     let args: Vec<String> = std::env::args().collect();
     let [_, cables, given, rest @ ..] = &args[..] else {
-        return Err("usage: hpcc_2019 <topology> <flows> <algorithm> [until=20000] [seed=1] [threads=1] [ack=0], \
+        return Err("usage: hpcc_2019 <topology> <flows> <algorithm> [until=20000] [seed=1] [threads=1] [ack=0] [ns=0], \
                     or <topology> flows [load=50] [us=2000] [seed=1]".into());
     };
-    let option = |name: &str, default: u64| {
-        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        (rest.iter().find_map(word)).map_or(Ok(default), |word| word.parse())
-    };
-    let acks_first = option("ack", 0)? == 0;
     let topology = Topology::read(&std::fs::read_to_string(cables)?)?;
     let nic = nic(&topology)?;
     if given == "flows" {
+        let options = Options::new(rest, "load us seed")?;
         generate(
             &topology,
             nic,
             (
-                option("load", 50)?,
-                option("us", 2_000)?,
-                option("seed", 1)?,
+                options.number("load", 50)?,
+                options.number("us", 2_000)?,
+                options.number("seed", 1)?,
             ),
         );
         return Ok(());
     }
-    let algorithm = rest.first().ok_or("which algorithm?")?;
+    let (algorithm, rest) = rest.split_first().ok_or("which algorithm?")?;
+    let options = Options::new(rest, "until seed threads ack ns")?;
+    let acks_first = options.number("ack", 0)? == 0;
     let flows = flows(&std::fs::read_to_string(given)?)?;
     let how = (
-        Time::ZERO + Duration::from_us(option("until", 20_000)?),
-        option("seed", 1)?,
-        option("threads", 1)? as usize,
+        Time::ZERO + Duration::from_us(options.number("until", 20_000)?),
+        options.number("seed", 1)?,
+        options.number("threads", 1)? as usize,
+        options.number("ns", 0)? != 0,
     );
     // the longest round trip between two hosts, as that simulator works it out
     let first = topology.switches.iter().position(|switch| !switch);

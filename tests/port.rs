@@ -7,9 +7,8 @@ use margay::kernel::{Duration, InEdge, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Address, Ecn, Frame, Link, Loss, MarkAt, Marking, Outage, Packet, Port, Queue, Random, Record,
-    Timer, Trim, Trimming, WhileDown,
+    RoundRobin, Timer, Trim, Trimming, WhileDown,
 };
-use std::num::NonZeroU32;
 
 /// 800 Gb/s
 const LINK: Link = ethernet(800, Duration::from_ns(10));
@@ -296,7 +295,7 @@ fn all_at_once(port: Port<()>, packets: &[(u8, u32)]) -> Vec<u32> {
 #[test]
 fn classes_with_a_quantum_take_turns() {
     let quantum = |bytes| Queue {
-        quantum: NonZeroU32::new(bytes),
+        round_robin: Some(RoundRobin::Deficit(bytes)),
         ..ROOM
     };
     let queues = [ROOM, quantum(3_000), quantum(1_000), ROOM];
@@ -349,4 +348,26 @@ fn marks_can_stop_before_the_last_hop() {
     let to_host = |last_hop| two_at_once(Port::facing_host, marking(last_hop));
     assert_eq!(to_host(true), [0, 1 + MARKED]);
     assert_eq!(to_host(false), [0, 1]);
+}
+
+/// one packet of class 1 on the wire and two in the queue, and then one of class 0. it finds
+/// nothing in its class, and 3,000 bytes at the port
+#[test]
+fn marks_can_count_all_classes_of_a_port() {
+    let sent = |at| {
+        let queue = Queue {
+            marking: Some(Marking {
+                kmin: 2_999,
+                kmax: 2_999,
+                pmax: Marking::ALWAYS,
+                at,
+                last_hop: true,
+            }),
+            ..ROOM
+        };
+        let port = Port::new(0, LINK, &[queue; 2], Random::new(0, 0, 0));
+        all_at_once(port, &[(1, 1_000), (1, 1_000), (1, 1_000), (0, 1_000)])
+    };
+    assert_eq!(sent(MarkAt::Enqueue), [0, 3, 1, 2]);
+    assert_eq!(sent(MarkAt::Port), [0, 3 + MARKED, 1, 2]);
 }

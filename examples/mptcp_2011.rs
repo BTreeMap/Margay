@@ -13,6 +13,8 @@
 //! ever, and the others start flows of 70 kB with one subflow, five a second on average.
 //! prints the FCT of these and the utilization of the links down from the core
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7::TCP;
 use margay::model::tcp::Algorithm;
@@ -21,6 +23,7 @@ use margay::model::workload::{Arrival, connection_matrix, exponential};
 use margay::model::{
     Device, FatTree, Flow, Link, Mptcp, Multipath, Network, Queue, Random, Record, Speed,
 };
+use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -29,42 +32,25 @@ type Run = Parallel<Device<Mptcp>>;
 /// a size that no flow gets to the end of
 const ENDLESS: u64 = 1 << 50;
 
-struct Options(Vec<String>);
-
-impl Options {
-    fn word(&self, name: &str) -> Option<&str> {
-        let value = |word: &'_ String| {
-            let at = word.strip_prefix(name)?.starts_with('=');
-            at.then(|| name.len() + 1)
-        };
-        let word = self.0.iter().find(|word| value(word).is_some())?;
-        Some(&word[name.len() + 1..])
+fn congestion(options: &Options) -> Result<Algorithm, Fail> {
+    match options.word("cc") {
+        None | Some("lia") => Ok(Algorithm::LIA),
+        Some("reno") => Ok(Algorithm::RENO),
+        Some(other) => Err(format!("cc={other}: lia or reno").into()),
     }
+}
 
-    fn number(&self, name: &str, default: u64) -> Result<u64, Fail> {
-        Ok(self.word(name).map_or(Ok(default), str::parse)?)
-    }
+/// 1 us a link, no IFG between packets: htsim's defaults
+fn link(options: &Options) -> Result<Link, Fail> {
+    let speed = Speed::mbps(options.number("mbps", 100)?);
+    Ok(Link::new(speed, Duration::from_us(1)))
+}
 
-    fn congestion(&self) -> Result<Algorithm, Fail> {
-        match self.word("cc") {
-            None | Some("lia") => Ok(Algorithm::LIA),
-            Some("reno") => Ok(Algorithm::RENO),
-            Some(other) => Err(format!("cc={other}: lia or reno").into()),
-        }
-    }
-
-    /// 1 us a link, no IFG between packets: htsim's defaults
-    fn link(&self) -> Result<Link, Fail> {
-        let speed = Speed::mbps(self.number("mbps", 100)?);
-        Ok(Link::new(speed, Duration::from_us(1)))
-    }
-
-    /// ACKs, and data. at a switch, then at a host
-    fn queues(&self) -> Result<[[Queue; 2]; 2], Fail> {
-        let packets = self.number("queue", 100)? * u64::from(TCP.mss + TCP.header);
-        let endless = Queue::new(u64::MAX);
-        Ok([[endless, Queue::new(packets)], [endless; 2]])
-    }
+/// ACKs, and data. at a switch, then at a host
+fn queues(options: &Options) -> Result<[[Queue; 2]; 2], Fail> {
+    let packets = options.number("queue", 100)? * u64::from(TCP.mss + TCP.header);
+    let endless = Queue::new(u64::MAX);
+    Ok([[endless, Queue::new(packets)], [endless; 2]])
 }
 
 /// a path number for a subflow of flow `flow`, the same as in the patched htsim
@@ -91,8 +77,8 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
     let mut network = Network::new(1);
     network.min_packet(TCP.header);
     network.multipath(Multipath::SourceRouting);
-    let (link, [switch, host]) = (options.link()?, options.queues()?);
-    let congestion = options.congestion()?;
+    let (link, [switch, host]) = (link(options)?, queues(options)?);
+    let congestion = congestion(options)?;
     let tree = FatTree::new(
         &mut network,
         k,
@@ -161,7 +147,7 @@ fn short(options: &Options) -> Result<(), Fail> {
     const K: u32 = 8;
     const RACK: u32 = 16;
     const HOSTS: u32 = K * K / 2 * RACK;
-    let (seed, congestion) = (options.number("seed", 1)?, options.congestion()?);
+    let (seed, congestion) = (options.number("seed", 1)?, congestion(options)?);
     let mut random = Random::new(seed, HOSTS, 0);
     // in a random order each sends to the next, the first third of them for ever
     let mut order: Vec<u32> = (0..HOSTS).collect();
@@ -173,7 +159,7 @@ fn short(options: &Options) -> Result<(), Fail> {
     let config = |host| Config::new(TCP, if long.contains(&host) { subflows } else { 1 });
     let mut network = Network::new(seed);
     network.min_packet(TCP.header);
-    let (link, [switch, host]) = (options.link()?, options.queues()?);
+    let (link, [switch, host]) = (link(options)?, queues(options)?);
     let tree = FatTree::oversubscribed(
         &mut network,
         (K, RACK),
@@ -234,15 +220,19 @@ fn short(options: &Options) -> Result<(), Fail> {
 }
 
 fn main() -> Result<(), Fail> {
-    let mut args = std::env::args().skip(1);
-    let usage = "mptcp_2011 permutation <k> <connection matrix> [name=value ..], or short [..]";
-    match args.next().as_deref() {
-        Some("permutation") => {
-            let (k, matrix) = args.next().zip(args.next()).ok_or(usage)?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match &words[..] {
+        ["permutation", k, matrix, rest @ ..] => {
+            let names = "subflows cc mbps queue from until each threads";
+            let options = Options::new(rest, names)?;
             let flows = connection_matrix(&std::fs::read_to_string(matrix)?)?;
-            permutation(k.parse()?, &flows, &Options(args.collect()))
+            permutation(k.parse()?, &flows, &options)
         }
-        Some("short") => short(&Options(args.collect())),
-        _ => Err(usage.into()),
+        ["short", rest @ ..] => {
+            let names = "subflows cc mbps queue until seed threads";
+            short(&Options::new(rest, names)?)
+        }
+        _ => Err("mptcp_2011 permutation <k> <connection matrix> or short".into()),
     }
 }

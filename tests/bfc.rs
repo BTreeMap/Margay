@@ -9,7 +9,10 @@ use margay::model::presets::bfc_2022::{ROCE, SWITCH, queues};
 use margay::model::program::bfc::{Bfc, Config};
 use margay::model::roce::Record;
 use margay::model::roce::control::FixedRate;
-use margay::model::{self, Device, Flow, HostId, Link, Network, Rate, Roce, Speed};
+use margay::model::{
+    self, Buffer, Device, Flow, HostId, Link, Multipath, Network, NetworkError, Pfc, Queue,
+    QueueDiscipline, Rate, Roce, Speed, Xoff,
+};
 
 /// 1,048 bytes take 83.84 ns at 100 Gb/s and 209.6 ns at 40. no preamble and no gap
 const FAST: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
@@ -32,13 +35,21 @@ struct Ran {
 /// hosts on one switch, by their links, and flows by source, destination and size, all at the
 /// same time
 fn build(config: Config, links: &[Link], flows: &[(u32, u32, u64)]) -> Ran {
-    let mut network = Network::with_program(1, Bfc::new(config));
+    let network = Network::with_program(1, Bfc::new(config));
+    build_on(network, &queues(PACKET), links, flows)
+}
+
+fn build_on(
+    mut network: Network<Transport, (), Bfc>,
+    queues: &[Queue],
+    links: &[Link],
+    flows: &[(u32, u32, u64)],
+) -> Ran {
     let switch = network.switch(Duration::ZERO);
-    let queues = queues(PACKET);
     for link in links {
         let control = FixedRate(Rate::of(link.speed));
         let transport = Roce::new(ROCE, control);
-        (network.host(switch, *link, (&queues, &queues), transport, ())).unwrap();
+        (network.host(switch, *link, (queues, queues), transport, ())).unwrap();
     }
     for (id, (src, dst, size)) in (0..).zip(flows) {
         let flow = Flow {
@@ -173,4 +184,55 @@ fn flows_that_share_a_queue_lose_nothing() {
     let least = FAST.speed.time(64 * 200 * u64::from(PACKET));
     let last = done.iter().map(|(.., fct)| *fct).max().unwrap();
     assert!(last * 20 < least * 21, "{last:?} {least:?}");
+}
+
+/// PFC and BFC pause the same class of a sender. with a threshold above BFC's, and one at which
+/// it lets go earlier, PFC changes nothing, though its pauses begin and end within BFC's
+#[test]
+fn a_sender_goes_on_once_neither_pauses_it() {
+    let run = |pfc: Option<Pfc>| {
+        let mut network = Network::with_program(1, Bfc::new(SWITCH));
+        network.buffer(Buffer {
+            pfc,
+            ..Buffer::new(1 << 30)
+        });
+        let flows = [(0, 1, 1_000_000)];
+        let mut ran = build_on(network, &queues(PACKET), &[FAST, SLOW], &flows);
+        let sent: Vec<_> = (1..200)
+            .map(|us| {
+                ran.until(at(us * 1_000_000));
+                ran.sent(0)
+            })
+            .collect();
+        (sent, ran.done())
+    };
+    let pfc = |packets: u64, resume: u64| Pfc {
+        classes: !1,
+        xoff: Xoff::Bytes(packets * u64::from(PACKET)),
+        resume: resume * u64::from(PACKET),
+    };
+    let alone = run(None);
+    assert_eq!(run(Some(pfc(12, 4))), alone);
+}
+
+/// BFC keeps account of its queues by the order in which packets came
+#[test]
+#[should_panic(expected = "first in, first out")]
+fn a_queue_by_rank_is_refused() {
+    let mut queues = queues(PACKET);
+    queues[7].discipline = QueueDiscipline::Pfabric;
+    let network = Network::with_program(1, Bfc::new(SWITCH));
+    build_on(network, &queues, &[FAST, SLOW], &[(0, 1, 1)]).until(Time::MAX);
+}
+
+/// source routing uses up the entropy values by which BFC knows flows
+#[test]
+fn source_routing_is_refused() {
+    let mut network = Network::<Transport, (), _>::with_program(1, Bfc::new(SWITCH));
+    network.multipath(Multipath::SourceRouting);
+    let refused = network.build().map(|_| ()).err();
+    assert!(
+        matches!(refused, Some(NetworkError::Program(_))),
+        "{refused:?}"
+    );
 }

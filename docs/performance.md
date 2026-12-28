@@ -1,6 +1,6 @@
 # Performance
 
-margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 61 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 102 ns with 8,192 hosts on 1 thread. On 2 threads it takes 35 and 56 ns. A program written by hand for this one fabric takes 12 to 17 ns.
+margay is 1.4x to 24x faster than htsim and 24x to 162x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 57 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 124 ns with 100,000 hosts on 1 thread. On 2 threads it takes 32 and 65 ns. A program written by hand for this one fabric takes 12 to 18 ns.
 
 ## Method
 
@@ -19,11 +19,16 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 | [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 4.2 s | 0.69 s | 6.1x | 2.7x to 24x |
 | [MPTCP](../reproductions/mptcp-2011/README.md) | permutation of 128 hosts, 8 subflows each | htsim | 23.5 s | 17.4 s | 1.4x | 1.4x to 1.6x |
 | [Opera](../reproductions/opera-2020/README.md) | 648 hosts at 10% load for 100 ms | opera-sim, from htsim | 99 s | 32 s | 3.1x | 3.1x to 9.9x |
-| [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | YAPS | 6.6 s | 1.67 s | 3.9x | 2.8x to 3.9x |
+| [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | ns-2.35 | 350 s | 17.6 s | 20x | 20x |
+| [PIAS](../reproductions/pias-2015/README.md) | 144 hosts at 80% load for 100 ms | ns-2.35 | 182 s | 5.9 s | 31x | 31x |
+| [pHost](../reproductions/phost-2015/README.md) | 144 hosts at 60% load for 100 ms | YAPS | 21.9 s | 6.3 s | 3.5x | 3.3x to 3.5x |
+| [dcPIM](../reproductions/dcpim-2022/README.md) | 144 hosts at 60% load for 10 ms | the authors' own, from YAPS | 36.1 s | 5.7 s | 6.3x | 6.3x |
 | [ExpressPass](../reproductions/expresspass-2017/README.md) | 192 hosts at 60% load for 100 ms | ns-2.35 | 27.1 s | 2.7 s | 10x | 10x |
 | [Router buffers](../reproductions/appenzeller-2004/README.md) | 400 TCP flows for 400 s at 155 Mb/s | ns-2.35 | 12.2 s | 2.5 s | 4.8x | 4.3x to 5.1x |
 | [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 141 s | 5.9 s | 24x | 24x to 35x |
 | [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 22.3 s | 0.65 s | 34x | 34x to 40x |
+| [ConWeave](../reproductions/conweave-2023/README.md) | 128 hosts at 80% load for 5 ms | ns-3 | 156 s | 5.0 s | 31x | 31x to 47x |
+| [Reverie](../reproductions/reverie-2024/README.md) | 256 hosts at 60% load for 50 ms | ns-3 | 300 s | 7.3 s | 41x | 41x |
 | [BFC](../reproductions/bfc-2022/README.md) | 128 hosts at 60% load for 4 ms | ns-3 | 120 s | 2.27 s | 53x | 37x to 53x |
 | [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 125 s | 1.21 s | 103x | 103x to 115x |
 | [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 136 s | 2.7 s | 50x | 46x to 50x |
@@ -40,21 +45,22 @@ On 2 threads the first 2 rows take 0.40 s and 1.04 s. The run of Opera takes 34 
 
 ## Network size
 
-`cargo bench --features mimalloc --bench clos` simulates a leaf-spine fabric at 800 Gb/s with 2 m cables to hosts, 50 m cables between switches, 250 ns per switch, and hosts that act on a packet after 500 ns. Every host sends one flow to a host half the fabric away, at line rate, in packets of 4 KiB that are sprayed over all spines. Each run has about 20 million packet-hops.
+`cargo bench --features mimalloc --bench clos` simulates a leaf-spine fabric at 800 Gb/s with 2 m cables to hosts, 50 m cables between switches, 250 ns per switch, and hosts that act on a packet after 500 ns. Every host sends one flow to a host half the fabric away, at line rate, in packets of 4 KiB that are sprayed over all spines. Each run has 20 to 40 million packet-hops.
 
 | Hosts | Switches | 1 thread, ns per packet-hop | 2 threads | `Sequential` |
 | --- | --- | --- | --- | --- |
-| 256 | 32 | 61 | 35 | 251 |
-| 2,048 | 96 | 59 | 36 | 709 |
-| 8,192 | 192 | 102 | 56 | 1,236 |
+| 256 | 32 | 57 | 32 | 268 |
+| 2,048 | 96 | 60 | 34 | 578 |
+| 8,192 | 192 | 103 | 56 | 1,193 |
+| 100,000 | 1,100 | 124 | 65 | 1,531 |
 
 `Sequential` is the reference that tests compare with, a plain binary heap of all events.
 
-Neither instructions nor cache misses per packet-hop grow with the network: about 800 instructions with 4.0 L1 misses and 2.5 to 3.0 L2 misses at all 3 sizes. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2.
+Instructions per packet-hop do not grow with the network: about 790 from 256 to 8,192 hosts. Cache misses grow little, from 4.0 to 5.0 in L1 and from 2.7 to 3.2 in L2. We think that an L2 miss costs more in a larger network, because more of the state lies outside the L3 cache and the reach of the TLB. The run with 8,192 hosts needs 191 MiB of memory on 1 thread and 227 MiB on 2, and that with 100,000 needs 2.0 and 2.2 GiB.
 
-The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes 63, 65 and 99 ns.
+The cost also depends on the lookahead, 770 ns here, because it decides how many packets a port handles per pass. If hosts act on a packet immediately, the lookahead is 270 ns, a port handles 6 packets per pass instead of 18, and 1 thread takes up to 10% longer.
 
-At 100 ns per packet-hop a study of 100,000 endpoints that send 1 GB each, in packets of 4 KiB over 4 links, takes 2.7 core-hours for its 9.8 × 10^10 packet-hops. One simulated second of those endpoints at 800 Gb/s is 100 times as much. We have measured up to 8,192 hosts and 2 threads.
+At 124 ns per packet-hop a study of 100,000 endpoints that send 1 GB each, in packets of 4 KiB over 4 links, takes 3.4 core-hours for its 9.8 × 10^10 packet-hops. One simulated second of those endpoints at 800 Gb/s is 100 times as much. We have measured up to 2 threads.
 
 ## The floor
 
@@ -62,9 +68,9 @@ How fast could a simulator be? `benches/floor.rs` is the same leaf-spine fabric 
 
 | Hosts | Floor, ns | margay, ns | Ratio | Floor, instructions | margay, instructions |
 | --- | --- | --- | --- | --- | --- |
-| 256 | 12 | 61 | 5.2 | 166 | 795 |
-| 2,048 | 15 | 59 | 4.0 | 174 | 790 |
-| 8,192 | 17 | 102 | 6.2 | 180 | 784 |
+| 256 | 12 | 57 | 4.8 | 166 | 793 |
+| 2,048 | 15 | 60 | 3.9 | 174 | 781 |
+| 8,192 | 18 | 103 | 5.9 | 180 | 787 |
 
 We think that 3 things explain most of the distance:
 

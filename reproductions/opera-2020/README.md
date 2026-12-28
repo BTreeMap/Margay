@@ -1,6 +1,6 @@
 # Opera
 
-[Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette) (Mellette et al., NSDI 2020) connects racks with rotor switches, optical circuit switches that cycle through a fixed set of matchings. They reconfigure one at a time, so at any moment the circuits of the others form an expander, and short flows cross it in several hops without waiting for a direct circuit. We run the authors' web search flows in margay and in their simulator on the same paths. The median flow completion time (FCT) differs by at most 1% and the mean by at most 3% at 1%, 5% and 10% load.
+[Opera](https://www.usenix.org/conference/nsdi20/presentation/mellette) (Mellette et al., NSDI 2020) connects racks with rotor switches, optical circuit switches that cycle through a fixed set of matchings. They reconfigure one at a time, so at any moment the circuits of the others form an expander, and short flows cross it in several hops without waiting for a direct circuit. Bulk flows wait for one and take a single hop. We run the authors' web search flows in margay and in their simulator on the same paths. The median flow completion time (FCT) differs by at most 1% and the mean by at most 3% at 1%, 5% and 10% load. A shuffle of 416,016 bulk flows takes 64.3 ms in margay and 64.6 ms in the authors' published output.
 
 ## Setup
 
@@ -31,6 +31,21 @@ At 1% load 449 of 875 flows have an identical FCT to the last digit that opera-s
 
 Without `paths=1` margay sprays packets over all shortest paths of the current slice. At 10% load this lowers the mean FCT by 13% compared with opera-sim on a single path.
 
+## A shuffle by RotorLB
+
+For Figure 8 every host sends 100 kB to every host of the other 107 racks, all from time 0. The hosts hold these bulk flows until there is a direct circuit, as RotorLB does without its second hop (`bulk=1`). The authors publish the output of their simulator for it. The table shows the FCT in ms.
+
+| | Shortest | 10th percentile | Median | Mean | 90th | 99th | Longest |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| opera-sim, published | 43.36 | 54.83 | 59.14 | 59.08 | 63.44 | 64.43 | 64.58 |
+| margay | 43.39 | 54.64 | 58.90 | 58.90 | 63.17 | 64.14 | 64.28 |
+
+The paper reports 60 ms for the 99th percentile in Opera, and 223 and 227 ms for an expander and a folded Clos of the same cost.
+
+A pair of racks has a circuit once per cycle, in which a host sends 80 packets, 13 or 14 to each host at the other end. A flow of 70 packets therefore takes 6 cycles, or 5 if it often gets the larger share. margay finishes 0.3 ms earlier because it sends the packets of a slot without gaps, while opera-sim spreads them over the slot.
+
+The published output comes from longer slots than the published topology file has. Its completion times give a cycle of 10.68 ms, as in the paper (10.7 ms), while the file has 6.53 ms. We change the first of the slice times in the file from 48.8 to 87.2 µs.
+
 ## Pull pacing
 
 The published simulator gives every flow its own pull pacer, so 2 flows to one host are pulled at twice its line rate. A comment in its `ndp.cpp` says that they should share one. The patch makes them share, and the table shows the patched version. As published (`PACER_PER_FLOW=1`), the mean FCT at 10% load is 4% higher, and 7% above margay's.
@@ -39,7 +54,7 @@ The published simulator gives every flow its own pull pacer, so 2 flows to one h
 
 - At 10% load, flows above 100 kB complete 1% earlier in margay at the median and 3% on average. This is not traced. opera-sim interleaves headers and data (640 bytes of headers, then 1,500 of data), and margay prioritizes headers strictly.
 - The FCTs published for Figure 9 use 5 paths per pair of racks and a topology file that is not in the repository. We do not compare with them.
-- Not run: the folded Clos and the expander that the paper compares with, and RotorLB for bulk flows, which margay does not implement.
+- Not run: the folded Clos and the expander that the paper compares with, and short and bulk flows at the same time.
 
 ## How to run
 
@@ -50,4 +65,9 @@ $ cargo run --release --features mimalloc --example opera_2020 -- target/opera-s
       until=100 paths=1 >margay.txt
 ```
 
-Both print one line per completed flow: source, destination, bytes, FCT and start in ms.
+Both print one line per completed flow: source, destination, bytes, FCT and start in ms. For the shuffle, whose published output is `Figure8_shuffle/opera/sim/output_100kB_opera_1path_1hopOnly.txt` in `target/opera-sim`:
+
+```console
+$ sed '2s/48800000/87200000/' "target/opera-sim/topologies/dynexp_N=108_k=12_1path.txt" >slots.txt
+$ cargo run --release --features mimalloc --example opera_2020 -- slots.txt       target/opera-sim/Figure8_shuffle/opera/traffic_gen/flows_100kB_648hosts.htsim bulk=1 >shuffle.txt
+```

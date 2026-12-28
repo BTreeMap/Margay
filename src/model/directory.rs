@@ -109,6 +109,17 @@ impl Directory {
         (*host != u32::MAX).then_some(HostId(*host))
     }
 
+    /// the hosts that attach at `switch`, by port
+    pub fn hosts_at(&self, switch: u32) -> impl Iterator<Item = HostId> {
+        let first = self.ports.get(switch as usize).copied().unwrap_or(0) as usize;
+        let end = self.ports.get(switch as usize + 1);
+        let end = end.map_or(self.hosts.len(), |end| *end as usize);
+        let hosts = self.hosts[first.min(end)..end].iter();
+        hosts
+            .filter(|host| **host != u32::MAX)
+            .map(|host| HostId(*host))
+    }
+
     /// shortest paths from the switch of `from` to the switch of `to`, `u32::MAX` if more.
     /// 0 if there is none, or if no host attaches at one of the two
     pub fn paths(&self, from: Address, to: Address) -> u32 {
@@ -147,6 +158,10 @@ mod tests {
         for nobody in [at(1, 1), at(0, 2), at(2, 0), at(3, 0), at(1, 3)] {
             assert_eq!(directory.host(nobody), None);
         }
+        let there = |switch| directory.hosts_at(switch).collect::<Vec<_>>();
+        assert_eq!(there(0), [HostId(1), HostId(0)]);
+        assert_eq!(there(1), [HostId(1), HostId(2)]);
+        assert_eq!(there(2), []);
         assert_eq!(directory.paths(at(1, 0), at(0, 1)), 4);
         assert_eq!(directory.paths(at(0, 0), at(1, 2)), 5);
         assert_eq!(directory.paths(at(0, 0), at(0, 1)), 1);

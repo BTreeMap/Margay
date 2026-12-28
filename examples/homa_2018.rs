@@ -13,6 +13,8 @@
 //! HomaSimulation reads them, a line `from to bytes seconds` for each with the time since the
 //! one before, and `each=1` prints a line `from start bytes ns` for each that arrives
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::homa::{Done, Homa};
 use margay::model::presets::homa_2018::{FABRIC_LINK, HOST_LINK, SCHEDULED, SHAPE, homa};
@@ -21,6 +23,7 @@ use margay::model::workload::exponential;
 use margay::model::{
     Application, Device, Flow, Host, HostId, LeafSpine, Network, Queue, Random, Record,
 };
+use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt::Write;
@@ -233,42 +236,24 @@ fn arrived(
 }
 
 fn main() -> Result<(), Fail> {
-    let mut arguments = std::env::args().skip(1);
-    let directory = arguments.next().ok_or("the directory of the size files?")?;
-    let known = [
-        "workload",
-        "load",
-        "ms",
-        "warm",
-        "scheduled",
-        "left",
-        "seed",
-        "threads",
-        "each",
-    ];
-    let (mut given, mut write) = (Vec::new(), None);
-    for argument in arguments {
-        match argument.split_once('=') {
-            Some(("write", file)) => write = Some(file.to_string()),
-            Some((key, value)) if known.contains(&key) => {
-                given.push((key.to_string(), value.parse::<u64>()?));
-            }
-            _ => return Err(format!("{argument}: not one of {}", known.join("=, ")).into()),
-        }
-    }
-    let option = |name: &str, default: u64| {
-        let found = given.iter().find(|(key, _)| key == name);
-        found.map_or(default, |(_, value)| *value)
-    };
-    let workload = option("workload", 4) as usize;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let (directory, rest) = words
+        .split_first()
+        .ok_or("the directory of the size files?")?;
+    let names = "workload load ms warm scheduled left seed threads each write";
+    let options = Options::new(rest, names)?;
+    let workload = options.number("workload", 4)? as usize;
     let (name, unit) =
         *(workload.checked_sub(1).and_then(|at| WORKLOADS.get(at))).ok_or("workload=1 to 5")?;
-    let scheduled = option("scheduled", SCHEDULED[workload - 1].into()) as u8;
+    let scheduled = options.number("scheduled", SCHEDULED[workload - 1].into())? as u8;
     let (warm, end) = (
-        Time::ZERO + Duration::from_ms(option("warm", 20)),
-        Time::ZERO + Duration::from_ms(option("ms", 100)),
+        Time::ZERO + Duration::from_ms(options.number("warm", 20)?),
+        Time::ZERO + Duration::from_ms(options.number("ms", 100)?),
     );
-    let (seed, load) = (option("seed", 1), option("load", 800) as f64 / 1e3);
+    let (seed, load) = (
+        options.number("seed", 1)?,
+        options.number("load", 800)? as f64 / 1e3,
+    );
     if !(1..8).contains(&scheduled) || warm >= end || load <= 0.0 {
         return Err("scheduled=1 to 7, warm less than ms, load above 0".into());
     }
@@ -284,7 +269,7 @@ fn main() -> Result<(), Fail> {
     let (payload, taken) = (mean(&|size| size), mean(&wire));
     let gap = Duration::from_ps((taken * 800.0 / load) as u64);
     let mut config = homa(scheduled);
-    config.by_bytes_left = option("left", 0) > 0;
+    config.by_bytes_left = options.number("left", 0)? > 0;
     config.balance(&sample, 8 - scheduled);
     // nothing is lost, and HomaSimulation has no RESEND
     config.resend = None;
@@ -303,7 +288,7 @@ fn main() -> Result<(), Fail> {
         at: Time::ZERO,
         messages: 0,
     };
-    if let Some(file) = write {
+    if let Some(file) = options.word("write") {
         let mut messages = Vec::new();
         for (number, mut source) in (0..HOSTS).map(|number| (number, source(number))) {
             messages
@@ -334,8 +319,8 @@ fn main() -> Result<(), Fail> {
         network.start(Time::ZERO, *host, ())?;
     }
     let (inputs, nodes) = network.build()?;
-    let (first, each) = (nodes.hosts[0].0, option("each", 0) > 0);
-    let mut run = Parallel::new(inputs, option("threads", 1) as usize);
+    let (first, each) = (nodes.hosts[0].0, options.number("each", 0)? > 0);
+    let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);
 
     let mut slowdowns: Vec<(u64, f32)> = Vec::new();
     let (mut trace, mut now, mut before) = (Vec::new(), Time::ZERO, 0);

@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno};
+use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno, Repathing};
 
 /// the kernel
 pub const SOURCE: Source = Source {
@@ -25,6 +25,7 @@ pub const DCTCP: Dctcp = Dctcp {
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
+    protective_reroute: true,
     ..Config::new(Duration::from_ms(200), None)
 };
 
@@ -37,4 +38,12 @@ pub const RENO: Algorithm =
 pub const TCP_DCTCP: Config = Config {
     dctcp: Some(DCTCP),
     ..TCP
+};
+
+/// PLB (Qureshi et al., SIGCOMM 2022), for `Config::repathing`. a kernel has it off unless told
+pub const PLB: Repathing = Repathing {
+    threshold: 500_000,
+    rounds: 12,
+    idle_rounds: 3,
+    pause: Duration::from_s(60),
 };

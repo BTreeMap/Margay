@@ -177,6 +177,35 @@ fn hosts_meet_in_a_plane_at_ports_of_one_number() {
     assert_eq!(build([&[0, 1], &[1], &[0, 1]]), refused(0, 1));
 }
 
+/// two hosts whose first ports are in planes apart, and whose second ones meet, or of which
+/// one has a port in the first plane alone: packets take the port that leads to the other
+#[test]
+fn packets_take_a_port_that_leads_to_their_receiver() {
+    for (from, to) in [(&[0, 2][..], &[1, 2][..]), (&[0, 1], &[0]), (&[0], &[0, 1])] {
+        for spray in [false, true] {
+            let mut network = Network::<OpenLoop>::new(1);
+            let planes = [(); 3].map(|()| network.switch(LATENCY));
+            let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
+            let hosts = [from, to].map(|ports| {
+                let transport = OpenLoop::new(PACKET, 64, 1, spray);
+                let host = network.host(planes[ports[0]], LINK, queues, transport, ());
+                for port in &ports[1..] {
+                    (network.attach(host.unwrap(), planes[*port], LINK, queues)).unwrap();
+                }
+                host.unwrap()
+            });
+            for id in 0..2 {
+                let (dst, size) = (hosts[1], 10 * PAYLOAD);
+                (network.start(Time::ZERO, hosts[0], Flow { dst, id, size })).unwrap();
+            }
+            let (_, _, trace) = run(network);
+            let done = |(.., record): &(_, _, Record<_, _>)| matches!(record, Record::Transport(_));
+            assert_eq!(trace.iter().filter(|record| done(record)).count(), 2);
+            assert_eq!(trace.len(), 2, "{trace:?}");
+        }
+    }
+}
+
 /// Al-Fares et al.: with k = 4, one path under an edge switch, two within a pod, four
 /// between pods
 #[test]
@@ -232,29 +261,6 @@ fn a_description_of_hosts_is_checked() {
         down(&mut network, (nobody, 0)),
         Err(NetworkError::NoSuchHost(nobody))
     );
-}
-
-/// a flow to a host with no port on the sender's plane cannot be sent
-#[test]
-#[should_panic(expected = "a flow to host 1, which has no port 1")]
-fn a_flow_needs_a_port_on_its_plane() {
-    let mut network = Network::new(1);
-    let (first, second) = (network.switch(LATENCY), network.switch(LATENCY));
-    let transport = || OpenLoop::new(PACKET, 64, 1, false);
-    let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
-    let both = (network.host(first, LINK, queues, transport(), ())).unwrap();
-    network.attach(both, second, LINK, queues).unwrap();
-    let one = (network.host(first, LINK, queues, transport(), ())).unwrap();
-    // flow 1 goes by port 1
-    let flow = Flow {
-        dst: one,
-        id: 1,
-        size: 1,
-    };
-    network.start(Time::ZERO, both, flow).unwrap();
-    let (inputs, _) = network.build().unwrap();
-    let mut run = Sequential::new(inputs);
-    let _ = run.run(Time::MAX, &mut ());
 }
 
 /// writes down what the transport tells it
