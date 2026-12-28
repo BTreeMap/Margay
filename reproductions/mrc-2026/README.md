@@ -1,6 +1,6 @@
 # MRC
 
-[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to 4 or 8 parallel fabrics, sprays every connection over all of them by source routing, and stops using a path as soon as it loses a packet. The paper measures on hardware what failures cost. margay loses the same share of throughput for each failed port and T0 switch, and nothing for failures between switches. With 3 timers fitted it also follows the paper's all-reduce under packet loss. RoCEv2 on the same network suffers from ECMP collisions and PFC as it does on the paper's testbed.
+[MRC](https://arxiv.org/abs/2605.04333) (Araujo et al., 2026) connects each NIC to 4 or 8 parallel fabrics, sprays every connection over all of them by source routing, and stops using a path as soon as it loses a packet. The paper measures on hardware what failures cost. margay loses the same share of throughput for each failed port and T0 switch, and nothing for failures between switches. With 3 timers fitted it also follows the paper's all-reduce under packet loss. RoCEv2 on the same network suffers from ECMP collisions, PFC and packet loss as it does on the paper's testbed.
 
 ## Setup
 
@@ -69,6 +69,36 @@ In the second, 7 hosts send to one, and an eighth host sends to a neighbor of th
 
 The result differs with 8 QPs and DCQCN. In margay the 56 QPs of the incast converge to their fair share, and after that no port sends a pause. On the testbed DCQCN never keeps the queue short enough to avoid PFC, and the authors call its tuning very hard.
 
+## Collectives over RoCEv2
+
+Figures 16 and 17 of the paper run the ring all-reduce and an all-to-all of the same 64 hosts over RoCEv2 as well, on one plane of 400 Gb/s with ECMP, PFC and DCQCN. `examples/mrc_2026_collectives.rs` does the same with 64 T1 switches and go-back-N. The messages of a transfer take the queue pairs (QPs) of a connection in turn, which is the [default](https://rocm.docs.amd.com/projects/rccl/en/latest/userguide/source/env.html) of the collective library. The paper gives neither the size of a message nor the RTO. We use 1 MB, since the paper's curves for 1 and 16 QPs are the same for transfers up to that size, and an RTO of 7 ms, which fits the 8 points with 1 QP, loss and up to 256 MB with a typical error of 28%. Everything else is a prediction.
+
+The table shows the throughput of the ring in Gb/s, the mean over 3 to 10 ECMP hash seeds.
+
+| QPs, loss | 4 MB, paper | margay | 16 MB, paper | margay | 64 MB, paper | margay | 256 MB, paper | margay | 1 GB, paper | margay |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1, none | 42 | 35 | 102 | 94 | 178 | 133 | 158 | 146 | 200 | 144 |
+| 16, none | 42 | 36 | 96 | 107 | 179 | 196 | 269 | 309 | 301 | 366 |
+| 1, 0.1% | 2.6 | 1.6 | 6.7 | 6.4 | 20 | 20 | 34 | 52 | 84 | 82 |
+| 16, 0.1% | 1.8 | 1.5 | 4.9 | 6.5 | 13 | 20 | 20 | 40 | 48 | 73 |
+| 1, 1% | 0.4 | 0.4 | 1.2 | 1.4 | 3.0 | 3.4 | 5.1 | 6.5 | 12 | 10 |
+| 16, 1% | 0.4 | 0.4 | 1.0 | 1.4 | 2.0 | 3.6 | 3.7 | 6.8 | 7.5 | 16 |
+
+As in the paper, 1 QP gets about half of the line rate at best, because some T0-T1 link nearly always has 2 or more of the 16 flows of a rack, and the ring is as fast as its slowest flow. With 16 QPs large transfers avoid that, and small ones do not, since a single message has a single path. At 0.1% loss the ring of 4 MB is 9x slower over RoCEv2 than over MRC, and 5x in the paper, because only the RTO finds the loss of a transfer's last packet.
+
+In the all-to-all every host sends to all others at once. The table shows throughput in Gb/s with 1 QP per connection. With 16 QPs RoCEv2 does no better, in the paper and in margay.
+
+| Transport, loss | 4 MB, paper | margay | 64 MB, paper | margay | 1 GB, paper | margay |
+| --- | --- | --- | --- | --- | --- | --- |
+| RoCEv2, none | 214 | 329 | 331 | 376 | 328 | 379 |
+| RoCEv2, 0.1% | 12 | 4.6 | 66 | 63 | 239 | 287 |
+| RoCEv2, 1% | 1.9 | 3.8 | 13 | 34 | 44 | 225 |
+| MRC, none | 225 | 180 | 387 | 342 | 362 | 377 |
+| MRC, 0.1% | 83 | 100 | 245 | 338 | 300 | 375 |
+| MRC, 1% | 57 | 83 | 176 | 295 | 213 | 367 |
+
+With loss MRC is far ahead for short messages, and at 0.1% both lose little for long ones, as in the paper. At 1% margay is up to 5x too fast for RoCEv2 and 1.7x for MRC. This is not traced.
+
 ## Which packets a SACK covers
 
 The standard's example lets a receiver report each arrival once, from the lowest new one up (Section 3.5.12.4.3). That does not work when a path drops ACKs as well, as in Figure 12. What a lost ACK reported is never repeated, so the sender retires good paths, and throughput drops to 415 to 560 Gb/s for 0.5 ms. margay's receiver cycles through all packets it holds out of order instead. A lost ACK then costs one round, and the loss of throughput disappears.
@@ -77,7 +107,7 @@ The standard's example lets a receiver report each arrival once, from the lowest
 
 - The NICs of the paper take seconds to move all connections off a failed port. margay's sender takes 1 RTT. Only the steady state is compared.
 - The latency of a NIC, 2.2 µs at each end, is part of the delay of its links.
-- Not run: the ring and the all-to-all over RoCEv2 (Figures 16 and 17).
+- The all-to-all of margay has all 63 transfers of a host in flight. The paper does not say how many its library starts at a time.
 
 ## How to run
 
@@ -86,6 +116,8 @@ $ cargo run --release --features mimalloc --example mrc_2026 -- ports
 $ cargo run --release --features mimalloc --example mrc_2026 -- incast steps=1000
 $ cargo run --release --features mimalloc --example mrc_2026 -- ring megabytes=64 permille=10
 $ cargo run --release --features mimalloc --example mrc_2026_roce -- 10 40
+$ cargo run --release --features mimalloc --example mrc_2026_collectives -- ring mb=64 qps=16 permille=1 seed=1
+$ cargo run --release --features mimalloc --example mrc_2026_collectives -- all-to-all mb=64 transport=mrc permille=10
 ```
 
-`mrc_2026` also has the experiments `cables`, `t0`, `t1`, `path` and `balance`. The last command takes 3 minutes.
+`mrc_2026` also has the experiments `cables`, `t0`, `t1`, `path` and `balance`. `mrc_2026_roce` takes 3 minutes.

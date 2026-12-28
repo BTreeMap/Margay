@@ -1,23 +1,33 @@
 //! the Ultra Ethernet transport on a fat tree, with uet-htsim's numbers and its
 //! connection matrices:
 //!   cargo run --release --features mimalloc --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] [reordering=0] [threads=1]
+//!   cargo run --release --features mimalloc --example ue_1_1 -- 4 all-to-all [peers=1] [bytes=1000000] [write=FILE] ...
 //! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does. `cc` is
-//! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is oblivious, bitmap or recycle, which is that
-//! simulator's `mixed`, or reps. `evs`: how many entropy values a flow has. `ack`: bytes of
-//! payload after which a receiver ACKs. `slow`: that many core switches send to the first pod
-//! at a quarter of the speed. `trim=0`: switches drop, and queues hold 5 BDP. `reordering`: the
-//! reordering window in microseconds, and 0 for none.
+//! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is
+//! oblivious, bitmap or recycle, which is that simulator's `mixed`, or reps. `evs`: how many
+//! entropy values a flow has. `ack`: bytes of payload after which a receiver ACKs. `slow`: that
+//! many core switches send to the first pod at a quarter of the speed. `trim=0`: switches drop,
+//! and queues hold 5 BDP. `reordering`: the reordering window in microseconds, and 0 for none.
+//! in an all-to-all each host sends `bytes` to every other, the hosts after it first, and to
+//! `peers` of them at a time. `write` puts it into FILE as a connection matrix with triggers,
+//! which uet-htsim reads.
 //! any number of threads gives the same lines
+
+mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
-    Device, FatTree, Flow, Link, MarkAt, Marking, Network, Queue, Random, Record, Speed, Trimming,
-    Uet,
+    Application, Device, FatTree, Flow, Host, HostId, Link, MarkAt, Marking, Network, Queue,
+    Random, Record, Speed, Trimming, Uet,
 };
+use options::Options;
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::error::Error;
+use std::fmt::Write;
 
 /// a full packet
 const PACKET: u64 = (MSS + HEADER) as u64;
@@ -26,11 +36,73 @@ const DIAMETER: u64 = 6;
 
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
+/// starts the flows it is given, and one that waits whenever another has ended
+struct Starts {
+    waiting: VecDeque<Flow>,
+}
+
+impl Application for Starts {
+    type Timer = Infallible;
+    type Input = Flow;
+    type Record = Infallible;
+
+    fn input<H: Host<Starts>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
+    }
+    fn timer<H: Host<Starts>>(&mut self, timer: Infallible, _: &mut H) {
+        match timer {}
+    }
+    fn sent<H: Host<Starts>>(&mut self, _: Flow, host: &mut H) {
+        if let Some(flow) = self.waiting.pop_front() {
+            host.start(flow);
+        }
+    }
+}
+
+/// `hosts` hosts send `size` bytes to every other. the flows of each, one after the other
+fn all_to_all(hosts: u32, size: u64) -> Vec<Arrival> {
+    let to = |src| (1..hosts).map(move |by| (src, (src + by) % hosts));
+    let flow = |(src, dst)| Arrival {
+        at: Time::ZERO,
+        src,
+        dst,
+        size,
+    };
+    (0..hosts).flat_map(to).map(flow).collect()
+}
+
+/// of the flows of a host the first `peers` start at once, and each that ends starts another
+fn matrix_of(hosts: u32, flows: &[Arrival], peers: usize) -> Result<String, std::fmt::Error> {
+    let mut text = String::new();
+    writeln!(
+        text,
+        "Nodes {hosts}\nConnections {}\nTriggers {hosts}",
+        flows.len()
+    )?;
+    for (at, flow) in flows.iter().enumerate() {
+        let Arrival { src, dst, size, .. } = flow;
+        let (id, trigger) = (at + 1, src + 1);
+        let start = if at % (hosts as usize - 1) < peers {
+            "start 0".into()
+        } else {
+            format!("trigger {trigger}")
+        };
+        writeln!(
+            text,
+            "{src}->{dst} id {id} {start} size {size} send_done_trigger {trigger}"
+        )?;
+    }
+    for trigger in 1..=hosts {
+        writeln!(text, "trigger id {trigger} multishot")?;
+    }
+    Ok(text)
+}
+
 /// trimmed, dropped and marked by the switches
-fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet>>) -> (u64, u64, u64) {
+fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet, Starts>>) -> (u64, u64, u64) {
     let ports = nodes
         .filter(|node| node.host().is_none())
-        .flat_map(Device::ports);
+        .flat_map(|node| node.ports());
     ports.fold((0, 0, 0), |(trimmed, dropped, marked), port| {
         let counters = port.counters();
         (
@@ -45,20 +117,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, k, matrix, rest @ ..] = &args[..] else {
         return Err(
-            "usage: ue_1_1 <k> <connection matrix> [seed=1] [gbps=100] [cc=nscc] \
+            "usage: ue_1_1 <k> <connection matrix or all-to-all> [seed=1] [gbps=100] [cc=nscc] \
                     [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] \
                     [reordering=0] [threads=1]"
                 .into(),
         );
     };
-    let word = |name: &str| {
-        rest.iter()
-            .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-    };
-    let option = |name: &str, default: u64| word(name).map_or(Ok(default), str::parse);
-    let (seed, trim) = (option("seed", 1)?, option("trim", 1)? != 0);
-    let speed = Speed::gbps(option("gbps", 100)?);
-    let (nscc, rccc) = match word("cc") {
+    let names = "seed gbps cc spraying evs ack slow trim reordering threads peers bytes write";
+    let options = Options::new(rest, names)?;
+    let (seed, trim) = (options.number("seed", 1)?, options.number("trim", 1)? != 0);
+    let speed = Speed::gbps(options.number("gbps", 100)?);
+    let (nscc, rccc) = match options.word("cc") {
         None | Some("nscc") => (true, false),
         Some("rccc") => (false, true),
         Some("both") => (true, true),
@@ -94,7 +163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..Queue::new(queue)
         },
     ];
-    let spraying = match word("spraying") {
+    let spraying = match options.word("spraying") {
         None | Some("recycle") => Spraying::Recycle,
         Some("bitmap") => Spraying::Bitmap,
         Some("oblivious") => Spraying::Oblivious,
@@ -103,14 +172,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err(format!("spraying={other}: oblivious, bitmap, recycle or reps").into());
         }
     };
-    let reordering = Duration::from_us(option("reordering", 0)?);
+    let reordering = Duration::from_us(options.number("reordering", 0)?);
     let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trim);
     let config = uet::Config {
         nscc: base.nscc.filter(|_| nscc),
         rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
         spraying,
-        evs: option("evs", base.evs.into())? as u16,
-        ack_gen_trigger: option("ack", base.ack_gen_trigger.into())? as u32,
+        evs: options.number("evs", base.evs.into())? as u16,
+        ack_gen_trigger: options.number("ack", base.ack_gen_trigger.into())? as u32,
         early_loss: (reordering > Duration::ZERO).then_some(EarlyLoss {
             reordering_window: reordering,
             tail_loss_time: reordering,
@@ -118,8 +187,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..base
     };
     let mut network = Network::new(seed);
-    let host = |number| (Uet::new(config, Random::new(seed, number, 0)), ());
     let k: u32 = k.parse()?;
+    let hosts = k * k * k / 4;
+    // flows of a host that begin at once
+    let (flows, peers) = match &matrix[..] {
+        "all-to-all" => {
+            let flows = all_to_all(hosts, options.number("bytes", 1_000_000)?);
+            (flows, options.number("peers", 1)? as usize)
+        }
+        file => (
+            connection_matrix(&std::fs::read_to_string(file)?)?,
+            usize::MAX,
+        ),
+    };
+    if let Some(file) = options.word("write") {
+        std::fs::write(file, matrix_of(hosts, &flows, peers)?)?;
+    }
+    let (mut first, mut waiting) = (Vec::new(), vec![VecDeque::new(); hosts as usize]);
+    let mut begun = vec![0; hosts as usize];
+    for (id, Arrival { at, src, dst, size }) in (0..).zip(&flows) {
+        let dst = HostId(*dst);
+        let flow = Flow {
+            dst,
+            id,
+            size: *size,
+        };
+        begun[*src as usize] += 1;
+        if begun[*src as usize] <= peers {
+            first.push((*at, HostId(*src), flow));
+        } else {
+            waiting[*src as usize].push_back(flow);
+        }
+    }
+    let host = |number| {
+        let waiting = std::mem::take(&mut waiting[number as usize]);
+        (
+            Uet::new(config, Random::new(seed, number, 0)),
+            Starts { waiting },
+        )
+    };
     let tree = FatTree::new(
         &mut network,
         k,
@@ -128,7 +234,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         host,
     )?;
     // from the first core switches down to the first pod
-    for core in tree.cores.iter().take(option("slow", 0)? as usize) {
+    for core in tree.cores.iter().take(options.number("slow", 0)? as usize) {
         network.link_from((*core, 0))?.speed = Speed::per_byte(speed.byte() * 4);
         for queue in network.queues_from((*core, 0))? {
             queue.size /= 4;
@@ -138,16 +244,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let flows = connection_matrix(&std::fs::read_to_string(matrix)?)?;
-    for (id, flow) in flows.iter().enumerate() {
-        let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
-        let (id, size) = (id as u32, flow.size);
-        network.start(flow.at, src, Flow { dst, id, size })?;
+    for (at, src, flow) in first {
+        network.start(at, src, flow)?;
     }
 
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
-    let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
+    let mut run = Parallel::with_checksum(inputs, options.number("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
     let (trimmed, dropped, marked) = counted(run.nodes());
     let mut ended = 0;

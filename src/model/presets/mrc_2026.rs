@@ -2,7 +2,7 @@
 
 use super::{Source, ue_1_1};
 use crate::kernel::Duration;
-use crate::model::port::{Marking, Speed};
+use crate::model::port::{Marking, Queue, Speed, Trimming};
 use crate::model::uet::{Config, EarlyLoss, Spraying};
 
 /// the paper
@@ -26,6 +26,13 @@ pub const SWITCH: Duration = Duration::from_ns(600);
 pub const NIC_LINK: Duration = Duration::from_ns(2_232);
 /// a link between a T0 and a T1 switch
 pub const FABRIC_LINK: Duration = Duration::from_ns(112);
+
+/// a full packet across a T1 and its ACK back, over ports of `port` with nothing queued
+pub const fn base_rtt(port: Speed) -> Duration {
+    let wire = port.time((8 + MSS + HEADER) as u64).as_ps() + port.time(8 + HEADER as u64).as_ps();
+    let links = NIC_LINK.as_ps() + FABRIC_LINK.as_ps();
+    Duration::from_ps(4 * (wire + links) + 6 * SWITCH.as_ps())
+}
 
 /// MRC on a NIC with `planes` ports of `port`, where a full packet and its ACK take
 /// `base_rtt` on the longest path. switches trim
@@ -61,9 +68,27 @@ pub const fn marking(plane_bdp: u64) -> Marking {
     }
 }
 
+/// of a port to a T0 or T1 switch or to a NIC: control, data sent again, and data. what is
+/// beyond the BDP of the plane is trimmed
+pub const fn queues(port: Speed) -> [Queue; 3] {
+    let bdp = base_rtt(port).as_ps() / port.byte().as_ps();
+    let data = Queue {
+        marking: Some(marking(bdp)),
+        trimming: Some(Trimming {
+            bytes: HEADER,
+            class: 0,
+            newest: false,
+            last_hop: true,
+        }),
+        ..Queue::new(bdp)
+    };
+    [Queue::new(u64::MAX), data, data]
+}
+
 /// RoCEv2 as the paper runs it beside MRC: 400 Gb/s, PFC and DCQCN. it gives no parameters
 pub mod roce {
     use super::super::{dcqcn_2015, hpcc_2019};
+    use crate::kernel::Duration;
     use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
     use crate::model::port::Marking;
     use crate::model::rate::Rate;
@@ -73,6 +98,7 @@ pub mod roce {
         mss: super::MSS,
         header: 98,
         ack_size: 86,
+        rto: Some(Duration::from_ms(7)),
         ..dcqcn_2015::ROCE
     };
 
