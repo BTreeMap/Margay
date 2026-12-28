@@ -90,13 +90,17 @@ pub(super) const SET: u32 = 8;
 /// no control ordered set within these first bytes of a packet (5.2.11.2)
 const AHEAD: u32 = 256;
 
+/// port, class and credits of a packet as it came in. a program may send it on in another
+/// class. no credits: it came in without, or from a program
+pub(super) type Held = (u32, u8, u32);
+
 /// the credits at the ports of one node
 #[derive(Clone)]
 pub(super) struct Credits {
     cbfc: Cbfc,
     links: Box<[LinkCredits]>,
-    /// the packet being handled, while nothing has queued it: port, class, credits
-    arriving: Option<(u32, u8, u32)>,
+    /// the packet being handled, while nothing has queued it
+    arriving: Option<Held>,
 }
 
 #[derive(Clone)]
@@ -125,18 +129,16 @@ struct Vc {
     received: u32,
     freed: u32,
     reported: u32,
-    /// of each packet queued here to send: the port it came in at, and its credits
-    queued: VecDeque<(u32, u32)>,
+    /// of each packet queued here to send: what is free once it leaves
+    queued: VecDeque<Held>,
 }
 
 impl Credits {
     /// `delays`: by port, that of a control ordered set to the far end
     pub(super) fn new<P>(cbfc: Cbfc, delays: Vec<Duration>, ports: &[Port<P>]) -> Credits {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        assert!(
-            cbfc.classes >> classes == 0,
-            "a lossless class that no port has a queue for"
-        );
+        let beyond = cbfc.classes.checked_shr(classes as u32).unwrap_or(0);
+        assert!(beyond == 0, "a lossless class that no port has a queue for");
         let link = |delay| LinkCredits {
             delay,
             vcs: vec![Vc::default(); classes].into(),
@@ -186,11 +188,11 @@ impl Credits {
         }
     }
 
-    /// `Port::admit` at port `to` of a packet that came in at port `from`
+    /// `Port::admit` at port `to`
     pub(super) fn admit<P>(
         &mut self,
         now: Time,
-        (from, to): (u32, u32),
+        to: u32,
         port: &mut Port<P>,
         packet: Packet<P>,
         limit: impl Fn(u8, u64) -> u64,
@@ -210,9 +212,9 @@ impl Credits {
         if port.counters().packets > before {
             self.sent(now, to, port, out);
         } else if lossless && admission == Admission::Accepted {
-            self.arriving = None;
+            let held = self.arriving.take().unwrap_or_default();
             let vc = &mut self.links[to as usize].vcs[usize::from(class)];
-            vc.queued.push_back((from, self.cbfc.credits(bytes)));
+            vc.queued.push_back(held);
         }
         admission
     }
@@ -243,30 +245,27 @@ impl Credits {
         }
     }
 
-    /// port `at` has sent the oldest packet it had queued of a class. the port that packet
-    /// came in at, and its credits, for `free`
+    /// port `at` has sent the oldest packet it had queued of a class. what that held, for
+    /// `free`
     pub(super) fn dequeued<P>(
         &mut self,
         now: Time,
         at: u32,
         port: &mut Port<P>,
         out: &mut impl Wire<P>,
-    ) -> Option<(u32, u8, u32)> {
+    ) -> Option<Held> {
         let (class, _) = port.last_sent();
         let vc = self.links[at as usize].vcs.get_mut(usize::from(class))?;
-        let left = vc.queued.pop_front();
+        let held = vc.queued.pop_front();
         self.sent(now, at, port, out);
-        let (from, credits) = left?;
-        Some((from, class, credits))
+        held.filter(|(.., credits)| *credits > 0)
     }
 
     /// port `at` has dropped all it had queued. call until it gives nothing
-    pub(super) fn emptied(&mut self, at: u32) -> Option<(u32, u8, u32)> {
-        let vcs = self.links[at as usize].vcs.iter_mut();
-        (0..).zip(vcs).find_map(|(class, vc)| {
-            let (from, credits) = vc.queued.pop_front()?;
-            Some((from, class, credits))
-        })
+    pub(super) fn emptied(&mut self, at: u32) -> Option<Held> {
+        let queued = self.links[at as usize].vcs.iter_mut();
+        let mut queued = queued.flat_map(|vc| std::iter::from_fn(|| vc.queued.pop_front()));
+        queued.find(|(.., credits)| *credits > 0)
     }
 
     /// a packet has come in at port `from`
@@ -280,7 +279,7 @@ impl Credits {
     }
 
     /// what came in and was not queued, for `free`
-    pub(super) fn passed(&mut self) -> Option<(u32, u8, u32)> {
+    pub(super) fn passed(&mut self) -> Option<Held> {
         self.arriving.take()
     }
 
@@ -288,7 +287,7 @@ impl Credits {
     pub(super) fn free<P>(
         &mut self,
         now: Time,
-        (from, class, credits): (u32, u8, u32),
+        (from, class, credits): Held,
         port: &mut Port<P>,
         out: &mut impl Wire<P>,
     ) {

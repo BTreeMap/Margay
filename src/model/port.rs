@@ -227,7 +227,7 @@ pub enum Admission {
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct PortCounters {
-    /// packets put on the wire
+    /// packets put on the wire, and their bytes: once each, also with link layer retry
     pub packets: u64,
     pub bytes: u64,
     /// packets marked CE

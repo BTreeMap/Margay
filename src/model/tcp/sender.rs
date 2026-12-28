@@ -523,7 +523,7 @@ impl<C: CongestionControl> Sender<C> {
         if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
             let fraction = alpha.seen.1 * ONE / alpha.seen.0;
             alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
-            let (acked, marked) = std::mem::replace(&mut alpha.seen, (0, 0));
+            let (acked, marked) = std::mem::take(&mut alpha.seen);
             alpha.window_end = self.snd_max;
             self.entropy.round(config, (marked, acked), nic.now());
         }

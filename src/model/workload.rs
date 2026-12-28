@@ -62,7 +62,8 @@ impl<'a> FlowSizeCdf<'a> {
         self.0.windows(2).map(part).sum()
     }
 
-    /// in bytes, rounded down
+    /// in bytes, rounded down. a sample is cut to whole bytes and has 1 at least, so the mean
+    /// of samples is up to 1 byte off
     pub fn mean(&self) -> u64 {
         (self.weight() / u128::from(2 * WHOLE)) as u64
     }
@@ -155,7 +156,7 @@ const ARRIVALS: u32 = u32::MAX - 1;
 /// flows that start before `until`, in order of time. every one of `hosts` hosts is a
 /// Poisson source of flows with sizes from `sizes`, each to a host drawn evenly from the
 /// others. together a host's flows ask for `load` of every 1,000 bits its link of
-/// `bits_per_second` can carry. nothing with one host, or no load
+/// `bits_per_second` can carry, by `FlowSizeCdf::mean`. nothing with one host, or no load
 pub fn poisson(
     seed: u64,
     hosts: u32,

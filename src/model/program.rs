@@ -48,6 +48,11 @@ pub trait Program<H>: Clone {
     const PORT_BY_PORT: bool = false;
     /// `departed` is to be called
     const DEPARTURES: bool = false;
+    /// it picks next hops itself, in place of `Asic::forward`. a transport with
+    /// `Transport::SYMMETRIC_ROUTING` cannot go with it
+    const PICKS_NEXT_HOPS: bool = false;
+    /// it tells flows apart by their entropy values, which `Multipath::SourceRouting` uses up
+    const FLOWS_BY_ENTROPY: bool = false;
 
     /// a packet of a transport to forward, from port `from`
     #[inline(always)]
@@ -102,7 +107,7 @@ pub struct Hop {
     pub trimmed: bool,
     /// bytes queued behind the packet
     pub queue_length: u64,
-    /// bytes the port sent before the packet
+    /// bytes the port sent before the packet, as in `PortCounters`
     pub tx_bytes: u64,
 }
 

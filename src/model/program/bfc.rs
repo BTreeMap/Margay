@@ -121,6 +121,7 @@ impl<H> Program<H> for Bfc {
     type Egress = ();
 
     const DEPARTURES: bool = true;
+    const FLOWS_BY_ENTROPY: bool = true;
 
     fn packet<X: Asic<H, Self>>(&mut self, from: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
@@ -131,6 +132,11 @@ impl<H> Program<H> for Bfc {
             return;
         }
         if self.table.is_empty() {
+            let flows = u32::MAX << self.config.first;
+            assert!(
+                asic.ports().iter().all(|port| port.is_fifo(flows)),
+                "a queue of a flow is first in, first out, and does not trim"
+            );
             let ports = asic.ports().len();
             self.table = vec![Entry::default(); ports * self.config.entries];
             let slots = ports * CLASSES;

@@ -3,7 +3,8 @@
 //! other rack and reports their lengths. a controller gives the circuits of an optical circuit
 //! switch to pairs of racks: it tells the ToRs to stop, then the circuit switch to
 //! reconfigure, and a ToR sends again once its link is up. what has no circuit goes over
-//! the packet switches, if there are any.
+//! the packet switches, if there are any. a ToR reports its circuit too, and the controller
+//! says again what a ToR or the circuit switch has missed.
 //! simplified: one circuit switch, with one fiber to each rack
 
 use super::{Asic, PacketOf, Program};
@@ -65,9 +66,14 @@ pub struct Start;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Message {
-    /// from a ToR: the lengths of its VOQs, by destination rack
-    Demand(Arc<[u64]>),
-    /// to a ToR: stop. once the link is up again its circuit leads there
+    /// from a ToR
+    Demand {
+        /// the lengths of its VOQs, by destination rack
+        voqs: Arc<[u64]>,
+        /// where its circuit leads, if it knows
+        circuit: Option<u32>,
+    },
+    /// to a ToR, unless its circuit leads there: stop. once the link is up again it does
     Circuit(Option<u32>),
 }
 
@@ -92,6 +98,8 @@ enum Role<H> {
     Controller {
         demand: Vec<Arc<[u64]>>,
         circuits: Vec<Option<u32>>,
+        /// those that the ToRs report
+        known: Vec<Option<u32>>,
     },
 }
 
@@ -245,6 +253,8 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
     type Record = NewMatching;
     type Egress = ();
 
+    const PICKS_NEXT_HOPS: bool = true;
+
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {
         let (config, racks) = (&self.config, self.config.racks.len());
         let own = self.racks.get(asic.switch() as usize).copied().flatten();
@@ -253,6 +263,7 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
             None => Role::Controller {
                 demand: vec![vec![0; racks].into(); racks],
                 circuits: vec![None; racks],
+                known: vec![None; racks],
             },
         };
         asic.timer(config.period, Timer::Period);
@@ -276,14 +287,13 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
 
     fn message<X: Asic<H, Self>>(&mut self, from: u32, message: Message, asic: &mut X) {
         match (&mut self.role, message) {
-            (Role::Controller { demand, .. }, Message::Demand(bytes)) => {
-                let racks = self.config.racks.iter();
-                for (rack, demand) in racks.zip(demand) {
-                    if rack.control.1 == from {
-                        *demand = bytes.clone();
-                    }
+            (Role::Controller { demand, known, .. }, Message::Demand { voqs, circuit }) => {
+                let mut racks = self.config.racks.iter();
+                if let Some(at) = racks.position(|rack| rack.control.1 == from) {
+                    (demand[at], known[at]) = (voqs, circuit);
                 }
             }
+            (Role::Tor(tor), Message::Circuit(to)) if to.is_some() && tor.circuit == to => {}
             (Role::Tor(tor), Message::Circuit(to)) if tor.ahead => {
                 tor.ahead = false;
                 tor.connected(to, asic);
@@ -299,18 +309,26 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
         let config = &self.config;
         match (&mut self.role, timer) {
             (Role::Tor(tor), Timer::Period) => {
-                let demand: Arc<[u64]> = tor.voqs.iter().map(|(_, bytes)| *bytes).collect();
-                let bytes = 64 + 8 * demand.len() as u32;
-                let to_controller = tor.rack.control.0;
-                asic.send_message(to_controller, config.class, bytes, Message::Demand(demand));
+                let voqs: Arc<[u64]> = tor.voqs.iter().map(|(_, bytes)| *bytes).collect();
+                let bytes = 64 + 8 * voqs.len() as u32;
+                let circuit = tor.circuit;
+                let demand = Message::Demand { voqs, circuit };
+                asic.send_message(tor.rack.control.0, config.class, bytes, demand);
                 asic.timer(config.period, Timer::Period);
             }
-            (Role::Controller { demand, circuits }, Timer::Period) => {
+            (
+                Role::Controller {
+                    demand,
+                    circuits,
+                    known,
+                },
+                Timer::Period,
+            ) => {
                 asic.timer(config.period, Timer::Period);
                 let chosen = (config.matching)(demand, circuits);
                 let mut connect = Vec::new();
                 for (at, rack) in config.racks.iter().enumerate() {
-                    if chosen[at] == circuits[at] {
+                    if chosen[at] == circuits[at] && chosen[at] == known[at] {
                         continue;
                     }
                     let circuit = Message::Circuit(chosen[at]);
@@ -324,8 +342,10 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
                 if connect.is_empty() {
                     return;
                 }
-                circuits.clone_from(&chosen);
-                asic.record(|| NewMatching(chosen.clone()));
+                if chosen != *circuits {
+                    circuits.clone_from(&chosen);
+                    asic.record(|| NewMatching(chosen.clone()));
+                }
                 // a timer is 1 ps ahead at least
                 let drain = config.drain.max(Duration::from_ps(1));
                 asic.timer(drain, Timer::Connect(connect.into()));

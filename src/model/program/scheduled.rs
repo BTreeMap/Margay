@@ -14,11 +14,14 @@ use std::sync::Arc;
 /// made by `Network::routing_schedule`. the default has none
 #[derive(Default)]
 pub struct RoutingSchedule {
+    /// until then the first matchings are lit where later cycles have a reconfiguration, and
+    /// there are slices of their own: where each begins
+    pub(in crate::model) opening: (Time, Vec<Time>),
     /// the slices start over after this
     pub(in crate::model) cycle: Duration,
     /// where each slice begins, within the cycle. what comes before the first is in the last
     pub(in crate::model) starts: Vec<Duration>,
-    /// per slice, by switch number
+    /// per slice, by switch number. those of the opening come first
     pub(in crate::model) routes: Vec<Vec<Routes>>,
 }
 
@@ -30,9 +33,13 @@ impl RoutingSchedule {
 
     /// the one that `now` is in
     pub fn slice(&self, now: Time) -> u32 {
+        let (until, opening) = &self.opening;
+        if now < *until {
+            return opening.partition_point(|start| *start <= now) as u32 - 1;
+        }
         let within = Duration::from_ps(now.as_ps() % self.cycle.as_ps());
         let after = self.starts.partition_point(|start| *start <= within);
-        (after.checked_sub(1).unwrap_or(self.slices() - 1)) as u32
+        (opening.len() + after.checked_sub(1).unwrap_or(self.slices() - 1)) as u32
     }
 
     /// the port at which `packet` leaves `switch` by the routes of `slice`. in place of a
@@ -54,6 +61,8 @@ impl<H> Program<H> for ScheduledRouting {
     type Input = Infallible;
     type Record = Infallible;
     type Egress = ();
+
+    const PICKS_NEXT_HOPS: bool = true;
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let ScheduledRouting(schedule) = self;

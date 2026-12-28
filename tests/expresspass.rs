@@ -6,6 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::expresspass::{Config, Done};
 use margay::model::presets::ns2_xpass_f4e38bc::{expresspass, queues};
+use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::{
     ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NetworkError, Queue, Random, Record,
     Speed, SwitchId,
@@ -177,4 +178,19 @@ fn a_network_whose_routes_are_not_symmetric_is_not_built() {
     }
     assert_eq!(build(Multipath::SourceRouting, 4, &diamond), None);
     assert_eq!(build(Multipath::SourceRouting, 7, &odd), asymmetric(6));
+}
+
+/// credits and data would part where a program picks a next hop for each
+#[test]
+fn a_program_that_picks_next_hops_is_refused() {
+    let table = FlowletTable::new(Duration::from_us(100), 1_000);
+    let mut network = Network::with_program(1, LetFlow(table));
+    let switch = network.switch(Duration::ZERO);
+    let transport = ExpressPass::new(EXPRESSPASS, Random::new(1, 0, 0));
+    (network.host(switch, LINK, (&QUEUES, &QUEUES), transport, ())).unwrap();
+    let refused = network.build().map(|_| ()).err();
+    assert!(
+        matches!(refused, Some(NetworkError::Program(_))),
+        "{refused:?}"
+    );
 }

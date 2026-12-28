@@ -20,6 +20,8 @@ pub struct Fiber {
     /// of what leaves here. the port at the far end sees to the other way.
     /// simplified: link layer retry goes by the loss of the sender's fiber alone
     pub loss: LossModel,
+    /// it brings commands, and has no circuit
+    pub management: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,7 +225,13 @@ impl Ocs {
     /// each of `a` and `b` leaves the peer it had. light returns at `lit`. connected
     /// already, they stay as they are
     fn connect(&mut self, now: Time, (a, b): (u32, u32), lit: Option<Time>) {
-        if a == b || a.max(b) as usize >= self.ports.len() || self.peer(a) == Some(b) {
+        // the commands of a program are not checked before
+        let data = |port| (self.ports.get(port as usize)).is_some_and(|at| !at.fiber.management);
+        assert!(
+            a != b && data(a) && data(b),
+            "a circuit between ports {a} and {b}, which are not two data ports"
+        );
+        if self.peer(a) == Some(b) {
             return;
         }
         for port in [a, b] {
@@ -337,6 +345,7 @@ mod tests {
         latency: Duration::ZERO,
         lock: Duration::ZERO,
         loss: LossModel::None,
+        management: false,
     };
     const PACKET: u64 = 10_080;
 

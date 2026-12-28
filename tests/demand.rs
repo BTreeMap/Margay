@@ -8,7 +8,7 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::demand::{Config, DemandAware, NewMatching, Rack, Start, greedy};
 use margay::model::{
     Device, Flow, HostId, Link, Network, OcsCounters, OpenLoop, Queue, Random, Record, Speed,
-    WhileDown, open_loop,
+    SwitchId, WhileDown, open_loop,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -36,11 +36,33 @@ struct Ran {
     done: Vec<(u32, u32, Time)>,
     decided: Vec<(Time, Vec<Option<u32>>)>,
     counters: OcsCounters,
+    /// bytes in the VOQs of rack 0 at the end
+    waiting: u64,
+}
+
+/// what goes wrong, and when in ns
+#[derive(Clone, Copy)]
+enum Fault {
+    /// what the controller sends to rack 0 is lost, or to the circuit switch
+    Rack(u64, u64),
+    CircuitSwitch(u64, u64),
+    /// the fiber of rack 0 is cut
+    Fiber(u64, u64),
 }
 
 /// racks of one host, a controller, and for `uplinks` a packet switch between the racks.
 /// each flow is a rack, another, and packets, from time zero
 fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u64)]) -> Ran {
+    run_with(racks, drain, uplinks, flows, None)
+}
+
+fn run_with(
+    racks: u32,
+    drain: Duration,
+    uplinks: Option<Link>,
+    flows: &[(u32, u32, u64)],
+    fault: Option<Fault>,
+) -> Ran {
     let mut network: Network<OpenLoop, (), Program> = Network::with_program(
         1,
         DemandAware::new(Config {
@@ -78,9 +100,23 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         network.program_input(Time::ZERO, rack, Start).unwrap();
     }
     network.management_link(controller, ocs, LINK).unwrap();
+    let at = |ns| Time::ZERO + Duration::from_ns(ns);
+    let mut lost = |port, from, until| {
+        (network.link_down(at(from), port, at(until), WhileDown::Drop)).unwrap();
+    };
+    match fault {
+        Some(Fault::Rack(from, until)) => lost((controller, 0), from, until),
+        Some(Fault::CircuitSwitch(from, until)) => lost((controller, racks), from, until),
+        Some(Fault::Fiber(from, until)) => {
+            let port = (SwitchId(plan[0].switch), plan[0].fiber.0);
+            network.cable_down(at(from), port, at(until)).unwrap();
+        }
+        None => {}
+    }
     // reports are there 261 ns after they leave
     let start = Time::ZERO + Duration::from_ns(300);
     network.program_input(start, controller, Start).unwrap();
+    let first_rack = plan[0].switch as usize;
     network.program(DemandAware::new(Config {
         controller: (controller.0, racks),
         racks: plan,
@@ -107,12 +143,16 @@ fn run(racks: u32, drain: Duration, uplinks: Option<Link>, flows: &[(u32, u32, u
         done: Vec::new(),
         decided: Vec::new(),
         counters: run.node(nodes.ocs[0]).ocs().unwrap().counters(),
+        waiting: {
+            let rack = run.node(nodes.switches[first_rack][0]).switch().unwrap();
+            rack.program().voq_lengths().unwrap().iter().sum()
+        },
     };
     for (time, _, record) in trace {
         match record {
             Record::Transport(done) => ran.done.push((done.src.0, done.flow, time)),
             Record::Program(NewMatching(circuits)) => ran.decided.push((time, circuits)),
-            other => assert!(ran.counters.no_circuit > 0, "{other:?}"),
+            other => assert!(ran.counters.no_circuit > 0 || fault.is_some(), "{other:?}"),
         }
     }
     ran
@@ -133,6 +173,26 @@ fn a_circuit_comes_when_asked_for() {
     let decided = Time::ZERO + Duration::from_ns(2_300);
     assert_eq!(ran.decided, [(decided, circuits)]);
     assert_eq!((ran.counters.packets, ran.counters.no_circuit), (500, 0));
+}
+
+/// rack 0 does not hear of its circuit, or the circuit switch not of the command. the next
+/// report of rack 0 says that it has none, and the controller says all of it again with its
+/// next decision, at 4,300 ns: 72 bytes, 10 ns of cable and 250 of latency later the rack
+/// sends, or everything is 2 us later than without the fault. what a fiber loses that is cut
+/// from 4 to 5 us is lost, and the rest crosses
+#[test]
+fn what_was_missed_is_said_again() {
+    let run = |fault| run_with(4, DRAIN, None, &[(0, 1, 500)], Some(fault));
+    let rest = SLOT * 499;
+    let ran = run(Fault::Rack(2_290, 2_400));
+    let first = Duration::from_ps(4_300_000 + 720 + 260_000 + 10_080 + 270_000 + 20_080);
+    assert_eq!(ran.done, [(0, 0, Time::ZERO + first + rest)]);
+    let ran = run(Fault::CircuitSwitch(2_590, 2_700));
+    let first = Duration::from_ps(4_610_800 + 1_000_000 + 10_000 + 10_080 + 270_000 + 20_080);
+    assert_eq!(ran.done, [(0, 0, Time::ZERO + first + rest)]);
+    let ran = run(Fault::Fiber(4_000, 5_000));
+    let counted = (ran.counters.packets, ran.counters.no_circuit, ran.waiting);
+    assert_eq!(counted, (498, 2, 0));
 }
 
 /// at the first report rack 0 holds 170 packets for rack 2, and rack 3 holds 100 for rack 1:

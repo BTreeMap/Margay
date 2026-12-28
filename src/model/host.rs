@@ -457,10 +457,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Below<'_, T, A, S> {
         let (at, mut wire) = self.ports[port as usize].parts(self.out);
         match &mut self.credits {
             None => at.enqueue(self.now, packet, &mut wire),
-            Some(credits) => {
-                let own = (u32::MAX, port);
-                credits.admit(self.now, own, at, packet, |_, _| u64::MAX, &mut wire)
-            }
+            Some(credits) => credits.admit(self.now, port, at, packet, |_, _| u64::MAX, &mut wire),
         }
     }
 

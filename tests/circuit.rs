@@ -555,6 +555,30 @@ fn a_circuit_joins_fibers_of_one_speed() {
     );
 }
 
+/// a rotor switch has data ports 0 and 1, and gets commands at port 2
+#[test]
+fn a_rotation_leaves_out_the_management_port() {
+    let mut network = Network::<OpenLoop>::new(1);
+    let ocs = network.ocs(Duration::ZERO);
+    let switches = [(); 3].map(|()| network.switch(LATENCY));
+    for switch in &switches[..2] {
+        (network.fiber(*switch, ocs, LINK, &QUEUES, Duration::ZERO)).unwrap();
+    }
+    network.management_link(switches[2], ocs, LINK).unwrap();
+    let mut rotate = |matching: [Option<u32>; 3]| {
+        let rotation = RotorSchedule {
+            first: Time::ZERO + SLOT,
+            slot: SLOT,
+            matchings: vec![vec![Some(1), Some(0), None], matching.to_vec()],
+        };
+        network.rotate(ocs, rotation)
+    };
+    assert_eq!(rotate([None; 3]), Ok(()));
+    for matching in [[Some(2), None, Some(0)], [None, Some(2), Some(1)]] {
+        assert_eq!(rotate(matching), Err(NetworkError::RotorSchedule));
+    }
+}
+
 /// a link told to stay down for a second and then, after a millisecond, to come up sends
 /// at once, and the timer of the first word does nothing when it comes
 #[test]
@@ -632,8 +656,7 @@ fn a_change_said_from_both_ports_is_one_change() {
 /// of four ports: 100 us each, the first 10 us dark. a packet that enters the network
 /// between rack 0 and rack 1 crosses the rotor if their circuit is lit and has 20 us left,
 /// and takes the packet switch if not. on both ways it knows its time to the picosecond
-#[test]
-fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
+fn routes_follow(first: u64) {
     let us = Duration::from_us;
     let mut network = Network::with_program(1, ScheduledRouting::default());
     let ocs = network.ocs(us(10));
@@ -648,7 +671,7 @@ fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
     });
     let matchings = [[1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]];
     let rotation = RotorSchedule {
-        first: Time::ZERO + us(70),
+        first: Time::ZERO + us(first),
         slot: us(100),
         matchings: matchings.map(|peers| peers.map(Some).to_vec()).to_vec(),
     };
@@ -680,15 +703,52 @@ fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
         let Record::Transport(open_loop::Done { flow, fct, .. }) = record else {
             panic!("{record:?}");
         };
-        // the circuit was last made at 70 - 100 us
-        let held = (us(flow.into()) + entered + us(30)).as_ps() % us(300).as_ps();
-        let lit = held >= us(10).as_ps() && held < us(80).as_ps();
+        // the first circuits are there from the start. later they are made 100 us before they
+        // end, and dark for 10
+        let entered = us(flow.into()) + entered;
+        let held = (entered + us(100 - first)).as_ps() % us(300).as_ps();
+        let made = held >= us(10).as_ps() || entered < us(first);
+        let lit = made && held < us(80).as_ps();
         crossed += u32::from(lit);
         assert_eq!(
             fct,
-            entered + if lit { over_rotor } else { over_core },
+            entered - us(flow.into()) + if lit { over_rotor } else { over_core },
             "{flow}"
         );
     }
-    assert_eq!(crossed, 50 + 70 + 70);
+    let opening = first - 20;
+    assert_eq!(crossed as u64, opening + 70 + 70);
+}
+
+#[test]
+fn routes_follow_a_rotor_and_fall_back_on_a_packet_switch() {
+    // 100: the first slot is as long as the others, and never dark
+    for first in [70, 95, 100] {
+        routes_follow(first);
+    }
+}
+
+/// rotations of 100 us and 1 ps more start over together after 100 million slots of each
+#[test]
+fn rotors_that_hardly_ever_start_over_together_have_no_routes() {
+    let mut network = Network::<OpenLoop>::new(1);
+    let racks = [(); 2].map(|()| network.switch(LATENCY));
+    for more in 0..2 {
+        let ocs = network.ocs(Duration::from_us(10));
+        for rack in racks {
+            network
+                .fiber(rack, ocs, LINK, &QUEUES, Duration::ZERO)
+                .unwrap();
+        }
+        let slot = Duration::from_ps(100_000_000 + more);
+        let rotation = RotorSchedule {
+            first: Time::ZERO + slot,
+            slot,
+            matchings: vec![vec![Some(1), Some(0)], vec![None, None]],
+        };
+        network.rotate(ocs, rotation).unwrap();
+    }
+    let slots = 2 * (100_000_000 + 100_000_001);
+    let refused = network.routing_schedule(Duration::from_us(5)).err();
+    assert_eq!(refused, Some(NetworkError::Cycle { slots }));
 }

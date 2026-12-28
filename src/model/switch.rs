@@ -9,7 +9,7 @@ use super::port::{Admission, Outage, Port};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
-use super::{Loss, Wire};
+use super::{Loss, NO_PORT, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 
 /// a switch and the program it runs
@@ -33,6 +33,8 @@ struct Chassis<H, S: Program<H>> {
     notify: Vec<bool>,
     /// port and class of packets that have left their queues, for `Program::departed`
     departed: Vec<(u32, u8)>,
+    /// per port, bit `c`: the program has paused class `c` at the far end. empty until it does
+    paused: Vec<u32>,
     random: Random,
 }
 
@@ -55,8 +57,8 @@ pub(super) struct Made<H, S: Program<H>> {
 /// the switch below its program, for one call
 struct Below<'a, H, S: Program<H>, O> {
     now: Time,
-    /// the port the packet or message being handled came in at
-    from: u32,
+    /// the port and class the packet being handled came in with
+    from: (u32, u8),
     chassis: &'a mut Chassis<H, S>,
     out: &'a mut O,
 }
@@ -92,6 +94,7 @@ impl<H: Clone, S: Program<H>> Switch<H, S> {
                 here: (0..ports.len() as u32).collect(),
                 notify: vec![false; ports.len()],
                 departed: Vec::new(),
+                paused: Vec::new(),
                 ports,
                 routes,
                 buffer,
@@ -125,7 +128,7 @@ impl<H, S: Program<H>> Switch<H, S> {
     fn parts<'a, O>(
         &'a mut self,
         now: Time,
-        from: u32,
+        from: (u32, u8),
         out: &'a mut O,
     ) -> (&'a mut S, Below<'a, H, S, O>) {
         let chassis = &mut self.chassis;
@@ -164,11 +167,11 @@ impl<H, S: Program<H>> Switch<H, S> {
         if credits {
             self.chassis.arrives(from, &packet);
         }
-        let (program, mut asic) = self.parts(now, from, out);
+        let (program, mut asic) = self.parts(now, (from, packet.class), out);
         if let Headers::Transport { .. } = packet.header {
             program.packet(from, packet, &mut asic);
         } else if let Headers::Message(message) = packet.header {
-            asic.from = NONE;
+            asic.from = NOWHERE;
             program.message(from, message, &mut asic);
         }
         if credits {
@@ -213,13 +216,13 @@ impl<H, S: Program<H>> Switch<H, S> {
     }
 
     pub(super) fn timer(&mut self, now: Time, timer: S::Timer, out: &mut impl Out<H, S>) {
-        let (program, mut asic) = self.parts(now, NONE, out);
+        let (program, mut asic) = self.parts(now, NOWHERE, out);
         program.timer(timer, &mut asic);
         self.departed(now, out);
     }
 
     pub(super) fn input(&mut self, now: Time, input: S::Input, out: &mut impl Out<H, S>) {
-        let (program, mut asic) = self.parts(now, NONE, out);
+        let (program, mut asic) = self.parts(now, NOWHERE, out);
         program.input(input, &mut asic);
         self.departed(now, out);
     }
@@ -236,7 +239,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         }
         let freed = self.chassis.link_down(now, port, outage, out);
         self.freed(now, port, freed || outage.drops(now), out);
-        let (program, mut asic) = self.parts(now, NONE, out);
+        let (program, mut asic) = self.parts(now, NOWHERE, out);
         program.link_changed(port, &mut asic);
         self.departed(now, out);
     }
@@ -250,7 +253,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         let mut next = 0;
         while let Some(&(port, class)) = self.chassis.departed.get(next) {
             next += 1;
-            let (program, mut asic) = self.parts(now, NONE, out);
+            let (program, mut asic) = self.parts(now, NOWHERE, out);
             program.departed(port, class, &mut asic);
         }
         self.chassis.departed.clear();
@@ -265,23 +268,22 @@ impl<H, S: Program<H>> Switch<H, S> {
         // the last packet may have started just now
         if !self.chassis.ports[at].arm(now, out) {
             self.chassis.notify[at] = false;
-            let (program, mut asic) = self.parts(now, NONE, out);
+            let (program, mut asic) = self.parts(now, NOWHERE, out);
             program.port_idle(port, &mut asic);
         }
     }
 }
 
-/// no ingress port: a packet that a program made, or held back
-const NONE: u32 = u32::MAX;
+const NOWHERE: (u32, u8) = (NO_PORT, 0);
 
 impl<H, S: Program<H>> Chassis<H, S> {
-    /// queues at port `to` a packet that came in at port `from`, if its queue then holds
+    /// queues at port `to` a packet that came in at `from`, if its queue then holds
     /// `threshold` bytes at most
     #[inline(always)]
     fn enqueue(
         &mut self,
         now: Time,
-        (from, to, threshold): (u32, u32, u64),
+        (from, to, threshold): ((u32, u8), u32, u64),
         packet: Packet<HeadersOf<H, S>>,
         out: &mut impl Wire<HeadersOf<H, S>>,
     ) -> Admission {
@@ -301,17 +303,51 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let limit = |class, held| shared.limit(class, held).min(within(class));
         let admission = match &mut self.credits {
             None => port.admit(now, packet, limit, wire),
-            Some(credits) => credits.admit(now, (from, to), port, packet, limit, wire),
+            Some(credits) => credits.admit(now, to, port, packet, limit, wire),
         };
         let after = port.queue_length();
         shared.changed(class, before, after);
         if admission == Admission::Accepted
             && after > before
-            && let Some(pause) = shared.stored((from, to), class, bytes)
+            && shared.stored(from, (to, class), bytes)
         {
-            self.ports[from as usize].control(now, pause, wire);
+            self.pause_by_pfc(now, from, true, out);
         }
         admission
+    }
+
+    /// PFC pauses a class at the far end of a port, or lets it go on. the program may have
+    /// paused it too: the far end hears of the first pause to begin and of the last to end
+    #[cold]
+    fn pause_by_pfc(
+        &mut self,
+        now: Time,
+        (port, class): (u32, u8),
+        paused: bool,
+        out: &mut impl Wire<HeadersOf<H, S>>,
+    ) {
+        let programs = self.paused.get(port as usize).copied().unwrap_or(0);
+        if programs >> class & 1 == 0 {
+            self.ports[port as usize].control(now, Frame::Pause { class, paused }, out);
+        }
+    }
+
+    /// the same for the program
+    #[cold]
+    fn pause_by_program(
+        &mut self,
+        now: Time,
+        (port, class): (u32, u8),
+        paused: bool,
+        out: &mut impl Wire<HeadersOf<H, S>>,
+    ) {
+        self.paused.resize(self.ports.len(), 0);
+        let programs = &mut self.paused[port as usize];
+        *programs = *programs & !(1 << class) | u32::from(paused) << class;
+        let shared = self.buffer.as_ref();
+        if !shared.is_some_and(|shared| shared.pauses(port, class)) {
+            self.ports[port as usize].control(now, Frame::Pause { class, paused }, out);
+        }
     }
 
     #[inline(always)]
@@ -364,8 +400,8 @@ impl<H, S: Program<H>> Chassis<H, S> {
             {
                 credits.free(now, freed, from, wire);
             }
-            if let Some((from, resume)) = shared.released(port, class) {
-                self.ports[from as usize].control(now, resume, wire);
+            if let Some(from) = shared.released(port, class) {
+                self.pause_by_pfc(now, from, false, out);
             }
         }
         done
@@ -464,8 +500,9 @@ impl<H, S: Program<H>> Chassis<H, S> {
             }
         }
         if let Some(shared) = &mut self.buffer {
-            while let Some((from, resume)) = shared.emptied(port) {
-                self.ports[from as usize].control(now, resume, wire);
+            let lifted: Vec<_> = std::iter::from_fn(|| shared.emptied(port)).collect();
+            for from in lifted {
+                self.pause_by_pfc(now, from, false, out);
             }
         }
         freed
@@ -574,8 +611,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     fn pause(&mut self, port: u32, class: u8, paused: bool) {
-        let port = &mut self.chassis.ports[port as usize];
-        port.control(self.now, Frame::Pause { class, paused }, self.out);
+        (self.chassis).pause_by_program(self.now, (port, class), paused, self.out);
     }
 
     fn free_buffer(&self) -> Option<u64> {
@@ -586,7 +622,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         let mut packet = packet.seal(S::Shim::default());
         match self.route(&mut packet) {
             Some(port) => {
-                let way = (NONE, port, u64::MAX);
+                let way = (NOWHERE, port, u64::MAX);
                 (self.chassis).enqueue(self.now, way, packet, self.out);
             }
             None => self.unroutable(packet),
@@ -602,7 +638,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
             class,
             ..Packet::new(here, here, bytes, Headers::Message(message))
         };
-        (self.chassis).enqueue(self.now, (NONE, port, u64::MAX), packet, self.out);
+        (self.chassis).enqueue(self.now, (NOWHERE, port, u64::MAX), packet, self.out);
     }
 
     fn connect(&mut self, port: u32, connections: Connections) {

@@ -83,6 +83,9 @@ pub enum Timer<T, A = Infallible, S = Infallible> {
     Credits(u32, CreditUpdate),
 }
 
+/// where a packet came in that a program made or held back
+const NO_PORT: u32 = u32::MAX;
+
 /// input event
 #[derive(Clone, Hash)]
 #[non_exhaustive]
