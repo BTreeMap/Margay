@@ -62,7 +62,7 @@ In the second, 7 hosts send to one, and an eighth host sends to a neighbor of th
 | QPs, congestion control | Victim flow, paper | margay |
 | --- | --- | --- |
 | 1 QP, PFC alone | 30 to 100 | 26 to 129, median 43 |
-| 8 QPs, PFC alone | not in the text | 39 to 350, median 75 |
+| 8 QPs, PFC alone | not in the text | 39 to 349, median 75 |
 | 1 QP, DCQCN | about 25% below line rate | 188 to 339, mean 272, 30% below |
 | 8 QPs, DCQCN | smaller loss on average, with seconds at 100 | 389 after the first 40 ms, and 26 to 61 between 5 and 10 ms |
 | MRC, 1 QP | no loss | 385, no loss |

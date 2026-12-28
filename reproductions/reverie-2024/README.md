@@ -21,17 +21,17 @@ The load is that of the TCP flows on the uplinks. "Answers" is the mean FCT slow
 
 | Load | Buffer | Pauses, ns-3 | margay | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20% | SONiC | 5,004 | 5,118 | 12.1 | 12.2 | 11.8 | 12.4 |
-| | Reverie | 2,790 | 2,892 | 11.9 | 11.9 | 7.8 | 8.5 |
-| | Reverie, program | 2,848 | 2,849 | 11.9 | 11.9 | 7.3 | 8.1 |
-| 40% | SONiC | 6,388 | 6,359 | 13.5 | 13.3 | 16.5 | 16.7 |
+| 20% | SONiC | 5,004 | 5,139 | 12.1 | 12.2 | 11.8 | 12.4 |
+| | Reverie | 2,790 | 2,910 | 11.9 | 12.0 | 7.8 | 7.7 |
+| | Reverie, program | 2,848 | 2,875 | 11.9 | 11.9 | 7.3 | 7.7 |
+| 40% | SONiC | 6,388 | 6,369 | 13.5 | 13.4 | 16.5 | 17.3 |
 | | Reverie | 3,369 | 3,412 | 12.8 | 12.7 | 10.9 | 10.4 |
-| | Reverie, program | 3,229 | 3,251 | 12.8 | 12.8 | 9.9 | 9.8 |
-| 60% | SONiC | 8,579 | 9,070 | 15.1 | 15.0 | 16.9 | 24.8 |
+| | Reverie, program | 3,229 | 3,264 | 12.8 | 12.8 | 9.9 | 9.8 |
+| 60% | SONiC | 8,579 | 8,887 | 15.1 | 15.0 | 16.9 | 26.4 |
 | | Reverie | 3,995 | 4,040 | 13.2 | 13.3 | 40.4 | 42.0 |
 | | Reverie, program | 4,139 | 4,061 | 13.2 | 13.2 | 11.0 | 10.0 |
 
-The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 55% and 12% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
+The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 55% and 11% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
 
 ## Bursts of TCP
 
