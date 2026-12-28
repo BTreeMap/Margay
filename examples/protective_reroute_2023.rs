@@ -8,10 +8,13 @@
 //! spread=60 percent. a connection has failed once its first segment is 2 s (timeout=2000 ms)
 //! without an ACK, until it has one. prints the share that has failed over time. seed=1
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::tcp::{Algorithm, Config, Record as Told, Tcp};
 use margay::model::workload::lognormal;
 use margay::model::{Flow, Link, Network, Queue, Random, Record, Speed, WhileDown};
+use options::Options;
 use std::collections::BTreeMap;
 use std::error::Error;
 
@@ -23,9 +26,9 @@ const LINK: Link = Link::new(Speed::gbps(400), Duration::from_us(1));
 
 fn main() -> Result<(), Fail> {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let word =
-        |name: &str| (words.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-    let number = |name, default: u64| word(name).map_or(Ok(default), str::parse);
+    let names = "seed connections rto spread jitter timeout until forward reverse threads";
+    let options = Options::new(&words, names)?;
+    let number = |name, default| options.number(name, default);
     let ms = |name, default| Ok::<_, Fail>(Duration::from_ms(number(name, default)?));
     let (seed, count) = (number("seed", 1)?, number("connections", 20_000)? as u32);
     let (rto, sigma) = (ms("rto", 500)?, number("spread", 60)? as f64 / 100.0);

@@ -16,6 +16,8 @@
 //! fabric: runs them, and prints source, destination, bytes, start and FCT in ns of each.
 //! table: prints the FCT slowdown by size from that output
 
+mod options;
+
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, LINK, SHAPE, queues};
 use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{ROCE, SWITCH};
@@ -26,6 +28,7 @@ use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{self, Config, hpcc};
 use margay::model::workload::{exponential, lognormal};
 use margay::model::{Buffer, Device, Flow, LeafSpine, Network, Queue, Random, Rate, Record, Roce};
+use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
 
@@ -33,18 +36,6 @@ type Fail = Box<dyn Error>;
 
 /// bytes of a full packet
 const PACKET: u32 = ROCE.mss + ROCE.header;
-
-struct Options(Vec<String>);
-
-impl Options {
-    fn number(&self, name: &str, default: u64) -> Result<u64, Fail> {
-        Ok(self.word(name).map_or(Ok(default), str::parse)?)
-    }
-
-    fn word(&self, name: &str) -> Option<&str> {
-        (self.0.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-    }
-}
 
 /// flow sizes in steps: a size, and the share of flows up to it
 struct Sizes(Vec<(u64, f64)>);
@@ -474,13 +465,16 @@ fn table(file: &str, options: &Options) -> Result<(), Fail> {
 }
 
 fn main() -> Result<(), Fail> {
-    let options = Options(std::env::args().skip(1).collect());
-    let words: Vec<&str> = options.0.iter().map(String::as_str).collect();
-    match words[..] {
-        ["link", ..] => link(&options),
-        ["flows", ..] => write_flows(&options),
-        ["fabric", file, ..] => fabric(file, &options),
-        ["table", file, ..] => table(file, &options),
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match &words[..] {
+        ["link", rest @ ..] => {
+            let names = "cc load ms warm pairs sizes seed threads";
+            link(&Options::new(rest, names)?)
+        }
+        ["flows", rest @ ..] => write_flows(&Options::new(rest, "load incast us sizes seed")?),
+        ["fabric", file, rest @ ..] => fabric(file, &Options::new(rest, "cc seed threads")?),
+        ["table", file, rest @ ..] => table(file, &Options::new(rest, "warm")?),
         _ => Err("bfc_2022 link, flows, fabric FLOWS or table FILE".into()),
     }
 }

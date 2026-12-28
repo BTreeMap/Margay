@@ -8,6 +8,8 @@
 //! milliseconds and prints each flow again with its flow completion time (FCT) in
 //! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::flowbender_2014::FLOWBENDER;
 use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
@@ -17,6 +19,7 @@ use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{self, Repathing, Segment, Tcp};
 use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
+use options::Options;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error;
@@ -132,11 +135,7 @@ fn main() -> Result<(), Fail> {
                 .into(),
         );
     };
-    let word = |name: &str| {
-        let word = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        rest.iter().find_map(word)
-    };
-    let option = |name: &str, default: u64| word(name).map_or(Ok(default), |word| word.parse());
+    let options = Options::new(rest, "lb leaves spines hosts gap until seed threads")?;
     let (mut slow, mut flows) = (BTreeSet::new(), Vec::new());
     for line in std::fs::read_to_string(file)?.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -153,18 +152,21 @@ fn main() -> Result<(), Fail> {
     // the ids of a host go up with time
     flows.sort_by_key(|[.., start]| *start);
     let scenario = Scenario {
-        leaves: option("leaves", 4)? as u32,
-        spines: option("spines", 4)? as u32,
-        hosts: option("hosts", 8)? as u32,
-        until: Time::ZERO + Duration::from_ms(option("until", 400)?),
-        seed: option("seed", 1)?,
-        threads: option("threads", 1)? as usize,
+        leaves: options.number("leaves", 4)? as u32,
+        spines: options.number("spines", 4)? as u32,
+        hosts: options.number("hosts", 8)? as u32,
+        until: Time::ZERO + Duration::from_ms(options.number("until", 400)?),
+        seed: options.number("seed", 1)?,
+        threads: options.number("threads", 1)? as usize,
         slow,
         flows,
-        repathing: (word("lb").as_deref() == Some("flowbender")).then_some(FLOWBENDER),
+        repathing: (options.word("lb") == Some("flowbender")).then_some(FLOWBENDER),
     };
-    let flowlets = FlowletTable::new(Duration::from_us(option("gap", 500)?), preset::FLOWLETS);
-    match word("lb").as_deref() {
+    let flowlets = FlowletTable::new(
+        Duration::from_us(options.number("gap", 500)?),
+        preset::FLOWLETS,
+    );
+    match options.word("lb") {
         Some("ecmp" | "flowbender") => scenario.run(()),
         Some("letflow") => scenario.run(LetFlow(flowlets)),
         None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets)),

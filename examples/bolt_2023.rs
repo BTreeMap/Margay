@@ -15,6 +15,8 @@
 //! 100 us, ends near 200 us, or is on another path from 200 us on. each run moves it by up to
 //! an RTT. pru=0 and sm=0 turn a part of Bolt off, and links of hosts take host_ns=1000
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bolt_2023::{
     ACK, DUMBBELL_RTT, HEADER, PACKET, SPEED, STAR_RTT, bolt, switch,
@@ -23,6 +25,7 @@ use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019};
 use margay::model::program::{self, Program, telemetry::Telemetry};
 use margay::model::roce::{self, Config, control::RateControl, hpcc, swift};
 use margay::model::{Device, Flow, HostId, Link, Network, Queue, Random, Rate, Record, Roce};
+use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
 
@@ -30,18 +33,6 @@ type Fail = Box<dyn Error>;
 
 /// between two looks at the bottleneck
 const STEP: Duration = Duration::from_ns(100);
-
-struct Options(Vec<String>);
-
-impl Options {
-    fn number(&self, name: &str, default: u32) -> Result<u32, Fail> {
-        Ok(self.word(name).map_or(Ok(default), str::parse)?)
-    }
-
-    fn word(&self, name: &str) -> Option<&str> {
-        (self.0.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-    }
-}
 
 fn us(span: Duration) -> f64 {
     span.as_ps() as f64 / 1e6
@@ -213,7 +204,7 @@ fn percentile(of: &mut [f64], percent: usize) -> f64 {
 fn incast(options: &Options) -> Result<(), Fail> {
     let (senders, size) = (50, 500_000);
     let scenario = Scenario {
-        packet: options.number("packet", PACKET)?,
+        packet: options.number("packet", PACKET.into())? as u32,
         base_rtt: STAR_RTT,
         senders,
         host_delay: None,
@@ -245,7 +236,7 @@ fn completions(options: &Options) -> Result<(), Fail> {
     for (ramp_up, supply) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut busy = Vec::new();
         for seed in 0..runs {
-            let mut random = Random::new(seed.into(), 0, 0);
+            let mut random = Random::new(seed, 0, 0);
             let mut start = |flow: u32| {
                 let late = Duration::from_ps(random.below(STAR_RTT.as_ps()));
                 (
@@ -255,7 +246,7 @@ fn completions(options: &Options) -> Result<(), Fail> {
                 )
             };
             let scenario = Scenario {
-                packet: options.number("packet", PACKET)?,
+                packet: options.number("packet", PACKET.into())? as u32,
                 base_rtt: STAR_RTT,
                 senders: 5,
                 host_delay: None,
@@ -270,7 +261,7 @@ fn completions(options: &Options) -> Result<(), Fail> {
             let bytes = seen.port[last].0 - seen.port[first].0;
             busy.push(100.0 * us(SPEED.time(bytes)) / us(STEP * (last - first) as u64));
         }
-        let mean = busy.iter().sum::<f64>() / f64::from(runs);
+        let mean = busy.iter().sum::<f64>() / runs as f64;
         println!(
             "proactive ramp-up {ramp_up:5}, supply matching {supply:5}: {mean:.1}% ({:.1}% to {:.1}%)",
             percentile(&mut busy, 0),
@@ -284,9 +275,9 @@ fn completions(options: &Options) -> Result<(), Fail> {
 fn pair(event: &str, late: Duration, options: &Options) -> Result<(Seen, Time), Fail> {
     let after = |us| Time::ZERO + Duration::from_us(us) + late;
     let endless = 1 << 40;
-    let host_delay = Duration::from_ns(options.number("host_ns", 1_000)?.into());
+    let host_delay = Duration::from_ns(options.number("host_ns", 1_000)?);
     let mut scenario = Scenario {
-        packet: options.number("packet", PACKET)?,
+        packet: options.number("packet", PACKET.into())? as u32,
         base_rtt: DUMBBELL_RTT,
         senders: 2,
         host_delay: Some(host_delay),
@@ -320,9 +311,11 @@ fn pairs(event: &str, options: &Options) -> Result<(), Fail> {
         let [low, median, high] = [10, 50, 90].map(|percent| percentile(of, percent));
         format!("{median:.1} ({low:.1} to {high:.1})")
     };
-    let (mut full, mut idle, mut longest, mut drained) = (vec![], vec![], vec![], vec![]);
+    let (mut full, mut idle, mut longest) = (vec![], vec![], vec![]);
+    // since the event, and since the queue was longest
+    let (mut drained, mut from_peak) = (vec![], vec![]);
     for seed in 0..options.number("runs", 100)? {
-        let late = Random::new(seed.into(), 0, 0).below(DUMBBELL_RTT.as_ps());
+        let late = Random::new(seed, 0, 0).below(DUMBBELL_RTT.as_ps());
         let (seen, at) = pair(event, Duration::from_ps(late), options)?;
         let after = &seen.port[steps(at - Time::ZERO)..];
         let sent = |from: usize, steps: usize| SPEED.time(after[from + steps].0 - after[from].0);
@@ -341,14 +334,18 @@ fn pairs(event: &str, options: &Options) -> Result<(), Fail> {
         longest.push(most as f64 / 1e3);
         // no packet waits
         let empty = after[peak..].iter().position(|(_, queue)| *queue == 0);
-        drained.push(empty.map_or(f64::INFINITY, |empty| us(STEP * empty as u64)));
+        let took =
+            |from: usize| empty.map_or(f64::INFINITY, |empty| us(STEP * (from + empty) as u64));
+        drained.push(took(peak));
+        from_peak.push(took(0));
     }
     let idle = format!("{} us of the next 400 idle", show(&mut idle));
     match event {
         "join" => println!(
-            "queue {} KB at most and gone {} us later, {idle}",
+            "queue {} KB at most, gone {} us after the flow joins and {} us after that, {idle}",
             show(&mut longest),
-            show(&mut drained)
+            show(&mut drained),
+            show(&mut from_peak)
         ),
         _ => println!("95% busy after {} us, {idle}", show(&mut full)),
     }
@@ -356,11 +353,15 @@ fn pairs(event: &str, options: &Options) -> Result<(), Fail> {
 }
 
 fn main() -> Result<(), Fail> {
-    let options = Options(std::env::args().skip(1).collect());
-    match options.0.first().map(String::as_str) {
-        Some("incast") => incast(&options),
-        Some("completions") => completions(&options),
-        Some(event @ ("join" | "leave" | "reroute")) => pairs(event, &options),
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match &words[..] {
+        ["incast", rest @ ..] => incast(&Options::new(rest, "cc pru sm packet")?),
+        ["completions", rest @ ..] => completions(&Options::new(rest, "runs packet")?),
+        [event @ ("join" | "leave" | "reroute"), rest @ ..] => {
+            let names = "cc pru sm packet runs host_ns";
+            pairs(event, &Options::new(rest, names)?)
+        }
         _ => Err("bolt_2023 incast, completions, join, leave or reroute".into()),
     }
 }

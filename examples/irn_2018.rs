@@ -13,6 +13,8 @@
 //! gives it, with `mib` MiB of buffer. prints for each flow what that simulator does: source,
 //! destination, size, start, FCT and the least FCT there can be, in nanoseconds
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{conweave_ns3_236a801, hpcc_2019, irn_2018};
 use margay::model::roce::control::FixedRate;
@@ -21,22 +23,13 @@ use margay::model::workload::{self, Arrival};
 use margay::model::{
     FatTree, Flow, LeafSpine, Link, Multipath, Network, Queue, Rate, Record, Roce,
 };
+use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
 type Rocev2 = Roce<FixedRate>;
 
 const QUEUES: [Queue; 2] = [Queue::new(u64::MAX); 2];
-
-struct Options(Vec<String>);
-
-impl Options {
-    fn number(&self, name: &str, default: u64) -> Result<u64, Fail> {
-        let value = |word: &'_ String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        let value = self.0.iter().find_map(value);
-        Ok(value.map_or(Ok(default), |value| value.parse())?)
-    }
-}
 
 /// what became of a flow
 struct Done {
@@ -289,12 +282,14 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
 
 fn main() -> Result<(), Fail> {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let options = Options(words.clone());
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words[..] {
-        ["fat-tree", transport, ..] => fat_tree(transport, &options),
-        ["flows", ..] => write_flows(&options),
-        ["leaf-spine", transport, flows, ..] => {
+    match &words[..] {
+        ["fat-tree", transport, rest @ ..] => {
+            fat_tree(transport, &Options::new(rest, "load ms seed threads")?)
+        }
+        ["flows", rest @ ..] => write_flows(&Options::new(rest, "load us seed")?),
+        ["leaf-spine", transport, flows, rest @ ..] => {
+            let options = Options::new(rest, "mib seed threads")?;
             leaf_spine(transport, &std::fs::read_to_string(flows)?, &options)
         }
         _ => {

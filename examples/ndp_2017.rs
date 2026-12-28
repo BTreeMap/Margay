@@ -3,6 +3,8 @@
 //! prints when each flow was acknowledged in full, as htsim's htsim_ndp does.
 //! any number of threads gives the same lines
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7;
 use margay::model::workload::{Arrival, connection_matrix};
@@ -10,6 +12,7 @@ use margay::model::{
     Device, FatTree, Flow, Link, Multipath, Ndp, Network, Queue, Random, Record, Speed, Trimming,
     ndp,
 };
+use options::Options;
 use std::error::Error;
 
 /// 1 us a link, no IFG between packets, no switch latency: htsim's defaults
@@ -56,21 +59,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .into(),
         );
     };
-    let option = |name: &str, default: u64| {
-        let given = rest
-            .iter()
-            .find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-        given.map_or(Ok(default), str::parse)
-    };
-    let (seed, link) = (option("seed", 1)?, link(option("gbps", 100)?));
+    let options = Options::new(rest, "seed gbps queue window threads")?;
+    let (seed, link) = (
+        options.number("seed", 1)?,
+        link(options.number("gbps", 100)?),
+    );
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
     let config = ndp::Config {
-        initial_window: option("window", 15)? as u32,
+        initial_window: options.number("window", 15)? as u32,
         ..csg_htsim_841d9e7::ndp(link.speed)
     };
     let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), ());
-    let queues = switch(option("queue", 15)?);
+    let queues = switch(options.number("queue", 15)?);
     let tree = FatTree::new(
         &mut network,
         k.parse()?,
@@ -88,7 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
-    let mut run = Parallel::with_checksum(inputs, option("threads", 1)? as usize);
+    let mut run = Parallel::with_checksum(inputs, options.number("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
     let (trimmed, dropped) = lost(run.nodes());
     let mut ended = 0;

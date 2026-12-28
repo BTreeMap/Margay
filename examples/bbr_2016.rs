@@ -10,6 +10,8 @@
 //! Jain's index of them, what the bottleneck dropped, and its queue over the lines printed.
 //! the hosts have 1 Gb/s and a quarter of the delay each, as in tcp-bbr-example.cc of ns-3
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016::{TCP, bbr};
 use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
@@ -17,30 +19,17 @@ use margay::model::presets::ns_3_49::VEGAS;
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
+use options::Options;
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let text = |name: &str| {
-        let found = arguments
-            .iter()
-            .find_map(|argument| argument.split_once('=').filter(|(key, _)| *key == name));
-        found.map(|(_, value)| value)
-    };
-    let known = [
-        "cc", "mbps", "rtt", "queue", "loss", "flows", "apart", "others", "other", "seconds",
-        "from", "every", "seed",
-    ];
-    if let Some(wrong) = arguments.iter().find(|argument| {
-        !argument
-            .split_once('=')
-            .is_some_and(|(key, _)| known.contains(&key))
-    }) {
-        return Err(format!("{wrong}: not one of {}", known.join("=, ")).into());
-    }
-    let option = |name: &str, default: u64| text(name).map_or(Ok(default), str::parse);
-    let seed = option("seed", 1)?;
-    let congestion = |name: &str, default: &str| match text(name).unwrap_or(default) {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let options = Options::new(
+        &words,
+        "cc mbps rtt queue loss flows apart others other seconds from every seed",
+    )?;
+    let seed = options.number("seed", 1)?;
+    let congestion = |name: &str, default: &str| match options.word(name).unwrap_or(default) {
         "bbr" => Ok(bbr(seed)),
         "bbr3" => Ok(bbr3(seed)),
         "cubic" => Ok(CUBIC),
@@ -49,9 +38,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         other => Err(format!("{name}={other}: bbr, bbr3, cubic, reno or vegas")),
     };
     let (own, other) = (congestion("cc", "bbr")?, congestion("other", "cubic")?);
-    let rtt = Duration::from_ms(option("rtt", 100)?);
+    let rtt = Duration::from_ms(options.number("rtt", 100)?);
     let quarter = Duration::from_ps(rtt.as_ps() / 8);
-    let seconds = Duration::from_s(option("seconds", 60)?);
+    let seconds = Duration::from_s(options.number("seconds", 60)?);
     let link = |speed, delay, loss| Link {
         speed,
         preamble: 0,
@@ -59,11 +48,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         delay,
         loss,
     };
-    let lost = match option("loss", 0)? {
+    let lost = match options.number("loss", 0)? {
         0 => LossModel::None,
         ppm => LossModel::Bernoulli(((ppm << 32) / 1_000_000) as u32),
     };
-    let slow = Speed::per_byte(Duration::from_ps(8_000_000 / option("mbps", 100)?));
+    let slow = Speed::per_byte(Duration::from_ps(8_000_000 / options.number("mbps", 100)?));
     let config = TCP;
     let packet = u64::from(config.mss + config.header);
     let room = |packets: u64| [Queue::new(packets * packet)];
@@ -73,10 +62,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         link(slow, quarter * 2, lost),
         link(slow, quarter * 2, LossModel::None),
     ];
-    network.link(near, far, bottleneck, &room(option("queue", 2_000)?))?;
+    network.link(
+        near,
+        far,
+        bottleneck,
+        &room(options.number("queue", 2_000)?),
+    )?;
     let edge = link(Speed::gbps(1), quarter, LossModel::None);
-    let flows = option("flows", 1)? as u32;
-    let all = flows + option("others", 0)? as u32;
+    let flows = options.number("flows", 1)? as u32;
+    let all = flows + options.number("others", 0)? as u32;
     let mut senders = Vec::new();
     for id in 0..all {
         let mut host = |switch| {
@@ -89,7 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             id,
             size: 1 << 50,
         };
-        let at = Time::ZERO + Duration::from_ms(option("apart", 0)?) * u64::from(id);
+        let at = Time::ZERO + Duration::from_ms(options.number("apart", 0)?) * u64::from(id);
         network.start(at, from, flow)?;
         senders.push(from);
     }
@@ -107,9 +101,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         flows.map(|flow| of(flow).unwrap_or_default()).collect()
     };
     let mbps = |bytes: u64, time: Duration| bytes as f64 * 8e6 / time.as_ps() as f64;
-    let every = Duration::from_ms(option("every", 0)?);
+    let every = Duration::from_ms(options.number("every", 0)?);
     let (from, end) = (
-        Time::ZERO + Duration::from_s(option("from", 0)?),
+        Time::ZERO + Duration::from_s(options.number("from", 0)?),
         Time::ZERO + seconds,
     );
     // the first port of the first switch
@@ -164,7 +158,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     queues.sort_unstable();
     if let Some(last) = queues.len().checked_sub(1) {
         // 125 bytes in a millisecond are 1 Mb/s
-        let bdp = (option("mbps", 100)? * option("rtt", 100)? * 125) as f64;
+        let bdp = (options.number("mbps", 100)? * options.number("rtt", 100)? * 125) as f64;
         let [median, late, most] = [last / 2, last * 99 / 100, last].map(|at| queues[at]);
         println!(
             "queue: median {:.2}, 99th percentile {:.2}, max {:.2} RTTs",

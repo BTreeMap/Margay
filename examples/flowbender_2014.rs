@@ -6,10 +6,13 @@
 //! repaired by RACK, or as in recovery=newreno. prints the mean and the longest FCT over runs=10
 //! with seeds from seed=1 on
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::flowbender_2014::{LINK, MARKING, ROUTES, SERVER, SWITCH, TCP};
 use margay::model::tcp::{Algorithm, Config, Record as Told, Recovery, Tcp};
 use margay::model::{Flow, HostId, Network, Queue, Record, SwitchId};
+use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -53,15 +56,13 @@ fn range(values: impl Iterator<Item = f64>) -> String {
 
 fn main() -> Result<(), Fail> {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let word =
-        |name: &str| (words.iter()).find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-    let number = |name, default: u64| word(name).map_or(Ok(default), str::parse);
-    let recovery = match word("recovery") {
+    let options = Options::new(&words, "flows lb mb recovery runs seed threads")?;
+    let recovery = match options.word("recovery") {
         None | Some("rack") => Recovery::Rack,
         Some("newreno") => Recovery::NewReno,
         Some(other) => return Err(format!("no recovery={other}").into()),
     };
-    let config = match word("lb") {
+    let config = match options.word("lb") {
         None | Some("flowbender") => Config { recovery, ..TCP },
         Some("ecmp") => Config {
             recovery,
@@ -71,10 +72,13 @@ fn main() -> Result<(), Fail> {
         },
         Some(other) => return Err(format!("no lb={other}").into()),
     };
-    let (count, size) = (number("flows", 8)? as u32, number("mb", 250)? * 1_000_000);
-    let first = number("seed", 1)?;
+    let (count, size) = (
+        options.number("flows", 8)? as u32,
+        options.number("mb", 250)? * 1_000_000,
+    );
+    let first = options.number("seed", 1)?;
     let mut runs: Vec<Vec<f64>> = Vec::new();
-    for seed in first..first + number("runs", 10)? {
+    for seed in first..first + options.number("runs", 10)? {
         let mut network = Network::new(seed);
         let cores: Vec<_> = (0..ROUTES).map(|_| network.switch(SWITCH)).collect();
         let senders = rack(&mut network, &cores, config)?;
@@ -86,7 +90,7 @@ fn main() -> Result<(), Fail> {
         }
         let (inputs, _) = network.build()?;
         let mut trace = Vec::new();
-        Parallel::new(inputs, number("threads", 1)? as usize).run(Time::MAX, &mut trace)?;
+        Parallel::new(inputs, options.number("threads", 1)? as usize).run(Time::MAX, &mut trace)?;
         let fct = |(.., record): &(_, _, _)| match record {
             Record::Transport(Told::Done { fct, .. }) => Some(ms(*fct)),
             _ => None,
