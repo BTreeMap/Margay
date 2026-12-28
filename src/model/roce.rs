@@ -14,7 +14,7 @@ pub mod timely;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trim};
+use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::Hop;
 use super::program::telemetry::TelemetryHeader;
@@ -313,29 +313,25 @@ impl<C: RateControl> Roce<C> {
         let at = sending.ready.expect("it may send");
         let flow = sending.flow;
         let payload = (flow.size - at).min(mss.into()) as u32;
+        let data = Header {
+            src: nic.host(),
+            flow: id,
+            kind: Kind::Data {
+                at,
+                payload,
+                size: flow.size,
+            },
+            left: nic.now(),
+            telemetry: sending.control.stamp(Progress {
+                at,
+                size: flow.size,
+            }),
+        };
         let packet = Packet {
-            dst: sending.dst,
-            src: nic.address(port),
-            bytes: header + payload,
             entropy: id,
-            rank: 0,
             class: sending.class,
             ecn: Ecn::Ect,
-            trim: Trim::Never,
-            header: Header {
-                src: nic.host(),
-                flow: id,
-                kind: Kind::Data {
-                    at,
-                    payload,
-                    size: flow.size,
-                },
-                left: nic.now(),
-                telemetry: sending.control.stamp(Progress {
-                    at,
-                    size: flow.size,
-                }),
-            },
+            ..Packet::new(sending.dst, nic.address(port), header + payload, data)
         };
         sending.sent += 1;
         if at == sending.next {

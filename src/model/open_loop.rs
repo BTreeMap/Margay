@@ -135,22 +135,19 @@ impl OpenLoop {
             let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
             let last = *left == 0;
+            let segment = Segment {
+                src: nic.host(),
+                flow: flow.id,
+                payload,
+                packets: last.then_some(packets),
+                began,
+            };
             let packet = Packet {
-                dst,
-                src: nic.address(port),
-                bytes: self.header + payload,
                 entropy,
-                rank: 0,
                 class: self.class,
                 ecn: Ecn::Ect,
                 trim: Trim::Trimmable,
-                header: Segment {
-                    src: nic.host(),
-                    flow: flow.id,
-                    payload,
-                    packets: last.then_some(packets),
-                    began,
-                },
+                ..Packet::new(dst, nic.address(port), self.header + payload, segment)
             };
             if last {
                 self.waiting.pop_front();

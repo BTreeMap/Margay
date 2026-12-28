@@ -136,6 +136,7 @@ Simulators differ in what they count. margay uses these definitions.
 | Queue size | bytes, including the packet on the wire until its last bit has left |
 | ECN marking | never up to Kmin, always above Kmax, and in between with a probability that rises to Pmax. By the queue at enqueue as in DCTCP, or at dequeue as in Ultra Ethernet |
 | Entropy value (EV) | the packet field that ECMP hashes together with the addresses. With source routing it is the number of a path |
+| TTL | 64 at the sending host. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
 | Plane | one of several parallel fabrics that share only the hosts |
 
 ## Compatibility

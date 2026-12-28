@@ -82,7 +82,7 @@ A switch goes through the packets of a visit in one of 2 orders.
 - Port by port. If the output ports cannot affect each other, it routes all packets, and then does all of one port before the next. This is the case for a switch whose queues have a buffer each. It is also the case for most visits of a switch with a shared buffer: a bound on what the buffer can hold during the visit shows that no threshold can be reached, and then the buffer only counts.
 - In order of time. If a threshold could be reached, if PFC has paused a port, or if the program of the switch keeps state that packets of several ports read and write, as CONGA does, all that happens at the switch is done in one order.
 
-The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `tests/port_by_port.rs` runs networks each way and compares every flow, loss and counter.
+The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the second order, so every test that runs on both executors compares the two. `tests/port_by_port.rs` does this for 400 random networks and compares every loss, counter and queue.
 
 A packet that finds its output port idle is sent on at once. One that has to wait is queued, because priorities and marking at dequeue depend on what arrives in the meantime, and is sent when the switch next comes to that port. Neither takes an event of its own. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 

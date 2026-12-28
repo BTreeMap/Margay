@@ -51,15 +51,9 @@ fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Ad
 fn packet(entropy: u32, rank: u32, number: u32) -> Packet<u32> {
     let here = Address { switch: 0, port: 0 };
     Packet {
-        dst: here,
-        src: here,
-        bytes: 1_000,
         entropy,
         rank,
-        class: 0,
-        ecn: Ecn::NotEct,
-        trim: Trim::Never,
-        header: number,
+        ..Packet::new(here, here, 1_000, number)
     }
 }
 

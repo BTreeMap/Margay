@@ -157,6 +157,16 @@ impl<H, S: Program<H>, R, A> Wire for Bus<'_, H, S, R, A> {
     }
 }
 
+/// why a packet goes no further
+#[cold]
+fn astray<H>(packet: &Packet<H>) -> Loss {
+    let Packet { dst, src, ttl, .. } = *packet;
+    match ttl {
+        0 => Loss::TtlExceeded { dst, src },
+        _ => Loss::Unroutable { dst },
+    }
+}
+
 /// what a switch is made of, with its number
 pub(super) struct Made {
     pub number: u32,
@@ -330,13 +340,16 @@ impl<H, S: Program<H>> Switch<H, S> {
         let (chassis, waiting) = (&mut self.pipeline.chassis, &mut dues.waiting);
         let ports = chassis.ports.len() as u32;
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
-        // a packet without a route is of no port, and what is no packet is about the port it
-        // comes in at
+        // a packet that goes no further is of no port, and what is no packet is about the port
+        // it comes in at
         inbox.divide(ports + 1, |from, frame| {
-            let port = match frame {
-                Frame::Packet(packet) => routes.after(packet, &mut turns[from.0 as usize]),
-                _ => Some(from.0),
+            let Frame::Packet(packet) = frame else {
+                return from.0;
             };
+            if packet.expires() {
+                return ports;
+            }
+            let port = routes.after(packet, &mut turns[from.0 as usize]);
             port.map_or(ports, |port| port.min(ports))
         });
         let mut next = Time::MAX;
@@ -351,7 +364,14 @@ impl<H, S: Program<H>> Switch<H, S> {
                 let bit = left & left.wrapping_neg();
                 left ^= bit;
                 if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
-                    inbox.group(port).for_each(|delivery| out.pass_on(delivery));
+                    for delivery in inbox.group(port) {
+                        let mut delivery = *delivery;
+                        if let Frame::Packet(packet) = &mut delivery.message {
+                            // the next part takes it off
+                            packet.ttl = packet.ttl.wrapping_add(1);
+                        }
+                        out.pass_on(&delivery);
+                    }
                     continue;
                 }
                 let state = &mut chassis.egress[port as usize];
@@ -374,9 +394,8 @@ impl<H, S: Program<H>> Switch<H, S> {
             if let Some(headers) = delivery.body {
                 out.bodies.take(headers);
             }
-            if let Frame::Packet(Packet { dst, .. }) = delivery.message {
-                let loss = || Record::Loss(Loss::Unroutable { dst });
-                out.record(delivery.time, 0, loss);
+            if let Frame::Packet(packet) = &delivery.message {
+                out.record(delivery.time, 0, || Record::Loss(astray(packet)));
             }
         }
         if SHARED && let Some(shared) = &mut chassis.buffer {
@@ -693,7 +712,11 @@ impl<H, S: Program<H>> Pipeline<H, S> {
             self.chassis.arrives(from, (packet.class, packet.bytes));
         }
         let way = (from, packet.class);
-        if S::PORT_BY_PORT {
+        let mut packet = *packet;
+        if packet.expires() {
+            out.free(headers);
+            out.lost(now, || astray(&packet));
+        } else if S::PORT_BY_PORT {
             // the program has nothing to do with it here
             self.chassis.forward(now, way, (packet, headers), out);
         } else {
@@ -820,18 +843,16 @@ impl<H, S: Program<H>> Chassis<H, S> {
         &mut self,
         now: Time,
         from: (u32, u8),
-        (packet, headers): (&Packet<()>, Slot),
+        (mut packet, headers): (Packet<()>, Slot),
         out: &mut impl Out<H, S>,
     ) {
-        let mut packet = *packet;
         match self.route(from.0, &mut packet) {
             Some(port) => {
                 self.enqueue(now, (from, port, u64::MAX), (&packet, headers), out);
             }
             None => {
-                let dst = packet.dst;
                 out.free(headers);
-                out.lost(now, || Loss::Unroutable { dst });
+                out.lost(now, || astray(&packet));
             }
         }
     }
@@ -841,6 +862,9 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let Frame::Packet(mut packet) = delivery.message else {
             return false;
         };
+        if packet.expires() {
+            return false;
+        }
         let mut turn = self.turns[delivery.from.0 as usize];
         let toward = self.routes.after(&mut packet, &mut turn);
         toward.is_some_and(|port| (port as usize) < self.ports.len() && has(ports, port))
@@ -1186,7 +1210,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     fn unroutable(&mut self, packet: PacketOf<H, S>) {
-        (self.out).lost(self.now, || Loss::Unroutable { dst: packet.dst });
+        self.out.lost(self.now, || astray(&packet));
     }
 
     fn drop(&mut self, packet: PacketOf<H, S>) {

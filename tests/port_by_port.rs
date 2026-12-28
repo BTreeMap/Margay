@@ -521,9 +521,11 @@ fn any_network_fares_the_same_in_both_orders() {
         let mut run = Both::on(inputs, &[1, 2]);
         let step = Duration::from_us(dice.between(3, 30));
         let mut stop = Time::ZERO;
-        // no further: where the circuits changed, packets can go round in a loop
-        while stop < Time::ZERO + Duration::from_us(200) {
-            stop = stop + step;
+        while run.next_event().is_some() {
+            stop = match stop < Time::ZERO + Duration::from_us(100) {
+                true => stop + step,
+                false => Time::MAX,
+            };
             run.run(stop, &mut Vec::new()).unwrap();
             run.each(|node| {
                 let ports = node.ports().map(|port| {

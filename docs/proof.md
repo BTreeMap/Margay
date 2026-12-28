@@ -19,7 +19,8 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 | A message is put with the pass that covers its arrival, and a visit is told the first and the last time that it is for | proved, also that nothing overflows. The loops that use these functions are tested, and the timing wheel against an ordered map |
 | `Parallel` gives the events, trace and checksum of `Sequential` | tested: every test runs on `Sequential` and on `Parallel` with 1, 2 and 3 threads |
 | `Sequential` delivers everything once and in order | by reading its 200 lines |
-| A switch that serves its ports one after the other behaves like one that does all in order of time | tested on 4 networks, and with a shared buffer: every flow, loss and counter |
+| Every node is visited when it has something to do | tested in the same way, and in debug builds checked where a run stops |
+| A switch that serves its ports one after the other behaves like one that does all in order of time | tested: `Sequential` does all in order of time. 400 random networks have all kinds of queues, shared buffers, PFC, losses, outages and circuits. In debug builds a shared buffer is compared with the queues after every visit |
 | A node in 2 parts behaves like the whole one | tested on nodes that mix all they get into one number, and on 4 networks of switches |
 | A message respects the minimum delay and the order of its edge | checked on every send |
 | The input is well formed | checked before the first event |

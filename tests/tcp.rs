@@ -560,9 +560,9 @@ fn a_run_repeats_on_every_executor() {
     let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "dd082914f82677ce");
-    assert_eq!(run(Reduction::Cwr).2, "974452f5402ba85f");
-    assert_eq!(run(Reduction::Prr).2, "0e5c14e46a0e1604");
+    assert_eq!(checksum, "087e1aed81802df6");
+    assert_eq!(run(Reduction::Cwr).2, "01ef69cff12b01fa");
+    assert_eq!(run(Reduction::Prr).2, "74d950739287597c");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of

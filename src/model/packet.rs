@@ -21,11 +21,8 @@ pub enum Ecn {
 }
 
 /// whether a full queue may cut the packet to its header, and whether one has: the
-/// DSCP_TRIMMABLE, DSCP_TRIMMED and DSCP_TRIMMED_LASTHOP of UE 1.1, 3.6.4.4.
-/// two bytes, so that it fills a word with `class` and `ecn` and the three move as one:
-/// as one byte it costs 6 instructions more per packet-hop
+/// DSCP_TRIMMABLE, DSCP_TRIMMED and DSCP_TRIMMED_LASTHOP of UE 1.1, 3.6.4.4
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u16)]
 pub enum Trim {
     Never,
     Trimmable,
@@ -54,6 +51,8 @@ pub struct Packet<H> {
     pub class: u8,
     pub ecn: Ecn,
     pub trim: Trim,
+    /// each switch takes 1 off, and drops the packet if that leaves 0. 0 stands for 256
+    pub ttl: u8,
     pub header: H,
 }
 
@@ -80,8 +79,8 @@ impl<H, G, M> Headers<H, G, M> {
 }
 
 impl<H> Packet<H> {
-    /// in class 0, not ECN-capable, never trimmed, with an entropy value and a rank of 0.
-    /// others change that: `Packet { class: 1, ..Packet::new(dst, src, bytes, header) }`
+    /// in class 0, not ECN-capable, never trimmed, with an entropy value and a rank of 0 and a
+    /// TTL of 64. others change that: `Packet { class: 1, ..Packet::new(dst, src, bytes, header) }`
     #[inline(always)]
     pub const fn new(dst: Address, src: Address, bytes: u32, header: H) -> Packet<H> {
         Packet {
@@ -93,8 +92,16 @@ impl<H> Packet<H> {
             class: 0,
             ecn: Ecn::NotEct,
             trim: Trim::Never,
+            ttl: 64,
             header,
         }
+    }
+
+    /// a switch gets it. whether its TTL ends there
+    #[inline(always)]
+    pub(super) fn expires(&mut self) -> bool {
+        self.ttl = self.ttl.wrapping_sub(1);
+        self.ttl == 0
     }
 
     /// the same packet with another header
@@ -108,6 +115,7 @@ impl<H> Packet<H> {
             class: self.class,
             ecn: self.ecn,
             trim: self.trim,
+            ttl: self.ttl,
             header,
         }
     }
@@ -135,6 +143,7 @@ impl<H> Packet<H> {
             class,
             ecn,
             trim,
+            ttl,
             header,
         } = self;
         Packet {
@@ -146,6 +155,7 @@ impl<H> Packet<H> {
             class,
             ecn,
             trim,
+            ttl,
             header: change(header),
         }
     }

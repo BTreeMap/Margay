@@ -121,6 +121,8 @@ pub enum Loss {
     },
     /// a switch had no route, or a host got a packet for another address
     Unroutable { dst: Address },
+    /// at a switch, as `Packet::ttl` says
+    TtlExceeded { dst: Address, src: Address },
 }
 
 /// `R` and `A`: the records of the transport and of the application at a host. `S`: of the

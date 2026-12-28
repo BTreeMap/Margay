@@ -9,7 +9,7 @@ use super::{Cause, Config, Dctcp, Rank, Record, Recovery, Reduction, Segment, Tc
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
-use crate::model::packet::{Address, Ecn, Packet, Trim};
+use crate::model::packet::{Address, Ecn, Packet};
 use crate::model::rate::Rate;
 
 /// names as RFC 793, RFC 5681, RFC 6298, RFC 6582 and RFC 8985 have them
@@ -307,10 +307,14 @@ impl<C: CongestionControl> Sender<C> {
 
     fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Segment> {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
+        let data = Segment::Data {
+            flow: self.flow.id,
+            seq,
+            len,
+            ts: nic.now(),
+            fin: seq + u64::from(len) == self.flow.size,
+        };
         Packet {
-            dst: self.dst,
-            src: nic.address(0),
-            bytes: len + config.header,
             entropy: self.entropy.value,
             rank: match config.rank {
                 Rank::None => 0,
@@ -325,14 +329,7 @@ impl<C: CongestionControl> Sender<C> {
                 Some(_) => Ecn::Ect,
                 None => Ecn::NotEct,
             },
-            trim: Trim::Never,
-            header: Segment::Data {
-                flow: self.flow.id,
-                seq,
-                len,
-                ts: nic.now(),
-                fin: seq + u64::from(len) == self.flow.size,
-            },
+            ..Packet::new(self.dst, nic.address(0), len + config.header, data)
         }
     }
 
