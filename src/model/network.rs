@@ -6,7 +6,7 @@ use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
 use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, PortIn, Transport};
-use super::ocs::{Fiber, Ocs, RotorSchedule};
+use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL};
 use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
 use super::program::Program;
@@ -966,6 +966,32 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
         optical.rotation = Some(rotation);
         Ok(())
+    }
+
+    /// the circuits of every switch over the schedules given by `rotate`, for `RotorLb`
+    pub fn circuit_schedule(&self) -> CircuitSchedule {
+        let uplink = |(port, end): (u32, &End)| {
+            let End::Ocs(ocs, at) = *end else {
+                return None;
+            };
+            let optical = &self.optical[ocs as usize];
+            let rotation = optical.rotation.as_ref()?;
+            let far = |port: u32| optical.ports[port as usize].switch;
+            let lock = optical.ports[at as usize].lock;
+            Some(Uplink {
+                port,
+                first: rotation.first,
+                slot: rotation.slot,
+                dark: optical.reconfiguration + lock,
+                peers: (rotation.matchings.iter())
+                    .map(|peers| peers[at as usize].map(far))
+                    .collect(),
+            })
+        };
+        let uplinks = |(_, ends): &(_, Vec<End>)| (0..).zip(ends).filter_map(uplink).collect();
+        CircuitSchedule {
+            uplinks: self.switches.iter().map(uplinks).collect(),
+        }
     }
 
     /// the routes of every switch over the schedule given by `rotate`, for the program

@@ -4,6 +4,7 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::ndp::Config;
 use crate::model::port::{Queue, Speed, Trimming};
+use crate::model::rotor_lb;
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -32,6 +33,18 @@ pub const fn ndp(initial_window: u32) -> Config {
         class: 1,
     }
 }
+
+/// for bulk flows, over one hop alone
+pub const ROTOR_LB: rotor_lb::Config = rotor_lb::Config {
+    mss: PACKET - 64,
+    header: 64,
+    speed: SPEED,
+    guard: Duration::from_ps(1_700_000),
+    indirect: false,
+    patience: Duration::from_us(5),
+    class: 1,
+    control_class: 0,
+};
 
 /// of a port that faces the network: headers and control, then data
 pub const QUEUES: [Queue; 2] = [
