@@ -17,10 +17,10 @@ The table lists what margay models.
 
 | Area | Included |
 | --- | --- |
-| Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, Homa, ExpressPass, pFabric |
-| TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, RACK-TLP, pacing, MPTCP, TDTCP, FlowBender, PLB, Protective ReRoute |
-| Switches | ECMP, source routing, packet spraying, cut-through, priorities, deficit round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
-| Switch programs | CONGA, LetFlow, DRILL, ABM, BFC, Bolt, in-band telemetry, CSIG |
+| Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, and any two of them at one host |
+| TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
+| Switches | ECMP, source routing, packet spraying, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
+| Switch programs | CONGA, LetFlow, DRILL, ConWeave, ABM, the buffer model of SONiC, Reverie, BFC, Bolt, in-band telemetry, CSIG |
 | Optical circuit switches | rotor schedules, demand-aware circuits, reconfiguration and lock time |
 | Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
 | Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
@@ -29,7 +29,7 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 ## Validation
 
-We have reproduced results of [34 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [40 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 
@@ -39,7 +39,7 @@ The first compares margay with the simulators that the papers used or their auth
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 24x to 35x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 5.2x to 7.2x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 143x |
-| State in switches | CONGA, LetFlow and DRILL, 32 hosts | ns-3 of the Hermes authors | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 | 46x to 50x |
+| State in switches | ConWeave beside ECMP and LetFlow, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 31x to 47x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.1x to 9.9x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
@@ -55,7 +55,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 61 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 102 ns with 8,192 hosts. On 2 cores it takes 35 and 56 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.7 s on 1 core and 0.4 s on 2, and 9.3 s in uet-htsim. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On 1 core of a 2.3 GHz Xeon a packet takes 57 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 124 ns with 100,000 hosts. On 2 cores it takes 32 and 65 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.7 s on 1 core and 0.4 s on 2, and 9.3 s in uet-htsim. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 

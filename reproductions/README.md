@@ -10,6 +10,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Ultra Ethernet](ue-1.1/README.md#rccc) 1.1, RCCC | uet-htsim | ranges overlap or are less than 1% apart in all 9 scenarios |
 | [REPS](ue-1.1/README.md#packet-spraying-around-slow-links) and 3 other spraying schemes, EuroSys 2026 | uet-htsim, 1,024 hosts with slow links | median FCT within 0.3% |
 | [MRC](mrc-2026/README.md), 2026 | hardware, 800 Gb/s per host | a failed port or T0 switch costs 12.5% of the throughput, a failure between switches nothing |
+| [Ultra Ethernet](ue-1.1/README.md#all-to-all) 1.1, all-to-all | uet-htsim, 16 and 128 hosts | time of the last transfer: ranges over 4 seeds overlap in all 8 cases |
 | [MRC and RoCEv2](mrc-2026/README.md#beside-rocev2) | testbed, 16 hosts at 400 Gb/s | ECMP collisions leave 50% or 33% of line rate. A victim of PFC gets 26 to 129 Gb/s, and 30 to 100 on the testbed |
 
 ## RoCEv2
@@ -35,27 +36,35 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Homa](homa-2018/README.md), SIGCOMM 2018 | the authors' simulator on OMNeT++, 144 hosts | mean completion time within 0.5% for 3 workloads and 1.2% for 2 |
 | | the paper | 13 of 15 mean queue lengths identical |
 | [ExpressPass](expresspass-2017/README.md), SIGCOMM 2017 | the authors' ns-2, 192 hosts | mean FCT within 0.5%. Data rate of a link shared by 4 to 1,024 flows within 0.1 points |
-| [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | YAPS, 144 hosts | mean FCT within 0.2% |
-| | the paper, 10% to 80% load | mean FCT 0.7% to 11.1% above the ideal, and 0.7% to 17.8% in the paper |
+| [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | the authors' ns-2, 144 hosts | mean FCT within 0.2% for pFabric and 0.5% for DCTCP |
+| | the paper, 10% to 80% load | mean FCT 1.1% to 17.7% above the ideal, and 0.7% to 17.8% in the paper |
+| [PIAS](pias-2015/README.md), NSDI 2015 | the authors' ns-2, 144 hosts | mean FCT within 1.7% for PIAS, DCTCP and LAS |
+| | the paper, 90% load | mean FCT 40% below that of LAS, and 37% in the paper |
+| [pHost](phost-2015/README.md), CoNEXT 2015, and Fastpass | YAPS, the authors' simulator, 144 hosts | mean FCT within 1% for 3 workloads |
+| [dcPIM](dcpim-2022/README.md), SIGCOMM 2022 | the authors' simulator, 144 hosts | mean FCT within 0.3% for 3 workloads |
 
 ## Load balancing, failures and buffer management
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 |
+| [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave, ECMP and LetFlow |
 | [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 2 of 4 cases, at most 4% above it in 2 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
-| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.7, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 120 to 224, and 116 to 213 in ns-3 |
-| | the paper, 256 hosts | ABM lowers it by 91% and 93% at 40% and 80% load, and by 90% and 94% in the paper |
+| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.8, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 213, and 116 to 214 in ns-3 |
+| | the paper, 256 hosts | ABM lowers it by 90% and 94% at 40% and 80% load, as in the paper |
+| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 43% to 55% fewer PFC pauses than SONiC, and 44% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
 
 ## Optical circuits
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 1%, mean within 3% at 1%, 5% and 10% load |
+| | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
+| [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 26% more throughput than CUBIC, and 24% on the testbed |
-| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.85x the circuit utilization of CUBIC, and 1.91x on the testbed |
+| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.84x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
 ## TCP
@@ -80,6 +89,6 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 Every page ends with its commands. The scripts fetch the other simulator at a fixed commit into `target/`, apply the patch beside them and build it. `reproductions/ns-3.sh` does this for a program or a patch against ns-3.49 and needs git, cmake, ninja, patch and a C++23 compiler. Patches are under the license of the code they change.
 
-`check.sh` runs a short case of nearly every example and compares the output with [expected.txt](expected.txt). It takes about 20 s. CI runs it on every commit, so a change to a model shows which pages have to be run again.
+`check.sh` runs a short case of nearly every example and compares the output with [expected.txt](expected.txt). It takes about 30 s. CI runs it on every commit, so a change to a model shows which pages have to be run again.
 
 A directory has the name of the preset with its parameters, such as [`hpcc-2019`](../src/model/presets/hpcc-2019.md). [performance.md](../docs/performance.md#beside-other-simulators) has the run time of every simulator beside margay's.
