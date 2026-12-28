@@ -216,6 +216,19 @@ impl Board {
         (new < self.size).then_some(new)
     }
 
+    /// the first that left once and is still in flight
+    pub fn left_once(&mut self) -> Option<u64> {
+        self.lane.oldest = self.lane.oldest.max(self.una);
+        while self.lane.oldest < self.end() {
+            let sent = *self.sent(self.lane.oldest);
+            if sent.fate == Fate::InFlight && !sent.again {
+                return Some(self.lane.oldest * self.mss);
+            }
+            self.lane.oldest += 1;
+        }
+        None
+    }
+
     /// the last one sent, by its first byte
     pub fn last(&self) -> u64 {
         (self.end() - 1) * self.mss
@@ -229,7 +242,7 @@ impl Board {
         }
         let again = number < self.end();
         let before = again.then(|| *self.sent(number));
-        // the probe of RFC 8985 may send one that is still in flight
+        // `left_once` and the probe of RFC 8985 send one that is still in flight
         if let Some(sent) = before.filter(|sent| sent.fate == Fate::InFlight) {
             self.lane(sent.tdn).in_flight -= bytes;
         }
@@ -323,9 +336,11 @@ impl Board {
             lane.in_flight -= bytes;
         }
         lane.news += bytes;
-        // an ACK soon after it left again is for the time before
+        // an ACK of what left before it left again is for the time before. RFC 8985 also takes
+        // an RTT below the least so far for one, but a short segment has that, and the echo is
+        // exact here
         let rtt = now - sent.at;
-        if !sent.again || ts >= sent.at && rtt >= lane.min_rtt {
+        if !sent.again || ts >= sent.at {
             lane.min_rtt = lane.min_rtt.min(rtt);
             if (sent.at, number) >= lane.rack {
                 (lane.rack, lane.rack_rtt) = ((sent.at, number), rtt);
@@ -447,6 +462,26 @@ impl Board {
             self.lane.again.pop_front();
         }
         self.lane.due = due;
+        lost
+    }
+
+    /// takes for lost what left once and has 3 segments after it that have arrived (RFC 6675).
+    /// returns how many bytes
+    pub fn detect_by_count(&mut self, now: Time, mut tell: impl FnMut(&LostSegment)) -> u64 {
+        let (mut later, mut third) = (0, self.lane.fack);
+        while later < 3 && third > self.una {
+            third -= 1;
+            later += u32::from(self.sent(third).fate == Fate::Arrived);
+        }
+        let mut lost = 0;
+        self.lane.oldest = self.lane.oldest.max(self.una);
+        while later == 3 && self.lane.oldest < third {
+            let (number, sent) = (self.lane.oldest, *self.sent(self.lane.oldest));
+            if sent.fate == Fate::InFlight && !sent.again {
+                lost += self.lose(number, now, &mut tell);
+            }
+            self.lane.oldest += 1;
+        }
         lost
     }
 
@@ -590,6 +625,28 @@ mod tests {
 
     /// what comes after a gap in the ACKs is not taken in twice, and a segment that comes
     /// late is reordering
+    #[test]
+    fn a_segment_is_lost_by_count_once() {
+        let mut board = ten();
+        // 0 and 2 are missing
+        for (number, sack, want) in [(1, (1, 2), 0), (3, (3, 4), 0), (4, (3, 5), MSS)] {
+            acknowledge(&mut board, number, 0, sack);
+            assert_eq!(board.detect_by_count(at(200), |_| {}), want, "{number}");
+        }
+        assert_eq!(board.next(), Some(0));
+        board.leaves(0, at(201));
+        acknowledge(&mut board, 5, 0, (3, 6));
+        assert_eq!(board.detect_by_count(at(202), |_| {}), MSS);
+        assert_eq!(board.next(), Some(2 * MSS));
+        board.leaves(2 * MSS, at(203));
+        // both are lost again, and that nothing shows
+        for number in 6..10 {
+            acknowledge(&mut board, number, 0, (3, number + 1));
+            assert_eq!(board.detect_by_count(at(204), |_| {}), 0);
+        }
+        assert_eq!((board.in_flight(), board.due()), (2 * MSS, None));
+    }
+
     #[test]
     fn a_segment_arrives_once() {
         let mut board = ten();

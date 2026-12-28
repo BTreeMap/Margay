@@ -51,7 +51,7 @@ pub trait Transport: Sized {
     /// `packet` came in at `port`
     fn receive<N: Nic<Self>>(&mut self, port: u32, packet: Packet<Self::Header>, nic: &mut N);
     fn timer<N: Nic<Self>>(&mut self, timer: Self::Timer, nic: &mut N);
-    /// `port` is idle, after `Nic::notify_idle`
+    /// `port` is idle, after `Nic::notify_idle`, or has sent a packet, after `Nic::notify_sent`
     fn port_idle<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
     /// the far end of `port` has paused `class`, or lets it go on
     fn pause_changed<N: Nic<Self>>(&mut self, _port: u32, _class: u8, _nic: &mut N) {}
@@ -86,6 +86,8 @@ pub trait Nic<T: Transport> {
     fn signal(&self) -> Option<Signal>;
     /// queue length of `port`, in bytes
     fn queue_length(&self, port: u32) -> u64;
+    /// of one traffic class
+    fn class_queue_length(&self, port: u32, class: u8) -> u64;
     /// the link of `port` is up, for what the host sends
     fn is_up(&self, port: u32) -> bool;
     /// the far end of `port` has paused `class`, or has no credits for it
@@ -95,6 +97,9 @@ pub trait Nic<T: Transport> {
     /// asks for `Transport::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);
+    /// asks for `Transport::port_idle` once the packet on the wire of `port` has left, whatever
+    /// is queued. nothing comes of it if there is none
+    fn notify_sent(&mut self, port: u32);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
@@ -134,8 +139,17 @@ struct Attached<P> {
     address: Address,
     port: Port<P>,
     far: Far,
-    /// the transport asked for `port_idle`
-    notify: bool,
+    /// when the transport wants `port_idle`
+    notify: Notify,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notify {
+    Never,
+    /// once the packet on the wire has left
+    Sent,
+    /// once everything has
+    Idle,
 }
 
 impl<P> Attached<P> {
@@ -231,7 +245,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
             address,
             port,
             far,
-            notify: false,
+            notify: Notify::Never,
         };
         let mut ports: Vec<_> = ports.into_iter().map(attached).collect();
         let ports = match ports.len() {
@@ -337,7 +351,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                 let notify = at.notify;
                 let (sends, mut wire) = at.parts(calls.below.out);
                 sends.pause(now, class, paused, &mut wire);
-                if notify {
+                if notify != Notify::Never {
                     sends.arm(now, &mut wire);
                 }
                 (calls.transport).pause_changed(port, class, &mut calls.below);
@@ -508,17 +522,30 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Below<'_, T, A, S> {
         }
     }
 
+    fn notify(&mut self, port: u32, when: Notify) {
+        let at = &mut self.ports[port as usize];
+        at.notify = when;
+        let (port, mut wire) = at.parts(self.out);
+        port.arm(self.now, &mut wire);
+    }
+
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
         let at = &mut self.ports[port as usize];
-        if !freed || !at.notify || at.port.queue_length() > 0 {
+        if !freed || at.notify == Notify::Never {
             return;
         }
-        // the last packet may have started just now
-        let (sends, mut wire) = at.parts(self.out);
-        if !sends.arm(self.now, &mut wire) {
-            at.notify = false;
-            transport.port_idle(port, self);
+        if at.notify == Notify::Idle {
+            if at.port.queue_length() > 0 {
+                return;
+            }
+            // the last packet may have started just now
+            let (sends, mut wire) = at.parts(self.out);
+            if sends.arm(self.now, &mut wire) {
+                return;
+            }
         }
+        at.notify = Notify::Never;
+        transport.port_idle(port, self);
     }
 }
 
@@ -562,6 +589,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
         self.ports[port as usize].port.queue_length()
     }
 
+    fn class_queue_length(&self, port: u32, class: u8) -> u64 {
+        self.ports[port as usize].port.class_queue_length(class)
+    }
+
     fn is_up(&self, port: u32) -> bool {
         self.ports[port as usize].port.is_up(self.now)
     }
@@ -575,10 +606,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, T
     }
 
     fn notify_idle(&mut self, port: u32) {
-        let at = &mut self.ports[port as usize];
-        at.notify = true;
-        let (port, mut wire) = at.parts(self.out);
-        port.arm(self.now, &mut wire);
+        self.notify(port, Notify::Idle);
+    }
+
+    fn notify_sent(&mut self, port: u32) {
+        self.notify(port, Notify::Sent);
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {

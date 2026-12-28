@@ -7,7 +7,7 @@ use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
-    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing, Rank,
     Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
@@ -1152,19 +1152,8 @@ fn many_flows_fill_a_line_behind_a_small_buffer_as_in_ns_2() {
     }
 }
 
-/// how a flow of `segments` in one window ended when every `nth` packet of its sender is
-/// lost: segments sent again, timeouts, and its flow completion time
-fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration) {
-    let config = Config {
-        initial_window: segments,
-        recovery,
-        ..Config::new(MIN_RTO, None)
-    };
-    let fast = link(BYTE, Duration::from_us(25));
-    let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
-    let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
-    from.loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
-    tcp.flow(0, Duration::ZERO, u64::from(segments) * 1_460);
+/// segments that the one flow of a run sent again, timeouts, and its flow completion time
+fn ended(tcp: Dumbbell) -> (u32, u32, Duration) {
     let (trace, ..) = tcp.finish();
     let done = trace.iter().find_map(|(.., record)| match record {
         Record::Transport(tcp::Record::Done {
@@ -1178,10 +1167,26 @@ fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration)
     done.unwrap()
 }
 
+/// how a flow of `segments` in one window ended when every `nth` packet of its sender is
+/// lost
+fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration) {
+    let config = Config {
+        initial_window: segments,
+        recovery,
+        ..Config::new(MIN_RTO, None)
+    };
+    let fast = link(BYTE, Duration::from_us(25));
+    let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
+    let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
+    from.loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
+    tcp.flow(0, Duration::ZERO, u64::from(segments) * 1_460);
+    ended(tcp)
+}
+
 /// segments 10 and 20 of 25 are lost. NewReno learns of the second from the ACK of the
 /// first, an RTT later. SACK shows both at once
 #[test]
-fn rack_repairs_a_window_in_one_rtt() {
+fn sack_repairs_a_window_in_one_rtt() {
     let (again, timeouts, newreno) = repaired(Recovery::NewReno, 25, 10);
     assert_eq!((again, timeouts), (2, 0));
     let (again, timeouts, rack) = repaired(Recovery::Rack, 25, 10);
@@ -1190,20 +1195,47 @@ fn rack_repairs_a_window_in_one_rtt() {
         rack + Duration::from_us(90) < newreno,
         "{rack:?} {newreno:?}"
     );
+    // the count has nothing new to send, and sends 6 again of which 2 were lost. so the second
+    // goes before anything shows its loss
+    let sack = rack - BYTE * (2 * 1_500);
+    assert_eq!(repaired(Recovery::Sack, 25, 10), (6, 0, sack));
 }
 
-/// the last of 20 segments is lost, and no later one can show it. NewReno waits for the
-/// RTO of 10 ms. a probe goes out two RTTs after the last ACK and repairs it
+/// the last of 20 segments is lost, and no later one can show it. NewReno and SACK wait for
+/// the RTO of 10 ms. a probe goes out two RTTs after the last ACK and repairs it
 #[test]
 fn a_probe_finds_a_loss_at_the_tail() {
-    let (again, timeouts, newreno) = repaired(Recovery::NewReno, 20, 20);
-    assert_eq!((again, timeouts), (1, 1));
-    assert!(newreno > MIN_RTO);
+    for recovery in [Recovery::NewReno, Recovery::Sack] {
+        let (again, timeouts, fct) = repaired(recovery, 20, 20);
+        assert_eq!((again, timeouts), (1, 1));
+        assert!(fct > MIN_RTO);
+    }
     let (again, timeouts, rack) = repaired(Recovery::Rack, 20, 20);
     assert_eq!((again, timeouts), (1, 0));
     // an RTT for the window, two for the probe to go, one for its ACK. the smoothed RTT is
     // above the first as the window queues
     assert!(rack < Duration::from_us(500), "{rack:?}");
+}
+
+/// the link of a sender is cut 18 us into its window of 20, for 10 us. what it finds lost then
+/// is the last 5 segments. the probe is the last of them again. it has 100 bytes, so that its
+/// RTT is below all others, and its ACK shows the loss of the rest all the same
+#[test]
+fn a_short_probe_shows_the_losses_before_it() {
+    let config = Config {
+        initial_window: 20,
+        recovery: Recovery::Rack,
+        ..Config::new(MIN_RTO, None)
+    };
+    let even = link(BYTE, Duration::from_us(25));
+    let mut tcp = dumbbell(config, even, &ROOMY, Duration::from_us(25));
+    let (cut, whole) = (Duration::from_us(18), Duration::from_us(28));
+    let port = (tcp.senders[0], 0);
+    let network = &mut tcp.network;
+    (network.link_down(Time::ZERO + cut, port, Time::ZERO + whole, WhileDown::Drop)).unwrap();
+    tcp.flow(0, Duration::ZERO, 19 * 1_460 + 100);
+    let (again, timeouts, fct) = ended(tcp);
+    assert_eq!((again, timeouts), (5, 0), "{fct:?}");
 }
 
 /// one flow from a host four times as fast as the path, which has 100 us, 10 Gb/s, a BDP of
@@ -1426,6 +1458,187 @@ fn flows_by_rank_end_one_after_another() {
         assert!(at > want && at < want + late, "{id} {at:?} {want:?}");
     }
     assert!(cuts(&trace, Cause::Timeout) > 0 && cuts(&trace, Cause::DupAcks) == 0);
+}
+
+/// 1,100 packets, and 200 more to the same host once 1,000 are gone. by what is left the first
+/// flow goes on, and by what was sent it waits. the last of both ends no later
+#[test]
+fn a_rank_can_count_what_was_sent() {
+    use margay::model::presets::pfabric_2013::{PFABRIC, QUEUE};
+    let there = link(BYTE, Duration::from_us(3));
+    let ends = |rank| {
+        let mut network = Network::new(1);
+        let switch = network.switch(Duration::ZERO);
+        for _ in 0..3 {
+            let tcp = Tcp::new(Config { rank, ..PFABRIC }, Algorithm::RENO);
+            (network.host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())).unwrap();
+        }
+        for (id, (packets, after)) in (0..).zip([(1_100, 0), (200, 1_000)]) {
+            let flow = Flow {
+                dst: HostId(2),
+                id,
+                size: packets * 1_460,
+            };
+            (network.start(Time::ZERO + DATA * after, HostId(id), flow)).unwrap();
+        }
+        let (inputs, _) = network.build().unwrap();
+        let mut trace = Trace::new();
+        Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+        // in packet times
+        let took = |id: u32| {
+            let mut fcts = trace.iter().filter_map(|(_, _, record)| match record {
+                Record::Transport(tcp::Record::Done { flow, fct, .. }) if *flow == id => Some(fct),
+                _ => None,
+            });
+            fcts.next().unwrap().as_ps() / DATA.as_ps()
+        };
+        (took(0), took(1))
+    };
+    // for the flow that goes first an RTT more, and for the other an RTO and the RTTs in which
+    // its window opens
+    let (first, second) = ends(Rank::Srpt);
+    assert!((1_100..1_120).contains(&first), "{first}");
+    assert!((300..400).contains(&second), "{second}");
+    let (first, second) = ends(Rank::Las);
+    assert!((1_300..1_400).contains(&first), "{first}");
+    assert!((200..220).contains(&second), "{second}");
+}
+
+/// says of which class each segment is
+#[derive(Clone)]
+struct Classes;
+
+impl Program<Segment> for Classes {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = (u64, u8);
+    type Egress = ();
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        mut packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let class = packet.class;
+        if let Some((Segment::Data { seq, .. }, ())) = packet.header.transport() {
+            let seq = *seq;
+            asic.record(|| (seq / 1_460, class));
+        }
+        asic.forward(packet);
+    }
+}
+
+/// PIAS: a flow of eight segments that goes on in class 2 after two, and in class 3 after five
+#[test]
+fn a_flow_goes_down_the_classes_as_it_sends() {
+    let mut network = Network::with_program(1, Classes);
+    let switch = network.switch(Duration::ZERO);
+    let config = Config {
+        class: 1,
+        demotion: &[2 * 1_460, 5 * 1_460],
+        ..Config::new(MIN_RTO, None)
+    };
+    for _ in 0..2 {
+        let tcp = Tcp::new(config, Algorithm::RENO);
+        let queues = (&[ROOMY[0]; 4][..], &[ROOMY[0]; 4][..]);
+        (network.host(switch, link(BYTE, Duration::from_us(1)), queues, tcp, ())).unwrap();
+    }
+    let flow = Flow {
+        dst: HostId(1),
+        id: 0,
+        size: 8 * 1_460,
+    };
+    network.start(Time::ZERO, HostId(0), flow).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+    let classes: Vec<_> = (trace.into_iter())
+        .filter_map(|(_, _, record)| match record {
+            Record::Program(class) => Some(class),
+            _ => None,
+        })
+        .collect();
+    let expected = [1, 1, 1, 2, 2, 2, 3, 3];
+    assert_eq!(classes, (0..).zip(expected).collect::<Vec<_>>());
+}
+
+/// drops everything before a time, and says how long each packet of a sender is
+#[derive(Clone)]
+struct Closed(Time);
+
+impl Program<Segment> for Closed {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = u32;
+    type Egress = ();
+
+    fn packet<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        mut packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let bytes = packet.bytes;
+        if let Some((Segment::Data { .. }, ())) = packet.header.transport() {
+            asic.record(|| bytes);
+        }
+        if asic.now() < self.0 {
+            asic.drop(packet);
+        } else {
+            asic.forward(packet);
+        }
+    }
+}
+
+/// pFabric: three segments are lost, and then the first again at each of four RTOs of 45 us.
+/// from the fifth on, at 225 us, a byte asks for the way at each, until the one at 315 us
+/// comes through. its ACK starts a window of one segment, which grows by one with each ACK
+#[test]
+fn a_sender_that_hears_nothing_probes() {
+    use margay::model::presets::pfabric_2013::{PFABRIC, QUEUE};
+    let open = Time::ZERO + Duration::from_us(300);
+    let mut network = Network::with_program(1, Closed(open));
+    let switch = network.switch(Duration::ZERO);
+    for _ in 0..2 {
+        let (there, tcp) = (
+            link(BYTE, Duration::from_us(1)),
+            Tcp::new(PFABRIC, Algorithm::RENO),
+        );
+        (network.host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())).unwrap();
+    }
+    let flow = Flow {
+        dst: HostId(1),
+        id: 0,
+        size: 3 * 1_460,
+    };
+    network.start(Time::ZERO, HostId(0), flow).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+    let mut sent = Vec::new();
+    let mut ended = None;
+    for (_, _, record) in trace {
+        match record {
+            Record::Program(bytes) => sent.push(bytes),
+            Record::Transport(tcp::Record::Done { timeouts, fct, .. }) => {
+                ended = Some((timeouts, fct));
+            }
+            _ => {}
+        }
+    }
+    let whole = [1_500; 3 + 4];
+    assert_eq!(sent, [&whole[..], &[41; 3], &[1_500; 3]].concat());
+    // the probe and its ACK, the first segment and its ACK, and the other two with the ACK of
+    // the last. each crosses two links of 1 us
+    let bytes = |bytes: u64| BYTE * bytes;
+    let trip = |there: u64| bytes(2 * (there + 40)) + Duration::from_us(4);
+    let expected = Duration::from_us(315) + trip(41) + trip(1_500) + trip(1_500) + bytes(1_500);
+    assert_eq!(ended, Some((7, expected)));
 }
 
 /// two flows, one after another, over a connection that stays. the first ends with a window

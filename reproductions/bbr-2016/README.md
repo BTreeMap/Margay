@@ -52,7 +52,7 @@ The table shows the last 20 of 60 s for flows that start 1 s apart on a link wit
 | 1 | 0.02 | 1 |
 | 2 | 1.06 | 1.000 |
 | 5 | 1.19 | 0.999 |
-| 10 | 1.45 | 0.999 |
+| 10 | 1.45 | 1.000 |
 
 As in the paper's Figure 6, the flows synchronize their ProbeRTT and converge to equal shares after a few cycles. The queue comes from the max filter: each flow takes the best of 10 rounds, the estimates add up to more than the link rate, and cwnd limits the flows at 2 BDPs.
 

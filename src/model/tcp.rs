@@ -52,6 +52,9 @@ pub struct Config {
     /// cwnd is `initial_window` again (RFC 5681, 4.1). an algorithm that sets the pace
     /// itself begins anew
     pub persistent_connections: bool,
+    /// the RTT that the handshake of a connection has measured. without it the first is that of
+    /// its first segment, and an RTO after an incast is longer
+    pub handshake_rtt: Option<Duration>,
     /// segments the receiver has room for, the most in flight whatever cwnd allows
     pub receive_window: Option<u32>,
     /// also the first RTO
@@ -60,6 +63,10 @@ pub struct Config {
     pub max_rto: Duration,
     pub dctcp: Option<Dctcp>,
     pub recovery: Recovery,
+    /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
+    /// byte at each, and goes on with the next ACK. needs `Recovery::Timeout`.
+    /// simplified: that byte does not count as delivered
+    pub probe_after: Option<u32>,
     /// segments leave evenly over an RTT, not in bursts. for an algorithm that sets no pace
     /// itself, from the first RTT sample on
     pub pacing: Option<Pacing>,
@@ -85,9 +92,10 @@ pub struct Config {
     /// traffic class of segments, and of ACKs
     pub class: u8,
     pub ack_class: u8,
-    /// the rank of a segment is what its flow has left to deliver, in bytes, and that of an
-    /// ACK is 0: for `QueueDiscipline::Pfabric`. needs SACK. without it every rank is 0
-    pub srpt: bool,
+    /// PIAS (Bai et al., NSDI 2015): a segment goes one class down from `class` for each of
+    /// these that is less than the bytes of its flow before it
+    pub demotion: &'static [u64],
+    pub rank: Rank,
     /// load balancing by the sender. needs DCTCP
     pub repathing: Option<Repathing>,
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
@@ -101,13 +109,31 @@ pub struct Config {
 pub enum Recovery {
     /// three duplicate ACKs, and one segment again per RTT (RFC 5681, RFC 6582)
     NewReno,
+    /// with SACK, by count, as ns-3 has RFC 6675: a segment is lost once 3 after it have
+    /// arrived, and a recovery with nothing else to send sends again all that has not. a loss
+    /// at the tail alone, or one that is lost again, waits for the RTO
+    Sack,
     /// with SACK, by time: RACK and tail loss probes (RFC 8985), and proportional rate
     /// reduction (RFC 9937). an ACK has the first SACK block alone. if a timestamp (RFC
     /// 3522) or DSACK (RFC 3708) shows that nothing was lost, cwnd and ssthresh are again
     /// what they were
     Rack,
-    /// with SACK, by the RTO alone, as pFabric
+    /// with SACK, by the RTO alone, as pFabric. as in its ns-2, cwnd counts from the first
+    /// segment that is not acknowledged, whatever has arrived after it
     Timeout,
+}
+
+/// `Packet::rank` of a segment, for `QueueDiscipline::Pfabric`. that of an ACK is 0
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum Rank {
+    /// 0
+    None,
+    /// shortest remaining processing time first: the bytes that its flow has left to deliver.
+    /// needs SACK
+    Srpt,
+    /// least attained service first: the bytes of its flow before it
+    Las,
 }
 
 /// cwnd over the RTT, in percent
@@ -287,11 +313,13 @@ impl Config {
             header: 40,
             initial_window: 2,
             persistent_connections: false,
+            handshake_rtt: None,
             receive_window: None,
             min_rto,
             max_rto: Duration::from_s(60),
             dctcp,
             recovery: Recovery::NewReno,
+            probe_after: None,
             pacing: None,
             delayed_ack: None,
             max_burst: None,
@@ -300,7 +328,8 @@ impl Config {
             tdns: 1,
             class: 0,
             ack_class: 0,
-            srpt: false,
+            demotion: &[],
+            rank: Rank::None,
             repathing: None,
             protective_reroute: false,
         }
@@ -329,6 +358,20 @@ impl<C: CongestionControl> Tcp<C> {
                 .repathing
                 .is_none_or(|repathing| repathing.rounds > 0),
             "a flow that moves after 0 congested RTTs does at each"
+        );
+        assert!(
+            config.rank != Rank::Srpt || config.recovery != Recovery::NewReno,
+            "SACK tells how much of a flow is left"
+        );
+        assert!(
+            config
+                .probe_after
+                .is_none_or(|rtos| rtos > 0 && config.recovery == Recovery::Timeout),
+            "probe mode begins with an RTO, and needs Recovery::Timeout"
+        );
+        assert!(
+            config.demotion.is_sorted(),
+            "a flow goes from class to class"
         );
         Tcp {
             config,

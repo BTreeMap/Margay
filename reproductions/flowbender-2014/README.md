@@ -34,7 +34,7 @@ In Section 4.2.2 of the paper 8, 16 or 24 flows of 250 MB go from one ToR to ano
 | | ECMP | 588 | 372 | 1,950 | 535 |
 | 16 | FlowBender | 580 | 564 | 740 | 588 |
 | | ECMP | 1,468 | 534 | 5,220 | 843 |
-| 24 | FlowBender | 897 | 805 | 1,144 | 834 |
+| 24 | FlowBender | 897 | 806 | 1,144 | 835 |
 | | ECMP | 2,515 | 732 | 9,238 | 1,192 |
 
 FlowBender agrees with the paper within 5%, 3% and 10% on average. The longest flow takes at most 1.04x the mean in margay and 1.3x in the paper.

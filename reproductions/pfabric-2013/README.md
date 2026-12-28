@@ -1,64 +1,77 @@
 # pFabric
 
-[pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf) (Alizadeh et al., SIGCOMM 2013) decouples flow scheduling from rate control. Packets carry the remaining size of their flow as priority, switches with 36 kB per port send the highest priority first and drop the lowest, and senders start at line rate and recover losses with a small RTO alone. We compare margay with YAPS, the simulator of the pHost authors, on the same flows: the mean flow completion time (FCT) agrees within 0.2%. We then run the paper's experiments. As in the paper, pFabric is close to an ideal scheduler. For large flows it is closer than the paper reports.
+[pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf) (Alizadeh et al., SIGCOMM 2013) decouples flow scheduling from rate control. Packets carry the remaining size of their flow as priority, switches with 36 kB per port send the highest priority first and drop the lowest, and senders start at line rate and recover losses with a small RTO alone. We compare margay with the authors' ns-2 on the same flows: the mean flow completion time (FCT) agrees within 0.2% for pFabric and within 0.5% for DCTCP. We then run the paper's experiments. The mean FCT is 1.1% to 17.7% above that of an ideal scheduler, and 0.7% to 17.8% in the paper.
 
 ## Setup
 
-The network is the paper's: 144 hosts at 10 Gb/s, 9 leaf switches, 4 spine switches with 40 Gb/s links, and an RTT of 14.8 µs across the spine, of which 10 µs are spent in the hosts. Flow sizes follow the web search and data mining workloads, and flows arrive as a Poisson process for 200 or 400 ms. Switches spray packets.
+The network is the paper's: 144 hosts at 10 Gb/s, 9 leaf switches, 4 spine switches with 40 Gb/s links, and an RTT of 14.8 µs across the spine, of which 10 µs are spent in the hosts. Flow sizes follow the web search and data mining workloads, and flows arrive as a Poisson process. Switches spray packets.
 
 margay is `examples/pfabric_2013.rs` with the preset [`pfabric-2013`](../../src/model/presets/pfabric-2013.md). pFabric is margay's TCP with SACK, no fast retransmit, a fixed RTO of 45 µs, and remaining flow size as rank. DCTCP has the paper's settings: 225 kB per port, marking above 22.5 kB, no fast retransmit. The ideal is the paper's Algorithm 1. FCT is normalized to the FCT of the flow in an idle network.
 
-## Comparison with YAPS
+## Comparison with the authors' ns-2
 
-[YAPS](https://github.com/NetSys/simulator) is the simulator of pHost (Gao et al., CoNEXT 2015) and includes pFabric. [yaps.sh](yaps.sh) runs it at commit `179b64ef` on the flows that margay wrote. Hosts add no delay here, as in YAPS.
+The code of pFabric for ns-2 is published with that of [PIAS](../pias-2015/README.md), and [ns-2.sh](../pias-2015/ns-2.sh) runs it with the parameters of pFabric's paper. Flows arrive for 100 ms, 5,340 of them at 50% load and 8,537 at 80%.
 
-| Workload, load | Flows | Mean FCT, YAPS | margay | Normalized, YAPS | margay | 99th percentile up to 100 kB, YAPS | margay |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Web search, 60% | 1,282 | 1,706.7 µs | 1,708.3 µs | 1.200 | 1.200 | 1.51 | 1.46 |
-| Web search, 80% | 1,697 | 2,153.1 µs | 2,151.3 µs | 1.279 | 1.279 | 1.57 | 1.57 |
-| Data mining, 60% | 285 | 3,576.0 µs | 3,576.0 µs | 1.285 | 1.287 | 1.90 | 1.69 |
+| Load | Scheme | Mean FCT, ns-2 | margay | Normalized, ns-2 | margay | Up to 100 kB, ns-2 | margay | Above 10 MB, ns-2 | margay |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 50% | pFabric | 2.434 ms | 2.430 ms | 1.224 | 1.221 | 1.074 | 1.073 | 2.36 | 2.36 |
+| | DCTCP | 3.213 ms | 3.228 ms | 2.257 | 2.244 | 2.119 | 2.142 | 2.46 | 2.51 |
+| 80% | pFabric | 3.565 ms | 3.571 ms | 1.413 | 1.410 | 1.106 | 1.102 | 3.64 | 3.66 |
+| | DCTCP | 5.137 ms | 5.153 ms | 3.221 | 3.183 | 2.671 | 2.705 | 3.61 | 3.68 |
 
-Flow by flow, the median ratio of the 2 FCTs is between 1.0000 and 1.0003.
+Flow by flow, the median ratio of the 2 FCTs is between 0.999 and 1.003. The packets dropped agree as well: at 80% load ns-2 drops 250,492 packets in the hosts and 140,561 at the last hop, and margay 252,260 and 141,925. [pHost's page](../phost-2015/README.md) compares pFabric with a second simulator, YAPS.
+
+## Probe mode
+
+A sender whose RTO expires 5 times in a row goes into probe mode: at each RTO it sends 1 byte in place of a packet, until an ACK comes. The table shows the part of all bytes that is dropped when flows of 20 MB go to one host. The paper has 4.8% to 38.5% without probe mode and less than 5.5% for 50 flows with it.
+
+| Flows | Without, ns-2 | margay | With, ns-2 | margay |
+| --- | --- | --- | --- | --- |
+| 5 | 4.9% | 4.9% | 0.2% | 0.2% |
+| 10 | 10.4% | 10.5% | 0.5% | 0.5% |
+| 20 | 19.8% | 19.8% | 1.1% | 1.0% |
+| 50 | 38.9% | 38.9% | 6.3% | 2.5% |
+
+In the published code probe mode never begins, since nothing reads the option that the scripts set for it. [ns2-pias.patch](../pias-2015/ns2-pias.patch) has the code read it, for `PROBE=5`. The comparison above has it off in both. In margay it lowers the mean normalized FCT at 80% load from 1.410 to 1.406.
 
 ## The paper's experiments
 
-The table shows the mean normalized FCT in margay, the metric of the paper's Figure 7.
+The table shows the mean normalized FCT in margay, the metric of the paper's Figure 7. Flows arrive for 1 s.
 
 | Load | Web search, ideal | pFabric | DCTCP | Data mining, ideal | pFabric | DCTCP |
 | --- | --- | --- | --- | --- | --- | --- |
-| 20% | 1.05 | 1.08 | 1.61 | 1.00 | 1.02 | 1.26 |
-| 40% | 1.11 | 1.17 | 2.28 | 1.01 | 1.04 | 1.52 |
-| 60% | 1.21 | 1.30 | 3.15 | 1.01 | 1.05 | 1.71 |
-| 80% | 1.34 | 1.49 | 4.41 | 1.01 | 1.06 | 1.90 |
+| 20% | 1.05 | 1.08 | 1.54 | 1.00 | 1.03 | 1.36 |
+| 40% | 1.13 | 1.20 | 2.15 | 1.01 | 1.05 | 1.66 |
+| 60% | 1.27 | 1.40 | 3.11 | 1.01 | 1.07 | 1.92 |
+| 80% | 1.51 | 1.77 | 5.16 | 1.02 | 1.09 | 2.17 |
 
 The next table has the numbers that the paper gives in its text. Ranges are over loads from 10% to 80%.
 
 | | Paper | margay |
 | --- | --- | --- |
-| Mean FCT above ideal, web search | 0.7% to 17.8% | 1.5% to 11.1% |
-| Mean FCT above ideal, data mining | 1.7% to 10.6% | 0.7% to 5.1% |
-| Mean FCT above ideal, flows up to 100 kB | 1.3% to 13.4% | 0.7% to 10.0% |
-| 99th percentile above ideal, flows up to 100 kB | 3.3% to 29% | 2.4% to 19.9% |
-| Mean FCT above ideal, flows over 10 MB, web search at 80% load | about 30% | 14.8%, or 22.5% without a window limit |
-| Drop rate in the fabric, web search at 80% load | about 4.3% | 0.94%, or 1.07% without a window limit |
-| Loss rate of long flows to one host without probe mode | 4.8%, rising to 38.5% with 50 flows | 5.1% with 5 flows, 39.7% with 50 |
+| Mean FCT above ideal, web search | 0.7% to 17.8% | 1.5% to 17.7% |
+| Mean FCT above ideal, data mining | 1.7% to 10.6% | 1.1% to 7.0% |
+| Mean FCT above ideal, flows up to 100 kB | 1.3% to 13.4% | 1.3% to 11.8% |
+| 99th percentile above ideal, flows up to 100 kB | 3.3% to 29% | 2.6% to 23.3% |
+| Mean FCT above ideal, flows above 10 MB, web search at 80% load | about 30% | 42% |
+| Packets dropped at the last hop, web search at 80% load | about 4.3% | 3.5% |
 | Incast of 100 MB from 50 hosts | 81.1 ms, 1.4% above the optimum | 83.6 ms, 1.7% above |
 
-The window limit is 15 packets, as in YAPS. The paper does not mention one. Without it slow start outgrows the queue of the sender's own NIC, and the mean FCT over all flows rises by 4% to 5%.
+At 80% load the queue of long flows still grows after a second, so the results depend on how long flows arrive: with arrivals for 100 ms the mean FCT is 9.9% above ideal, and the last hop drops 1.2% of the packets. The paper does not give the length of its runs.
 
 ## Differences
 
-- The drop rate at 80% load is 4x lower than in the paper, and large flows do better. This is not traced: we do not have the authors' ns-2 code.
-- The probe mode, which a sender enters after 5 consecutive timeouts, is not implemented. In the paper it lowers the loss rate of the 50 flows to under 5.5%.
+- The 99th percentile up to 100 kB is 1.35 in margay and 1.57 in ns-2 at 80% load. A flow that finds the connection between its hosts busy opens a new one, and in ns-2 that takes a handshake. Without the 54 of 4,722 flows that do so it is 1.35 and 1.37.
 - PDQ, which the paper compares with, is not implemented.
 
 ## How to run
 
 ```console
-$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=200
-$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=200 scheme=ideal
+$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=1000
+$ cargo run --release --features mimalloc --example pfabric_2013 -- load=800 ms=1000 scheme=ideal
 $ cargo run --release --features mimalloc --example pfabric_2013 -- incast=50,2000000
-$ cargo run --release --features mimalloc --example pfabric_2013 -- incast=50,1000000000 until=50
-$ cargo run --release --features mimalloc --example pfabric_2013 -- ms=20 host=0 write=flows.txt each=1
-$ reproductions/pfabric-2013/yaps.sh flows.txt
+$ cargo run --release --features mimalloc --example pfabric_2013 -- incast=50,20000000 probe=0 write=flows.txt
+$ reproductions/pias-2015/ns-2.sh flows.txt scheme=pfabric paper=pfabric-2013
+$ cargo run --release --features mimalloc --example pfabric_2013 -- scheme=dctcp load=800 write=flows.txt each=1
+$ reproductions/pias-2015/ns-2.sh flows.txt scheme=dctcp paper=pfabric-2013
 ```

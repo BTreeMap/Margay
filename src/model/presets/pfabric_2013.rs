@@ -3,7 +3,7 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking, Queue, QueueDiscipline};
-use crate::model::tcp::{Config, Dctcp, Recovery, Reduction};
+use crate::model::tcp::{Config, Dctcp, Rank, Recovery, Reduction};
 use crate::model::workload::FlowSizeCdf;
 
 /// the paper
@@ -29,13 +29,14 @@ pub const QUEUE: Queue = Queue {
     ..Queue::new(36_000)
 };
 
-/// a window of a BDP at once, and nothing but a short RTO to find losses
+/// a window of a BDP at once, a short RTO, and nothing else to find losses
 pub const PFABRIC: Config = Config {
     initial_window: 12,
-    receive_window: Some(15),
+    receive_window: Some(23),
     max_rto: RTO,
     recovery: Recovery::Timeout,
-    srpt: true,
+    probe_after: Some(5),
+    rank: Rank::Srpt,
     ..Config::new(RTO, None)
 };
 const RTO: Duration = Duration::from_us(45);
@@ -55,13 +56,15 @@ pub const DCTCP_QUEUE: Queue = Queue {
 /// DCTCP as the paper compares with it: no fast retransmit, since switches spray packets
 pub const DCTCP: Config = Config {
     initial_window: 12,
+    receive_window: Some(149),
+    max_rto: Duration::from_us(200),
     recovery: Recovery::Timeout,
     ..Config::new(
         Duration::from_us(200),
         Some(Dctcp {
             shift_g: 4,
-            initial_alpha: 1_024,
-            reduction: Reduction::Cwr,
+            initial_alpha: 0,
+            reduction: Reduction::Immediate,
             min_cwnd: 1,
         }),
     )

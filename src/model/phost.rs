@@ -1,0 +1,463 @@
+//! pHost (Gao et al., CoNEXT 2015). a sender tells the receiver of a flow with an RTS, and
+//! sends a packet for each token it gets, of the flow with the fewest packets left. a receiver
+//! sends one token in the time a full packet takes on its link, for the flow with the fewest
+//! packets left. a token is void soon after it has arrived, so a sender busy with other flows
+//! loses it, and a receiver leaves a flow alone for a while whose tokens bring nothing. a short
+//! flow begins with a token for each of its packets.
+//! simplified: an RTS or an ACK that is lost is not sent again. the paper does not say what
+//! happens then, and in its simulator nothing does
+
+use super::directory::HostId;
+use super::host::{Flow, Nic, Transport};
+use super::packet::{Address, Packet};
+use super::psn::PsnSet;
+use crate::kernel::{Duration, Time};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// `presets` has those of the authors' simulator
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// payload bytes of a full packet
+    pub mss: u32,
+    /// header bytes of a data packet
+    pub header: u32,
+    /// bytes of an RTS, a token and an ACK
+    pub control: u32,
+    /// a receiver sends a token each: the time a full packet takes on its link
+    pub slot: Duration,
+    /// a token is void this long after it has arrived
+    pub expiry: Duration,
+    /// a flow of up to as many packets begins with a token for each
+    pub free: u32,
+    /// a flow gets no more tokens while a packet came for none of its last `window`, but one
+    /// each `pause`
+    pub window: u32,
+    pub pause: Duration,
+    /// from the token for the last packet of a flow to the first for what is still missing
+    pub resend: Duration,
+    /// a flow of up to as many packets is short
+    pub short: u32,
+    /// traffic classes of control packets, of data of short flows, and of data of others.
+    /// their ranks are 0, 1 and 2
+    pub classes: [u8; 3],
+}
+
+/// header of a pHost packet
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Segment {
+    /// the sender has this flow
+    Rts(Announced),
+    /// the sender may send `packet` of `flow`
+    Token {
+        flow: u32,
+        /// counts those of the flow, the ones it began with too
+        number: u32,
+        packet: u32,
+        /// packets that have not arrived
+        left: u32,
+    },
+    /// a packet for token `number`
+    Data {
+        flow: Announced,
+        number: u32,
+        packet: u32,
+    },
+    /// all of the flow has arrived
+    Ack { flow: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Announced {
+    pub src: HostId,
+    /// `Flow::id`, and `Flow::size`
+    pub id: u32,
+    pub size: u64,
+    /// when it was started
+    pub began: Time,
+}
+
+/// written by the sender of a flow when its ACK comes
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Done {
+    pub flow: u32,
+    pub size: u64,
+    /// flow completion time: from `Transport::start` to the ACK
+    pub fct: Duration,
+}
+
+/// pHost at one host
+#[derive(Clone)]
+pub struct Phost {
+    config: Config,
+    /// flows without an ACK, by `Flow::id`
+    sending: BTreeMap<u32, Sending>,
+    /// those that have tokens, void ones too: packets left, start, `Flow::id`
+    ready: BTreeSet<(u32, Time, u32)>,
+    /// flows that have not arrived in full, by sender and `Flow::id`
+    receiving: BTreeMap<(HostId, u32), Receiving>,
+    /// the same: packets left, start, sender, `Flow::id`
+    waiting: BTreeSet<(u32, Time, HostId, u32)>,
+    /// complete flows of which more can come: an RTS on a longer path, or a copy
+    complete: BTreeSet<(HostId, u32)>,
+    /// slots left to the packets of a short flow, which need no token
+    hold: u32,
+    /// the slot of the last token ends
+    slot_ends: Time,
+    /// `timer` is to come
+    due: Option<Time>,
+    /// packets sent
+    sent: u32,
+    /// `port_idle` is to come
+    busy: bool,
+}
+
+#[derive(Clone)]
+struct Sending {
+    flow: Flow,
+    dst: Address,
+    packets: u32,
+    began: Time,
+    /// packets that have not arrived, as the last token had it
+    left: u32,
+    /// when each is void, its number and its packet
+    tokens: VecDeque<(Time, u32, u32)>,
+}
+
+#[derive(Clone)]
+struct Receiving {
+    from: Address,
+    packets: u32,
+    arrived: PsnSet,
+    /// packets that have not
+    left: u32,
+    /// tokens sent, with those it began with
+    tokens: u32,
+    /// of them, up to the latest that a packet came for
+    used: u32,
+    /// it waits for `resend` once it has had as many
+    goal: u32,
+    /// the packet after that of the last token
+    next: u32,
+    /// the last token was sent
+    asked: Time,
+    /// no token before
+    resume: Time,
+    /// its RTS has come
+    announced: bool,
+    /// a packet had two tokens
+    again: bool,
+}
+
+impl Phost {
+    pub fn new(config: Config) -> Phost {
+        assert!(config.slot > Duration::ZERO, "tokens would not end");
+        assert!(config.window > 0, "a flow would not get a token");
+        Phost {
+            config,
+            sending: BTreeMap::new(),
+            ready: BTreeSet::new(),
+            receiving: BTreeMap::new(),
+            waiting: BTreeSet::new(),
+            complete: BTreeSet::new(),
+            hold: 0,
+            slot_ends: Time::ZERO,
+            due: None,
+            sent: 0,
+            busy: false,
+        }
+    }
+
+    /// tokens that a flow of `packets` begins with
+    fn free(&self, packets: u32) -> u32 {
+        if packets <= self.config.free {
+            packets
+        } else {
+            0
+        }
+    }
+
+    /// each packet takes a path of its own
+    fn packet<N: Nic<Phost>>(
+        &mut self,
+        dst: Address,
+        bytes: u32,
+        rank: u32,
+        header: Segment,
+        nic: &mut N,
+    ) {
+        self.sent = self.sent.wrapping_add(1);
+        let packet = Packet {
+            entropy: self.sent,
+            class: self.config.classes[rank as usize],
+            rank,
+            ..Packet::new(dst, nic.address(0), bytes, header)
+        };
+        nic.send(0, packet);
+    }
+
+    /// while the port is free: a packet for the oldest token of the flow with the fewest left
+    fn send<N: Nic<Phost>>(&mut self, nic: &mut N) {
+        if self.busy {
+            return;
+        }
+        while let Some(key) = self.ready.first().copied() {
+            let sending = self.sending.get_mut(&key.2).expect("it has no ACK");
+            let Some((void, number, packet)) = sending.tokens.pop_front() else {
+                self.ready.remove(&key);
+                continue;
+            };
+            if void < nic.now() {
+                continue;
+            }
+            let Sending {
+                flow, dst, began, ..
+            } = *sending;
+            let short = sending.packets <= self.config.short;
+            let mss = u64::from(self.config.mss);
+            let payload = (flow.size - u64::from(packet) * mss).min(mss) as u32;
+            let header = Segment::Data {
+                flow: Announced {
+                    src: nic.host(),
+                    id: flow.id,
+                    size: flow.size,
+                    began,
+                },
+                number,
+                packet,
+            };
+            let rank = if short { 1 } else { 2 };
+            self.packet(dst, payload + self.config.header, rank, header, nic);
+            self.busy = true;
+            return nic.notify_idle(0);
+        }
+    }
+
+    /// the receiver of a flow hears of it
+    fn announce<N: Nic<Phost>>(&mut self, from: Address, flow: Announced, nic: &mut N) {
+        let packets = Flow {
+            dst: nic.host(),
+            id: flow.id,
+            size: flow.size,
+        }
+        .packets(self.config.mss);
+        let (now, free) = (nic.now(), self.free(packets));
+        let all = free == packets;
+        let receiving = Receiving {
+            from,
+            packets,
+            arrived: PsnSet::default(),
+            left: packets,
+            tokens: free,
+            used: 0,
+            goal: packets,
+            next: free,
+            asked: flow.began,
+            resume: if all {
+                now + self.config.slot * (2 * u64::from(free))
+            } else {
+                now
+            },
+            announced: false,
+            again: false,
+        };
+        self.receiving.insert((flow.src, flow.id), receiving);
+        (self.waiting).insert((packets, flow.began, flow.src, flow.id));
+        self.hold = free;
+        if now >= self.slot_ends {
+            self.token(nic);
+        }
+    }
+
+    /// the link has time for a packet more: a token for the flow with the fewest left
+    fn token<N: Nic<Phost>>(&mut self, nic: &mut N) {
+        let Config {
+            slot,
+            window,
+            pause,
+            resend,
+            control,
+            ..
+        } = self.config;
+        let now = nic.now();
+        if self.hold > 0 {
+            self.hold -= 1;
+            return self.next_slot(slot, nic);
+        }
+        let mut next = Time::MAX;
+        for (left, _, src, id) in &self.waiting {
+            let flow = self.receiving.get_mut(&(*src, *id)).expect("it waits");
+            if flow.resume > now {
+                next = next.min(flow.resume);
+                continue;
+            }
+            if flow.tokens >= flow.goal {
+                flow.goal += left;
+                flow.again = true;
+            }
+            if flow.tokens - flow.used >= window {
+                if now < flow.asked + pause {
+                    next = next.min(flow.asked + pause);
+                    continue;
+                }
+                flow.used = flow.tokens + 1 - window;
+            }
+            let packet = flow.arrived.missing(flow.next, flow.packets);
+            let token = Segment::Token {
+                flow: *id,
+                number: flow.tokens,
+                packet,
+                left: *left,
+            };
+            (flow.next, flow.asked) = (packet + 1, now);
+            flow.tokens += 1;
+            if flow.tokens == flow.goal {
+                flow.resume = now + resend;
+            }
+            let to = flow.from;
+            self.packet(to, control, 0, token, nic);
+            return self.next_slot(slot, nic);
+        }
+        self.due = (next < Time::MAX).then_some(next);
+        if next < Time::MAX {
+            nic.timer(next - now, ());
+        }
+    }
+
+    fn next_slot<N: Nic<Phost>>(&mut self, slot: Duration, nic: &mut N) {
+        self.slot_ends = nic.now() + slot;
+        self.due = Some(self.slot_ends);
+        nic.timer(slot, ());
+    }
+
+    fn arrive<N: Nic<Phost>>(
+        &mut self,
+        from: Address,
+        flow: Announced,
+        (number, packet): (u32, u32),
+        nic: &mut N,
+    ) {
+        let key = (flow.src, flow.id);
+        if self.complete.contains(&key) {
+            return;
+        }
+        if !self.receiving.contains_key(&key) {
+            self.announce(from, flow, nic);
+        }
+        let receiving = self.receiving.get_mut(&key).expect("it is there");
+        receiving.used = receiving.used.max(number + 1);
+        let order = |left| (left, flow.began, flow.src, flow.id);
+        let left = receiving.left;
+        if !receiving.arrived.insert(packet) {
+            return;
+        }
+        receiving.left -= 1;
+        self.waiting.remove(&order(left));
+        if left > 1 {
+            self.waiting.insert(order(left - 1));
+            return;
+        }
+        if receiving.again || !receiving.announced {
+            self.complete.insert(key);
+        }
+        self.receiving.remove(&key);
+        let ack = Segment::Ack { flow: flow.id };
+        self.packet(from, self.config.control, 0, ack, nic);
+        nic.received(flow.src, flow.id);
+    }
+}
+
+impl Transport for Phost {
+    type Header = Segment;
+    /// the time of a token
+    type Timer = ();
+    type Record = Done;
+
+    fn start<N: Nic<Phost>>(&mut self, flow: Flow, nic: &mut N) {
+        let dst = (nic.directory().address(flow.dst, 0))
+            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let (began, packets) = (nic.now(), flow.packets(self.config.mss));
+        let free = self.free(packets);
+        let void = began + self.config.slot * u64::from(free) + self.config.expiry;
+        let sending = Sending {
+            flow,
+            dst,
+            packets,
+            began,
+            left: packets,
+            tokens: (0..free).map(|packet| (void, packet, packet)).collect(),
+        };
+        self.sending.insert(flow.id, sending);
+        if free > 0 {
+            self.ready.insert((packets, began, flow.id));
+        }
+        let rts = Segment::Rts(Announced {
+            src: nic.host(),
+            id: flow.id,
+            size: flow.size,
+            began,
+        });
+        self.packet(dst, self.config.control, 0, rts, nic);
+        self.send(nic);
+    }
+
+    fn receive<N: Nic<Phost>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+        match packet.header {
+            Segment::Rts(flow) => {
+                let key = (flow.src, flow.id);
+                if self.complete.contains(&key) {
+                    return;
+                }
+                if !self.receiving.contains_key(&key) {
+                    self.announce(packet.src, flow, nic);
+                }
+                self.receiving.get_mut(&key).expect("it is there").announced = true;
+            }
+            Segment::Token {
+                flow,
+                number,
+                packet,
+                left,
+            } => {
+                let Some(sending) = self.sending.get_mut(&flow) else {
+                    return;
+                };
+                let void = nic.now() + self.config.expiry;
+                self.ready.remove(&(sending.left, sending.began, flow));
+                sending.left = left;
+                sending.tokens.push_back((void, number, packet));
+                self.ready.insert((left, sending.began, flow));
+                self.send(nic);
+            }
+            Segment::Data {
+                flow,
+                number,
+                packet: which,
+            } => self.arrive(packet.src, flow, (number, which), nic),
+            Segment::Ack { flow } => {
+                if let Some(sending) = self.sending.remove(&flow) {
+                    (self.ready).remove(&(sending.left, sending.began, flow));
+                    let done = Done {
+                        flow,
+                        size: sending.flow.size,
+                        fct: nic.now() - sending.began,
+                    };
+                    nic.record(|| done);
+                    nic.sent(sending.flow);
+                }
+            }
+        }
+    }
+
+    fn port_idle<N: Nic<Phost>>(&mut self, _: u32, nic: &mut N) {
+        self.busy = false;
+        self.send(nic);
+    }
+
+    fn timer<N: Nic<Phost>>(&mut self, _: (), nic: &mut N) {
+        // one that an RTS has made too late is void
+        if self.due == Some(nic.now()) {
+            self.token(nic);
+        }
+    }
+}

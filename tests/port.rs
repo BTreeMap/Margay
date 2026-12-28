@@ -350,3 +350,25 @@ fn marks_can_stop_before_the_last_hop() {
     assert_eq!(to_host(true), [0, 1 + MARKED]);
     assert_eq!(to_host(false), [0, 1]);
 }
+
+/// one packet of class 1 on the wire and two in the queue, and then one of class 0. it finds
+/// nothing in its class, and 3,000 bytes at the port
+#[test]
+fn marks_can_count_all_classes_of_a_port() {
+    let sent = |at| {
+        let queue = Queue {
+            marking: Some(Marking {
+                kmin: 2_999,
+                kmax: 2_999,
+                pmax: Marking::ALWAYS,
+                at,
+                last_hop: true,
+            }),
+            ..ROOM
+        };
+        let port = Port::new(0, LINK, &[queue; 2], Random::new(0, 0, 0));
+        all_at_once(port, &[(1, 1_000), (1, 1_000), (1, 1_000), (0, 1_000)])
+    };
+    assert_eq!(sent(MarkAt::Enqueue), [0, 3, 1, 2]);
+    assert_eq!(sent(MarkAt::Port), [0, 3 + MARKED, 1, 2]);
+}

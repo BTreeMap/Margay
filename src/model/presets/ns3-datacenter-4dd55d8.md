@@ -40,4 +40,5 @@ Read on 2026-12-26 for ABM: `src/traffic-control/model/gen-queue-disc.cc`, `src/
 | `TCP`, `mss` and `header` | 1,400 and 66 bytes | `PACKET_SIZE`. PPP, IPv4, and TCP with timestamps |
 | `TCP`, `initial_window` | 46 segments | `InitialCwnd` is 55, but the window in the SYN ACK is 65,535 bytes at most. The first ACK lifts that |
 | `TCP`, minimum RTO | 10 ms | `rto` |
+| `TCP`, `recovery` | `Sack` | `TcpTxBuffer`, which counts what has arrived after a segment |
 | `TCP`, `class` | 1, and 0 for ACKs | `priority` of the applications |

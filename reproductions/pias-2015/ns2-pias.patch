@@ -1,0 +1,64 @@
+diff --git a/Makefile.in b/Makefile.in
+index 3875242..4884a36 100644
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -216,7 +216,7 @@ OBJ_CC = \
+         dccp/dccp_tfrc.o \
+ 	tools/integrator.o tools/queue-monitor.o \
+ 	tools/flowmon.o tools/loss-monitor.o \
+-	queue/queue.o queue/drop-tail.o \
++	queue/queue.o queue/drop-tail.o queue/priority.o \
+ 	adc/simple-intserv-sched.o queue/red.o \
+ 	queue/semantic-packetqueue.o queue/semantic-red.o \
+ 	tcp/ack-recons.o \
+diff --git a/queue/drop-tail.h b/queue/drop-tail.h
+index b82f7e5..6f3a06c 100644
+--- a/queue/drop-tail.h
++++ b/queue/drop-tail.h
+@@ -110,7 +110,7 @@ class DropTail : public Queue {
+ 
+ 
+ 	unsigned int sq_limit_;
+-	unordered_map<size_t, int> sq_counts_;
++	std::unordered_map<size_t, int> sq_counts_;
+ 	std::queue<size_t> sq_queue_;
+ 
+ };
+diff --git a/tcp/tcp-full.cc b/tcp/tcp-full.cc
+--- a/tcp/tcp-full.cc
++++ b/tcp/tcp-full.cc
+@@ -158,6 +158,7 @@
+ 	delay_bind_init_one("prio_cap4"); //Shuang
+ 	delay_bind_init_one("prio_cap5"); //Shuang
+ 	delay_bind_init_one("prio_cap6"); //Shuang
++	delay_bind_init_one("prob_cap_");
+ 	delay_bind_init_one("deadline"); //Shuang
+ 	delay_bind_init_one("early_terminated_"); //Shuang
+ 
+diff --git a/tcp/tcp.h b/tcp/tcp.h
+index 5c7804d..c10848d 100644
+--- a/tcp/tcp.h
++++ b/tcp/tcp.h
+@@ -6,6 +6,9 @@
+ 
+ //class EventTrace;
+ 
++/* what the rest of ns-2.35 calls the int that is here */
++typedef int seq_t;
++
+ struct hdr_tcp {
+ #define NSA 3
+ 	double ts_;             /* time packet generated (at source) */
+@@ -195,7 +198,11 @@ virtual void output(int seqno, int reason = 0);
+ 	void ecn(int seqno);		/* react to quench */
+ 	virtual void set_initial_window();	/* set IW */
+ 	double initial_window();		/* what is IW? */
+-	void reset();
++public:
++	virtual void reset();
++	int is_closed() { return closed_; }
++	void clr_closed() { closed_ = 0; }
++protected:
+ 	void newack(Packet*);
+ 	void finish(); /* called when the connection is terminated */
+ 	int network_limited();	/* Sending limited by network? */

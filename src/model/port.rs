@@ -191,6 +191,8 @@ pub enum MarkAt {
     Enqueue,
     /// what the packet leaves behind, as Ultra Ethernet
     Dequeue,
+    /// what the packet finds in all classes together: ECN per port, not per queue
+    Port,
 }
 
 /// packet trimming: a packet that does not fit is cut to its header
@@ -489,7 +491,7 @@ impl<P> Port<P> {
             out.lost(|| Loss::Trimmed { dst: to, src: from });
         }
         let found = self.found(now, packet.class);
-        self.mark(MarkAt::Enqueue, found, &mut packet);
+        self.mark(now, MarkAt::Enqueue, found, &mut packet);
         let (_, queue, held) = &mut self.queues[usize::from(packet.class)];
         *held += u64::from(packet.bytes);
         queue.push_back(packet);
@@ -536,7 +538,7 @@ impl<P> Port<P> {
         if let Some(mut packet) = discipline.next(queue) {
             *held -= u64::from(packet.bytes);
             let left = *held;
-            self.mark(MarkAt::Dequeue, left, &mut packet);
+            self.mark(now, MarkAt::Dequeue, left, &mut packet);
             self.transmit(now, packet, out);
             if self.queue_length() > 0 {
                 self.arm(now, out);
@@ -855,14 +857,23 @@ impl<P> Port<P> {
         queued + if on_wire { u64::from(bytes) } else { 0 }
     }
 
-    /// marks `packet` if its class marks at this moment and `bytes` are enough
+    /// marks `packet` if its class marks at this moment and `bytes`, those of its class, or
+    /// those of the port are enough
     #[inline(always)]
-    fn mark(&mut self, at: MarkAt, bytes: u64, packet: &mut Packet<P>) {
+    fn mark(&mut self, now: Time, at: MarkAt, bytes: u64, packet: &mut Packet<P>) {
         let (class, ..) = &self.queues[usize::from(packet.class)];
         let Some(marking) = class.marking else {
             return;
         };
-        let here = marking.at == at && (marking.last_hop || !self.faces_host);
+        let bytes = if marking.at == at {
+            bytes
+        } else if marking.at == MarkAt::Port && at == MarkAt::Enqueue {
+            let (until, _, on_wire) = self.leaving;
+            self.queue_length() + if now < until { on_wire.into() } else { 0 }
+        } else {
+            return;
+        };
+        let here = marking.last_hop || !self.faces_host;
         if here && packet.ecn == Ecn::Ect && self.marks(marking, bytes) {
             packet.ecn = Ecn::Ce;
             self.counters.marked += 1;

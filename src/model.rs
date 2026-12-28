@@ -3,8 +3,10 @@
 pub mod app;
 mod buffer;
 mod cbfc;
+pub mod dcpim;
 mod directory;
 pub mod expresspass;
+pub mod fastpass;
 mod fat_tree;
 mod format;
 pub mod homa;
@@ -15,6 +17,7 @@ mod network;
 mod ocs;
 pub mod open_loop;
 mod packet;
+pub mod phost;
 mod port;
 pub mod presets;
 pub mod program;
@@ -35,8 +38,10 @@ pub mod workload;
 pub use app::{Application, Host, RingAllReduce};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
+pub use dcpim::Dcpim;
 pub use directory::{Directory, HostId};
 pub use expresspass::ExpressPass;
+pub use fastpass::Fastpass;
 pub use fat_tree::FatTree;
 pub use format::FormatError;
 pub use homa::Homa;
@@ -47,6 +52,7 @@ pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, 
 pub use ocs::{Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
+pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, Speed, Trimming, WhileDown, cable,

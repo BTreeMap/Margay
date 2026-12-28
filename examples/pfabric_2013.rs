@@ -1,26 +1,42 @@
-//! flow completion times under pFabric (Alizadeh et al., SIGCOMM 2013) on 144 hosts:
-//!   cargo run --release --features mimalloc --example pfabric_2013 -- [workload=web-search] [load=600] [scheme=pfabric] [ms=100] [incast=N,BYTES] [host=2500] [window=15] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
-//! flows of the workload, web-search or data-mining, arrive as a Poisson process at `load`
+//! flow completion times on 144 hosts under pFabric (Alizadeh et al., SIGCOMM 2013), pHost (Gao
+//! et al., CoNEXT 2015), PIAS (Bai et al., NSDI 2015) and dcPIM (Cai et al., SIGCOMM 2022):
+//!   cargo run --release --features mimalloc --example pfabric_2013 -- [paper=pfabric-2013] [scheme=pfabric] [workload=web-search] [load=600] [ms=100] [permutation=0] [incast=N,BYTES] [host=NS] [window=23] [probe=5] [queue=BYTES] [seed=1] [threads=1] [until=0] [flows=FILE] [write=FILE] [each=0]
+//! flows of the workload, web-search, data-mining or imc10, arrive as a Poisson process at `load`
 //! thousandths of the hosts' links for `ms` milliseconds, and all run to their end. with
-//! `incast` N flows of BYTES go to one host at once in their place. `scheme` is pfabric,
-//! dctcp, or ideal: a central scheduler that gives both ends of a flow to the one with the
-//! least left (the paper's Algorithm 1). `host` is the delay in a host, in ns each time a
-//! packet enters or leaves it, and `window` the most packets in flight, 0 for no limit.
-//! prints which part of the packets that hosts sent was dropped at the last hop and before,
-//! and when the last flow ended. then the flow completion time (FCT) over that of the flow
-//! alone: the mean of all flows, the mean and the 99th percentile up to 100 kB, and the mean
-//! above 10 MB. `until` ends the run after so many ms, 0 when all flows have ended, and the
-//! numbers are of the flows that have. `each=1` first prints the FCT of each flow in ns, or 0. `write`
-//! puts the flows into FILE and `flows` takes them from there, a line
+//! `permutation=1` each host sends to one other. with `incast` N flows of BYTES go to one host
+//! at once in their place.
+//! `paper` has the network and the parameters: pfabric-2013, phost-2015, pias-2015 or
+//! dcpim-2022. `scheme` is pfabric, phost, fastpass, dcpim, dctcp or pias, or las, which is
+//! pFabric by the bytes that a flow has sent, or ideal: a central scheduler that gives both
+//! ends of a flow to the one with the least left (Algorithm 1 of the pFabric paper).
+//! `host` is the delay in a host, in ns each time a packet enters or leaves it, `window` the
+//! most packets that pFabric and DCTCP have in flight, 0 for no limit, `probe` the timeouts in
+//! a row after which pFabric is in probe mode, 0 for never, and `queue` the bytes that a queue
+//! holds, but not under DCTCP and PIAS. prints the packets dropped in the queues of the hosts,
+//! in the fabric and at the last hop, as the part of all bytes that they are too, and when the
+//! last flow ended. then the flow completion time (FCT) over that of the flow alone: the mean
+//! of all flows, the mean and the 99th percentile up to 100 kB, and the mean above 10 MB.
+//! `until` ends the run after so many ms, 0 when all flows have ended, and the numbers are of
+//! the flows that have. `each=1` first prints the FCT of each flow in ns, or 0. `write` puts
+//! the flows into FILE and `flows` takes them from there, a line
 //! `id seconds 0 0 packets 0 0 from to` per flow, as YAPS reads them
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::presets::dcpim_2022::{self, DCPIM};
 use margay::model::presets::pfabric_2013::{
     DATA_MINING, DCTCP, DCTCP_QUEUE, DELAYS, PFABRIC, QUEUE, SHAPE, SPEEDS, WEB_SEARCH,
 };
-use margay::model::tcp::{self, Algorithm, Config, Tcp};
+use margay::model::presets::phost_2015::{self, IMC10};
+use margay::model::presets::pias_2015;
+use margay::model::tcp::{self, Algorithm, Config, Rank, Tcp};
 use margay::model::workload::{Arrival, poisson};
-use margay::model::{Flow, LeafSpine, Link, Multipath, Network, Queue, Record, Speed};
+use margay::model::{
+    Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Phost, Queue, Random,
+    Record, Speed, Transport,
+};
+use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
@@ -28,18 +44,87 @@ type Fail = Box<dyn Error>;
 const MSS: u64 = 1_460;
 const HEADER: u64 = 40;
 
+/// of a link to a host and of one between switches, of a cable, and in a host each time a
+/// packet enters or leaves it
+#[derive(Clone, Copy)]
+struct Fabric {
+    edge: Speed,
+    core: Speed,
+    cable: Duration,
+    host: Duration,
+}
+
+/// what a paper simulates
+struct Paper {
+    fabric: Fabric,
+    /// bytes, of any scheme but the two that follow
+    queue: u64,
+    pfabric: (Config, Queue),
+    dctcp: (Config, Queue),
+}
+
+fn paper(name: &str) -> Option<Paper> {
+    let pfabric = Paper {
+        fabric: Fabric {
+            edge: Speed::gbps(SPEEDS.0),
+            core: Speed::gbps(SPEEDS.1),
+            cable: DELAYS.0,
+            host: DELAYS.1,
+        },
+        queue: QUEUE.size,
+        pfabric: (PFABRIC, QUEUE),
+        dctcp: (DCTCP, DCTCP_QUEUE),
+    };
+    Some(match name {
+        "pfabric-2013" => pfabric,
+        "phost-2015" => Paper {
+            fabric: Fabric {
+                host: Duration::ZERO,
+                ..pfabric.fabric
+            },
+            pfabric: (phost_2015::PFABRIC, QUEUE),
+            ..pfabric
+        },
+        "pias-2015" => Paper {
+            fabric: Fabric {
+                host: pias_2015::HOST,
+                ..pfabric.fabric
+            },
+            queue: pias_2015::PFABRIC_QUEUE.size,
+            pfabric: (pias_2015::PFABRIC, pias_2015::PFABRIC_QUEUE),
+            dctcp: (pias_2015::DCTCP, pias_2015::QUEUE),
+        },
+        "dcpim-2022" => Paper {
+            fabric: Fabric {
+                edge: dcpim_2022::SPEEDS.0,
+                core: dcpim_2022::SPEEDS.1,
+                cable: dcpim_2022::DELAY,
+                host: Duration::ZERO,
+            },
+            queue: dcpim_2022::QUEUE,
+            ..pfabric
+        },
+        _ => return None,
+    })
+}
+
 /// the FCT of a flow alone: its bytes at the host's speed, and then the last packet over the
 /// other links and its ACK back
-fn alone(flow: &Arrival, host: Duration) -> Duration {
-    let (edge, core) = (Speed::gbps(SPEEDS.0), Speed::gbps(SPEEDS.1));
+fn alone(flow: &Arrival, fabric: Fabric) -> Duration {
+    let Fabric {
+        edge,
+        core,
+        cable,
+        host,
+    } = fabric;
     let packets = flow.size.div_ceil(MSS);
     let last = flow.size - (packets - 1) * MSS + HEADER;
     // the last packet waits behind a full one where it is shorter
     let full = if packets > 1 { MSS + HEADER } else { last };
     let mut time = edge.time(flow.size + packets * HEADER + full) + edge.time(2 * HEADER);
-    time = time + (DELAYS.0 + host) * 4;
+    time = time + (cable + host) * 4;
     if flow.src / SHAPE.2 != flow.dst / SHAPE.2 {
-        time = time + core.time(2 * full) + core.time(2 * HEADER) + DELAYS.0 * 4;
+        time = time + core.time(2 * full) + core.time(2 * HEADER) + cable * 4;
     }
     time
 }
@@ -48,8 +133,8 @@ fn alone(flow: &Arrival, host: Duration) -> Duration {
 type Fcts = Vec<Option<Duration>>;
 
 /// FCTs when at every moment the flows with the least left have both their hosts' links
-fn ideal(flows: &[Arrival], host: Duration) -> Fcts {
-    let edge = Speed::gbps(SPEEDS.0);
+fn ideal(flows: &[Arrival], fabric: Fabric) -> Fcts {
+    let edge = fabric.edge;
     let wire = |flow: &Arrival| edge.time(flow.size + flow.size.div_ceil(MSS) * HEADER);
     let mut fct = vec![None; flows.len()];
     // what is left of each flow, as time at full speed, and its number
@@ -81,7 +166,7 @@ fn ideal(flows: &[Arrival], host: Duration) -> Fcts {
         active.retain(|(left, id)| {
             if *left == Duration::ZERO {
                 let flow = &flows[*id];
-                fct[*id] = Some((now - flow.at) + (alone(flow, host) - wire(flow)));
+                fct[*id] = Some((now - flow.at) + (alone(flow, fabric) - wire(flow)));
             }
             *left > Duration::ZERO
         });
@@ -93,56 +178,69 @@ fn ideal(flows: &[Arrival], host: Duration) -> Fcts {
     fct
 }
 
-/// FCTs in a network under `config` with `queue` at every port, and how many percent of the
-/// packets that hosts sent were dropped at the last hop and before it
-fn simulate(
+/// packets, and percent of all bytes: in hosts, in the fabric and at the last hop
+type Dropped = [(u64, f64); 3];
+
+/// FCTs in a network with `transport` at each host and `queues` at every port, and what was
+/// dropped. `ended` takes the flow and its FCT out of a record
+fn simulate<T>(
     flows: &[Arrival],
-    (config, queue): (Config, Queue),
-    host: Duration,
+    (transport, arbiter, queues): (impl Fn(u32) -> T, Option<T>, &[Queue]),
+    ended: impl Fn(T::Record) -> Option<(u32, Duration)>,
+    net: Fabric,
     (seed, threads, until): (u64, usize, Time),
-) -> Result<(Fcts, (f64, f64)), Fail> {
-    let link = |gbps, delay| Link::new(Speed::gbps(gbps), delay);
+) -> Result<(Fcts, Dropped), Fail>
+where
+    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
+{
     let links = (
         Duration::ZERO,
-        link(SPEEDS.0, DELAYS.0 + host),
-        link(SPEEDS.1, DELAYS.0),
+        Link::new(net.edge, net.cable + net.host),
+        Link::new(net.core, net.cable),
     );
     let mut network = Network::new(seed);
     network.multipath(Multipath::RoundRobin);
-    let fabric = LeafSpine::new(&mut network, SHAPE, links, (&[queue], &[queue]), |_| {
-        (Tcp::new(config, Algorithm::RENO), ())
+    let fabric = LeafSpine::new(&mut network, SHAPE, links, (queues, queues), |host| {
+        (transport(host), ())
     })?;
+    if let Some(arbiter) = arbiter {
+        network.host(fabric.leaves[0], links.1, (queues, queues), arbiter, ())?;
+    }
     for (id, flow) in (0..).zip(flows) {
         let Arrival { at, src, dst, size } = *flow;
         let dst = fabric.hosts[dst as usize];
         network.start(at, fabric.hosts[src as usize], Flow { dst, id, size })?;
     }
-    let (inputs, _) = network.build()?;
+    let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, threads);
-    let mut fcts = vec![None; flows.len()];
+    let (mut fcts, mut dropped) = (vec![None; flows.len()], [(0, 0); 3]);
     let mut trace = Vec::new();
     run.run(until, &mut trace)?;
-    for (_, _, record) in trace {
-        if let Record::Transport(tcp::Record::Done { flow, fct, .. }) = record {
-            fcts[flow as usize] = Some(fct);
-        }
-    }
-    let (mut sent, mut dropped) = (0, (0, 0));
-    for node in run.nodes() {
-        for port in node.ports() {
-            let counters = port.counters();
-            if node.host().is_some() {
-                sent += counters.packets;
-            } else if port.faces_host() {
-                dropped.0 += counters.dropped;
-            } else {
-                dropped.1 += counters.dropped;
+    for (_, node, record) in trace {
+        match record {
+            Record::Transport(record) => {
+                if let Some((flow, fct)) = ended(record) {
+                    fcts[flow as usize] = Some(fct);
+                }
             }
+            Record::Loss(Loss::Dropped { dst, bytes, .. }) => {
+                let last = nodes.switches[dst.switch as usize][dst.port as usize];
+                let place = match run.node(node).host() {
+                    Some(_) => 0,
+                    None => 1 + usize::from(node == last),
+                };
+                dropped[place].0 += 1;
+                dropped[place].1 += u64::from(bytes);
+            }
+            _ => {}
         }
     }
+    let ports = nodes.hosts.iter().flat_map(|host| run.node(*host).ports());
+    let sent: u64 = ports.map(|port| port.counters().bytes).sum();
+    let all = (sent + dropped[0].1).max(1);
     eprintln!("{} events", run.events());
-    let share = |dropped: u64| 100.0 * dropped as f64 / sent.max(1) as f64;
-    Ok((fcts, (share(dropped.0), share(dropped.1))))
+    let percent = |(packets, bytes)| (packets, 100.0 * bytes as f64 / all as f64);
+    Ok((fcts, dropped.map(percent)))
 }
 
 fn read(text: &str) -> Result<Vec<Arrival>, Fail> {
@@ -165,36 +263,30 @@ fn read(text: &str) -> Result<Vec<Arrival>, Fail> {
 }
 
 fn main() -> Result<(), Fail> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let known = [
-        "workload", "load", "scheme", "ms", "incast", "host", "window", "seed", "threads", "until",
-        "flows", "write", "each",
-    ];
-    let mut given = Vec::new();
-    for argument in &arguments {
-        match argument
-            .split_once('=')
-            .filter(|(key, _)| known.contains(key))
-        {
-            Some(pair) => given.push(pair),
-            None => return Err(format!("{argument}: not one of {}", known.join("=, ")).into()),
-        }
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let options = Options::new(
+        &words,
+        "paper workload load scheme ms permutation incast host window probe queue seed threads until \
+         flows write each",
+    )?;
+    let name = options.word("paper").unwrap_or("pfabric-2013");
+    let paper = paper(name).ok_or_else(|| {
+        format!("paper={name}: pfabric-2013, phost-2015, pias-2015 or dcpim-2022")
+    })?;
+    let mut fabric = paper.fabric;
+    if options.word("host").is_some() {
+        fabric.host = Duration::from_ns(options.number("host", 0)?);
     }
-    let text = |name: &str| {
-        given
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| *value)
-    };
-    let option = |name: &str, default: u64| text(name).map_or(Ok(default), str::parse);
-    let host = Duration::from_ns(option("host", DELAYS.1.as_ps() / 1_000)?);
-    let seed = option("seed", 1)?;
-    let sizes = match text("workload").unwrap_or("web-search") {
+    let seed = options.number("seed", 1)?;
+    let sizes = match options.word("workload").unwrap_or("web-search") {
         "web-search" => WEB_SEARCH,
         "data-mining" => DATA_MINING,
-        other => return Err(format!("workload={other}: web-search or data-mining").into()),
+        "imc10" => IMC10,
+        other => {
+            return Err(format!("workload={other}: web-search, data-mining or imc10").into());
+        }
     };
-    let flows = match (text("flows"), text("incast")) {
+    let flows = match (options.word("flows"), options.word("incast")) {
         (Some(file), _) => read(&std::fs::read_to_string(file)?)?,
         (None, Some(incast)) => {
             let (count, bytes) = incast.split_once(',').ok_or("incast=N,BYTES")?;
@@ -203,16 +295,24 @@ fn main() -> Result<(), Fail> {
             from.map(|src| Arrival { at, src, dst, size }).collect()
         }
         (None, None) => {
-            let until = Time::ZERO + Duration::from_ms(option("ms", 100)?);
-            let rate = (SPEEDS.0 * 1_000_000_000, option("load", 600)? as u32);
+            let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
+            let rate = (
+                8_000_000_000_000 / fabric.edge.byte().as_ps(),
+                options.number("load", 600)? as u32,
+            );
             let mut flows = poisson(seed, SHAPE.0 * SHAPE.2, sizes, rate, until);
+            let permutation = options.number("permutation", 0)? > 0;
             for flow in &mut flows {
                 flow.size = flow.size.div_ceil(MSS) * MSS;
+                if permutation {
+                    // in the next rack but one, or the next
+                    flow.dst = (flow.src + SHAPE.2 + 1) % (SHAPE.0 * SHAPE.2);
+                }
             }
             flows
         }
     };
-    if let Some(file) = text("write") {
+    if let Some(file) = options.word("write") {
         let lines = flows.iter().enumerate().map(|(id, flow)| {
             let Arrival { at, src, dst, size } = flow;
             let seconds = format!(
@@ -226,24 +326,90 @@ fn main() -> Result<(), Fail> {
     }
     let window = |config: Config| -> Result<Config, Fail> {
         let least = config.receive_window.unwrap_or(0);
-        let window = option("window", least.into())? as u32;
+        let window = options.number("window", least.into())? as u32;
+        let probe = options.number("probe", config.probe_after.unwrap_or(0).into())? as u32;
         Ok(Config {
             receive_window: Some(window).filter(|window| *window > 0),
+            probe_after: Some(probe).filter(|probe| *probe > 0),
             ..config
         })
     };
-    let until = match option("until", 0)? {
+    let until = match options.number("until", 0)? {
         0 => Time::MAX,
         ms => Time::ZERO + Duration::from_ms(ms),
     };
-    let run = (seed, option("threads", 1)? as usize, until);
-    let (fcts, dropped) = match text("scheme").unwrap_or("pfabric") {
-        "pfabric" => simulate(&flows, (window(PFABRIC)?, QUEUE), host, run)?,
-        "dctcp" => simulate(&flows, (window(DCTCP)?, DCTCP_QUEUE), host, run)?,
-        "ideal" => (ideal(&flows, host), (0.0, 0.0)),
-        other => return Err(format!("scheme={other}: pfabric, dctcp or ideal").into()),
+    let run = (seed, options.number("threads", 1)? as usize, until);
+    let size = options.number("queue", paper.queue)?;
+    let tcp = |config: Config, queue| {
+        let queues = vec![queue; config.demotion.len() + 1];
+        let ended = |record| match record {
+            tcp::Record::Done { flow, fct, .. } => Some((flow, fct)),
+            _ => None,
+        };
+        let tcp = Tcp::new(config, Algorithm::RENO);
+        let tcp = |_| tcp.clone();
+        simulate(&flows, (tcp, None, &queues), ended, fabric, run)
     };
-    if option("each", 0)? > 0 {
+    let (fcts, dropped) = match options.word("scheme").unwrap_or("pfabric") {
+        "pfabric" => {
+            let (config, queue) = paper.pfabric;
+            tcp(window(config)?, Queue { size, ..queue })?
+        }
+        "las" => {
+            let config = Config {
+                rank: Rank::Las,
+                ..paper.pfabric.0
+            };
+            tcp(
+                window(config)?,
+                Queue {
+                    size,
+                    ..paper.pfabric.1
+                },
+            )?
+        }
+        "dctcp" => tcp(window(paper.dctcp.0)?, paper.dctcp.1)?,
+        "pias" => {
+            let thresholds = match options.word("workload") {
+                Some("data-mining") => &pias_2015::DATA_MINING,
+                _ => &pias_2015::WEB_SEARCH,
+            };
+            let load = options.number("load", 600)?.clamp(500, 900);
+            let config = Config {
+                demotion: &thresholds[(load as usize - 450) / 100],
+                ..pias_2015::DCTCP
+            };
+            tcp(window(config)?, pias_2015::QUEUE)?
+        }
+        "phost" => {
+            let phost = |_| Phost::new(phost_2015::phost(fabric.edge));
+            let queues = [Queue::new(size); 3];
+            let ended = |done: margay::model::phost::Done| Some((done.flow, done.fct));
+            simulate(&flows, (phost, None, &queues), ended, fabric, run)?
+        }
+        "fastpass" => {
+            let config = phost_2015::fastpass(fabric.edge);
+            let endpoint = |_| Fastpass::endpoint(config, HostId(SHAPE.0 * SHAPE.2));
+            let arbiter = Some(Fastpass::arbiter(config));
+            let queues = [Queue::new(size); 2];
+            let ended = |done: margay::model::fastpass::Done| Some((done.flow, done.fct));
+            simulate(&flows, (endpoint, arbiter, &queues), ended, fabric, run)?
+        }
+        "dcpim" => {
+            let dcpim = |host| Dcpim::new(DCPIM, Random::new(seed, host, 0));
+            let queues = [Queue::new(size); 7];
+            let ended = |done: margay::model::dcpim::Done| Some((done.flow, done.fct));
+            simulate(&flows, (dcpim, None, &queues), ended, fabric, run)?
+        }
+        "ideal" => (ideal(&flows, fabric), Dropped::default()),
+        other => {
+            return Err(format!(
+                "scheme={other}: pfabric, las, phost, fastpass, dcpim, dctcp, pias or ideal"
+            )
+            .into());
+        }
+    };
+    if options.number("each", 0)? > 0 {
         for (id, fct) in fcts.iter().enumerate() {
             println!("{id} {}", fct.map_or(0, |fct| fct.as_ps() / 1_000));
         }
@@ -255,10 +421,9 @@ fn main() -> Result<(), Fail> {
     if until == Time::MAX && ended.len() < flows.len() {
         return Err(of.into());
     }
-    println!(
-        "dropped {:.2}% at the last hop and {:.2}% before",
-        dropped.0, dropped.1
-    );
+    let [hosts, switches, last] =
+        dropped.map(|(packets, percent)| format!("{packets} packets ({percent:.2}% of all bytes)"));
+    println!("dropped {hosts} in hosts, {switches} in the fabric and {last} at the last hop");
     let Some(last) = ended.iter().map(|(flow, fct)| flow.at + *fct).max() else {
         println!("{of}");
         return Ok(());
@@ -266,7 +431,7 @@ fn main() -> Result<(), Fail> {
     let slowdown = |least: u64, most: u64| {
         let mut slowdowns: Vec<f64> = (ended.iter())
             .filter(|(flow, _)| flow.size > least && flow.size <= most)
-            .map(|(flow, fct)| fct.as_ps() as f64 / alone(flow, host).as_ps() as f64)
+            .map(|(flow, fct)| fct.as_ps() as f64 / alone(flow, fabric).as_ps() as f64)
             .collect();
         slowdowns.sort_by(f64::total_cmp);
         slowdowns
