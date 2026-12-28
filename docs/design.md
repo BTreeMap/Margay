@@ -17,7 +17,7 @@ The state of a simulation is divided into nodes: hosts, switches and optical cir
 
 The kernel does not call a node once per event. It visits the node, and hands over all messages and inputs that can still reach it up to some time. The node does everything that is due up to that time, in the order that suits it, and says when it next has something to do. While it does so it can change its own state, send messages and write trace records, and nothing else. One rule keeps the outcome independent of the visits: 2 visits in a row must do what a single one does that goes as far.
 
-A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb/s gets hundreds of packets in the time that light takes to its neighbors. With all of them at hand, it can serve one output port after the other while the state of that port is in a register or in the L1 cache, sort 12 packets per port where a global queue sorts thousands of events, and skip work that cannot matter. With one event per call it can do none of this.
+A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb/s gets hundreds of packets in the time that light takes to its neighbors. With all of them at hand, it can serve one output port after the other while the state of that port is in a register or in the L1 cache, sort 18 packets per port where a global queue sorts thousands of events, and skip work that cannot matter. With one event per call it can do none of this.
 
 Most nodes do not need that freedom. The trait `Handler` has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. All hosts are written this way.
 
@@ -45,6 +45,8 @@ Where hosts take microseconds to act on a packet, the way from a leaf to a spine
 
 Nodes with nothing to do are not visited, and passes without any visit are skipped. Each node has room for the messages of the next 8 to 64 passes, by the delay of its links. What is further ahead, such as packets on a very long or slow link, waits in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost does not grow with the number of entries.
 
+The bound on each node comes from distances in the graph, as in [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) and Ayani (1989). [proof.md](proof.md#the-argument) has the argument. Optimistic execution would remove the need for lookahead, but every model would have to save and restore its state.
+
 ### The order of a pass
 
 A message costs little if it is read while it is still in the cache. So a pass goes from a node straight to those that it sends to: in a leaf-spine network it visits a leaf, then the hosts of that leaf, and so on for all leaves, and then the spines. It begins with the leaves because then only they have messages to keep for the next pass. With the hosts first, the hosts would have some as well. A visit writes what it sends to the memory that was read last.
@@ -52,8 +54,6 @@ A message costs little if it is read while it is still in the cache. So a pass g
 ### Threads
 
 A thread owns whole racks, or whole pods if there are enough of them, and a share of the spines. What it sends to a node of another thread it keeps in a list of its own, and hands over the whole list when that node is due. So no thread writes to memory that another one uses, and lists change hands only where threads meet. In a leaf-spine network that is twice in a pass, before the racks and before the spines, or once if the way to a spine and back takes at least 2 steps.
-
-The bound on each node comes from distances in the graph, as in [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) and Ayani (1989). [proof.md](proof.md#the-argument) has the argument. Optimistic execution would remove the need for lookahead, but every model would have to save and restore its state.
 
 ## Models
 

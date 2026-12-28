@@ -6,7 +6,7 @@
 
 use super::bounds::{Bounds, END};
 use super::calendar::Calendar;
-use super::cells::{Cells, NEVER, Packed, Visit};
+use super::cells::{Cells, Mail, NEVER, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
@@ -440,10 +440,11 @@ impl<N: Node> Crew<N> {
         let _lost = Lost(&shared.barrier);
         let bounds = self.out.cells.calendar.bounds;
         let (mut pass, mut round) = (shared.turn().pass.unwrap_or(0), 0);
+        let mut mail: Vec<_> = (0..shared.threads).map(|_| Mail::default()).collect();
         loop {
             self.out.cells.turn(pass);
             self.report(pass, &mut lock(&shared.report));
-            self.post((round, 0), thread, shared);
+            self.post((round, 0), thread, shared, &mut mail);
             if !shared.barrier.wait(|| shared.decide(bounds)) {
                 return;
             }
@@ -465,7 +466,7 @@ impl<N: Node> Crew<N> {
             }
             self.visit_all(0, turn.until);
             for phase in 1..phases as u32 {
-                self.post((round, phase), thread, shared);
+                self.post((round, phase), thread, shared, &mut mail);
                 if !shared.barrier.wait(|| ()) {
                     return;
                 }
@@ -477,23 +478,32 @@ impl<N: Node> Crew<N> {
         }
     }
 
-    /// hands over what other threads need for this phase
-    fn post(&mut self, (round, phase): (usize, u32), thread: usize, shared: &Shared<N>) {
+    /// hands over what other threads need for this phase. `mail`: empty, one for each of them
+    fn post(
+        &mut self,
+        (round, phase): (usize, u32),
+        thread: usize,
+        shared: &Shared<N>,
+        mail: &mut [MailOf<N>],
+    ) {
         let mut from = 0;
         let Outbox { cells, bodies, .. } = &mut self.out;
-        while let Some((place, packed)) = cells.hand_over(phase, from, bodies) {
+        while let Some(place) = cells.away(phase, from) {
             from = place + 1;
             let (to, there) = self.away[place as usize - self.seats.len()];
-            lock(shared.mail(round, (thread, to as usize))).push((there, packed));
+            cells.hand_over((place, there), &mut mail[to as usize], bodies);
+        }
+        for (to, mail) in mail.iter_mut().enumerate() {
+            // what is there has been read, and leaves its memory
+            std::mem::swap(mail, &mut lock(shared.mail(round, (thread, to))));
         }
     }
 
     /// takes in what other threads have posted for this one
     fn collect(&mut self, round: usize, thread: usize, shared: &Shared<N>) {
+        let Outbox { cells, bodies, .. } = &mut self.out;
         for from in 0..shared.threads {
-            for (place, packed) in lock(shared.mail(round, (from, thread))).drain(..) {
-                self.out.cells.take_over(place, packed);
-            }
+            cells.take_over(&mut lock(shared.mail(round, (from, thread))), bodies);
         }
     }
 
@@ -596,15 +606,14 @@ impl<N: Node> Report<N> {
     }
 }
 
-/// from one thread to another: messages for parts there, by place
-type Mail<N> = Mutex<Vec<(u32, Packed<<N as Node>::Message, <N as Node>::Body>)>>;
+type MailOf<N> = Mail<<N as Node>::Message, <N as Node>::Body>;
 
 struct Shared<N: Node> {
     threads: usize,
     barrier: Barrier,
     /// for rounds with an even number and the others: a thread may post for the next while
     /// another collects
-    mail: [Vec<Mail<N>>; 2],
+    mail: [Vec<Mutex<MailOf<N>>>; 2],
     /// `Turn`, with `u64::MAX` for none
     pass: AtomicU64,
     until: AtomicU64,
@@ -614,7 +623,7 @@ struct Shared<N: Node> {
 }
 
 impl<N: Node> Shared<N> {
-    fn mail(&self, round: usize, (from, to): (usize, usize)) -> &Mail<N> {
+    fn mail(&self, round: usize, (from, to): (usize, usize)) -> &Mutex<MailOf<N>> {
         &self.mail[round % 2][to * self.threads + from]
     }
 
@@ -653,7 +662,7 @@ fn together<N>(
     N::Record: Send,
 {
     let threads = crews.len();
-    let mail = |_| Mutex::new(Vec::new());
+    let mail = |_| Mutex::new(Mail::default());
     let shared = Shared {
         threads,
         barrier: Barrier::new(threads),

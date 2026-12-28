@@ -314,7 +314,31 @@ struct Class {
     packets: VecDeque<Queued>,
     /// their bytes
     bytes: u64,
+    /// no packet is marked that finds fewer bytes than this as it is queued, and none that
+    /// leaves fewer behind
+    unmarked: (u64, u64),
     config: Queue,
+}
+
+impl Class {
+    fn new(config: &Queue) -> Class {
+        let never = u64::MAX;
+        let unmarked = config.marking.map_or((never, never), |marking| {
+            let above = marking.kmin.saturating_add(1);
+            match marking.at {
+                MarkAt::Enqueue => (above, never),
+                MarkAt::Dequeue => (never, above),
+                // what the class has does not say it
+                MarkAt::Port => (0, never),
+            }
+        });
+        Class {
+            packets: VecDeque::new(),
+            bytes: 0,
+            unmarked,
+            config: *config,
+        }
+    }
 }
 
 /// puts packets on the wire, one at a time. in the order of the fields: what every packet
@@ -457,11 +481,6 @@ impl Port {
             "a class with a shaper does not trim"
         );
         let scheduler = Scheduler::new(queues);
-        let class = |config: &Queue| Class {
-            packets: VecDeque::new(),
-            bytes: 0,
-            config: *config,
-        };
         let tx = Transmitter {
             free_at: Time::ZERO,
             until: Time::ZERO,
@@ -481,7 +500,7 @@ impl Port {
             waiting: 0,
             held: scheduler.as_ref().map_or(0, Scheduler::shaped),
             queued: 0,
-            queues: queues.iter().map(class).collect(),
+            queues: queues.iter().map(Class::new).collect(),
             rare: scheduler.map(|scheduler| {
                 Box::new(Rare {
                     scheduler: Some(scheduler),
@@ -546,8 +565,10 @@ impl Port {
         if self.down().is_some_and(|down| down.drops(now)) {
             return self.lose(now, (packet, headers), out);
         }
-        let plain = self.queues[usize::from(class)].config.marking.is_none();
-        if plain && self.fits(now, (class, bytes), &limit) {
+        let queue = &self.queues[usize::from(class)];
+        let size = queue.config.size.min(limit(class, queue.bytes));
+        let found = self.found(now, class);
+        if found < queue.unmarked.0 && found + u64::from(bytes) <= size {
             self.push(now, (packet, headers), out);
             return Admission::Accepted;
         }
@@ -555,7 +576,7 @@ impl Port {
         self.admit_with_care(now, Queued { packet, headers }, &limit, out)
     }
 
-    /// where a queue marks, or has no room
+    /// where a queue may mark, or has no room
     fn admit_with_care(
         &mut self,
         now: Time,
@@ -709,13 +730,12 @@ impl Port {
             },
         };
         let queue = &mut self.queues[usize::from(class)];
-        let plain = queue.config.marking.is_none();
-        if plain
-            && queue.config.discipline == QueueDiscipline::Fifo
+        if queue.config.discipline == QueueDiscipline::Fifo
             && let Some(first) = queue.packets.front()
+            && let bytes = u64::from(first.packet.bytes)
+            && queue.bytes - bytes < queue.unmarked.1
         {
             // where it is: a copy that is looked at is made field by field
-            let bytes = u64::from(first.packet.bytes);
             queue.bytes -= bytes;
             self.queued -= bytes;
             let sent = (&first.packet, first.headers);
@@ -733,7 +753,7 @@ impl Port {
         }
     }
 
-    /// where a queue marks, or is by rank
+    /// where a queue may mark, or is by rank
     fn serve_with_care(&mut self, now: Time, class: u8, out: &mut impl Wire) {
         let queue = &self.queues[usize::from(class)];
         let next = match queue.config.discipline {

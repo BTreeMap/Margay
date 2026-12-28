@@ -9,6 +9,7 @@ use super::store::Store;
 use super::wheel::Wheel;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 /// the time of what is not to come: `Time::MAX`
 pub(super) const NEVER: u64 = END;
@@ -27,18 +28,17 @@ const SMALL: u32 = 2;
 
 /// what is to come to one part of a node
 #[derive(Clone)]
-struct Cell<M> {
+struct Cell {
     /// `Visit::lag`
     lag: u64,
     /// when it has something to do though no message comes: an input, or what it has set
     next: u64,
     /// the pass that the calendar has the part for on that account
     listed: u64,
-    /// for each pass kept, by its number modulo how many they are, in the order they were sent
-    /// here. one that is empty has no memory
-    items: Box<[Vec<Delivery<M>>]>,
-    /// messages for passes before the last begun and so many more are kept
-    ahead: u64,
+    /// it has so many lists in `Cells::lists`, from this place on: one for each pass kept, by its
+    /// number modulo how many they are
+    kept: u32,
+    first: u32,
     /// as many bits of size as its last messages took
     size: u32,
     /// the first of those in `Cells::handed` that are for it. `NOTHING`: none
@@ -46,6 +46,18 @@ struct Cell<M> {
 }
 
 const NOTHING: u32 = u32::MAX;
+
+impl Cell {
+    /// the place of the list for a pass
+    #[inline(always)]
+    fn list(&self, pass: u64) -> usize {
+        self.first as usize + (pass as usize & (self.kept as usize - 1))
+    }
+
+    fn lists(&self) -> Range<usize> {
+        self.first as usize..self.first as usize + self.kept as usize
+    }
+}
 
 /// memory for messages, or for their bodies, by bits of size. what a visit has just read is in
 /// the cache, and is where the next ones are written
@@ -126,13 +138,36 @@ pub(super) struct Visit<M> {
 }
 
 /// messages in the order sent, and the bodies of those that have one
-pub(super) type Packed<M, B> = (Vec<Delivery<M>>, Vec<B>);
+type Packed<M, B> = (Vec<Delivery<M>>, Vec<B>);
+
+/// what a thread has for the parts of another in a phase, by their places there
+pub(super) struct Mail<M, B> {
+    lists: Vec<(u32, Packed<M, B>)>,
+    /// from lists with fewer than `MANY`, and their bodies. a list as it is would be one more
+    /// piece of memory that the thread there has to wait for
+    single: Vec<(u32, Delivery<M>)>,
+    bodies: Vec<B>,
+}
+
+const MANY: usize = 8;
+
+impl<M, B> Default for Mail<M, B> {
+    fn default() -> Mail<M, B> {
+        Mail {
+            lists: Vec::new(),
+            single: Vec::new(),
+            bodies: Vec::new(),
+        }
+    }
+}
 
 /// what the parts on one thread have to come, by place, and after them what it has sent to
 /// those of other threads: that stays here until the pass it is for
 #[derive(Clone)]
 pub(super) struct Cells<M, B> {
-    cells: Vec<Cell<M>>,
+    cells: Vec<Cell>,
+    /// messages in the order they were sent here. a list that is empty has no memory
+    lists: Vec<Vec<Delivery<M>>>,
     /// how many are of this thread
     pub(super) own: u32,
     /// from other threads, for the pass in progress: messages for one part, and the next that
@@ -160,16 +195,19 @@ impl<M, B> Cells<M, B> {
     /// `own`: how many parts are of this thread. `ahead`: by place, how many passes after the
     /// one in progress most messages are for
     pub(super) fn new(own: u32, calendar: Calendar, ahead: &[u64]) -> Cells<M, B> {
+        let mut lists = 0;
         let cell = |(visit, ahead): (&bounds::Visit, &u64)| {
             // one that takes long to send is for a later pass than others
             let kept = (*ahead).min(MOST) + calendar.back + 2;
-            let kept = kept.next_power_of_two().clamp(LEAST, MOST);
+            let kept = kept.next_power_of_two().clamp(LEAST, MOST) as u32;
+            let first = lists;
+            lists += kept;
             Cell {
                 lag: visit.lag,
                 next: NEVER,
                 listed: NONE,
-                items: (0..kept).map(|_| Vec::new()).collect(),
-                ahead: kept - calendar.back,
+                kept,
+                first,
                 size: SMALL,
                 handed: NOTHING,
             }
@@ -179,6 +217,7 @@ impl<M, B> Cells<M, B> {
             own,
             handed: Vec::new(),
             cells,
+            lists: (0..lists).map(|_| Vec::new()).collect(),
             now: calendar.bounds.now(0),
             begun: 0,
             free: Free::new(ahead.len().max(64)),
@@ -191,26 +230,30 @@ impl<M, B> Cells<M, B> {
 }
 
 impl<M: Copy, B> Cells<M, B> {
-    /// the slot for a message to a part that arrives at `time`, and the time from which on it is
-    /// another. none if the message has to be `put_off`
+    /// the slot for a message to a part that arrives at `time`, which is a place in `lists`, and
+    /// the time from which on it is another. none if the message has to be `put_off`
     #[inline(always)]
-    pub(super) fn near(&mut self, place: u32, time: u64) -> Option<(u32, u64)> {
-        let cell = &mut self.cells[place as usize];
-        let bounds = self.calendar.bounds;
-        let pass = bounds.pass_of(cell.lag, time);
-        if pass >= self.calendar.front + cell.ahead {
+    pub(super) fn near(&self, place: u32, time: u64) -> Option<(u32, u64)> {
+        let (calendar, cell) = (&self.calendar, &self.cells[place as usize]);
+        let pass = calendar.bounds.pass_of(cell.lag, time);
+        if pass + calendar.back >= calendar.front + u64::from(cell.kept) {
             return None;
         }
-        let slot = pass as usize & (cell.items.len() - 1);
-        let (_, until) = bounds.now(pass).window(cell.lag);
-        Some((slot as u32, until + 1))
+        let (_, until) = calendar.bounds.now(pass).window(cell.lag);
+        Some((cell.list(pass) as u32, until + 1))
+    }
+
+    /// the messages of a slot, if there is memory for one more
+    #[inline(always)]
+    pub(super) fn list(&mut self, slot: u32) -> Option<&mut Vec<Delivery<M>>> {
+        let list = self.lists.get_mut(slot as usize);
+        list.filter(|list| list.len() < list.capacity())
     }
 
     /// where a message for this slot of a part is written, which arrives at `time`
-    #[inline(always)]
     pub(super) fn room(&mut self, place: u32, slot: u32, time: u64) -> &mut Vec<Delivery<M>> {
-        let cell = &mut self.cells[place as usize];
-        let items = &mut cell.items[slot as usize];
+        let cell = &self.cells[place as usize];
+        let items = &mut self.lists[slot as usize];
         // so the calendar hears of the first message for each slot
         let is_right = !items.is_empty() || items.capacity() == 0;
         debug_assert!(is_right, "a slot that is empty has no memory");
@@ -234,35 +277,53 @@ impl<M: Copy, B> Cells<M, B> {
 
     #[inline(never)]
     pub(super) fn put_off(&mut self, place: u32, item: Delivery<M>) {
-        let cell = &self.cells[place as usize];
-        let pass = self.calendar.bounds.pass_of(cell.lag, item.time.as_ps());
-        self.far.put(pass + 1 - cell.ahead, (place, item));
+        let (calendar, cell) = (&self.calendar, &self.cells[place as usize]);
+        let pass = calendar.bounds.pass_of(cell.lag, item.time.as_ps());
+        let first = pass + calendar.back + 1 - u64::from(cell.kept);
+        self.far.put(first, (place, item));
     }
 
-    /// takes what is for the first part from `from` on that is of another thread and visited in
-    /// `phase` of the pass in progress
+    /// the first part from `from` on that is of another thread and gets something in `phase` of
+    /// the pass in progress. `hand_over` follows
+    pub(super) fn away(&mut self, phase: u32, from: u32) -> Option<u32> {
+        self.calendar.visit(phase, from.max(self.own))
+    }
+
+    /// puts what the part at `place` gets in this pass into `mail`, for its place `there`
     pub(super) fn hand_over(
         &mut self,
-        phase: u32,
-        from: u32,
+        (place, there): (u32, u32),
+        mail: &mut Mail<M, B>,
         store: &mut Store<B>,
-    ) -> Option<(u32, Packed<M, B>)> {
-        let place = self.calendar.visit(phase, from.max(self.own))?;
+    ) {
         let cell = &mut self.cells[place as usize];
-        let slot = self.now.pass as usize & (cell.items.len() - 1);
-        let items = std::mem::take(&mut cell.items[slot]);
+        let items = std::mem::take(&mut self.lists[cell.list(self.now.pass)]);
         cell.size = bits(items.len());
-        let mut bodies = self.free_bodies.take(cell.size);
-        store.pack(&items, &mut bodies);
-        Some((place, (items, bodies)))
+        if items.len() < MANY {
+            store.pack(&items, &mut mail.bodies);
+            (mail.single).extend(items.iter().map(|item| (there, *item)));
+            self.free.give(items);
+        } else {
+            let mut bodies = self.free_bodies.take(cell.size);
+            store.pack(&items, &mut bodies);
+            mail.lists.push((there, (items, bodies)));
+        }
     }
 
-    /// messages from another thread for a part that this phase visits
-    pub(super) fn take_over(&mut self, place: u32, packed: Packed<M, B>) {
-        self.calendar.add(place, self.now.pass);
-        let cell = &mut self.cells[place as usize];
-        let next = std::mem::replace(&mut cell.handed, self.handed.len() as u32);
-        self.handed.push((packed, next));
+    /// takes in what another thread has for parts that this phase visits
+    pub(super) fn take_over(&mut self, mail: &mut Mail<M, B>, store: &mut Store<B>) {
+        for (place, packed) in mail.lists.drain(..) {
+            self.calendar.add(place, self.now.pass);
+            let cell = &mut self.cells[place as usize];
+            let next = std::mem::replace(&mut cell.handed, self.handed.len() as u32);
+            self.handed.push((packed, next));
+        }
+        let items = mail.single.iter_mut().map(|(_, item)| item);
+        store.unpack(items, &mut mail.bodies);
+        for (place, item) in mail.single.drain(..) {
+            let slot = self.cells[place as usize].list(self.now.pass) as u32;
+            self.room(place, slot, item.time.as_ps()).push(item);
+        }
     }
 
     /// adds what other threads have for a part to `others`
@@ -272,7 +333,7 @@ impl<M: Copy, B> Cells<M, B> {
         while next != NOTHING {
             let (mut items, mut bodies);
             ((items, bodies), next) = std::mem::take(&mut self.handed[next as usize]);
-            store.unpack(&mut items, &mut bodies);
+            store.unpack(items.iter_mut(), &mut bodies);
             self.free_bodies.give(bodies);
             self.others.push(items);
         }
@@ -282,10 +343,9 @@ impl<M: Copy, B> Cells<M, B> {
     /// was in a run before
     fn join(&mut self, place: u32, store: &mut Store<B>) {
         self.unpack(place, store);
-        let cell = &mut self.cells[place as usize];
-        let slot = self.now.pass as usize & (cell.items.len() - 1);
+        let own = self.cells[place as usize].list(self.now.pass);
         for mut items in self.others.drain(..) {
-            cell.items[slot].append(&mut items);
+            self.lists[own].append(&mut items);
             self.free.give(items);
         }
     }
@@ -331,7 +391,7 @@ impl<M: Copy, B> Cells<M, B> {
         }
         let (pass, cell) = (self.now.pass, &mut self.cells[place as usize]);
         let (from, last) = self.now.window(cell.lag);
-        let kept = &mut cell.items[pass as usize & (cell.items.len() - 1)];
+        let kept = &mut self.lists[cell.list(pass)];
         let is_due = |item: &Delivery<M>| item.time.as_ps() <= until;
         if until < last && cell.next > until && !kept.iter().any(is_due) {
             if !kept.is_empty() || cell.next <= last {
@@ -407,12 +467,10 @@ impl<M: Copy, B> Cells<M, B> {
             self.calendar.reopen();
             return None;
         }
-        let times = self.cells.iter().flat_map(|cell| {
-            let items = cell.items.iter().flatten().map(|item| item.time.as_ps());
-            items.chain([cell.next])
-        });
-        let far = self.far.iter().map(|(_, item)| item.time.as_ps());
-        times.chain(far).min()
+        let far = self.far.iter().map(|(_, item)| item);
+        let items = self.lists.iter().flatten().chain(far);
+        let next = self.cells.iter().map(|cell| cell.next);
+        items.map(|item| item.time.as_ps()).chain(next).min()
     }
 
     /// whether an input at `time` is for a pass too long over to go back to
@@ -433,7 +491,7 @@ impl<M: Copy, B> Cells<M, B> {
         for place in 0..self.cells.len() as u32 {
             let cell = &mut self.cells[place as usize];
             cell.listed = NONE;
-            near.extend(cell.items.iter_mut().flat_map(std::mem::take));
+            near.extend(self.lists[cell.lists()].iter_mut().flat_map(std::mem::take));
             near.sort_by_key(|item: &Delivery<M>| item.time);
             for item in near.drain(..) {
                 self.push(place, item);
@@ -462,8 +520,8 @@ impl<M: Copy, B> Cells<M, B> {
     /// the part gets nothing more
     pub(super) fn silence(&mut self, place: u32) {
         let cell = &mut self.cells[place as usize];
-        cell.items.fill_with(Vec::new);
         cell.next = NEVER;
+        self.lists[cell.lists()].fill_with(Vec::new);
     }
 
     /// the least time of anything to come. between runs
@@ -478,8 +536,7 @@ impl<M: Copy, B> Cells<M, B> {
         {
             for place in self.calendar.places(pass) {
                 let cell = &self.cells[place as usize];
-                let items = &cell.items[pass as usize & (cell.items.len() - 1)];
-                let times = items.iter().map(|item| item.time.as_ps());
+                let times = (self.lists[cell.list(pass)].iter()).map(|item| item.time.as_ps());
                 least = times.chain([cell.next, least]).min().unwrap_or(least);
             }
             next = self.calendar.soonest(pass + 1);

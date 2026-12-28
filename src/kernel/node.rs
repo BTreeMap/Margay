@@ -142,6 +142,32 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         body: Option<Slot>,
     ) {
         let times = (now.as_ps(), arrival.as_ps());
+        if times.0 >= self.from
+            && let Some(edge) = self.edges.again(&self.at, edge, times)
+            && let Some(list) = self.cells.list(edge.slot)
+        {
+            // made where it stays, and not copied there
+            list.push(Delivery {
+                time: arrival,
+                from: InEdge(edge.to.rank),
+                body,
+                message: *message,
+            });
+            return;
+        }
+        self.send_first((now, arrival), edge, message, body);
+    }
+
+    /// a message that does not go where the last one over its edge went, or not at all
+    #[inline(never)]
+    fn send_first(
+        &mut self,
+        (now, arrival): (Time, Time),
+        edge: OutEdge,
+        message: &M,
+        body: Option<Slot>,
+    ) {
+        let times = (now.as_ps(), arrival.as_ps());
         if times.0 < self.from {
             return self.refuse(times, edge);
         }
@@ -150,25 +176,22 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             Err(rule) => return self.breaks(times.0, rule),
         };
         let to = edge.to;
-        let item = || Delivery {
+        let item = Delivery {
             time: arrival,
             from: InEdge(to.rank),
             body,
             message: *message,
         };
-        // of `Sequential` always
-        if times.1 >= edge.until {
-            if let Some(queue) = &mut self.queue {
-                return queue.push(to.place, item());
-            }
-            let Some(next) = self.cells.near(to.place, times.1) else {
-                return self.cells.put_off(to.place, item());
-            };
-            (edge.slot, edge.until) = next;
+        if let Some(queue) = &mut self.queue {
+            return queue.push(to.place, item);
         }
-        // made where it stays, and not copied there
-        let room = self.cells.room(to.place, edge.slot, times.1);
-        room.push(item());
+        match self.cells.near(to.place, times.1) {
+            Some((slot, until)) => {
+                (edge.slot, edge.until) = (slot, until);
+                self.cells.room(to.place, slot, times.1).push(item);
+            }
+            None => self.cells.put_off(to.place, item),
+        }
     }
 
     /// hands a message to the next part of the node, which gets it as if it had come there

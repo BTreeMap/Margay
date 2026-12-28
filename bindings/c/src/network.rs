@@ -37,7 +37,7 @@ impl<N, S> Running for Run<N>
 where
     N: Node<Input = Input<(), S>> + Send,
     N::Message: Send,
-    N::Timer: Send,
+    N::Body: Send,
     N::Input: Send,
     N::Record: Send,
 {

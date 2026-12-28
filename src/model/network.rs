@@ -92,6 +92,19 @@ struct Optical {
 /// per optical circuit switch and port: the port it is connected to
 type Circuits = Vec<Vec<Option<u32>>>;
 
+/// by switch, of the shortest paths from there to one switch: how many hops, and how many paths
+struct Distances {
+    hops: Vec<u32>,
+    paths: Vec<u32>,
+}
+
+impl Distances {
+    fn swap(&mut self, a: u32, b: u32) {
+        self.hops.swap(a as usize, b as usize);
+        self.paths.swap(a as usize, b as usize);
+    }
+}
+
 struct Lightpath {
     /// at its far end
     switch: u32,
@@ -687,51 +700,96 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
     }
 
-    /// of every switch, the next hops on shortest paths to switch `to`, each a port and the
-    /// switch behind it, and the number of those paths
-    fn toward(&self, circuits: &Circuits, to: usize) -> (Vec<Vec<(u32, u32)>>, Vec<u32>) {
+    /// the switches beside `switch`, in order, one as often as it is joined to it
+    fn beside(&self, circuits: &Circuits, switch: u32) -> Vec<u32> {
+        let ends = self.switches[switch as usize].1.iter();
+        let mut beside: Vec<_> = ends.filter_map(|far| self.beyond(circuits, *far)).collect();
+        beside.sort_unstable();
+        beside
+    }
+
+    /// how far every switch is from switch `to`
+    fn toward(&self, circuits: &Circuits, to: u32) -> Distances {
         let count = self.switches.len();
-        let mut hops = vec![u32::MAX; count];
-        let mut reached = vec![to];
-        hops[to] = 0;
+        let (mut hops, mut paths) = (vec![u32::MAX; count], vec![0u32; count]);
+        (hops[to as usize], paths[to as usize]) = (0, 1);
+        let mut reached = vec![to as usize];
         let mut next = 0;
+        // nearest first, so the paths from one are all known when its turn comes
         while let Some(switch) = reached.get(next).copied() {
             next += 1;
             for far in &self.switches[switch].1 {
-                if let Some(beyond) = self.beyond(circuits, *far)
-                    && hops[beyond as usize] == u32::MAX
-                {
-                    hops[beyond as usize] = hops[switch] + 1;
-                    reached.push(beyond as usize);
+                let Some(beyond) = self.beyond(circuits, *far) else {
+                    continue;
+                };
+                let beyond = beyond as usize;
+                if hops[beyond] == u32::MAX {
+                    hops[beyond] = hops[switch] + 1;
+                    reached.push(beyond);
+                }
+                if hops[beyond] == hops[switch] + 1 {
+                    paths[beyond] = paths[beyond].saturating_add(paths[switch]);
                 }
             }
         }
-        let mut next_hops = vec![Vec::new(); count];
-        let mut paths = vec![0u32; count];
-        paths[to] = 1;
-        // nearest first, so what is behind a next hop is known
-        for switch in reached.into_iter().skip(1) {
-            for (port, far) in (0..).zip(&self.switches[switch].1) {
-                if let Some(beyond) = self.beyond(circuits, *far)
-                    && hops[beyond as usize].checked_add(1) == Some(hops[switch])
-                {
-                    next_hops[switch].push((port, beyond));
-                    paths[switch] = paths[switch].saturating_add(paths[beyond as usize]);
-                }
-            }
-        }
-        (next_hops, paths)
+        Distances { hops, paths }
     }
 
-    /// what a table says of `hops`: only source routing looks behind the next hop
-    fn weighed(&self, hops: &[(u32, u32)], paths: &[u32]) -> Vec<(u32, u32)> {
+    /// the ports of `switch` on shortest paths, in order, each with what a table says of the
+    /// paths behind it: only source routing looks there
+    fn next_hops(&self, circuits: &Circuits, switch: u32, to: &Distances) -> Vec<(u32, u32)> {
+        let own = to.hops[switch as usize];
+        let ports = (0..).zip(&self.switches[switch as usize].1);
+        let next = ports.filter_map(|(port, far)| {
+            let beyond = self.beyond(circuits, *far)?;
+            let is_nearer = to.hops[beyond as usize].checked_add(1) == Some(own);
+            is_nearer.then_some((port, beyond))
+        });
         if self.multipath != Multipath::SourceRouting {
-            return hops.iter().map(|(port, _)| (*port, 1)).collect();
+            return next.map(|(port, _)| (port, 1)).collect();
         }
-        let mut hops = hops.to_vec();
-        hops.sort_by_key(|(port, next)| (*next, *port));
-        let behind = |(port, next): (u32, u32)| (port, paths[next as usize]);
-        hops.into_iter().map(behind).collect()
+        let mut next: Vec<_> = next.collect();
+        next.sort_by_key(|(port, beyond)| (*beyond, *port));
+        let behind = |(port, beyond): (u32, u32)| (port, to.paths[beyond as usize]);
+        next.into_iter().map(behind).collect()
+    }
+
+    /// the tables of every switch for the way to each of `to`. `found` gets the numbers of
+    /// shortest paths to each
+    fn drafts(
+        &self,
+        circuits: &Circuits,
+        to: impl IntoIterator<Item = u32>,
+        mut found: impl FnMut(u32, &[u32]),
+    ) -> Vec<Draft> {
+        let count = self.switches.len();
+        let mut drafts: Vec<_> = (0..count).map(|_| Draft::new(count)).collect();
+        // two that have the same beside them, as the leaves of a Clos do, could change places:
+        // the way to one is that to the other but for the last hop
+        let mut alike: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+        for to in to {
+            let beside = self.beside(circuits, to);
+            alike.entry(beside).or_default().push(to);
+        }
+        for (beside, alike) in &alike {
+            let (first, others) = alike.split_first().expect("one at least");
+            let mut distances = self.toward(circuits, *first);
+            for (switch, draft) in (0..).zip(&mut drafts) {
+                draft.set(*first, self.next_hops(circuits, switch, &distances));
+                draft.same(*first, others);
+            }
+            found(*first, &distances.paths);
+            for to in others {
+                distances.swap(*first, *to);
+                for switch in beside.iter().chain([first]) {
+                    let next_hops = self.next_hops(circuits, *switch, &distances);
+                    drafts[*switch as usize].set(*to, next_hops);
+                }
+                found(*to, &distances.paths);
+                distances.swap(*first, *to);
+            }
+        }
+        drafts
     }
 
     /// what is at the far end of the cable or circuit of each port of a switch, if that is a
@@ -895,7 +953,6 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// the routes of every switch, and what hosts know of them
     fn routes(&self) -> (Vec<Routes>, Directory) {
-        let count = self.switches.len();
         let circuits = self.circuits();
         let attached: Vec<Vec<Address>> = (self.hosts.iter())
             .map(|(addresses, ..)| addresses.clone())
@@ -904,15 +961,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             .map(|(_, ports)| ports.len() as u32)
             .collect();
         let mut directory = Directory::new(&attached, &ports, self.multipath);
-        let mut drafts: Vec<_> = (0..count).map(|_| Draft::new(count)).collect();
         let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch).collect();
-        for to in has_hosts {
-            let (next_hops, paths) = self.toward(&circuits, to as usize);
-            directory.set_paths(to, &paths);
-            for (switch, hops) in next_hops.iter().enumerate() {
-                drafts[switch].set(to, self.weighed(hops, &paths));
-            }
-        }
+        let found = |to, paths: &[u32]| directory.set_paths(to, paths);
+        let drafts = self.drafts(&circuits, has_hosts, found);
         let routes = self.finish(drafts, &mut BTreeSet::new());
         (routes, directory)
     }
@@ -1040,15 +1091,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     circuits.fill(None);
                 }
             }
-            let mut drafts: Vec<_> = (self.switches.iter())
-                .map(|_| Draft::new(self.switches.len()))
-                .collect();
-            for to in &edges {
-                let (next_hops, paths) = self.toward(&circuits, *to);
-                for (draft, hops) in drafts.iter_mut().zip(&next_hops) {
-                    draft.set(*to as u32, self.weighed(hops, &paths));
-                }
-            }
+            let drafts = self.drafts(&circuits, edges.iter().map(|to| *to as u32), |_, _| ());
             routes.push(self.finish(drafts, &mut tables));
         }
         Ok(RoutingSchedule {
@@ -1364,5 +1407,50 @@ fn gcd(a: u64, b: u64) -> u64 {
     match b {
         0 => a,
         b => gcd(b, a % b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{OpenLoop, cable};
+
+    /// `drafts` searches once for all switches with the same beside them. as a search for each
+    #[test]
+    fn switches_that_could_change_places_have_the_routes_of_a_search_for_each() {
+        let mut random = Random::new(1, 0, 0);
+        let link = Link::new(Speed::gbps(100), cable(1));
+        let mut shared = 0;
+        for case in 0..400 {
+            let mut network: Network<OpenLoop> = Network::new(case);
+            if case % 2 == 0 {
+                network.multipath(Multipath::SourceRouting);
+            }
+            let count = 2 + random.below(8) as u32;
+            let switches = |network: &mut Network<OpenLoop>| network.switch(Duration::ZERO);
+            let all: Vec<_> = (0..count).map(|_| switches(&mut network)).collect();
+            // some are joined twice, or to themselves, and some to none
+            for _ in 0..random.below(16) {
+                let [a, b] = [0; 2].map(|_| all[random.below(count.into()) as usize]);
+                network.link(a, b, link, &[Queue::new(1)]).unwrap();
+            }
+            let circuits = network.circuits();
+            let mut found = 0;
+            let drafts = network.drafts(&circuits, 0..count, |to, paths| {
+                assert_eq!(paths, network.toward(&circuits, to).paths, "case {case}");
+                found += 1;
+            });
+            assert_eq!(found, count);
+            let beside: BTreeSet<_> = (0..count).map(|to| network.beside(&circuits, to)).collect();
+            shared += count as usize - beside.len();
+            for (switch, routes) in (0..).zip(network.finish(drafts, &mut BTreeSet::new())) {
+                for to in (0..count).filter(|to| *to != switch) {
+                    let own = network.next_hops(&circuits, switch, &network.toward(&circuits, to));
+                    let ports: Vec<_> = own.iter().map(|(port, _)| *port).collect();
+                    assert_eq!(routes.next_hops(to), ports, "case {case}: {switch} to {to}");
+                }
+            }
+        }
+        assert!(shared > 100, "{shared} searches saved");
     }
 }

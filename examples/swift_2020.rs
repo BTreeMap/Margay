@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
-    let mut run = Parallel::with_checksum(inputs, options.number("threads", 1)? as usize);
+    let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);
     run.run(Time::MAX, &mut trace)?;
     let mut ended = 0;
     for (time, _, record) in &trace {
@@ -67,7 +67,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     if ended < flows.len() {
         return Err(format!("{ended} of {} flows completed", flows.len()).into());
     }
-    let (events, checksum) = (run.events(), run.checksum().ok_or("no checksum")?);
-    println!("flows {} events {events} checksum {checksum}", flows.len());
+    println!("flows {} events {}", flows.len(), run.events());
     Ok(())
 }

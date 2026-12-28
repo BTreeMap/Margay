@@ -56,8 +56,25 @@ impl Edges {
         self.edges.iter_mut().for_each(|edge| edge.until = 0);
     }
 
-    /// checks a message from the part `at` that leaves and arrives at these times
+    /// the edge, if a message from the part `at` that leaves and arrives at these times may take
+    /// it, and goes where the last one went
     #[inline(always)]
+    pub(super) fn again(
+        &mut self,
+        at: &At,
+        number: OutEdge,
+        (now, time): (u64, u64),
+    ) -> Option<&mut EdgeState> {
+        let edge = (self.edges).get_mut(at.edges as usize + number.0 as usize)?;
+        let is_slow = time.checked_sub(now)? >= edge.minimum;
+        if edge.from != at.place || !is_slow || time < edge.last || time >= edge.until {
+            return None;
+        }
+        edge.last = time;
+        Some(edge)
+    }
+
+    /// checks a message from the part `at` that leaves and arrives at these times
     pub(super) fn send(
         &mut self,
         at: &At,

@@ -87,6 +87,13 @@ impl Draft {
         };
     }
 
+    /// the next hops to each of `others` are those to `to`
+    pub(super) fn same(&mut self, to: u32, others: &[u32]) {
+        let next_hops = &mut self.table.next_hops;
+        let set = next_hops[to as usize];
+        (others.iter()).for_each(|other| next_hops[*other as usize] = set);
+    }
+
     /// of switch `number`. what it says of the way to `number` itself, which nothing reads,
     /// is made the same as for a neighbour, so that switches alike get tables alike
     pub(super) fn done(mut self, number: u32) -> Table {

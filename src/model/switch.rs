@@ -340,22 +340,13 @@ impl<H, S: Program<H>> Switch<H, S> {
                 }
                 let state = &mut chassis.egress[port as usize];
                 let at = &mut chassis.ports[port as usize];
-                let mut alone = Alone::<SHARED, H, S, R, A> {
+                let alone = Alone::<SHARED, H, S, R, A> {
                     most: at.queue_length(),
                     at,
                     shared: chassis.buffer.as_deref_mut().filter(|_| SHARED),
                     wire: Lane { port, state, out },
                 };
-                let before = alone.most;
-                for delivery in inbox.group(port) {
-                    alone.catch_up(delivery.time);
-                    alone.receive(delivery);
-                }
-                alone.catch_up(until);
-                if SHARED && let Some(shared) = &mut alone.shared {
-                    shared.rose(alone.most - before);
-                }
-                let due = alone.at.due();
+                let due = alone.visit(inbox.group(port), until);
                 match due < Time::MAX {
                     true => waiting[word] |= bit,
                     false => waiting[word] &= !bit,
@@ -530,6 +521,26 @@ struct Alone<'a, const SHARED: bool, H, S: Program<H>, R, A> {
 }
 
 impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
+    /// all that the port does in a visit. returns when it is due after that. a function for
+    /// itself: its loop needs all registers
+    #[inline(never)]
+    fn visit<'a>(
+        mut self,
+        deliveries: impl Iterator<Item = &'a Delivery<Frame>>,
+        until: Time,
+    ) -> Time {
+        let before = self.most;
+        for delivery in deliveries {
+            self.catch_up(delivery.time);
+            self.receive(delivery);
+        }
+        self.catch_up(until);
+        if SHARED && let Some(shared) = &mut self.shared {
+            shared.rose(self.most - before);
+        }
+        self.at.due()
+    }
+
     /// sends all that is due by `until`
     #[inline(always)]
     fn catch_up(&mut self, until: Time) {

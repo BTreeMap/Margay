@@ -97,8 +97,12 @@ impl<B> Store<B> {
     }
 
     /// puts those of messages from another thread here
-    pub(super) fn unpack<M>(&mut self, items: &mut [Delivery<M>], bodies: &mut Vec<B>) {
-        let slots = items.iter_mut().filter_map(|item| item.body.as_mut());
+    pub(super) fn unpack<'a, M: 'a>(
+        &mut self,
+        items: impl Iterator<Item = &'a mut Delivery<M>>,
+        bodies: &mut Vec<B>,
+    ) {
+        let slots = items.filter_map(|item| item.body.as_mut());
         for (slot, body) in slots.zip(bodies.drain(..)) {
             *slot = self.put(body);
         }
