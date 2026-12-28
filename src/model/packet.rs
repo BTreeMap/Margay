@@ -40,7 +40,7 @@ impl Trim {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Packet<H> {
     pub dst: Address,
     pub src: Address,
@@ -65,6 +65,8 @@ pub enum Headers<H, G, M> {
     Transport { header: H, shim: G },
     /// of a message from the program at one end of the link to what is at the other
     Message(M),
+    /// of a command to an optical circuit switch
+    Connect(Connections),
 }
 
 impl<H, G, M> Headers<H, G, M> {
@@ -72,42 +74,7 @@ impl<H, G, M> Headers<H, G, M> {
     pub fn transport(&mut self) -> Option<(&mut H, &mut G)> {
         match self {
             Headers::Transport { header, shim } => Some((header, shim)),
-            Headers::Message(_) => None,
-        }
-    }
-}
-
-impl<H, G, M> Packet<Headers<H, G, M>> {
-    /// what the transport at a host sent and the shim it came with, or a message
-    #[inline(always)]
-    pub(super) fn open(self) -> Result<(Packet<H>, G), M> {
-        let Packet {
-            dst,
-            src,
-            bytes,
-            entropy,
-            rank,
-            class,
-            ecn,
-            trim,
-            header,
-        } = self;
-        match header {
-            Headers::Transport { header, shim } => {
-                let packet = Packet {
-                    dst,
-                    src,
-                    bytes,
-                    entropy,
-                    rank,
-                    class,
-                    ecn,
-                    trim,
-                    header,
-                };
-                Ok((packet, shim))
-            }
-            Headers::Message(message) => Err(message),
+            _ => None,
         }
     }
 }
@@ -184,28 +151,27 @@ impl<H> Packet<H> {
     }
 }
 
-/// what a link carries
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// what a link carries. what is in brackets is in the store of the run meanwhile
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Frame<P> {
-    Packet(Packet<P>),
+pub enum Frame {
+    /// (its `Headers`)
+    Packet(Packet<()>),
     /// priority flow control, IEEE 802.1Qbb: the far end stops sending `class`, or goes on.
     /// simplified: a pause lasts until it is lifted, where the standard gives it a time
-    Pause {
-        class: u8,
-        paused: bool,
-    },
-    /// a command to an optical circuit switch, at any port of it
-    Connect(Connections),
+    Pause { class: u8, paused: bool },
+    /// a command to an optical circuit switch, at any port of it: how many connections
+    /// (`Headers::Connect`)
+    Connect(u32),
     /// credit-based flow control, between the two ends of a link
     Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    LossOfSignal {
-        until: Time,
-        packets: WhileDown,
-    },
+    LossOfSignal { until: Time, packets: WhileDown },
 }
+
+// with its time, its slot and its edge three of four lines of the cache
+const _: () = assert!(size_of::<Frame>() == 32);
 
 /// ports of an optical circuit switch, each with the one to connect it to, or nothing. all
 /// at once
@@ -214,36 +180,23 @@ pub type Connections = Arc<[(u32, Option<u32>)]>;
 /// bytes of a pause frame, of a CC_Update, and of a command without its connections
 pub(super) const CONTROL: u32 = 64;
 
-impl<P> Frame<P> {
+impl Frame {
     pub fn bytes(&self) -> u32 {
         match self {
             Frame::Packet(packet) => packet.bytes,
             Frame::Pause { .. } | Frame::Credits(..) => CONTROL,
-            Frame::Connect(connections) => CONTROL + 8 * connections.len() as u32,
+            Frame::Connect(connections) => CONTROL + 8 * connections,
             Frame::LossOfSignal { .. } => 0,
         }
     }
 }
 
-// a packet of a transport hashes as its header does: a network without programs and
-// without pauses has the checksum it had before there were any
 impl<H: Hash, G: Hash, M: Hash> Hash for Headers<H, G, M> {
     fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
             Headers::Transport { header, shim } => (header, shim).hash(state),
             Headers::Message(message) => (u64::MAX, message).hash(state),
-        }
-    }
-}
-
-impl<P: Hash> Hash for Frame<P> {
-    fn hash<S: Hasher>(&self, state: &mut S) {
-        match self {
-            Frame::Packet(packet) => packet.hash(state),
-            Frame::Pause { class, paused } => (u64::MAX, class, paused).hash(state),
-            Frame::Connect(connections) => (u64::MAX - 1, connections).hash(state),
-            Frame::LossOfSignal { until, packets } => (u64::MAX - 2, until, packets).hash(state),
-            Frame::Credits(update, counts) => (u64::MAX - 3, update, counts).hash(state),
+            Headers::Connect(connections) => (u64::MAX - 1, connections).hash(state),
         }
     }
 }

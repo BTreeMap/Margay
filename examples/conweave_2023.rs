@@ -157,7 +157,7 @@ impl Fabric<'_> {
         for until in looks.chain([Time::MAX]) {
             run.run(until, &mut trace)?;
             for (leaf, at) in fabric.leaves.iter().enumerate() {
-                let node = nodes.switches[at.0 as usize][0];
+                let node = nodes.switches[at.0 as usize];
                 let node: &Device<Roce<Dcqcn>, (), S> = run.node(node);
                 look(leaf, node.switch().ok_or("not a switch")?.program());
             }

@@ -96,7 +96,7 @@ where
     let (inputs, nodes) = network.build().unwrap();
     Fabric {
         run: Both::with_checksum(inputs),
-        leaves: [0, 1].map(|leaf| nodes.switches[leaf][0]),
+        leaves: [0, 1].map(|leaf| nodes.switches[leaf]),
         trace: Vec::new(),
     }
 }

@@ -157,7 +157,7 @@ fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>
     let mut trace = Trace::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let spines = fabric.spines.iter().map(|spine| {
-        let ports = run.node(nodes.switches[spine.0 as usize][0]).ports();
+        let ports = run.node(nodes.switches[spine.0 as usize]).ports();
         ports.map(|port| port.counters().packets).sum()
     });
     let spines = spines.collect();

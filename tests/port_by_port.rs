@@ -1,6 +1,6 @@
-//! a switch whose ports share nothing runs as one node for each port. a program that needs
-//! the switch whole, here one that does nothing, keeps it one node. every packet fares the
-//! same in both
+//! a switch whose ports share nothing serves each on its own. a program that needs all events
+//! of the switch in order, here one that does nothing, has them in order. every packet fares
+//! the same in both
 
 use margay::kernel::{Duration, Sequential, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
@@ -53,7 +53,7 @@ struct Outcome<R> {
     ports: Vec<Vec<PortCounters>>,
 }
 
-fn run<T, S>(network: Network<T, (), S>) -> (usize, Outcome<T::Record>)
+fn run<T, S>(network: Network<T, (), S>) -> (u64, Outcome<T::Record>)
 where
     T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     S: Program<T::Header>,
@@ -74,10 +74,9 @@ where
         }
     }
     losses.sort();
-    let ports = nodes.switches.iter().map(|ports| {
-        let ports = (0..).zip(ports);
-        let counters = ports.map(|(port, node)| run.node(*node).port(port).counters());
-        counters.collect()
+    let ports = nodes.switches.iter().map(|switch| {
+        let ports = run.node(*switch).ports();
+        ports.map(|port| port.counters()).collect()
     });
     let ports = ports.collect();
     let outcome = Outcome {
@@ -85,13 +84,13 @@ where
         losses,
         ports,
     };
-    (run.nodes().count(), outcome)
+    (run.events(), outcome)
 }
 
-fn alike<R: PartialEq + Debug>(split: (usize, Outcome<R>), whole: (usize, Outcome<R>)) {
-    assert!(split.0 > whole.0, "{} nodes, {}", split.0, whole.0);
-    assert!(split.1.done.len() > 10 && !split.1.losses.is_empty());
-    assert_eq!(split.1, whole.1);
+fn alike<R: PartialEq + Debug>(apart: (u64, Outcome<R>), whole: (u64, Outcome<R>)) {
+    assert_eq!(apart.0, whole.0, "events");
+    assert!(apart.1.done.len() > 10 && !apart.1.losses.is_empty());
+    assert_eq!(apart.1, whole.1);
 }
 
 /// 15 senders to one receiver and a permutation at once. queues of eight packets trim, and

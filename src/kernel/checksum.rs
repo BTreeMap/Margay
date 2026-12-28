@@ -2,6 +2,8 @@
 //! unless 64 bits collide by chance. not for security: who chooses the events can make
 //! two runs agree
 
+use super::inbox::Delivery;
+use super::store::Store;
 use crate::rapid;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -19,26 +21,49 @@ impl fmt::Display for Checksum {
 #[derive(Clone)]
 pub(super) struct Checksums {
     chains: Vec<u64>,
-    /// the words of the event being added
-    words: Vec<u64>,
+    /// for the event being added
+    words: [u64; WORDS],
 }
+
+/// more than most messages have
+const WORDS: usize = 16;
 
 impl Checksums {
     pub(super) fn new(nodes: usize) -> Checksums {
         Checksums {
             chains: vec![0; nodes],
-            words: Vec::new(),
+            words: [0; WORDS],
         }
     }
 
     /// the chain of `node` becomes the hash of the event, with the chain as its seed
     pub(super) fn event<M: Hash>(&mut self, node: usize, time: u64, rank: u32, message: &M) {
-        self.words.clear();
-        let mut event = Chain(&mut self.words);
+        let chain = &mut self.chains[node];
+        let mut event = Chain::new(*chain, &mut self.words);
         event.write_u64(time);
         event.write_u32(rank);
         message.hash(&mut event);
-        self.chains[node] = rapid::hash(&self.words, self.chains[node]);
+        *chain = event.end();
+    }
+
+    pub(super) fn input<I: Hash>(&mut self, node: usize, time: u64, input: &I) {
+        self.event(node, time, 0, input);
+    }
+
+    /// with its body
+    pub(super) fn message<M: Hash, B: Hash>(
+        &mut self,
+        node: usize,
+        item: &Delivery<M>,
+        bodies: &Store<B>,
+    ) {
+        let body = item.body.map(|slot| bodies.get(slot));
+        self.event(
+            node,
+            item.time.as_ps(),
+            1 + item.from.0,
+            &(&item.message, body),
+        );
     }
 
     pub(super) fn chains(&self) -> &[u64] {
@@ -52,56 +77,108 @@ impl Checksums {
     }
 }
 
-/// what `Hash` writes, as words
-struct Chain<'a>(&'a mut Vec<u64>);
+/// what `Hash` writes, one value after the other in as few words as they fit
+struct Chain<'a> {
+    /// the chain so far
+    seed: u64,
+    words: &'a mut [u64; WORDS],
+    count: usize,
+    /// the word to come, and how many of its bits are taken
+    word: u64,
+    bits: u32,
+}
 
 impl Chain<'_> {
-    fn word(&mut self, word: u64) {
-        self.0.push(word);
+    fn new(seed: u64, words: &mut [u64; WORDS]) -> Chain<'_> {
+        Chain {
+            seed,
+            words,
+            count: 0,
+            word: 0,
+            bits: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, value: u64, bits: u32) {
+        if self.bits + bits > u64::BITS {
+            self.push();
+        }
+        self.word |= value << self.bits;
+        self.bits += bits;
+    }
+
+    #[inline(always)]
+    fn push(&mut self) {
+        if self.count == WORDS {
+            (self.seed, self.count) = (rapid::hash(self.words, self.seed), 0);
+        }
+        self.words[self.count] = self.word;
+        self.count += 1;
+        (self.word, self.bits) = (0, 0);
+    }
+
+    #[inline(always)]
+    fn end(mut self) -> u64 {
+        self.push();
+        rapid::hash(&self.words[..self.count], self.seed)
     }
 }
 
 impl Hasher for Chain<'_> {
+    /// for a `Hash` that asks for it. the chain takes `end`
     fn finish(&self) -> u64 {
-        rapid::hash(self.0, 0)
+        let words = rapid::hash(&self.words[..self.count], self.seed);
+        rapid::hash(&[self.word], words)
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks();
-        for word in words {
-            self.word(u64::from_le_bytes(*word));
+        for byte in bytes {
+            self.add((*byte).into(), u8::BITS);
         }
-        if !rest.is_empty() {
-            let mut last = [0; 8];
-            last[..rest.len()].copy_from_slice(rest);
-            self.word(u64::from_le_bytes(last));
-        }
-        self.word(bytes.len() as u64);
+        self.write_usize(bytes.len());
     }
 
+    #[inline(always)]
     fn write_u8(&mut self, n: u8) {
-        self.word(n.into());
+        self.add(n.into(), u8::BITS);
     }
 
+    #[inline(always)]
     fn write_u16(&mut self, n: u16) {
-        self.word(n.into());
+        self.add(n.into(), u16::BITS);
     }
 
+    #[inline(always)]
     fn write_u32(&mut self, n: u32) {
-        self.word(n.into());
+        self.add(n.into(), u32::BITS);
     }
 
+    #[inline(always)]
     fn write_u64(&mut self, n: u64) {
-        self.word(n);
+        self.add(n, u64::BITS);
     }
 
     fn write_u128(&mut self, n: u128) {
-        self.word(n as u64);
-        self.word((n >> 64) as u64);
+        self.write_u64(n as u64);
+        self.write_u64((n >> 64) as u64);
     }
 
+    /// in one byte if it is small, as the number of a variant is
+    #[inline(always)]
     fn write_usize(&mut self, n: usize) {
-        self.word(n as u64);
+        match n {
+            0..0xff => self.write_u8(n as u8),
+            _ => {
+                self.write_u8(0xff);
+                self.write_u64(n as u64);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn write_isize(&mut self, n: isize) {
+        self.write_usize(n as usize);
     }
 }
 
@@ -143,9 +220,13 @@ mod tests {
 
     #[test]
     fn bytes_keep_their_length() {
-        let (mut short, mut long) = (Vec::new(), Vec::new());
-        Chain(&mut short).write(&[0; 3]);
-        Chain(&mut long).write(&[0; 4]);
-        assert_ne!(short, long);
+        let hash = |bytes: &[u8]| {
+            let mut words = [0; WORDS];
+            let mut chain = Chain::new(0, &mut words);
+            chain.write(bytes);
+            chain.end()
+        };
+        assert_ne!(hash(&[0; 3]), hash(&[0; 4]));
+        assert_ne!(hash(&[7; 300]), hash(&[7; 301]));
     }
 }

@@ -29,7 +29,8 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 ## 2. Same inputs, same run
 
-- Handler sees its node and the event, nothing else. Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
+- Node sees its state and what comes in, nothing else. Where a visit ends leaves no trace: 2 in a row = 1 that goes as far. `Handler` keeps to it by itself. Node that takes its messages in another order = test beside one that takes them in order.
+- Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
 - `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
@@ -38,7 +39,8 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 - Shared machine lies. Two builds: in turn, median (`benches/turns.sh`), or instructions (`benches/count.sh`).
 - Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
-- Event exists only where outcome is not decided yet. Idle port = 1 event per hop.
+- Kernel hands a node all that is due up to some time. Use it: one port after the other, state in cache once for all its packets. Skip what cannot matter in this visit, and prove by a bound that it cannot.
+- Frame is 32 bytes and copied, headers stay where they are. Hop reads no header unless a program asks.
 
 ## 4. Words
 

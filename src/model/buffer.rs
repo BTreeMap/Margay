@@ -7,6 +7,7 @@
 use super::NO_PORT;
 use super::cbfc::Cbfc;
 use super::port::Port;
+use crate::kernel::Time;
 use std::collections::VecDeque;
 
 /// the buffer every switch has
@@ -88,6 +89,15 @@ pub(super) struct Shared {
     credited: u64,
     /// most it ever held
     peak: u64,
+    /// ports that PFC has paused, each class for itself
+    paused: u32,
+    /// bytes of the longest packet so far
+    pub(super) longest: u32,
+    /// of a visit that serves ports one after the other: when what the buffer holds changed,
+    /// the place of that among all of its time, and the change
+    changes: Vec<(Time, u32, i64)>,
+    /// the sum of the most that each port has held in it, above what was there before
+    above: u64,
     /// per port and lossless class
     ingress: Vec<Ingress>,
     /// per port and lossless class, the packets queued: place in `ingress`, bytes
@@ -98,7 +108,7 @@ pub(super) struct Shared {
 const NOWHERE: u32 = u32::MAX;
 
 impl Shared {
-    pub(super) fn new<P>(buffer: Buffer, ports: &[Port<P>]) -> Shared {
+    pub(super) fn new(buffer: Buffer, ports: &[Port]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
         let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
         let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
@@ -119,6 +129,10 @@ impl Shared {
             used: 0,
             credited: 0,
             peak: 0,
+            paused: 0,
+            longest: 0,
+            changes: Vec::new(),
+            above: 0,
             ingress: vec![Ingress::default(); slots],
             queued: vec![VecDeque::new(); slots],
         }
@@ -170,6 +184,55 @@ impl Shared {
         self.peak = self.peak.max(self.used + self.credited);
     }
 
+    /// whether no port has an effect on another while so many bytes come in: all that the buffer
+    /// can hold then is within what one queue may hold, and what one port may bring
+    pub(super) fn leaves_ports_apart(&self, bytes: u64) -> bool {
+        // a queue counts the packet on its wire too
+        let most = self.used + bytes + u64::from(self.longest);
+        let within = |alpha: Alpha| most <= alpha.of(self.size.saturating_sub(most));
+        let xoff = |pfc: Pfc| match pfc.xoff {
+            Xoff::Bytes(bytes) => most <= bytes,
+            Xoff::Free(alpha) => within(alpha),
+        };
+        self.buffer.cbfc.is_none()
+            && self.paused == 0
+            && most <= self.size
+            && self.buffer.alpha.is_none_or(within)
+            && self.buffer.pfc.is_none_or(xoff)
+    }
+
+    /// `changed`, in such a visit
+    #[inline(always)]
+    pub(super) fn count(&mut self, (now, place): (Time, u32), before: u64, after: u64) {
+        if after != before {
+            self.used = self.used + after - before;
+            self.changes
+                .push((now, place, after as i64 - before as i64));
+        }
+    }
+
+    /// `changed`, over the turn of one port: at most so many bytes above what it held before
+    #[inline(always)]
+    pub(super) fn rose(&mut self, bytes: u64) {
+        self.above += bytes;
+    }
+
+    /// ends such a visit
+    pub(super) fn settle(&mut self) {
+        let more: i64 = self.changes.iter().map(|(.., change)| change).sum();
+        let mut held = self.used as i64 - more;
+        // the order of all changes matters only if they can add up to a new peak
+        if held as u64 + std::mem::take(&mut self.above) > self.peak {
+            self.changes
+                .sort_unstable_by_key(|(now, place, _)| (*now, *place));
+            for (.., change) in &self.changes {
+                held += change;
+                self.peak = self.peak.max(held as u64);
+            }
+        }
+        self.changes.clear();
+    }
+
     /// a packet of `bytes` that came in at one port and class was queued at another. whether
     /// that pauses the class it came in with, at the far end of the port it came in at
     pub(super) fn stored(
@@ -193,6 +256,7 @@ impl Shared {
         let (held, paused) = (ingress.bytes, ingress.paused);
         let pause = !paused && held > self.xoff(pfc);
         self.ingress[from_slot].paused |= pause;
+        self.paused += u32::from(pause);
         pause
     }
 
@@ -207,6 +271,7 @@ impl Shared {
         ingress.bytes -= u64::from(bytes);
         let resume = ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.resume <= xoff);
         ingress.paused &= !resume;
+        self.paused -= u32::from(resume);
         let classes = self.classes as u32;
         resume.then_some((from / classes, (from % classes) as u8))
     }

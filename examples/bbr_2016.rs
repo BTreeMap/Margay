@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     // the first port of the first switch
     let bottleneck = |run: &Parallel<Device<Tcp>>| {
-        let node = run.node(nodes.switches[0][0]);
+        let node = run.node(nodes.switches[0]);
         (node.port(0).queue_length(), node.port(0).counters())
     };
     let (mut now, mut before, mut start) = (Time::ZERO, flows(&run), flows(&run));

@@ -128,7 +128,7 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
 
     let (inputs, nodes) = network.build()?;
     let mut run = Sequential::new(inputs);
-    let port: NodeId = nodes.switches[leaf.0 as usize][0];
+    let port: NodeId = nodes.switches[leaf.0 as usize];
     let mut until = |time: Duration| -> Result<Snapshot, Box<dyn Error>> {
         run.run(Time::ZERO + time, &mut ())?;
         let mut flows = Vec::new();

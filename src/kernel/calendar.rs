@@ -19,17 +19,12 @@ pub(super) struct Calendar {
 }
 
 impl Calendar {
-    /// `nodes`: by place
-    pub(super) fn new(step: u64, phases: usize, nodes: Vec<Visit>) -> Calendar {
+    /// `nodes`: by place. `last`: the greatest lag of any node, on this thread or not
+    pub(super) fn new((step, last): (u64, u64), phases: usize, nodes: Vec<Visit>) -> Calendar {
         let words = nodes.len().div_ceil(64);
         let none = || (0, vec![0; words].into_boxed_slice());
-        let bounds = Bounds {
-            base: 0,
-            step,
-            farthest: nodes.iter().map(|visit| visit.reach).max().unwrap_or(0),
-        };
         Calendar {
-            bounds,
+            bounds: Bounds::new(0, step, last),
             nodes,
             pass: 0,
             phases,
@@ -48,14 +43,9 @@ impl Calendar {
         self.far.clear();
     }
 
-    /// the last time that `pass` covers at `place`, which it visits
-    pub(super) fn limit(&self, place: u32, pass: u64) -> u64 {
-        self.bounds.limit(self.nodes[place as usize], pass)
-    }
-
-    /// the first pass that covers `time` at `place`, and the first time that it covers there
-    pub(super) fn pass_of(&self, place: u32, time: u64) -> (u64, u64) {
-        self.bounds.pass_of(self.nodes[place as usize], time)
+    /// by place
+    pub(super) fn visits(&self) -> &[Visit] {
+        &self.nodes
     }
 
     fn slot(&self, pass: u64, phase: u32) -> usize {

@@ -138,7 +138,7 @@ impl Scenario {
             now = now + STEP;
             run.run(now, &mut trace)?;
             // the first port of the first switch is the bottleneck
-            let node: &Device<Roce<C>, (), S> = run.node(nodes.switches[0][0]);
+            let node: &Device<Roce<C>, (), S> = run.node(nodes.switches[0]);
             port.push((node.port(0).counters().bytes, node.port(0).queue_length()));
         }
         let done = trace.iter().filter_map(|(at, _, record)| match record {

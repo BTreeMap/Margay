@@ -89,7 +89,7 @@ impl Fabric {
         let mut run = Both::with_checksum(inputs);
         let mut trace = Trace::new();
         run.run(pause, &mut trace).unwrap();
-        let by_then = run.node(nodes.switches[1][0]).port(0).counters().packets;
+        let by_then = run.node(nodes.switches[1]).port(0).counters().packets;
         run.run(Time::MAX, &mut trace).unwrap();
         let (switches, hosts, ocs) = (nodes.switches, nodes.hosts, nodes.ocs);
         let ran = Ran {
@@ -105,7 +105,7 @@ impl Fabric {
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
-    switches: Vec<Vec<NodeId>>,
+    switches: Vec<NodeId>,
     hosts: Vec<NodeId>,
     ocs: Vec<NodeId>,
     trace: Trace,
@@ -134,7 +134,7 @@ impl Ran {
     fn packets(&self) -> (u64, u64, u64) {
         let hosts = self.hosts.iter().map(|host| self.run.node(*host));
         let sent = hosts.map(|host| host.host().unwrap().port(0).counters().packets);
-        let switches = || self.switches.iter().map(|ports| self.run.node(ports[0]));
+        let switches = || self.switches.iter().map(|switch| self.run.node(*switch));
         let ports = || switches().flat_map(Device::ports);
         let delivered = switches().map(|switch| switch.port(0).counters());
         let gone = ports().map(|port| port.counters().dropped + port.counters().corrupted);
@@ -283,7 +283,7 @@ fn a_port_that_drops_while_dark_drops_what_would_be_lost() {
             corrupted: 0,
         }
     );
-    let dropped = ran.run.node(ran.switches[0][1]).port(1).counters();
+    let dropped = ran.run.node(ran.switches[0]).port(1).counters();
     assert_eq!(dropped.dropped, 1_000);
     ran.conserves();
 }
@@ -339,7 +339,7 @@ fn a_port_drops_while_its_own_fiber_is_cut() {
     network.cable_down(cut, (SwitchId(0), 1), whole).unwrap();
     fabric.send(0, 1, 1_000);
     let ran = fabric.run();
-    let dropped = ran.run.node(ran.switches[0][1]).port(1).counters().dropped;
+    let dropped = ran.run.node(ran.switches[0]).port(1).counters().dropped;
     assert_eq!((ran.counters().no_circuit, dropped), (1, 100));
     let took = FIRST + SLOT * 999 + ONWARD;
     assert_eq!(ran.arrived(), arrived(899, took));
@@ -598,7 +598,8 @@ fn a_link_that_comes_up_early_sends_at_once() {
     // the first packet is on the fiber at 1 ms, and nine follow it
     let took = Duration::from_ms(1) + CABLE + SLOT * 9 + ONWARD;
     assert_eq!(ran.received(), whole(took));
-    assert_eq!(ran.run.now(), late);
+    // nothing happens at the end that was said first
+    assert_eq!(ran.run.now(), Time::ZERO + took);
     ran.conserves();
 }
 

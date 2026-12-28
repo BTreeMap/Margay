@@ -100,7 +100,7 @@ impl Bfc {
     }
 
     /// queues that have packets and are not paused share the link
-    fn is_long<P>(&self, port: &Port<P>, class: u8) -> bool {
+    fn is_long(&self, port: &Port, class: u8) -> bool {
         let queued = port.class_queue_length(class);
         let drains = |queues| port.speed().time(queued * queues) <= self.config.threshold;
         let classes = self.config.first..port.classes() as u8;

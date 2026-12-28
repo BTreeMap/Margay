@@ -10,7 +10,7 @@ use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Program, Queue, QueueDiscipline, Record, RoundRobin, Trimming, Xoff,
+    PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Trimming, Xoff,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -85,12 +85,12 @@ where
 
 impl Ran {
     fn port(&self, port: u32) -> (PortCounters, u64) {
-        let port = self.run.node(self.nodes.switches[0][0]).port(port);
+        let port = self.run.node(self.nodes.switches[0]).port(port);
         (port.counters(), port.queue_length())
     }
 
     fn peak(&self) -> u64 {
-        let switch = self.run.node(self.nodes.switches[0][0]);
+        let switch = self.run.node(self.nodes.switches[0]);
         switch.switch().unwrap().buffer_peak().unwrap()
     }
 
@@ -161,7 +161,7 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
             let buffer = Buffer::new(size);
             let ran = run_program(abm(congested), &classes, buffer, &flows, until);
             let want = alpha * line * size as f64 / (1.0 + alpha * line) / f64::from(k);
-            let switch = ran.run.node(ran.nodes.switches[0][0]);
+            let switch = ran.run.node(ran.nodes.switches[0]);
             for port in 0..k {
                 let queued = switch.port(port).queue_length() as f64;
                 let off = (queued - want).abs() / PACKET as f64;
@@ -174,7 +174,7 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
         let ran = run_program(abm(congested), &classes, Buffer::new(size), &flows, until);
         let share = alpha * line / 2.0;
         let want = share * size as f64 / (1.0 + 2.0 * share);
-        let port = ran.run.node(ran.nodes.switches[0][0]).port(0);
+        let port = ran.run.node(ran.nodes.switches[0]).port(0);
         for class in [0, 1] {
             let queued = port.class_queue_length(class) as f64;
             let off = (queued - want).abs() / PACKET as f64;
@@ -331,4 +331,72 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
             "{senders}: {queued}, want {want}"
         );
     }
+}
+
+/// a switch serves its ports one after the other in every visit in which the buffer can only
+/// count, and in order of time in the others. `Sequential` has one order. bursts to one host
+/// fill the buffer now and then, among traffic that leaves it nearly empty
+#[test]
+fn a_buffer_fares_the_same_in_both_orders() {
+    const HOSTS: u32 = 24;
+    let buffer = Buffer {
+        alpha: Some(Alpha(1, 2)),
+        pfc: Some(Pfc {
+            classes: 1 << 1,
+            xoff: Xoff::Free(Alpha(1, 4)),
+            resume: 20_000,
+        }),
+        ..Buffer::new(1_500_000)
+    };
+    let mut network = Network::new(1);
+    network.buffer(buffer);
+    let switch = network.switch(LATENCY);
+    for host in 0..HOSTS {
+        let host = OpenLoop::new(PACKET as u32, 64, host as u8 % 2, false);
+        let queues = (&QUEUES[..], &QUEUES[..]);
+        network.host(switch, LINK, queues, host, ()).unwrap();
+    }
+    let mut dice = Random::new(7, 0, 0);
+    let mut time = 0;
+    for id in 0..2_000 {
+        time += dice.below(2 * 8 * SLOT.as_ps());
+        let to = dice.below(HOSTS.into()) as u32;
+        let burst = id % 400 == 399;
+        for from in 0..if burst { HOSTS } else { 1 } {
+            let from = if burst {
+                from
+            } else {
+                dice.below(HOSTS.into()) as u32
+            };
+            let packets = if burst { 100 } else { 1 + dice.below(30) };
+            let flow = Flow {
+                dst: HostId(to),
+                id: id * HOSTS + from,
+                size: packets * PAYLOAD,
+            };
+            network
+                .start(Time::from_ps(time), HostId(from), flow)
+                .unwrap();
+        }
+    }
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    let mut ports = Vec::new();
+    while run.next_event().is_some() {
+        let until = run.now() + Duration::from_us(5);
+        run.run(until, &mut Vec::new()).unwrap();
+        ports = run.each(|node| {
+            let ports = node
+                .ports()
+                .map(|port| (port.counters(), port.queue_length()));
+            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            (ports.collect::<Vec<_>>(), peak)
+        });
+    }
+    let count = |what: fn(&PortCounters) -> u64| {
+        let ports = ports.iter().flat_map(|(ports, _)| ports);
+        ports.map(|(port, _)| what(port)).sum::<u64>()
+    };
+    let (dropped, pauses) = (count(|port| port.dropped), count(|port| port.pauses));
+    assert!(dropped > 100 && pauses > 20, "{dropped} {pauses}");
 }

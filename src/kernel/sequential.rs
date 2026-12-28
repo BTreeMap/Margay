@@ -1,24 +1,26 @@
-//! the definition of a run: one queue of events, the least first. what `Parallel` is
-//! tested against, and slower
+//! the definition of a run: what is due first happens first, one node and one time after the
+//! other. what `Parallel` is tested against, and slower
 
+use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
+use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::events::{Edges, Events, Queue, Source};
+use super::inbox::{Delivery, Inbox, Order};
 use super::inputs::{Inputs, instant};
-use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
+use super::node::{Away, Node, NodeId, Outbox, OutboxOf};
 use super::time::Time;
 use super::trace::Sink;
 use std::collections::VecDeque;
 
-/// delivers events one at a time, in order of time, node, source, sending
+/// visits a node for each time at which something is due there, in order of time and node
 pub struct Sequential<N: Node> {
     nodes: Vec<N>,
     out: OutboxOf<N>,
-    /// input events not yet delivered, in order of time and node
-    inputs: VecDeque<(u64, u32, N::Input)>,
+    /// by node, those not yet given
+    inputs: Vec<VecDeque<(u64, N::Input)>>,
+    /// by node: when it has something to do though no message comes
+    next: Vec<u64>,
     checksums: Option<Checksums>,
-    now: u64,
-    events: u64,
     stopped: Option<Violation>,
 }
 
@@ -27,130 +29,143 @@ impl<N: Node> Sequential<N> {
         Sequential::start(inputs, false)
     }
 
+    /// the same run, hashing all that the nodes are given
     pub fn with_checksum(inputs: Inputs<N>) -> Sequential<N> {
         Sequential::start(inputs, true)
     }
 
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
-        let nodes = sealed.nodes.len() as u32;
-        let mut edges = Edges::new((0..nodes).map(|node| (0, node)).collect());
-        for node in 0..sealed.nodes.len() as u32 {
-            edges.node(sealed.from(node));
+        let count = sealed.nodes.len();
+        let home: Vec<(u32, u32)> = (0..count as u32).map(|node| (0, node)).collect();
+        let mut edges = Edges::new();
+        for node in 0..count as u32 {
+            edges.node(sealed.from(node), &home);
         }
-        Sequential {
-            checksums: checksum.then(|| Checksums::new(sealed.nodes.len())),
+        let mut run = Sequential {
+            checksums: checksum.then(|| Checksums::new(count)),
             nodes: sealed.nodes,
-            out: Outbox::new(edges, Events::Queue(Queue::new())),
-            inputs: sealed.events.into(),
-            now: 0,
-            events: 0,
+            out: Outbox::new(edges, Cells::none(), Away::Queue(Queue::new())),
+            inputs: (0..count).map(|_| VecDeque::new()).collect(),
+            next: vec![NEVER; count],
             stopped: None,
+        };
+        for (time, node, input) in sealed.events {
+            run.inputs[node as usize].push_back((time, input));
+            run.wake(node, time.min(run.next[node as usize]));
+        }
+        run
+    }
+
+    fn queue(&mut self) -> &mut Queue<N::Message> {
+        match &mut self.out.away {
+            Away::Queue(queue) => queue,
+            Away::Threads(_) => unreachable!("made with a queue"),
         }
     }
 
-    /// delivers every event up to and including `until`
+    /// the node has something to do at `time`, and at no other time that was said before
+    fn wake(&mut self, node: u32, time: u64) {
+        let next = std::mem::replace(&mut self.next[node as usize], time);
+        if time != next && time < NEVER {
+            self.queue().wake(node, time);
+        }
+        let Sequential { next, out, .. } = self;
+        if let Away::Queue(queue) = &mut out.away {
+            queue.forget(next);
+        }
+    }
+
+    fn least(&self) -> Option<(u64, u32)> {
+        match &self.out.away {
+            Away::Queue(queue) => queue.peek(),
+            Away::Threads(_) => None,
+        }
+    }
+
+    /// does all that is due up to and including `until`
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         self.out.recording = sink.keeps();
         while self.stopped.is_none() {
-            let Some((time, node, input)) = self.least().filter(|least| least.0 <= until.as_ps())
-            else {
+            let Some((time, node)) = self.least().filter(|least| least.0 <= until.as_ps()) else {
                 break;
             };
-            self.deliver(time, node, input);
-            for (time, node, record) in self.out.records.drain(..) {
+            self.visit(time, node);
+            self.out.records.sort_by_key(|(.., lane, _)| *lane);
+            for (time, node, _, record) in self.out.records.drain(..) {
                 sink.record(Time::from_ps(time), node, record);
             }
         }
         self.stopped.map_or(Ok(()), Err)
     }
 
-    /// time and node of the next event, and whether it is an input event, which come first
-    fn least(&self) -> Option<(u64, u32, bool)> {
-        let Events::Queue(queue) = &self.out.events else {
-            unreachable!("made with a queue");
-        };
-        let input = self.inputs.front();
-        let input = input.map(|(time, node, _)| (*time, *node, true));
-        let other = queue.peek().map(|(time, node)| (time, node, false));
-        let first = |event: &(u64, u32, bool)| (event.0, event.1, !event.2);
-        input.into_iter().chain(other).min_by_key(first)
-    }
-
-    fn deliver(&mut self, time: u64, node: u32, input: bool) {
-        let now = Time::from_ps(time);
-        self.now = time;
-        self.events += 1;
-        self.out.begin(time, NodeId(node), node);
-        let (state, out) = (&mut self.nodes[node as usize], &mut self.out);
-        let mut hash = |rank, event: &dyn Fn(&mut Checksums, u32)| {
-            if let Some(checksums) = &mut self.checksums {
-                event(checksums, rank);
-            }
-        };
+    fn visit(&mut self, time: u64, node: u32) {
         let at = node as usize;
-        if input {
-            let (.., input) = self.inputs.pop_front().expect("peeked");
-            hash(rank::INPUT, &|sums, rank| {
-                sums.event(at, time, rank, &input)
-            });
-            state.input(now, input, out);
-        } else {
-            let Events::Queue(queue) = &mut out.events else {
-                unreachable!("made with a queue");
-            };
-            let event = queue.pop().expect("peeked");
-            match event.source {
-                Source::Message(message) => {
-                    hash(event.rank, &|sums, rank| {
-                        sums.event(at, time, rank, &message)
-                    });
-                    state.message(now, InEdge(event.rank - rank::EDGES), message, out);
-                }
-                Source::Timer(timer) => {
-                    hash(event.rank, &|sums, rank| sums.event(at, time, rank, &timer));
-                    state.timer(now, timer, out);
-                }
-            }
+        let mut items: Vec<Delivery<N::Message>> = self.queue().take(time, node);
+        if self.next[at] <= time {
+            self.next[at] = NEVER;
         }
-        if let Some(rule) = self.out.broken {
-            let node = NodeId(node);
-            self.out.records.clear();
+        let Sequential {
+            nodes,
+            out,
+            inputs,
+            checksums,
+            ..
+        } = self;
+        let mut order = Order::default();
+        let given = (&mut items[..], u32::MAX);
+        let mut inbox = Inbox::new((time, time), &mut inputs[at], given, &mut order);
+        let (came, last) = inbox.note((checksums, at), &out.bodies);
+        out.came(last, came);
+        out.begin(time, NodeId(node), node);
+        let next = nodes[at].visit(&mut inbox, out).as_ps();
+        if let Some((now, rule)) = out.broken {
+            out.records.clear();
             self.stopped = Some(Violation {
-                time: now,
-                node,
+                time: Time::from_ps(now),
+                node: NodeId(node),
                 rule,
             });
+            return;
         }
+        assert!(
+            inbox.is_empty() && next > time,
+            "a node does all that is due"
+        );
+        let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
+        self.wake(node, next.min(input));
     }
 
-    /// one more input event, later than all that has happened. the same as if it had been
-    /// given at the start, after the others of its node at that time
+    /// one more input, later than all that has happened. the same as if it had been given at
+    /// the start, after the others of its node at that time
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         if node.0 as usize >= self.nodes.len() {
             return Err(InputError::NoSuchNode(node));
         }
-        if self.events > 0 && time <= self.now() {
+        if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
-        let key = (instant(time)?, node.0);
-        let at = (self.inputs).partition_point(|(time, node, _)| (*time, *node) <= key);
-        self.inputs.insert(at, (key.0, key.1, input));
+        let time = instant(time)?;
+        let inputs = &mut self.inputs[node.0 as usize];
+        let at = inputs.partition_point(|(other, _)| *other <= time);
+        inputs.insert(at, (time, input));
+        self.wake(node.0, time.min(self.next[node.0 as usize]));
         Ok(())
     }
 
-    /// time of the last event delivered
+    /// time of the last event
     pub fn now(&self) -> Time {
-        Time::from_ps(self.now)
+        Time::from_ps(self.out.last)
     }
 
-    /// time of the next event
+    /// time of the next
     pub fn next_event(&self) -> Option<Time> {
-        self.least().map(|(time, ..)| Time::from_ps(time))
+        self.least().map(|(time, _)| Time::from_ps(time))
     }
 
+    /// inputs and messages that nodes were given, and what they did beside that
     pub fn events(&self) -> u64 {
-        self.events
+        self.out.events
     }
 
     pub fn node(&self, id: NodeId) -> &N {
@@ -172,8 +187,7 @@ impl<N: Node> Sequential<N> {
 /// a copy goes on as the run would
 impl<N: Node + Clone> Clone for Sequential<N>
 where
-    N::Message: Clone,
-    N::Timer: Clone,
+    N::Body: Clone,
     N::Input: Clone,
 {
     fn clone(&self) -> Sequential<N> {
@@ -181,9 +195,8 @@ where
             nodes: self.nodes.clone(),
             out: self.out.copy(),
             inputs: self.inputs.clone(),
+            next: self.next.clone(),
             checksums: self.checksums.clone(),
-            now: self.now,
-            events: self.events,
             stopped: self.stopped,
         }
     }

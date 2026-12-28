@@ -33,11 +33,6 @@ pub struct Violation {
 #[non_exhaustive]
 pub enum Rule {
     NoSuchEdge(OutEdge),
-    /// the edge leads to fewer nodes
-    NoSuchMember {
-        edge: OutEdge,
-        member: u32,
-    },
     ShortDelay {
         edge: OutEdge,
         delay: Duration,
@@ -51,6 +46,8 @@ pub enum Rule {
         last: Time,
     },
     ZeroTimer,
+    /// a message said to leave before its visit begins
+    Past(Time),
     /// message or timer at `Time::MAX`, or later
     TimeOverflow,
 }
@@ -81,9 +78,6 @@ impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Rule::NoSuchEdge(edge) => write!(f, "no outgoing edge {}", edge.0),
-            Rule::NoSuchMember { edge, member } => {
-                write!(f, "edge {} leads to no node {member}", edge.0)
-            }
             Rule::ShortDelay {
                 edge,
                 delay,
@@ -99,6 +93,9 @@ impl fmt::Display for Rule {
                 edge.0
             ),
             Rule::ZeroTimer => write!(f, "timer with no delay"),
+            Rule::Past(arrival) => {
+                write!(f, "message for {arrival} from before the visit")
+            }
             Rule::TimeOverflow => write!(f, "message or timer at 2^63 ps or later"),
         }
     }

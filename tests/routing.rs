@@ -68,8 +68,8 @@ fn one_way(switches: u32, links: &[(u32, u32)], entropy: u32, back: bool) -> (Ve
     let mut run = Both::with_checksum(inputs);
     run.run(Time::MAX, &mut ()).unwrap();
     let carried = |switch: &u32| {
-        let mut ports = (0..).zip(&nodes.switches[*switch as usize]);
-        ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
+        let mut ports = run.node(nodes.switches[*switch as usize]).ports();
+        ports.any(|port| port.counters().packets > 0)
     };
     // links lead from lower switches to higher ones
     ((0..switches).filter(carried).collect(), paths)
@@ -276,11 +276,8 @@ fn packets_take_the_next_hops_in_turn() {
         let (inputs, nodes) = network.build().unwrap();
         let mut run = Both::new(inputs);
         run.run(Time::MAX, &mut ()).unwrap();
-        let carried = |port: u32| {
-            let nodes = &nodes.switches[0];
-            let node = nodes[(port as usize).min(nodes.len() - 1)];
-            run.node(node).port(port).counters().packets
-        };
+        let switch = run.node(nodes.switches[0]);
+        let carried = |port: u32| switch.port(port).counters().packets;
         assert_eq!([0, 1, 2, 3].map(carried), [100; 4], "shared: {shared}");
     }
 }

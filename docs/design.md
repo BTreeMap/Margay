@@ -13,13 +13,23 @@ margay targets the fabrics of AI training clusters as [Ultra Ethernet](https://u
 
 ## Kernel
 
-The state of a simulation is divided into nodes: hosts, switches or single switch ports, and optical circuit switches. Directed edges connect them. An edge has a minimum delay of at least 1 ps and delivers messages in the order they were sent. A node has a handler for messages, one for timers and one for input events. A handler can change the state of its node, send messages, set timers and write trace records, and nothing else.
+The state of a simulation is divided into nodes: hosts, switches and optical circuit switches. Directed edges connect them. An edge has a minimum delay of at least 1 ps and delivers messages in the order they were sent.
+
+The kernel does not call a node once per event. It visits the node, and hands over all messages and inputs that can still reach it up to some time. The node does everything that is due up to that time, in the order that suits it, and says when it next has something to do. While it does so it can change its own state, send messages and write trace records, and nothing else. One rule keeps the outcome independent of the visits: 2 visits in a row must do what a single one does that goes as far.
+
+A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb/s gets hundreds of packets in the time that light takes to its neighbors. With all of them at hand, it can serve one output port after the other while the state of that port is in a register or in the L1 cache, sort 12 packets per port where a global queue sorts thousands of events, and skip work that cannot matter. With one event per call it can do none of this.
+
+Most nodes do not need that freedom. The trait `Handler` has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. All hosts are written this way.
 
 Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
 
-A node receives its events in timestamp order. Ties are broken by source: input events first, then timers, then edges by number, then the order of sending. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
+Events of one time at one node have a fixed order: inputs first, then what the node has set for itself, then messages by the number of the edge that brings them, and over one edge as they were sent. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
 
 For example, hosts A and B each connect to switch S with 2 m of cable, and both send a packet that arrives in the same picosecond. S handles A's packet first in every run, because A's edge has the lower number. The rule is repeatable but biased, since the lower edge wins every tie. Traffic that would start many flows in the same picosecond should spread its start times with the seed.
+
+### Messages
+
+A message has 2 parts. What a switch needs of a packet (addresses, size, class, ECN) is 32 bytes and moves from node to node by copying. The headers of the transport and of the switches' program stay in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric.
 
 ### A run is a value
 
@@ -27,15 +37,11 @@ Between 2 calls of `run`, a run is plain data. `clone` copies it, and `event` ad
 
 ## Parallel execution
 
-`Sequential` keeps all pending events in one binary heap. It is the reference for tests, short enough to check by reading, and slow. `Parallel` is the executor to use, on 1 thread or more. It is conservative: no event runs before every earlier event that could affect it, so nothing is ever rolled back.
+`Sequential` keeps all that is pending in one binary heap, and visits a node for one time only. It is the reference for tests, short enough to check by reading, and slow. `Parallel` is the executor to use, on 1 thread or more. It is conservative: no node is visited for a time that a message could still arrive at, so nothing is ever rolled back.
 
-`Parallel` has no global event queue. Pending events are stored with their node, and the executor goes over the nodes in passes. One pass advances every node by the lookahead, which in a packet network is the minimum delay from one host to another. Other parallel simulators advance by the minimum delay of a link. Take 2 hosts on one switch, with 2 m cables, a switch latency of 250 ns, and hosts that take 500 ns to act on a packet. The lookahead is 770 ns. At 800 Gb/s a port handles 18 packets of 4 KiB per pass while its state is in the cache.
+`Parallel` has no global event queue. Messages wait with the node they are for, and the executor goes over the nodes in passes. One pass takes every node one step further in time. Nodes do not run level: each is ahead of the hosts by its reach, the minimum delay from a host to it. A pass goes from the hosts to the leaves to the spines, and most messages are consumed in the pass that sends them, while they are still in the cache. Only a message on its way back down is for the next pass. The step is therefore the shortest way from a node to a neighbor and back. Take a host with 2 m of cable to a switch with a latency of 250 ns. The way to the switch takes 260 ns, the way back 10 ns, and the step is 270 ns. The minimum delay of a link, by which other parallel simulators advance, is 10 ns here.
 
-This is safe if every cycle of edges passes through a host. A switch that is a single node breaks the condition, because 2 neighboring switches form a cycle. But the output ports of a switch do not affect each other as long as every queue has a buffer of its own. margay therefore makes each port a node, and the sender of a packet looks up the output port at the next switch. Paths in a leaf-spine or a fat tree go up and then down, so no cycle of ports remains.
-
-A switch stays a single node if its queues share a buffer, if it sends PFC pauses, or if its program forwards packets. The lookahead is then about the delay of one link and the run is slower. `tests/port_by_port.rs` runs the same networks both ways and compares every flow, loss and counter.
-
-Within a pass, nodes are visited cluster by cluster: the downlinks of a switch, its hosts, their uplinks. A message is consumed soon after it is sent, while it is still in the cache. Idle nodes are not visited. Threads own clusters, and synchronize once per pass or more often if the order within a pass requires it. Events more than 16 passes ahead, such as packets on a long or slow link and retransmission timeouts, wait in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost per event does not grow with the number of events.
+Nodes with nothing to do are not visited, and passes without any visit are skipped. Threads own clusters of nodes that are close to each other, and synchronize once per pass or more often if the order within a pass requires it. What is more than 6 passes ahead, such as packets on a very long or slow link, waits in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost does not grow with the number of entries.
 
 The bound on each node comes from distances in the graph, as in [Lubachevsky](https://doi.org/10.1145/63238.63247) (1989) and Ayani (1989). [proof.md](proof.md#the-argument) has the argument. Optimistic execution would remove the need for lookahead, but every model would have to save and restore its state.
 
@@ -61,7 +67,14 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 ### Switches
 
-A packet that finds its output port idle costs 1 event per hop. A packet that has to wait costs a second one, a timer for the moment when the port is free, because priorities and marking at dequeue depend on what arrives in the meantime. Switch latency is added to the delay of the incoming edge. It costs no event and increases the lookahead. The queues see a packet only at the end of that latency.
+A switch goes through the packets of a visit in one of 2 orders.
+
+- Port by port. If the output ports cannot affect each other, it routes all packets, and then does all of one port before the next. This is the case for a switch whose queues have a buffer each. It is also the case for most visits of a switch with a shared buffer: a bound on what the buffer can hold during the visit shows that no threshold can be reached, and then the buffer only counts.
+- In order of time. If a threshold could be reached, if PFC has paused a port, or if the program of the switch keeps state that packets of several ports read and write, as CONGA does, all that happens at the switch is done in one order.
+
+The outcome is the same. `tests/port_by_port.rs` runs networks both ways and compares every flow, loss and counter.
+
+A packet that finds its output port idle is sent on at once. One that has to wait is queued, because priorities and marking at dequeue depend on what arrives in the meantime, and is sent when the switch next comes to that port. Neither takes an event of its own. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone.
 

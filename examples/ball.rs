@@ -1,6 +1,8 @@
 //! two nodes pass a ball over 2 m of cable
 
-use margay::kernel::{Duration, InEdge, Inputs, Node, OutEdge, Outbox, Sequential, Time};
+use margay::kernel::{
+    Delivery, Duration, EffectsOf, Events, Handler, Inputs, OutEdge, Sequential, Time,
+};
 use std::convert::Infallible;
 use std::error::Error;
 
@@ -10,42 +12,42 @@ struct Player {
     passes_left: u32,
 }
 
-#[derive(Hash)]
+#[derive(Clone, Copy, Hash)]
 struct Ball;
 
-type Out = Outbox<Ball, Infallible, u32>;
-
-impl Node for Player {
+impl Handler for Player {
     /// from the other player
     type Message = Ball;
+    /// all of a ball is in the message
+    type Body = Infallible;
     /// sets none
     type Timer = Infallible;
     /// the first serve
     type Input = Ball;
     type Record = u32;
 
-    fn message(&mut self, _: Time, _: InEdge, ball: Ball, out: &mut Out) {
+    fn message(&mut self, delivery: &Delivery<Ball>, out: &mut EffectsOf<Player>) {
+        self.input(delivery.time, delivery.message, out)
+    }
+
+    fn timer(&mut self, _: Time, timer: Infallible, _: &mut EffectsOf<Player>) {
+        match timer {}
+    }
+
+    fn input(&mut self, _: Time, ball: Ball, out: &mut EffectsOf<Player>) {
         let left = self.passes_left;
         out.record(|| left);
         if left > 0 {
             self.passes_left -= 1;
-            out.send(OutEdge(0), CABLE, ball);
+            out.send(OutEdge(0), CABLE, ball, None);
         }
-    }
-
-    fn timer(&mut self, _: Time, timer: Infallible, _: &mut Out) {
-        match timer {}
-    }
-
-    fn input(&mut self, now: Time, ball: Ball, out: &mut Out) {
-        self.message(now, InEdge(0), ball, out)
     }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut inputs = Inputs::new();
-    let a = inputs.node(Player { passes_left: 2 })?;
-    let b = inputs.node(Player { passes_left: 1 })?;
+    let a = inputs.node(Events::new(Player { passes_left: 2 }))?;
+    let b = inputs.node(Events::new(Player { passes_left: 1 }))?;
     inputs.edge(a, b, CABLE)?;
     inputs.edge(b, a, CABLE)?;
     inputs.event(Time::ZERO, a, Ball)?;

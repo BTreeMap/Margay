@@ -48,6 +48,8 @@ pub trait Program<H>: Clone {
     /// it does nothing but `departs`. the ports of a switch then run each on its own, which
     /// is faster
     const PORT_BY_PORT: bool = false;
+    /// `departs` does something
+    const DEPARTS: bool = true;
     /// `departed` is to be called
     const DEPARTURES: bool = false;
     /// it picks next hops itself, in place of `Asic::forward`. a transport with
@@ -120,7 +122,7 @@ pub trait Asic<H, S: Program<H>> {
     fn switch(&self) -> u32;
     /// the ports on the shortest paths to `dst`. where it attaches here, that port
     fn next_hops(&self, dst: Address) -> &[u32];
-    fn ports(&self) -> &[Port<HeadersOf<H, S>>];
+    fn ports(&self) -> &[Port];
     fn egress(&self, port: u32) -> &S::Egress;
     /// sends `packet` on as a switch without a program does
     fn forward(&mut self, packet: PacketOf<H, S>);
@@ -162,4 +164,5 @@ impl<H> Program<H> for () {
     type Egress = ();
 
     const PORT_BY_PORT: bool = true;
+    const DEPARTS: bool = false;
 }

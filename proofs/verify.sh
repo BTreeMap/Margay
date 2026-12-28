@@ -12,7 +12,7 @@ set -eu
 release=0.2026.12.20.7c69201
 sha256=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
 # functions and lemmas. fewer means that something is no longer checked
-expected=25
+expected=37
 # in the theorem
 claim='due >= had(pass, after),'
 

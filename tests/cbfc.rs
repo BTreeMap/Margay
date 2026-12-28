@@ -344,10 +344,7 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
         }
         let ran = finish(network);
         assert_eq!((ran.done.len(), ran.lost), (200, (0, 0)), "seed {seed}");
-        for (hosts, node) in [
-            (false, &ran.nodes.switches[0][0]),
-            (true, &ran.nodes.hosts[0]),
-        ] {
+        for (hosts, node) in [(false, &ran.nodes.switches[0]), (true, &ran.nodes.hosts[0])] {
             let used = |port, class| match hosts {
                 true => ran
                     .run
@@ -367,8 +364,8 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
                 [None, Some(0), Some(0)]
             );
         }
-        for ports in &ran.nodes.switches {
-            let switch = ran.run.node(ports[0]).switch().unwrap();
+        for node in &ran.nodes.switches {
+            let switch = ran.run.node(*node).switch().unwrap();
             for port in 0..switch.ports().len() as u32 {
                 assert_eq!(
                     (switch.credits_used(port, 1), switch.credits_used(port, 2)),

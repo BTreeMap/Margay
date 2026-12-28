@@ -144,7 +144,7 @@ fn run_with(
         decided: Vec::new(),
         counters: run.node(nodes.ocs[0]).ocs().unwrap().counters(),
         waiting: {
-            let rack = run.node(nodes.switches[first_rack][0]).switch().unwrap();
+            let rack = run.node(nodes.switches[first_rack]).switch().unwrap();
             rack.program().voq_lengths().unwrap().iter().sum()
         },
     };

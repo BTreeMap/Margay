@@ -71,7 +71,7 @@ impl Scenario {
         let mut run = Parallel::new(inputs, 1);
         let mut carried = |until: u64| -> Result<u64, Fail> {
             run.run(Time::ZERO + Duration::from_s(until), &mut ())?;
-            Ok(run.node(nodes.switches[0][0]).port(0).counters().bytes)
+            Ok(run.node(nodes.switches[0]).port(0).counters().bytes)
         };
         let (before, after) = (carried(self.from)?, carried(self.to)?);
         let most = self.link * 1_000 / 8 * (self.to - self.from);

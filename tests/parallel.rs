@@ -4,7 +4,8 @@ mod common;
 
 use common::{Both, Break, Chatty, Word, chatter_with};
 use margay::kernel::{
-    Duration, InEdge, InputError, Inputs, Node, NodeId, Outbox, Parallel, Rule, Sequential, Time,
+    Delivery, Duration, EffectsOf, Events, Handler, InputError, Inputs, NodeId, OutEdge, Parallel,
+    Rule, Sequential, Time,
 };
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{Flow, Link, Network, OpenLoop, Queue};
@@ -16,9 +17,13 @@ use std::thread;
 const LONG: u64 = 5_000;
 
 /// a random graph in `groups` groups: an edge within one is shorter than any between two
-fn grouped(seed: u64, groups: u32, breaks: impl Fn(u32) -> Option<(u64, Break)>) -> Inputs<Chatty> {
+fn grouped(
+    seed: u64,
+    groups: u32,
+    breaks: impl Fn(u32) -> Option<(u64, Break)>,
+) -> Inputs<Events<Chatty>> {
     let delay = move |from: u32, to: u32, drawn| match from % groups == to % groups {
-        true => Duration::from_ps(1 + drawn % 100),
+        true => Duration::from_ps(100 + drawn % 400),
         false => Duration::from_ps(LONG + drawn),
     };
     chatter_with(seed, 120, 4, delay, breaks)
@@ -58,7 +63,7 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
 fn a_copy_with_other_events_is_another_run() {
     for seed in 0..5 {
         let inputs = grouped(seed, 7, |_| None);
-        let finish = |mut run: Both<Chatty>| {
+        let finish = |mut run: Both<Events<Chatty>>| {
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace).unwrap();
             (run.now(), run.checksum(), trace)
@@ -90,7 +95,8 @@ fn a_copy_with_other_events_is_another_run() {
 #[test]
 fn an_event_cannot_be_given_for_the_past() {
     let mut run = Both::with_checksum(grouped(1, 7, |_| None));
-    let give = |run: &mut Both<Chatty>, time, node| run.event(time, NodeId(node), Word::at(time));
+    let give =
+        |run: &mut Both<Events<Chatty>>, time, node| run.event(time, NodeId(node), Word::at(time));
     assert_eq!(give(&mut run, Time::ZERO, 0), Ok(()));
     assert_eq!(
         give(&mut run, Time::ZERO, 120),
@@ -136,7 +142,7 @@ fn the_first_violation_of_one_is_the_violation_of_all() {
         assert!(
             trace
                 .iter()
-                .all(|(time, node, _)| (*time, *node) <= (violation.time, violation.node))
+                .all(|(time, node, _)| (*time, *node) < (violation.time, violation.node))
         );
         assert_eq!(
             run.run(Time::MAX, &mut trace),
@@ -150,34 +156,37 @@ fn the_first_violation_of_one_is_the_violation_of_all() {
 #[derive(Clone)]
 struct Ring(bool);
 
-impl Node for Ring {
+impl Handler for Ring {
     type Message = u32;
+    type Body = ();
     type Timer = Infallible;
     type Input = u32;
     type Record = u32;
 
-    fn message(&mut self, now: Time, _: InEdge, laps: u32, out: &mut Outbox<u32, Infallible, u32>) {
-        self.input(now, laps, out)
+    fn message(&mut self, delivery: &Delivery<u32>, out: &mut EffectsOf<Ring>) {
+        self.input(delivery.time, delivery.message, out)
     }
 
-    fn timer(&mut self, _: Time, timer: Infallible, _: &mut Outbox<u32, Infallible, u32>) {
+    fn timer(&mut self, _: Time, timer: Infallible, _: &mut EffectsOf<Ring>) {
         match timer {}
     }
 
-    fn input(&mut self, _: Time, laps: u32, out: &mut Outbox<u32, Infallible, u32>) {
+    fn input(&mut self, _: Time, laps: u32, out: &mut EffectsOf<Ring>) {
         assert!(!self.0, "told to");
         out.record(|| laps);
         if laps > 0 {
-            out.send(margay::kernel::OutEdge(0), Duration::from_ns(1), laps - 1);
+            out.send(OutEdge(0), Duration::from_ns(1), laps - 1, None);
         }
     }
 }
 
 /// two rings of `nodes` nodes each, with a token on each for 100 steps
-fn rings(nodes: u32, panics: Option<u32>) -> Inputs<Ring> {
+fn rings(nodes: u32, panics: Option<u32>) -> Inputs<Events<Ring>> {
     let mut inputs = Inputs::new();
     for node in 0..2 * nodes {
-        inputs.node(Ring(panics == Some(node))).unwrap();
+        inputs
+            .node(Events::new(Ring(panics == Some(node))))
+            .unwrap();
     }
     for ring in [0, nodes] {
         for node in 0..nodes {
@@ -215,7 +224,7 @@ fn a_panic_on_any_thread_ends_the_run() {
 
 #[test]
 fn few_nodes_or_none() {
-    let mut none = Parallel::<Ring>::with_checksum(Inputs::new(), 4);
+    let mut none = Parallel::<Events<Ring>>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(
         (none.threads(), none.events(), none.next_event()),
@@ -223,7 +232,7 @@ fn few_nodes_or_none() {
     );
     assert_eq!(
         none.checksum(),
-        Sequential::<Ring>::with_checksum(Inputs::new()).checksum()
+        Sequential::<Events<Ring>>::with_checksum(Inputs::new()).checksum()
     );
 
     for threads in [0, 1, 2, 64] {
@@ -238,27 +247,22 @@ fn few_nodes_or_none() {
 #[derive(Clone)]
 struct Alone;
 
-impl Node for Alone {
+impl Handler for Alone {
     type Message = Infallible;
+    type Body = Infallible;
     type Timer = u64;
     type Input = u64;
     type Record = u64;
 
-    fn message(
-        &mut self,
-        _: Time,
-        _: InEdge,
-        message: Infallible,
-        _: &mut Outbox<Infallible, u64, u64>,
-    ) {
-        match message {}
+    fn message(&mut self, delivery: &Delivery<Infallible>, _: &mut EffectsOf<Alone>) {
+        match delivery.message {}
     }
 
-    fn timer(&mut self, now: Time, left: u64, out: &mut Outbox<Infallible, u64, u64>) {
+    fn timer(&mut self, now: Time, left: u64, out: &mut EffectsOf<Alone>) {
         self.input(now, left, out)
     }
 
-    fn input(&mut self, _: Time, left: u64, out: &mut Outbox<Infallible, u64, u64>) {
+    fn input(&mut self, _: Time, left: u64, out: &mut EffectsOf<Alone>) {
         out.record(|| left);
         if left > 0 {
             out.timer(Duration::from_ps(left), left - 1);
@@ -278,7 +282,7 @@ fn a_run_goes_to_the_end_of_time() {
     {
         let mut inputs = Inputs::new();
         for node in 0..5 {
-            let id = inputs.node(Alone).unwrap();
+            let id = inputs.node(Events::new(Alone)).unwrap();
             inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
         }
         if let Some(cycle) = cycle {

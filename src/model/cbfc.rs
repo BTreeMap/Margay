@@ -7,8 +7,8 @@
 //! a packet that a program holds back takes no room
 
 use super::Wire;
-use super::packet::{Frame, Packet};
-use super::port::{Admission, Port};
+use super::packet::Frame;
+use super::port::{Admission, Port, Queued};
 use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
 
@@ -135,7 +135,7 @@ struct Vc {
 
 impl Credits {
     /// `delays`: by port, that of a control ordered set to the far end
-    pub(super) fn new<P>(cbfc: Cbfc, delays: Vec<Duration>, ports: &[Port<P>]) -> Credits {
+    pub(super) fn new(cbfc: Cbfc, delays: Vec<Duration>, ports: &[Port]) -> Credits {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
         let beyond = cbfc.classes.checked_shr(classes as u32).unwrap_or(0);
         assert!(beyond == 0, "a lossless class that no port has a queue for");
@@ -178,7 +178,7 @@ impl Credits {
     }
 
     /// holds each class whose next packet has no credits, and lets the others go
-    fn review<P>(&self, at: u32, port: &mut Port<P>) {
+    fn review(&self, at: u32, port: &mut Port) {
         for class in self.lossless() {
             let next = port.next_bytes(class);
             port.hold(
@@ -189,16 +189,16 @@ impl Credits {
     }
 
     /// `Port::admit` at port `to`
-    pub(super) fn admit<P>(
+    pub(super) fn admit(
         &mut self,
         now: Time,
         to: u32,
-        port: &mut Port<P>,
-        packet: Packet<P>,
+        port: &mut Port,
+        packet: &Queued,
         limit: impl Fn(u8, u64) -> u64,
-        out: &mut impl Wire<P>,
+        out: &mut impl Wire,
     ) -> Admission {
-        let (class, bytes) = (packet.class, packet.bytes);
+        let (class, bytes) = (packet.packet.class, packet.packet.bytes);
         let lossless = self.cbfc.is_lossless(class);
         assert!(
             !lossless || self.cbfc.credits(bytes) <= self.cbfc.limit.credits(),
@@ -220,7 +220,7 @@ impl Credits {
     }
 
     /// port `at` has begun to send a packet
-    fn sent<P>(&mut self, now: Time, at: u32, port: &mut Port<P>, out: &mut impl Wire<P>) {
+    fn sent(&mut self, now: Time, at: u32, port: &mut Port, out: &mut impl Wire) {
         let link = &mut self.links[at as usize];
         port.delay_next(-(std::mem::take(&mut link.owed) as i32));
         let corrupted = std::mem::replace(&mut link.corrupted, port.corrupted_for_good());
@@ -236,23 +236,23 @@ impl Credits {
     }
 
     /// asks for the time of the next CC_Update of port `at`
-    fn resynchronize<P>(&mut self, now: Time, at: u32, out: &mut impl Wire<P>) {
+    fn resynchronize(&mut self, now: Time, at: u32, out: &mut impl Wire) {
         let pending = &mut self.links[at as usize].pending[CreditUpdate::Consumed as usize];
         if !std::mem::replace(pending, true) {
             let period = self.cbfc.cc_msg_timer.as_ps().max(1);
-            let next = Duration::from_ps(period - now.as_ps() % period);
-            out.credit_update(next, at, CreditUpdate::Consumed);
+            let next = now + Duration::from_ps(period - now.as_ps() % period);
+            out.credit_update((now, next), at, CreditUpdate::Consumed);
         }
     }
 
     /// port `at` has sent the oldest packet it had queued of a class. what that held, for
     /// `free`
-    pub(super) fn dequeued<P>(
+    pub(super) fn dequeued(
         &mut self,
         now: Time,
         at: u32,
-        port: &mut Port<P>,
-        out: &mut impl Wire<P>,
+        port: &mut Port,
+        out: &mut impl Wire,
     ) -> Option<Held> {
         let (class, _) = port.last_sent();
         let vc = self.links[at as usize].vcs.get_mut(usize::from(class))?;
@@ -284,12 +284,12 @@ impl Credits {
     }
 
     /// `credits` of what came in at port `from` are free. `port` is that port
-    pub(super) fn free<P>(
+    pub(super) fn free(
         &mut self,
         now: Time,
         (from, class, credits): Held,
-        port: &mut Port<P>,
-        out: &mut impl Wire<P>,
+        port: &mut Port,
+        out: &mut impl Wire,
     ) {
         let vc = &mut self.links[from as usize].vcs[usize::from(class)];
         vc.freed = vc.freed.wrapping_add(credits);
@@ -297,7 +297,7 @@ impl Credits {
     }
 
     /// sends a CF_Update from port `at`, or asks for the time at which it may leave
-    fn report<P>(&mut self, now: Time, at: u32, port: &mut Port<P>, out: &mut impl Wire<P>) {
+    fn report(&mut self, now: Time, at: u32, port: &mut Port, out: &mut impl Wire) {
         let edge = OutEdge(self.links.len() as u32 + at);
         let link = &mut self.links[at as usize];
         if link.pending[CreditUpdate::Freed as usize] {
@@ -315,7 +315,7 @@ impl Credits {
         let leaves = spaced.max(port.past_head(now, AHEAD));
         if leaves > now {
             link.pending[CreditUpdate::Freed as usize] = true;
-            return out.credit_update(leaves - now, at, CreditUpdate::Freed);
+            return out.credit_update((now, leaves), at, CreditUpdate::Freed);
         }
         let counts = [one, other].map(|class| {
             let vc = &mut link.vcs[usize::from(class)];
@@ -327,19 +327,19 @@ impl Credits {
             link.owed += SET;
         }
         let frame = Frame::Credits(CreditUpdate::Freed, counts);
-        out.send(edge, link.delay, frame);
+        out.send((now, now + link.delay), edge, &frame, None);
         // more than two classes had news
         self.report(now, at, port, out);
     }
 
     /// on `Timer::Credits`
-    pub(super) fn due<P>(
+    pub(super) fn due(
         &mut self,
         now: Time,
         at: u32,
         update: CreditUpdate,
-        port: &mut Port<P>,
-        out: &mut impl Wire<P>,
+        port: &mut Port,
+        out: &mut impl Wire,
     ) {
         self.links[at as usize].pending[update as usize] = false;
         if update == CreditUpdate::Freed {
@@ -353,12 +353,13 @@ impl Credits {
         for two in classes.chunks(2) {
             let counts = [two[0], two[two.len() - 1]];
             let counts = counts.map(|class| (class, link.vcs[usize::from(class)].consumed));
-            port.control(now, Frame::Credits(CreditUpdate::Consumed, counts), out);
+            let update = Frame::Credits(CreditUpdate::Consumed, counts);
+            port.control(now, update, None, out);
         }
     }
 
     /// a CF_Update has come to port `at`. `Port::resume` follows
-    pub(super) fn returned<P>(&mut self, at: u32, port: &mut Port<P>, counts: CreditCounts) {
+    pub(super) fn returned(&mut self, at: u32, port: &mut Port, counts: CreditCounts) {
         for (class, freed) in counts {
             self.links[at as usize].vcs[usize::from(class)].returned = freed;
         }
@@ -367,13 +368,13 @@ impl Credits {
 
     /// a CC_Update has come in at port `from`: the credits of what was corrupted on the way are
     /// free
-    pub(super) fn synchronized<P>(
+    pub(super) fn synchronized(
         &mut self,
         now: Time,
         from: u32,
-        port: &mut Port<P>,
+        port: &mut Port,
         counts: CreditCounts,
-        out: &mut impl Wire<P>,
+        out: &mut impl Wire,
     ) {
         for (class, consumed) in counts {
             let vc = &mut self.links[from as usize].vcs[usize::from(class)];

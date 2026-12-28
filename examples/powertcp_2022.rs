@@ -60,7 +60,7 @@ where
         network.start(burst, HostId(2 + sender), flow(0, size))?;
     }
     let (inputs, nodes) = network.build()?;
-    let node = nodes.switches[switch.0 as usize][0];
+    let node = nodes.switches[switch.0 as usize];
     let mut run = Parallel::new(inputs, 1);
     let (mut before, mut sample) = (0, 0u64);
     println!("us,gbps,queue");

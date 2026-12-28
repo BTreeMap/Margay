@@ -371,7 +371,7 @@ where
     let end = Time::ZERO + slot.times(weeks * testbed.slots);
     run.run(end, &mut ())?;
 
-    let [from, to] = [1, 2].map(|at| run.node(nodes.switches[at][0]).switch().ok_or("a switch"));
+    let [from, to] = [1, 2].map(|at| run.node(nodes.switches[at]).switch().ok_or("a switch"));
     let (from, to) = (from?, to?);
     let used = speed.time(from.ports()[OUT as usize].counters().bytes);
     let mut acknowledged = 0;

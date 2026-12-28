@@ -1,11 +1,16 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
-use super::packet::Frame;
-use super::port::{LossModel, Speed, WhileDown};
+use super::cbfc::CreditUpdate;
+use super::packet::{Frame, Headers};
+use super::port::{LossModel, Outage, Speed, WhileDown};
 use super::random::Random;
-use super::{Loss, Wire};
-use crate::kernel::{Duration, OutEdge, Time};
+use super::{Input, Loss, PortTimer, Wire};
+use crate::kernel::{
+    Delivery, Duration, Effects, Handler, Inbox, OutEdge, Outbox, Slot, Time, Timers, handle,
+};
+use std::hash::Hash;
+use std::marker::PhantomData;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fiber {
@@ -55,8 +60,29 @@ pub struct OcsCounters {
     pub corrupted: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ocs {
+    circuits: Circuits,
+    timers: Timers<Rotate>,
+}
+
+/// it goes on to the next matching
+#[derive(Clone)]
+pub(super) struct Rotate;
+
+impl PortTimer for Rotate {
+    fn tx_done(_: u32) -> Rotate {
+        unreachable!("an optical switch has no queues")
+    }
+
+    fn credits(_: u32, _: CreditUpdate) -> Rotate {
+        unreachable!("an optical switch has no buffer")
+    }
+}
+
+/// all of the switch but its timers
+#[derive(Clone, Debug)]
+struct Circuits {
     reconfiguration: Duration,
     ports: Vec<Port>,
     rotation: Option<RotorSchedule>,
@@ -158,44 +184,116 @@ impl Ocs {
             circuit: None,
             was: None,
         };
-        Ocs {
+        let circuits = Circuits {
             reconfiguration,
             ports: fibers.into_iter().map(port).collect(),
             rotation: None,
             loss_of_signal: None,
             random,
             counters: OcsCounters::default(),
+        };
+        Ocs {
+            circuits,
+            timers: Timers::default(),
         }
     }
 
     pub fn peer(&self, port: u32) -> Option<u32> {
-        Some(self.ports.get(port as usize)?.circuit?.peer)
+        self.circuits.peer(port)
     }
 
     pub fn counters(&self) -> OcsCounters {
-        self.counters
+        self.circuits.counters
     }
 
     /// the same switch with `a` and `b` connected before the run: lit, and locked
     pub(super) fn connected(mut self, a: u32, b: u32) -> Ocs {
-        self.connect(Time::ZERO, (a, b), None);
+        self.circuits.connect(Time::ZERO, (a, b), None);
         self
     }
 
     /// the same switch, whose far ends detect loss of signal
     pub(super) fn detected(mut self, packets: Option<WhileDown>) -> Ocs {
-        self.loss_of_signal = packets;
+        self.circuits.loss_of_signal = packets;
         self
     }
 
     /// the same switch, to be told once to `rotate`
     pub(super) fn rotating(mut self, rotation: Option<RotorSchedule>) -> Ocs {
-        self.rotation = rotation;
+        self.circuits.rotation = rotation;
         self
     }
 
+    pub(super) fn visit<H, G, M, I, J, R>(
+        &mut self,
+        inbox: &mut Inbox<Frame, Input<I, J>>,
+        out: &mut Outbox<Frame, Headers<H, G, M>, R>,
+    ) -> Time
+    where
+        Headers<H, G, M>: Hash,
+        Input<I, J>: Hash,
+        for<'a> Effects<'a, Frame, Headers<H, G, M>, Rotate, R>: Wire,
+    {
+        let mut circuits = In(&mut self.circuits, PhantomData);
+        handle(&mut circuits, &mut self.timers, inbox, out)
+    }
+}
+
+/// circuits in a network of these headers, inputs and records
+struct In<'a, H, I, R>(&'a mut Circuits, PhantomData<(H, I, R)>);
+
+type OutOf<'a, H, R> = Effects<'a, Frame, H, Rotate, R>;
+
+impl<H, G, M, I, J, R> Handler for In<'_, Headers<H, G, M>, Input<I, J>, R>
+where
+    Headers<H, G, M>: Hash,
+    Input<I, J>: Hash,
+    for<'a> OutOf<'a, Headers<H, G, M>, R>: Wire,
+{
+    type Message = Frame;
+    type Body = Headers<H, G, M>;
+    type Timer = Rotate;
+    type Input = Input<I, J>;
+    type Record = R;
+
+    fn message(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<Headers<H, G, M>, R>) {
+        let (now, port) = (delivery.time, delivery.from.0);
+        match (&delivery.message, delivery.body) {
+            (Frame::Connect(_), Some(body)) => {
+                if let Headers::Connect(connections) = out.bodies().take(body) {
+                    self.0.reconfigure(now, connections.iter().copied(), out);
+                }
+            }
+            (frame, headers) => self.0.pass(now, port, (frame, headers), out),
+        }
+    }
+
+    fn timer(&mut self, now: Time, _: Rotate, out: &mut OutOf<Headers<H, G, M>, R>) {
+        if let Some(slot) = self.0.rotate(now, out) {
+            out.timer(slot, Rotate);
+        }
+    }
+
+    fn input(&mut self, now: Time, input: Input<I, J>, out: &mut OutOf<Headers<H, G, M>, R>) {
+        match input {
+            Input::Reconfigure { port, peer } => self.0.reconfigure(now, [(port, peer)], out),
+            Input::Rotate => self.timer(now, Rotate, out),
+            Input::LinkDown {
+                port,
+                outage: Outage::CableCut { until },
+            } => self.0.fiber_cut(now, port, until, out),
+            _ => {}
+        }
+    }
+}
+
+impl Circuits {
+    fn peer(&self, port: u32) -> Option<u32> {
+        Some(self.ports.get(port as usize)?.circuit?.peer)
+    }
+
     /// goes on to the next matching. how long until the one after
-    pub(super) fn rotate<P>(&mut self, now: Time, out: &mut impl Wire<P>) -> Option<Duration> {
+    fn rotate(&mut self, now: Time, out: &mut impl Wire) -> Option<Duration> {
         let rotation = self.rotation.take()?;
         let (at, _) = rotation.at(now);
         let matching = (0..).zip(&rotation.matchings[at]);
@@ -208,11 +306,11 @@ impl Ocs {
     }
 
     /// connects each port to its peer, or to nothing
-    pub(super) fn reconfigure<P>(
+    fn reconfigure(
         &mut self,
         now: Time,
         connections: impl IntoIterator<Item = (u32, Option<u32>)>,
-        out: &mut impl Wire<P>,
+        out: &mut impl Wire,
     ) {
         let before = self.before();
         let lit = now + self.reconfiguration;
@@ -222,18 +320,12 @@ impl Ocs {
                 None => self.disconnect(now, port),
             }
         }
-        self.show(&before, out);
+        self.show(now, &before, out);
     }
 
     /// the fiber at `port` is cut until `until`, or for longer if this said so before. what
     /// `port` is connected to meanwhile gets no light from it
-    pub(super) fn fiber_cut<P>(
-        &mut self,
-        now: Time,
-        port: u32,
-        until: Time,
-        out: &mut impl Wire<P>,
-    ) {
+    fn fiber_cut(&mut self, now: Time, port: u32, until: Time, out: &mut impl Wire) {
         let before = self.before();
         let Some(end) = self.ports.get_mut(port as usize) else {
             return;
@@ -245,7 +337,7 @@ impl Ocs {
             self.disconnect(now, port);
             self.light((port, peer), Some(lit));
         }
-        self.show(&before, out);
+        self.show(now, &before, out);
     }
 
     /// the circuits, for `show`
@@ -257,7 +349,7 @@ impl Ocs {
 
     /// tells the far end of each port whose circuit is not that of `before`, if they detect
     /// loss of signal
-    fn show<P>(&self, before: &[Option<Lightpath>], out: &mut impl Wire<P>) {
+    fn show(&self, now: Time, before: &[Option<Lightpath>], out: &mut impl Wire) {
         let Some(packets) = self.loss_of_signal else {
             return;
         };
@@ -272,11 +364,8 @@ impl Ocs {
                 lit.checked_add(delay - latency + lock)
             };
             let until = port.circuit.and_then(up).unwrap_or(Time::MAX);
-            out.send(
-                OutEdge(number),
-                delay,
-                Frame::LossOfSignal { until, packets },
-            );
+            let gone = Frame::LossOfSignal { until, packets };
+            out.send((now, now + delay), OutEdge(number), &gone, None);
         }
     }
 
@@ -348,44 +437,43 @@ impl Ocs {
         }
     }
 
-    /// a frame whose last bit comes in at `port` now
-    pub(super) fn pass<P>(
+    /// a frame whose last bit comes in at `port` now, with the headers of a packet
+    #[inline(always)]
+    fn pass(
         &mut self,
         now: Time,
         port: u32,
-        frame: Frame<P>,
-        out: &mut impl Wire<P>,
+        (frame, headers): (&Frame, Option<Slot>),
+        out: &mut impl Wire,
     ) {
-        if let Frame::Connect(connections) = frame {
-            return self.reconfigure(now, connections.iter().copied(), out);
-        }
-        match (self.through(now, port, frame.bytes()), frame) {
-            (Some(to), frame) => {
-                self.counters.packets += 1;
-                let port = &mut self.ports[to as usize];
-                port.sent += 1;
-                let Fiber { delay, loss, .. } = port.fiber;
-                if loss.corrupts(port.sent, &mut self.random)
-                    && let Frame::Packet(packet) = &frame
-                {
-                    self.counters.corrupted += 1;
-                    return out.lost(|| Loss::Corrupted {
-                        dst: packet.dst,
-                        src: packet.src,
-                        bytes: packet.bytes,
-                    });
-                }
-                out.send(OutEdge(to), delay, frame);
+        let to = self.through(now, port, frame.bytes());
+        let corrupted = to.is_some_and(|to| {
+            self.counters.packets += 1;
+            let port = &mut self.ports[to as usize];
+            port.sent += 1;
+            let is_packet = matches!(frame, Frame::Packet(_));
+            port.fiber.loss.corrupts(port.sent, &mut self.random) && is_packet
+        });
+        self.counters.corrupted += u64::from(corrupted);
+        match to.filter(|_| !corrupted) {
+            Some(to) => {
+                let arrival = now + self.ports[to as usize].fiber.delay;
+                out.send((now, arrival), OutEdge(to), frame, headers);
             }
-            (None, Frame::Packet(packet)) => {
-                self.counters.no_circuit += 1;
-                out.lost(|| Loss::NoCircuit {
-                    dst: packet.dst,
-                    src: packet.src,
-                    bytes: packet.bytes,
+            None => {
+                if let Some(headers) = headers {
+                    out.free(headers);
+                }
+                let Frame::Packet(packet) = frame else {
+                    return;
+                };
+                let (dst, src, bytes) = (packet.dst, packet.src, packet.bytes);
+                self.counters.no_circuit += u64::from(!corrupted);
+                out.lost(now, || match corrupted {
+                    true => Loss::Corrupted { dst, src, bytes },
+                    false => Loss::NoCircuit { dst, src, bytes },
                 });
             }
-            (None, _) => {}
         }
     }
 }
@@ -393,7 +481,6 @@ impl Ocs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::CreditUpdate;
 
     /// 800 Gb/s: a packet of 1,000 bytes after 8 of preamble is 10,080 ps on the link
     const FIBER: Fiber = Fiber {
@@ -415,21 +502,34 @@ mod tests {
     #[derive(Default)]
     struct Log(Vec<(u32, u64, u64)>);
 
-    impl Wire<()> for Log {
-        fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<()>) {
-            let Frame::LossOfSignal { until, .. } = frame else {
+    impl Wire for Log {
+        const TIMERS: bool = true;
+
+        fn send(
+            &mut self,
+            (now, arrival): (Time, Time),
+            edge: OutEdge,
+            frame: &Frame,
+            _: Option<Slot>,
+        ) {
+            let Frame::LossOfSignal { until, .. } = *frame else {
                 panic!("{frame:?}");
             };
-            let delay = delay.as_ps() / 1_000;
+            let delay = (arrival - now).as_ps() / 1_000;
             self.0.push((edge.0, delay, until.as_ps() / 1_000));
         }
 
-        fn tx_done(&mut self, _: Duration, _: u32) {}
-        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-            unreachable!("no credits here");
-        }
+        fn wake(&mut self, _: (Time, Time), _: u32) {}
+        fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {}
+        fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {}
+        fn free(&mut self, _: Slot) {}
+    }
 
-        fn lost(&mut self, _: impl Fn() -> Loss) {}
+    /// `pairs` connected before the run
+    fn ocs(reconfiguration: Duration, fibers: Vec<Fiber>, pairs: &[(u32, u32)]) -> Circuits {
+        let ocs = Ocs::new(reconfiguration, fibers, Random::new(0, 0, 0));
+        let connected = |ocs: Ocs, (a, b): &(u32, u32)| ocs.connected(*a, *b);
+        pairs.iter().fold(ocs, connected).circuits
     }
 
     /// a circuit made at 1 us with 1 us of dark and 1 us of lock is lit from 3 us. a packet
@@ -440,7 +540,7 @@ mod tests {
             lock: Duration::from_us(1),
             ..FIBER
         };
-        let mut ocs = Ocs::new(Duration::from_us(1), vec![locks; 2], Random::new(0, 0, 0));
+        let mut ocs = ocs(Duration::from_us(1), vec![locks; 2], &[]);
         ocs.reconfigure(at(1_000_000), [(0, Some(1))], &mut Log::default());
         assert_eq!(ocs.through(at(3_000_000 + PACKET - 1), 0, 1_000), None);
         assert_eq!(ocs.through(at(3_000_000 + PACKET), 0, 1_000), Some(1));
@@ -450,8 +550,7 @@ mod tests {
     /// a circuit ends at 5 us. a packet whose last bit is at the switch by then has crossed
     #[test]
     fn a_frame_passes_if_it_ends_before_its_circuit_does() {
-        let mut ocs =
-            Ocs::new(Duration::ZERO, vec![FIBER; 3], Random::new(0, 0, 0)).connected(0, 1);
+        let mut ocs = ocs(Duration::ZERO, vec![FIBER; 3], &[(0, 1)]);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000), 0, 1_000), Some(1));
         assert_eq!(ocs.through(at(5_000_000), 1, 1_000), Some(0));
@@ -466,8 +565,7 @@ mod tests {
     /// a packet that ends as its own circuit does still passes on it
     #[test]
     fn a_circuit_that_was_never_lit_hides_none_before_it() {
-        let mut ocs =
-            Ocs::new(Duration::from_us(1), vec![FIBER; 4], Random::new(0, 0, 0)).connected(0, 1);
+        let mut ocs = ocs(Duration::from_us(1), vec![FIBER; 4], &[(0, 1)]);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(0, Some(3))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(3, None)], &mut Log::default());
@@ -481,8 +579,7 @@ mod tests {
     /// a circuit told to be what it is stays lit, said from either port
     #[test]
     fn joining_what_is_joined_changes_nothing() {
-        let mut ocs =
-            Ocs::new(Duration::from_us(1), vec![FIBER; 2], Random::new(0, 0, 0)).connected(0, 1);
+        let mut ocs = ocs(Duration::from_us(1), vec![FIBER; 2], &[(0, 1)]);
         ocs.reconfigure(at(5_000_000), [(0, Some(1))], &mut Log::default());
         ocs.reconfigure(at(5_000_000), [(1, Some(0))], &mut Log::default());
         assert_eq!(ocs.through(at(5_000_000 + PACKET), 0, 1_000), Some(1));
@@ -498,9 +595,8 @@ mod tests {
             lock: Duration::from_ns(500),
             ..FIBER
         };
-        let ocs =
-            Ocs::new(Duration::from_us(1), vec![fiber; 3], Random::new(0, 0, 0)).connected(0, 1);
-        let mut ocs = ocs.detected(Some(WhileDown::Hold));
+        let mut ocs = ocs(Duration::from_us(1), vec![fiber; 3], &[(0, 1)]);
+        ocs.loss_of_signal = Some(WhileDown::Hold);
         let mut log = Log::default();
         ocs.fiber_cut(at(5_000_000), 0, at(8_000_000), &mut log);
         assert_eq!(log.0, [(0, 10, 8_510), (1, 10, 8_510)]);
@@ -537,15 +633,11 @@ mod tests {
             latency: Duration::from_ns(250),
             ..FIBER
         };
-        let ocs = Ocs::new(
-            Duration::from_us(1),
-            vec![FIBER, FIBER, slow, FIBER, FIBER],
-            Random::new(0, 0, 0),
-        );
-        let mut ocs = ocs.connected(0, 1).connected(2, 3);
+        let fibers = vec![FIBER, FIBER, slow, FIBER, FIBER];
+        let mut ocs = ocs(Duration::from_us(1), fibers, &[(0, 1), (2, 3)]);
         let mut log = Log::default();
         ocs.reconfigure(at(4_000_000), [(4, None)], &mut log);
-        ocs = ocs.detected(Some(WhileDown::Hold));
+        ocs.loss_of_signal = Some(WhileDown::Hold);
         ocs.reconfigure(at(4_000_000), [(1, Some(0))], &mut log);
         assert_eq!(log.0, []);
         ocs.reconfigure(at(5_000_000), [(0, Some(2))], &mut log);
@@ -562,9 +654,8 @@ mod tests {
             speed: Speed::gbps(400),
             ..FIBER
         };
-        let random = Random::new(0, 0, 0);
-        let ocs = Ocs::new(Duration::from_us(1), vec![FIBER, slow], random);
-        let mut ocs = ocs.detected(Some(WhileDown::Drop));
+        let mut ocs = ocs(Duration::from_us(1), vec![FIBER, slow], &[]);
+        ocs.loss_of_signal = Some(WhileDown::Drop);
         let mut log = Log::default();
         ocs.reconfigure(at(0), [(0, Some(1))], &mut log);
         assert_eq!(ocs.peer(0), Some(1));

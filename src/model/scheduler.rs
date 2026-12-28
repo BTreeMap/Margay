@@ -124,18 +124,27 @@ impl Scheduler {
         passes
     }
 
-    /// the port is idle: when the first of the packets that wait for their buckets may go,
-    /// unless a timer comes by then. `first` as in `pick`
+    /// when the first of the packets that wait for their buckets may go. `first` as in `pick`
     #[inline(never)]
-    pub(super) fn wait(&mut self, now: Time, first: impl Fn(usize) -> Option<u32>) -> Option<Time> {
-        let paused = self.paused;
+    pub(super) fn next(&self, first: impl Fn(usize) -> Option<u32>) -> Option<Time> {
         let holds = |(class, bucket): (usize, &Option<Bucket>)| {
-            let bucket = bucket.as_ref().filter(|_| paused >> class & 1 == 0)?;
+            let bucket = (bucket.as_ref()).filter(|_| self.paused >> class & 1 == 0)?;
             first(class).map(|bytes| bucket.holds(bytes))
         };
-        let next = self.buckets.iter().enumerate().filter_map(holds).min()?;
+        self.buckets.iter().enumerate().filter_map(holds).min()
+    }
+
+    /// the same for a port that is idle, unless a timer comes by then. `timers`: `Wire::TIMERS`
+    #[inline(never)]
+    pub(super) fn wait(
+        &mut self,
+        now: Time,
+        timers: bool,
+        first: impl Fn(usize) -> Option<u32>,
+    ) -> Option<Time> {
+        let next = self.next(first)?;
         // one that may go now has a timer that is about to come
-        if next <= now || self.timer > now && self.timer <= next {
+        if next <= now || timers && self.timer > now && self.timer <= next {
             return None;
         }
         self.timer = next;

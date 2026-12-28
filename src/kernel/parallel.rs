@@ -1,26 +1,27 @@
 //! the run of `Sequential`, fast, on one thread or several. it goes through the nodes in
-//! passes (`plan`): a visit gives a node all the events it is sure to have, so its state is
-//! in the cache for many of them, and no queue holds the events of all nodes. threads
+//! passes (`plan`): a visit gives a node all that it is sure to have for some time, so its
+//! state is in the cache for many events, and no queue holds the events of all nodes. threads
 //! exchange messages between the phases of a pass
 
-use super::bounds::END;
+use super::bounds::{END, Visit};
 use super::calendar::Calendar;
+use super::cells::{Cells, NEVER};
 use super::checksum::{Checksum, Checksums};
+use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::events::{Arrival, Cells, Edges, Events, Key, NEVER};
+use super::inbox::{Inbox, Order as InOrder};
 use super::inputs::{Inputs, instant};
-use super::node::{InEdge, Node, NodeId, Outbox, OutboxOf, rank};
+use super::node::{Away, Entry, Mail, Node, NodeId, Outbox, OutboxOf};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
 use super::trace::Sink;
 use std::collections::VecDeque;
-use std::hash::Hash;
 use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-/// delivers to each node the events `Sequential` does, in the same order, with the same trace
+/// gives each node what `Sequential` gives it, in the same order, and has the same trace
 pub struct Parallel<N: Node> {
     /// one per thread
     crews: Vec<Crew<N>>,
@@ -35,13 +36,14 @@ pub struct Parallel<N: Node> {
 struct Crew<N: Node> {
     nodes: Vec<N>,
     ids: Vec<NodeId>,
+    /// those not yet given
     inputs: Vec<VecDeque<(u64, N::Input)>>,
+    /// how many edges lead to each
+    fan_in: Vec<u32>,
     out: OutboxOf<N>,
     checksums: Option<Checksums>,
-    /// empty between visits
-    batch: Vec<Key>,
-    now: u64,
-    events: u64,
+    /// for its memory
+    order: InOrder,
     /// the first here
     violation: Option<Violation>,
 }
@@ -55,15 +57,13 @@ struct Turn {
     over: bool,
 }
 
-type Entry<N> = (u64, NodeId, <N as Node>::Record);
-
 /// what the threads found in a pass
 struct Report<N: Node> {
     /// the next pass that visits a node
     soonest: Option<u64>,
     violation: Option<Violation>,
     /// of the times that every node has passed
-    records: Vec<Entry<N>>,
+    records: Vec<Entry<N::Record>>,
 }
 
 impl<N: Node> Parallel<N> {
@@ -72,7 +72,7 @@ impl<N: Node> Parallel<N> {
         Parallel::start(inputs, threads, false)
     }
 
-    /// the same run, hashing every event it delivers
+    /// the same run, hashing all that the nodes are given
     pub fn with_checksum(inputs: Inputs<N>, threads: usize) -> Parallel<N> {
         Parallel::start(inputs, threads, true)
     }
@@ -92,29 +92,31 @@ impl<N: Node> Parallel<N> {
             home,
         } = plan;
         let home: Arc<[(u32, u32)]> = home.into();
-        let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new(home.clone())).collect();
+        let last = visits.iter().map(|visit| visit.lag).max().unwrap_or(0);
+        let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new()).collect();
         let mut orders = vec![Vec::new(); threads];
         let mut ids = vec![Vec::new(); threads];
         let mut by_place: Vec<u32> = (0..home.len() as u32).collect();
         by_place.sort_unstable_by_key(|node| home[*node as usize]);
         for node in &by_place {
             let (thread, _) = home[*node as usize];
-            edges[thread as usize].node(sealed.from(*node));
+            edges[thread as usize].node(sealed.from(*node), &home);
             orders[thread as usize].push(visits[*node as usize]);
             ids[thread as usize].push(NodeId(*node));
         }
-        let crew = |(((edges, order), ids), thread): (((Edges, Vec<_>), Vec<NodeId>), u32)| {
-            let calendar = Calendar::new(step, phases, order);
-            let cells = Cells::new(thread, threads, ids.len(), calendar);
+        type Share = (((Edges, Vec<Visit>), Vec<NodeId>), u32);
+        let crew = |(((edges, order), ids), thread): Share| {
+            let calendar = Calendar::new((step, last), phases, order);
+            let cells = Cells::new(thread, calendar);
+            let away = Away::Threads((0..threads).map(|_| Vec::new()).collect());
             Crew {
                 nodes: Vec::with_capacity(ids.len()),
                 inputs: ids.iter().map(|_| VecDeque::new()).collect(),
+                fan_in: ids.iter().map(|id| sealed.fan_in[id.0 as usize]).collect(),
                 checksums: checksum.then(|| Checksums::new(ids.len())),
                 ids,
-                out: Outbox::new(edges, Events::Cells(cells)),
-                batch: Vec::new(),
-                now: 0,
-                events: 0,
+                out: Outbox::new(edges, cells, away),
+                order: InOrder::default(),
                 violation: None,
             }
         };
@@ -130,7 +132,7 @@ impl<N: Node> Parallel<N> {
         for (time, node, input) in sealed.events {
             let (thread, place) = home[node as usize];
             let crew = &mut crews[thread as usize];
-            cells(&mut crew.out).expect(place, time);
+            crew.out.cells.expect(place, time);
             crew.inputs[place as usize].push_back((time, input));
         }
         Parallel {
@@ -142,8 +144,8 @@ impl<N: Node> Parallel<N> {
         }
     }
 
-    /// one more input event, later than all that has happened. the same as if it had been
-    /// given at the start, after the others of its node at that time.
+    /// one more input, later than all that has happened. the same as if it had been given at
+    /// the start, after the others of its node at that time.
     ///
     /// a fabric is brought up to 10 us once, and copied for what follows:
     /// ```
@@ -184,13 +186,13 @@ impl<N: Node> Parallel<N> {
         let inputs = &mut crew.inputs[place as usize];
         let at = inputs.partition_point(|(other, _)| *other <= time);
         inputs.insert(at, (time, input));
-        cells(&mut crew.out).expect(place, time);
+        crew.out.cells.expect(place, time);
         Ok(())
     }
 
-    /// time of the last event delivered
+    /// time of the last event
     pub fn now(&self) -> Time {
-        let latest = self.crews.iter().map(|crew| crew.now).max();
+        let latest = self.crews.iter().map(|crew| crew.out.last).max();
         Time::from_ps(latest.unwrap_or(0))
     }
 
@@ -200,8 +202,9 @@ impl<N: Node> Parallel<N> {
         least.map(Time::from_ps)
     }
 
+    /// inputs and messages that nodes were given, and what they did beside that
     pub fn events(&self) -> u64 {
-        self.crews.iter().map(|crew| crew.events).sum()
+        self.crews.iter().map(|crew| crew.out.events).sum()
     }
 
     pub fn node(&self, id: NodeId) -> &N {
@@ -244,11 +247,11 @@ impl<N: Node> Parallel<N>
 where
     N: Send,
     N::Message: Send,
-    N::Timer: Send,
+    N::Body: Send,
     N::Input: Send,
     N::Record: Send,
 {
-    /// delivers every event up to and including `until`
+    /// does all that is due up to and including `until`
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         if let Some(violation) = self.stopped {
             return Err(violation);
@@ -258,7 +261,7 @@ where
         };
         for crew in &mut self.crews {
             crew.out.recording = sink.keeps();
-            cells(&mut crew.out).restart(first.as_ps());
+            crew.out.cells.restart(first.as_ps());
         }
         let turn = Turn {
             pass: 0,
@@ -282,8 +285,7 @@ where
 /// a copy goes on as the run would
 impl<N: Node + Clone> Clone for Parallel<N>
 where
-    N::Message: Clone,
-    N::Timer: Clone,
+    N::Body: Clone,
     N::Input: Clone,
 {
     fn clone(&self) -> Parallel<N> {
@@ -291,11 +293,10 @@ where
             nodes: crew.nodes.clone(),
             ids: crew.ids.clone(),
             inputs: crew.inputs.clone(),
+            fan_in: crew.fan_in.clone(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
-            batch: Vec::new(),
-            now: crew.now,
-            events: crew.events,
+            order: InOrder::default(),
             violation: crew.violation,
         };
         Parallel {
@@ -308,19 +309,9 @@ where
     }
 }
 
-fn cells<M, T, R>(out: &mut Outbox<M, T, R>) -> &mut Cells<M, T> {
-    match &mut out.events {
-        Events::Cells(cells) => cells,
-        Events::Queue(_) => unreachable!("made with cells"),
-    }
-}
-
 impl<N: Node> Crew<N> {
     fn least(&self) -> Option<u64> {
-        match &self.out.events {
-            Events::Cells(cells) => cells.least(),
-            Events::Queue(_) => None,
-        }
+        self.out.cells.least()
     }
 
     /// every node on this thread
@@ -332,7 +323,7 @@ impl<N: Node> Crew<N> {
         sink: &mut impl Sink<N::Record>,
     ) {
         while !turn.over {
-            cells(&mut self.out).turn(turn.pass);
+            self.out.cells.turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
             }
@@ -356,7 +347,7 @@ impl<N: Node> Crew<N> {
             if turn.over {
                 return;
             }
-            cells(&mut self.out).turn(turn.pass);
+            self.out.cells.turn(turn.pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, turn);
                 self.post(thread, shared);
@@ -381,7 +372,10 @@ impl<N: Node> Crew<N> {
 
     /// hands over the messages for nodes of other threads
     fn post(&mut self, thread: usize, shared: &Shared<N>) {
-        let away = cells(&mut self.out).away.iter_mut().enumerate();
+        let Away::Threads(threads) = &mut self.out.away else {
+            return;
+        };
+        let away = threads.iter_mut().enumerate();
         for (to, messages) in away.filter(|(_, messages)| !messages.is_empty()) {
             let mut mail = lock(&shared.mail[to * shared.threads + thread]);
             match mail.is_empty() {
@@ -393,112 +387,80 @@ impl<N: Node> Crew<N> {
 
     /// takes in what other threads have posted for this one
     fn collect(&mut self, thread: usize, shared: &Shared<N>) {
-        let cells = cells(&mut self.out);
         for mail in &shared.mail[thread * shared.threads..][..shared.threads] {
-            for (arrival, message) in lock(mail).drain(..) {
-                cells.message(&arrival, message);
+            for (place, mut item, body) in lock(mail).drain(..) {
+                item.body = body.map(|body| self.out.bodies.put(body));
+                self.out.cells.push(place, item);
             }
         }
     }
 
     fn visit_all(&mut self, phase: u32, turn: Turn) {
         let mut from = 0;
-        while let Some(place) = cells(&mut self.out).calendar.visit(phase, from) {
+        while let Some(place) = self.out.cells.calendar.visit(phase, from) {
             from = place + 1;
-            let cells = cells(&mut self.out);
-            if cells.is_listed(place, turn.pass) {
-                let limit = cells.calendar.limit(place, turn.pass);
-                self.visit(place, limit.min(turn.until));
-            }
+            self.visit(place, turn.until);
         }
     }
 
-    /// gives the node its events up to and including `limit`
-    fn visit(&mut self, place: u32, limit: u64) {
+    /// has the node do all that is due in the pass in progress, up to and including `until`
+    fn visit(&mut self, place: u32, until: u64) {
         let at = place as usize;
         let Crew {
             nodes,
             ids,
             inputs,
+            fan_in,
             out,
             checksums,
-            batch,
-            ..
+            order,
+            violation,
         } = self;
-        let (node, id, inputs) = (&mut nodes[at], ids[at], &mut inputs[at]);
-        cells(out).open(place, limit, batch);
-        let mut keys = batch.iter().copied();
-        let mut key = keys.next();
-        let mut latest = 0;
-        loop {
-            let input = inputs.front().map_or(NEVER, |(time, _)| *time);
-            let timer = cells(out).cell(place).next_timer();
-            let message = key.map_or(NEVER, |(time, _)| time);
-            let time = input.min(timer).min(message);
-            if time > limit {
-                break;
-            }
-            let (now, written) = (Time::from_ps(time), out.records.len());
-            latest = time;
-            self.events += 1;
-            out.begin(time, id, place);
-            // of one time: input events, timers, messages
-            if time == input {
-                let (_, input) = inputs.pop_front().expect("it is the least");
-                note(checksums, at, (time, rank::INPUT), &input);
-                node.input(now, input, out);
-            } else if time == timer {
-                let timer = cells(out).cell(place).pop_timer();
-                let timer = timer.expect("it is the least");
-                note(checksums, at, (time, rank::TIMER), &timer);
-                node.timer(now, timer, out);
-            } else if let Some(taken) = key {
-                key = keys.next();
-                let rank = (taken.1 >> 32) as u32;
-                let cell = cells(out).cell(place);
-                // where it is: one that is looked at once it is taken is copied field by field
-                if let Some(checksums) = checksums {
-                    checksums.event(at, time, rank, cell.message(taken));
-                }
-                let message = cell.take(taken);
-                node.message(now, InEdge(rank - rank::EDGES), message, out);
-            }
-            if let Some(rule) = out.broken {
-                out.broken = None;
-                // Sequential stops here: what this event wrote is no part of the trace
-                out.records.truncate(written);
-                let violation = Violation {
-                    time: now,
-                    node: id,
-                    rule,
-                };
-                self.violation = first(self.violation, Some(violation));
-                cells(out).silence(place);
-                inputs.clear();
-                break;
-            }
+        let (node, id) = (&mut nodes[at], ids[at]);
+        let (from, last) = out.cells.window(place);
+        let limit = last.min(until);
+        let mut items = out.cells.open(place, limit, limit < last);
+        let given = (&mut items[..], fan_in[at]);
+        let mut inbox = Inbox::new((from, limit), &mut inputs[at], given, order);
+        let (came, last) = inbox.note((checksums, at), &out.bodies);
+        out.came(last, came);
+        out.begin(from, id, place);
+        let next = node.visit(&mut inbox, out).as_ps();
+        if let Some((time, rule)) = out.broken.take() {
+            let broken = Violation {
+                time: Time::from_ps(time),
+                node: id,
+                rule,
+            };
+            *violation = first(*violation, Some(broken));
+            out.cells.silence(place);
+            inputs[at].clear();
+            return;
         }
-        let input = inputs.front().map_or(NEVER, |(time, _)| *time);
-        cells(out).close(place, input);
-        self.now = self.now.max(latest);
+        assert!(
+            inbox.is_empty() && next > limit,
+            "a node does all that is due"
+        );
+        let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
+        out.cells.close(place, next.min(input), items);
     }
 
     /// adds what this thread found in the pass
     fn report(&mut self, turn: Turn, report: &mut Report<N>) {
-        let cells = cells(&mut self.out);
+        let cells = &self.out.cells;
         let covered = cells.calendar.bounds.covered(turn.pass);
         let soonest = cells.soonest(turn.pass + 1);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
         report.violation = first(report.violation, self.violation);
         if let Some(covered) = covered {
-            let passed = |entry: &mut Entry<N>| entry.0 <= covered;
+            let passed = |entry: &mut Entry<N::Record>| entry.0 <= covered;
             (report.records).extend(self.out.records.extract_if(.., passed));
         }
     }
 
     /// what follows the pass, from the reports of all threads
     fn next(&mut self, turn: Turn, report: &mut Report<N>) -> Turn {
-        let bounds = cells(&mut self.out).calendar.bounds;
+        let bounds = self.out.cells.calendar.bounds;
         let until = (report.violation).map_or(turn.until, |violation| {
             turn.until.min(violation.time.as_ps())
         });
@@ -509,18 +471,6 @@ impl<N: Node> Crew<N> {
             until,
             over: next.is_none(),
         }
-    }
-}
-
-#[inline(always)]
-fn note(
-    checksums: &mut Option<Checksums>,
-    place: usize,
-    (time, rank): (u64, u32),
-    event: &impl Hash,
-) {
-    if let Some(checksums) = checksums {
-        checksums.event(place, time, rank, event);
     }
 }
 
@@ -539,26 +489,27 @@ impl<N: Node> Report<N> {
         }
     }
 
-    /// hands the records to `sink` in the order of `Sequential`, up to the violation
+    /// hands the records to `sink` in the order of `Sequential`, those before the violation
     fn write(&mut self, sink: &mut impl Sink<N::Record>) {
-        // stable: the records of a node are from one thread, in order
-        self.records.sort_by_key(|(time, node, _)| (*time, *node));
+        // stable: the records of a node are from one thread, those of a lane in order
+        self.records
+            .sort_by_key(|(time, node, lane, _)| (*time, *node, *lane));
         let end = (self.violation).map(|violation| (violation.time.as_ps(), violation.node));
-        for (time, node, record) in self.records.drain(..) {
-            if end.is_none_or(|end| (time, node) <= end) {
+        for (time, node, _, record) in self.records.drain(..) {
+            if end.is_none_or(|end| (time, node) < end) {
                 sink.record(Time::from_ps(time), node, record);
             }
         }
     }
 }
 
-type Mail<N> = Vec<(Arrival, <N as Node>::Message)>;
+type MailOf<N> = Vec<Mail<<N as Node>::Message, <N as Node>::Body>>;
 
 struct Shared<N: Node> {
     threads: usize,
     barrier: Barrier,
     /// from thread `f` to thread `t`: `mail[t * threads + f]`
-    mail: Vec<Mutex<Mail<N>>>,
+    mail: Vec<Mutex<MailOf<N>>>,
     turn: Mutex<Turn>,
     report: Mutex<Report<N>>,
 }
@@ -573,7 +524,7 @@ fn together<N>(
 ) where
     N: Node + Send,
     N::Message: Send,
-    N::Timer: Send,
+    N::Body: Send,
     N::Input: Send,
     N::Record: Send,
 {

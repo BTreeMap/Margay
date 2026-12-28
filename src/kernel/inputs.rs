@@ -1,7 +1,7 @@
 //! all a run starts from: nodes, edges, input events. checked as given
 
 use super::error::InputError;
-use super::node::{InEdge, Node, NodeId, OutEdge, rank};
+use super::node::{InEdge, Node, NodeId, OutEdge};
 use super::time::{Duration, Time};
 
 /// a copy runs the same
@@ -13,22 +13,10 @@ pub struct Inputs<N: Node> {
     events: Vec<(u64, u32, N::Input)>,
 }
 
-/// where an edge leads: a node, or this many of consecutive ids, of which each message
-/// goes to one
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Nodes(pub NodeId, pub u32);
-
-impl From<NodeId> for Nodes {
-    fn from(node: NodeId) -> Nodes {
-        Nodes(node, 1)
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Edge {
     pub(super) to: u32,
-    pub(super) count: u32,
-    /// place of the edge among the sources of the nodes it leads to
+    /// place of the edge among those that lead to its node
     pub(super) rank: u32,
     pub(super) minimum: u64,
 }
@@ -44,6 +32,8 @@ pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
     pub(super) first: Vec<u32>,
     pub(super) edges: Vec<Edge>,
+    /// by node: how many edges lead to it
+    pub(super) fan_in: Vec<u32>,
     /// in order of time and node, and as given
     pub(super) events: Vec<(u64, u32, N::Input)>,
 }
@@ -95,41 +85,32 @@ impl<N: Node> Inputs<N> {
         Ok(NodeId(id))
     }
 
-    /// returns the edge's number at each end: at every node it leads to, one more than any
-    /// of them had. nodes it leads to run on one thread
+    /// returns the edge's number at each end
     pub fn edge(
         &mut self,
         from: NodeId,
-        to: impl Into<Nodes>,
+        to: NodeId,
         minimum: Duration,
     ) -> Result<(OutEdge, InEdge), InputError> {
-        let Nodes(to, count) = to.into();
         self.known(from)?;
         self.known(to)?;
-        let last = count.checked_sub(1).and_then(|more| to.0.checked_add(more));
-        self.known(NodeId(last.ok_or(InputError::NoSuchNode(to))?))?;
         if minimum == Duration::ZERO {
             return Err(InputError::ZeroDelay { from, to });
         }
-        let out = self.fan_out[from.0 as usize];
-        let into = &mut self.fan_in[to.0 as usize..][..count as usize];
-        let number = into.iter().copied().max().unwrap_or(0);
-        let rank = number
-            .checked_add(rank::EDGES)
-            .ok_or(InputError::TooLarge)?;
         if self.edges.len() >= u32::MAX as usize {
             return Err(InputError::TooLarge);
         }
-        into.fill(number + 1);
-        self.fan_out[from.0 as usize] = out + 1;
+        let out = &mut self.fan_out[from.0 as usize];
+        let into = &mut self.fan_in[to.0 as usize];
+        let ends = (OutEdge(*out), InEdge(*into));
+        (*out, *into) = (*out + 1, *into + 1);
         let edge = Edge {
             to: to.0,
-            count,
-            rank,
+            rank: ends.1.0,
             minimum: minimum.as_ps(),
         };
         self.edges.push((from.0, edge));
-        Ok((OutEdge(out), InEdge(number)))
+        Ok(ends)
     }
 
     /// simultaneous input events of a node keep the order given
@@ -162,6 +143,7 @@ impl<N: Node> Inputs<N> {
             nodes: self.nodes,
             first,
             edges: edges.into_iter().map(|(_, edge)| edge).collect(),
+            fan_in: self.fan_in,
             events,
         }
     }

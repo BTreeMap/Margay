@@ -3,7 +3,7 @@
 //! 128 hosts at 800 Gb/s, Ultra Ethernet with NSCC as uet-htsim has it. the same flows run on
 //! a fat tree and on its edge switches alone. there each is joined to every other by a fast
 //! link with the delay of the way through the core, so that packets queue at the first and at
-//! the last hop only. prints how flow completion times differ, and the share of the events
+//! the last hop only. prints how flow completion times differ, and the share of the packet-hops
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
@@ -22,7 +22,7 @@ const HOSTS: u32 = K * K * K / 4;
 /// between edge switches: nothing waits for it
 const FAST: Speed = Speed::per_byte(Duration::from_ps(1));
 
-/// ps to complete each flow, and the events of the run
+/// ps to complete each flow, and the packet-hops of the run
 fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64), Box<dyn Error>> {
     let link = |speed, delay| Link::new(speed, delay);
     let hop = HOP + SPEED.time(PACKET);
@@ -92,7 +92,10 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
         ended if ended < flows.len() => {
             Err(format!("{ended} of {} flows completed", flows.len()).into())
         }
-        _ => Ok((took, run.events())),
+        _ => {
+            let ports = run.nodes().flat_map(|node| node.ports());
+            Ok((took, ports.map(|port| port.counters().packets).sum()))
+        }
     }
 }
 
@@ -124,7 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("web search at 40%", web(400)),
         ("web search at 80%", web(800)),
     ] {
-        let (full, events) = run(&flows, true, threads)?;
+        let (full, hops) = run(&flows, true, threads)?;
         let (bare, fewer) = run(&flows, false, threads)?;
         let mut errors: Vec<f64> = (full.iter().zip(&bare))
             .map(|(full, bare)| 100.0 * (*bare as f64 / *full as f64 - 1.0))
@@ -138,13 +141,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         errors.sort_by(f64::total_cmp);
         println!(
             "{name}: {} flows, mean FCT {:+.2}%, 99th percentile {:+.2}%, 90% of flows {:+.2}% to \
-             {:+.2}%, {:.2} of the events",
+             {:+.2}%, {:.2} of the packet-hops",
             flows.len(),
             100.0 * (mean(&bare) / mean(&full) - 1.0),
             100.0 * (tail(&bare) / tail(&full) - 1.0),
             errors[errors.len() / 20],
             errors[errors.len() - 1 - errors.len() / 20],
-            fewer as f64 / events as f64,
+            fewer as f64 / hops as f64,
         );
     }
     Ok(())

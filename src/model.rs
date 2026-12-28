@@ -30,7 +30,6 @@ pub mod rotor_lb;
 mod routes;
 mod scheduler;
 mod switch;
-mod switch_port;
 pub mod tcp;
 mod topology;
 mod turns;
@@ -68,30 +67,14 @@ pub use rotor_lb::RotorLb;
 pub use routes::Multipath;
 pub use scheduler::Shaper;
 pub use switch::Switch;
-pub use switch_port::SwitchPort;
 pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
-use crate::kernel::{Duration, InEdge, Node, OutEdge, Outbox, OutboxOf, Time};
+use crate::kernel::{Effects, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
+use port::Queued;
 use program::HeadersOf;
 use std::convert::Infallible;
-
-/// `T` and `A`: the timers of the transport and of the application at a host. `S`: of the
-/// program at a switch
-#[derive(Clone, Hash)]
-#[non_exhaustive]
-pub enum Timer<T, A = Infallible, S = Infallible> {
-    /// the port of this number may transmit its next packet
-    TxDone(u32),
-    Transport(T),
-    App(A),
-    Program(S),
-    /// an optical circuit switch goes on to its next matching
-    Rotate,
-    /// the port of this number may send its next credit update
-    Credits(u32, CreditUpdate),
-}
 
 /// where a packet came in that a program made or held back
 const NO_PORT: u32 = u32::MAX;
@@ -151,50 +134,57 @@ pub enum Record<R, A = Infallible, S = Infallible> {
     Program(S),
 }
 
-/// what a port may do during one call. `P`: what a packet carries
-pub trait Wire<P> {
-    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<P>);
-    /// asks for `Timer::TxDone` of `port`
-    fn tx_done(&mut self, delay: Duration, port: u32);
-    /// asks for `Timer::Credits` of `port`
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate);
+/// what a port may do during one call
+trait Wire {
+    /// `wake` sets a timer, which goes off whatever comes before. where it does not, the port
+    /// is asked for `Port::due` at every visit
+    const TIMERS: bool;
+    /// `frame` leaves over `edge` at one time, and arrives at another
+    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>);
+    /// asks now for `Port::tx_done` of `port` at another time
+    fn wake(&mut self, times: (Time, Time), port: u32);
+    /// asks now for `Credits::due` of `port` at another time
+    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate);
     /// for the records of the run
-    fn lost(&mut self, loss: impl Fn() -> Loss);
+    fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
+    /// the headers of a packet that ends here
+    fn free(&mut self, headers: Slot);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce(&Packet<P>) -> Hop, _packet: &mut Packet<P>) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Packet<()>) -> Hop, _packet: &Queued) {}
 }
 
-impl<P, T, A, S, R, B, Q> Wire<P> for Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>> {
+/// a timer of a node that has ports
+trait PortTimer {
+    fn tx_done(port: u32) -> Self;
+    fn credits(port: u32, update: CreditUpdate) -> Self;
+}
+
+impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>> {
+    const TIMERS: bool = true;
+
     #[inline(always)]
-    fn send(&mut self, edge: OutEdge, delay: Duration, frame: Frame<P>) {
-        Outbox::send(self, edge, delay, frame);
+    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
+        self.outbox().send(times, edge, frame, headers);
     }
 
     #[inline]
-    fn tx_done(&mut self, delay: Duration, port: u32) {
-        self.timer(delay, Timer::TxDone(port));
+    fn wake(&mut self, times: (Time, Time), port: u32) {
+        self.timer_at(times, T::tx_done(port));
     }
 
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.timer(delay, Timer::Credits(port, update));
+    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {
+        self.timer_at(times, T::credits(port, update));
     }
 
     #[inline]
-    fn lost(&mut self, loss: impl Fn() -> Loss) {
-        self.record(|| Record::Loss(loss()));
-    }
-}
-
-impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
-    for Outbox<Frame<HeadersOf<H, S>>, Timer<T, A, S::Timer>, Record<R, B, S::Record>>
-{
-    fn program_timer(&mut self, delay: Duration, timer: S::Timer) {
-        self.timer(delay, Timer::Program(timer));
+    fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
+        self.outbox().record(now, 0, || Record::Loss(loss()));
     }
 
-    fn program_record(&mut self, record: impl Fn() -> S::Record) {
-        self.record(|| Record::Program(record()));
+    #[inline]
+    fn free(&mut self, headers: Slot) {
+        self.bodies().take(headers);
     }
 }
 
@@ -203,11 +193,9 @@ impl<H, S: Program<H>, T, A, R, B> switch::Out<H, S>
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
-    /// in a box: it is the largest, and most nodes are ports
     Host(Box<HostNode<T, A, S>>),
-    Switch(Switch<T::Header, S>),
-    SwitchPort(SwitchPort<T::Header, S>),
-    Ocs(Ocs),
+    Switch(Box<Switch<T::Header, S>>),
+    Ocs(Box<Ocs>),
 }
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
@@ -225,107 +213,51 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
         }
     }
 
-    /// port `number` of the host or the switch. panics if this node does not have it
-    pub fn port(&self, number: u32) -> &Port<HeadersOf<T::Header, S>> {
-        let first = self.switch_port().map_or(0, SwitchPort::number);
-        let at = number.checked_sub(first).and_then(|at| self.nth(at));
-        at.expect("a port of this node")
-    }
-
-    /// the ports this node has
-    pub fn ports(&self) -> impl Iterator<Item = &Port<HeadersOf<T::Header, S>>> {
-        (0..).map_while(|at| self.nth(at))
-    }
-
-    fn nth(&self, at: u32) -> Option<&Port<HeadersOf<T::Header, S>>> {
-        match self {
-            Device::Host(host) => host.ports().nth(at as usize),
-            Device::Switch(switch) => switch.ports().get(at as usize),
-            Device::SwitchPort(one) => (at == 0).then_some(one.port()),
-            Device::Ocs(_) => None,
-        }
-    }
-
-    pub fn switch_port(&self) -> Option<&SwitchPort<T::Header, S>> {
-        match self {
-            Device::SwitchPort(port) => Some(port),
-            _ => None,
-        }
-    }
-
     pub fn ocs(&self) -> Option<&Ocs> {
         match self {
             Device::Ocs(ocs) => Some(ocs),
             _ => None,
         }
     }
+
+    /// port `number` of the host or the switch. panics if it has none
+    pub fn port(&self, number: u32) -> &Port {
+        self.ports()
+            .nth(number as usize)
+            .expect("a port of this node")
+    }
+
+    /// those of a host or a switch
+    pub fn ports(&self) -> impl Iterator<Item = &Port> {
+        let (host, switch) = (self.host(), self.switch());
+        let host = host.into_iter().flat_map(HostNode::ports);
+        host.chain(switch.into_iter().flat_map(Switch::ports))
+    }
 }
+
+type RecordOf<T, A, S> = Record<
+    <T as Transport>::Record,
+    <A as Application>::Record,
+    <S as Program<<T as Transport>::Header>>::Record,
+>;
+
+type InputOf<T, A, S> =
+    Input<<A as Application>::Input, <S as Program<<T as Transport>::Header>>::Input>;
 
 impl<T: Transport, A: Application, S: Program<T::Header>> Node for Device<T, A, S>
 where
     T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
 {
-    type Message = Frame<HeadersOf<T::Header, S>>;
-    type Timer = Timer<T::Timer, A::Timer, S::Timer>;
-    type Input = Input<A::Input, S::Input>;
-    type Record = Record<T::Record, A::Record, S::Record>;
+    type Message = Frame;
+    type Body = HeadersOf<T::Header, S>;
+    type Input = InputOf<T, A, S>;
+    type Record = RecordOf<T, A, S>;
 
-    fn message(&mut self, now: Time, from: InEdge, frame: Self::Message, out: &mut OutboxOf<Self>) {
+    fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         match self {
-            Device::Host(host) => host.receive(now, from.0, frame, out),
-            Device::SwitchPort(port) => port.receive(now, frame, out),
-            Device::Switch(switch) => switch.receive(now, from.0, frame, out),
-            Device::Ocs(ocs) => ocs.pass(now, from.0, frame, out),
-        }
-    }
-
-    fn timer(&mut self, now: Time, timer: Self::Timer, out: &mut OutboxOf<Self>) {
-        match (self, timer) {
-            (Device::Host(host), timer) => host.timer(now, timer, out),
-            (Device::SwitchPort(port), Timer::TxDone(_)) => port.tx_done(now, out),
-            (Device::Switch(switch), Timer::TxDone(port)) => switch.tx_done(now, port, out),
-            (Device::Switch(switch), Timer::Program(timer)) => switch.timer(now, timer, out),
-            (Device::Switch(switch), Timer::Credits(port, update)) => {
-                switch.credit_update(now, port, update, out);
-            }
-            (Device::Ocs(ocs), Timer::Rotate) => {
-                if let Some(slot) = ocs.rotate(now, out) {
-                    out.timer(slot, Timer::Rotate);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn input(&mut self, now: Time, input: Self::Input, out: &mut OutboxOf<Self>) {
-        match (self, input) {
-            (Device::Host(host), Input::App(input)) => host.input(now, input, out),
-            (Device::Switch(switch), Input::Program(input)) => switch.input(now, input, out),
-            (Device::Host(host), Input::LinkDown { port, outage }) => {
-                host.link_down(now, port, outage, out);
-            }
-            (Device::Switch(switch), Input::LinkDown { port, outage }) => {
-                switch.link_down(now, port, outage, out);
-            }
-            (Device::SwitchPort(port), Input::LinkDown { outage, .. }) => {
-                port.link_down(now, outage, out);
-            }
-            (
-                Device::Ocs(ocs),
-                Input::LinkDown {
-                    port,
-                    outage: Outage::CableCut { until },
-                },
-            ) => ocs.fiber_cut(now, port, until, out),
-            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
-                ocs.reconfigure(now, [(port, peer)], out);
-            }
-            (Device::Ocs(ocs), Input::Rotate) => {
-                if let Some(slot) = ocs.rotate(now, out) {
-                    out.timer(slot, Timer::Rotate);
-                }
-            }
-            _ => {}
+            Device::Host(host) => host.visit(inbox, out),
+            Device::Switch(switch) => switch.visit(inbox, out),
+            Device::Ocs(ocs) => ocs.visit(inbox, out),
         }
     }
 }
