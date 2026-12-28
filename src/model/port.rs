@@ -10,7 +10,7 @@ use super::scheduler::{Scheduler, Shaper};
 use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Time};
 use std::collections::VecDeque;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 /// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
@@ -131,9 +131,8 @@ pub struct Queue {
     pub trimming: Option<Trimming>,
     pub discipline: QueueDiscipline,
     /// without it the class goes by strict priority: after those before it, and before those
-    /// after it. classes next to each other that have one share their place by deficit round
-    /// robin, and send this many bytes a turn on average
-    pub quantum: Option<NonZeroU32>,
+    /// after it. classes next to each other that have one share their place, and take turns
+    pub round_robin: Option<RoundRobin>,
     /// a class that has to wait for its shaper lets those after it go
     pub shaper: Option<Shaper>,
 }
@@ -146,10 +145,20 @@ impl Queue {
             marking: None,
             trimming: None,
             discipline: QueueDiscipline::Fifo,
-            quantum: None,
+            round_robin: None,
             shaper: None,
         }
     }
+}
+
+/// what a class sends in its turn
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RoundRobin {
+    /// a packet
+    Packet,
+    /// this many bytes on average: deficit round robin (Shreedhar and Varghese, SIGCOMM 1995)
+    Deficit(u32),
 }
 
 /// which packet of a queue is sent next, and which is dropped when it is full
@@ -293,7 +302,7 @@ pub struct Port<P> {
     /// as many as it was made with. a `Vec` would make every port 8 bytes longer, and
     /// with them a port lies across more lines of the cache
     queues: Box<[Waiting<P>]>,
-    /// where a class has a quantum or a shaper
+    /// where a class takes turns or has a shaper
     scheduler: Option<Box<Scheduler>>,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
@@ -346,10 +355,10 @@ impl<P> Port<P> {
         assert!(queues.len() <= CLASSES, "a port has 32 classes at most");
         assert!(
             queues.iter().all(|queue| {
-                let strict = queue.quantum.is_none() && queue.shaper.is_none();
+                let strict = queue.round_robin.is_none() && queue.shaper.is_none();
                 strict || queue.discipline == QueueDiscipline::Fifo
             }),
-            "a class with a quantum or a shaper is first in, first out"
+            "a class that takes turns or has a shaper is first in, first out"
         );
         assert!(
             (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),

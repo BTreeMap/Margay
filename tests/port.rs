@@ -7,9 +7,8 @@ use margay::kernel::{Duration, InEdge, Inputs, Node, NodeId, Outbox, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Address, Ecn, Frame, Link, Loss, MarkAt, Marking, Outage, Packet, Port, Queue, Random, Record,
-    Timer, Trim, Trimming, WhileDown,
+    RoundRobin, Timer, Trim, Trimming, WhileDown,
 };
-use std::num::NonZeroU32;
 
 /// 800 Gb/s
 const LINK: Link = ethernet(800, Duration::from_ns(10));
@@ -296,7 +295,7 @@ fn all_at_once(port: Port<()>, packets: &[(u8, u32)]) -> Vec<u32> {
 #[test]
 fn classes_with_a_quantum_take_turns() {
     let quantum = |bytes| Queue {
-        quantum: NonZeroU32::new(bytes),
+        round_robin: Some(RoundRobin::Deficit(bytes)),
         ..ROOM
     };
     let queues = [ROOM, quantum(3_000), quantum(1_000), ROOM];

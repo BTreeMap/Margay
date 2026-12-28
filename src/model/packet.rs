@@ -145,9 +145,20 @@ impl<H> Packet<H> {
         }
     }
 
+    /// the packet without its header, and that
+    pub(super) fn take(self) -> (Packet<()>, H) {
+        (self.with(()), self.header)
+    }
+
     /// the packet as switches see it, before any has
     #[inline(always)]
     pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {
+        self.map(|header| Headers::Transport { header, shim })
+    }
+
+    /// the same packet with what `change` makes of its header
+    #[inline(always)]
+    pub(super) fn map<I>(self, change: impl FnOnce(H) -> I) -> Packet<I> {
         let Packet {
             dst,
             src,
@@ -168,7 +179,7 @@ impl<H> Packet<H> {
             class,
             ecn,
             trim,
-            header: Headers::Transport { header, shim },
+            header: change(header),
         }
     }
 }

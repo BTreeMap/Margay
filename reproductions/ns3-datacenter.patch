@@ -5,10 +5,12 @@ Options for ns3-datacenter at commit 4dd55d8. The copyright of the files it chan
 rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with memory that nothing has written. It is set to zero here, unless KEEP_HOPS is in the environment.
 powertcp-evaluation-burst.cc: with ACKS_FIRST in the environment, switches put ACKs ahead of data. ACK_HIGH_PRIO of the configuration does so at hosts alone.
 abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what a port holds below the shared buffer, where the buffer management does not count it. --fifoHosts gives a host a FIFO queue in place of FQ-CoDel.
+reverie-evaluation-sigcomm2023.cc: --flowFile takes the flows from a file, and --flowFcts writes when each has completed. The end of the arrivals is no longer cut to whole seconds. --unscheduled is for how many packets of a TCP flow the threshold of a queue is raised, 100 in their program.
+switch-node.cc: with PATH_BY_PORT in the environment, the source port of a flow picks its next hop in place of a hash, so that a file can give a flow its path.
 
 --- a/simulator/ns-3.39/examples/ABM/abm-evaluation.cc
 +++ b/simulator/ns-3.39/examples/ABM/abm-evaluation.cc
-@@ -315,11 +315,67 @@
+@@ -315,11 +315,67 @@ void install_applications (int txLeaf, NodeContainer* servers, double requestRat
  
  
  
@@ -76,7 +78,7 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  	double START_TIME = 10;
  	double FLOW_LAUNCH_END_TIME = 13;
  	double END_TIME = 20;
-@@ -701,6 +757,7 @@
+@@ -701,6 +757,7 @@ main (int argc, char *argv[])
  	}
  
  	PointToPointHelper p2p;
@@ -84,7 +86,7 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  	Ipv4AddressHelper ipv4;
  	Ipv4InterfaceContainer serverNics[LEAF_COUNT][SERVER_COUNT];
  
-@@ -794,6 +851,10 @@
+@@ -794,6 +851,10 @@ main (int argc, char *argv[])
  				return 0;
  			}
  			serverNics[leaf][server] = ipv4.Assign(netDeviceContainer.Get(1));
@@ -95,7 +97,7 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  			ipv4.Assign(netDeviceContainer.Get(0));
  		}
  	}
-@@ -919,7 +980,10 @@
+@@ -919,7 +980,10 @@ main (int argc, char *argv[])
  	for (uint32_t i = 0; i < SERVER_COUNT * LEAF_COUNT; i++)
  		PORT_START[i] = 4444;
  
@@ -109,7 +111,7 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  		if (queryRequestRate > 0 && requestSize > 0) {
 --- a/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
 +++ b/simulator/ns-3.39/examples/PowerTCP/powertcp-evaluation-burst.cc
-@@ -1048,6 +1048,8 @@
+@@ -1048,6 +1048,8 @@ int main(int argc, char *argv[])
  		if (n.Get(i)->GetNodeType()) { // switch
  			Ptr<SwitchNode> sw = DynamicCast<SwitchNode>(n.Get(i));
  			sw->SetAttribute("CcMode", UintegerValue(cc_mode));
@@ -118,6 +120,134 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  			sw->SetAttribute("MaxRtt", UintegerValue(maxRtt));
  			sw->SetAttribute("PowerEnabled", BooleanValue(wien));
  		}
+--- a/simulator/ns-3.39/examples/Reverie/reverie-evaluation-sigcomm2023.cc
++++ b/simulator/ns-3.39/examples/Reverie/reverie-evaluation-sigcomm2023.cc
+@@ -222,6 +222,10 @@ void TraceMsgFinish (Ptr<OutputStreamWrapper> stream, double size, double start,
+             << std::endl;
+ }
+ 
++/* of the flows of --flowFile: the number of the one between two hosts from a port, and FCTs */
++std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint32_t> flowOfQp;
++std::ofstream fileFcts;
++
+ void qp_finish(Ptr<OutputStreamWrapper> fout, Ptr<RdmaQueuePair> q) {
+     uint32_t sid = ip_to_node_id(q->sip), did = ip_to_node_id(q->dip);
+     uint64_t base_rtt = pairRtt[sid][did], b = pairBw[sid][did];
+@@ -241,6 +245,10 @@ void qp_finish(Ptr<OutputStreamWrapper> fout, Ptr<RdmaQueuePair> q) {
+             << std::endl;
+ 
+     // remove rxQp from the receiver
++    auto flow = flowOfQp.find({sid, did, q->sport});
++    if (flow != flowOfQp.end())
++        fileFcts << flow->second << " " << fct << std::endl;
++
+     Ptr<Node> dstNode = n.Get(did);
+     Ptr<RdmaDriver> rdma = dstNode->GetObject<RdmaDriver> ();
+     rdma->m_rdma->DeleteRxQp(q->sip.Get(), q->m_pg, q->sport);
+@@ -346,6 +354,62 @@ uint64_t get_nic_rate(NodeContainer &n) {
+ 
+ 
+ //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
++/* the flows of --flowFile: `from to bytes nanoseconds kind path` on a line for each, with hosts
++   by number. kind: 0 and 1 are RDMA, 2 and 3 TCP, and the odd ones belong to a burst, which TCP
++   sends in one window. path: rest of its ports by 4, for PATH_BY_PORT. a TCP flow connects long
++   before it sends */
++void file_flow_finish (uint32_t flow, double size, double start, bool incast, uint32_t prior)
++{
++    fileFcts << flow << " " << (uint64_t) (Simulator::Now().GetNanoSeconds() - start) << std::endl;
++}
++void install_flows (const std::string &file, double START_TIME, double END_TIME)
++{
++    std::ifstream flows (file);
++    uint32_t from, to, kind, path, flow = 0;
++    uint64_t bytes, start;
++    std::map<std::pair<uint32_t, uint32_t>, uint32_t> pairs;
++    std::map<uint32_t, uint32_t> sinks;
++    while (flows >> from >> to >> bytes >> start >> kind >> path)
++    {
++        Time sendAt = Seconds (START_TIME) + NanoSeconds (start);
++        if (kind < 2) {
++            uint16_t port = 10000 + 4 * pairs[{from, to}]++ + path;
++            flowOfQp[{from, to, port}] = flow;
++            RdmaClientHelper clientHelper(3, serverAddress[from], serverAddress[to], port, port, bytes, has_win ? maxBdp : 0, maxRtt, Simulator::GetMaximumSimulationTime());
++            clientHelper.Install(n.Get(from)).Start(sendAt);
++        } else {
++            uint16_t port = 4444 + 4 * sinks[to]++ + path;
++            Time startApp = MilliSeconds (50) + MicroSeconds (10 * flow);
++            Ptr<BulkSendApplication> bulksend = CreateObject<BulkSendApplication>();
++            bulksend->SetAttribute("Protocol", TypeIdValue(TcpSocketFactory::GetTypeId()));
++            bulksend->SetAttribute("SendSize", UintegerValue(bytes));
++            bulksend->SetAttribute("MaxBytes", UintegerValue(bytes));
++            bulksend->SetAttribute("FlowId", UintegerValue(2 * flow));
++            bulksend->SetAttribute("priorityCustom", UintegerValue(1));
++            bulksend->SetAttribute("priority", UintegerValue(1));
++            bulksend->SetAttribute("Remote", AddressValue(InetSocketAddress (serverAddress[to], port)));
++            bulksend->SetAttribute("InitialCwnd", UintegerValue ((kind == 3 ? bytes : maxBdp) / packet_payload_size + 1));
++            bulksend->SetAttribute("sendAt", TimeValue(sendAt));
++            bulksend->SetStartTime (startApp);
++            bulksend->SetStopTime (Seconds (END_TIME));
++            n.Get(from)->AddApplication(bulksend);
++
++            PacketSinkHelper sink ("ns3::TcpSocketFactory", InetSocketAddress (Ipv4Address::GetAny (), port));
++            ApplicationContainer sinkApp = sink.Install (n.Get(to));
++            sinkApp.Get(0)->SetAttribute("TotalQueryBytes", UintegerValue(bytes));
++            sinkApp.Get(0)->SetAttribute("recvAt", TimeValue(sendAt));
++            sinkApp.Get(0)->SetAttribute("priority", UintegerValue(1));
++            sinkApp.Get(0)->SetAttribute("priorityCustom", UintegerValue(1));
++            sinkApp.Get(0)->SetAttribute("flowId", UintegerValue(2 * flow + 1));
++            sinkApp.Get(0)->SetAttribute("senderPriority", UintegerValue(1));
++            sinkApp.Start (startApp);
++            sinkApp.Stop (Seconds (END_TIME));
++            sinkApp.Get(0)->TraceConnectWithoutContext("FlowFinish", MakeBoundCallback(&file_flow_finish, flow));
++        }
++        flow++;
++    }
++}
++
+ /* Applications */
+ 
+ double poission_gen_interval(double avg_rate)
+@@ -614,7 +678,7 @@ void workload_tcp (int txLeaf, double requestRate, struct cdf_table *cdfTable,
+ }
+ 
+ 
+-uint32_t flowEnd = 0;
++double flowEnd = 0;
+ 
+ void printBuffer(Ptr<OutputStreamWrapper> fout, NodeContainer switches, double delay) {
+     for (uint32_t i = 0; i < switches.GetN(); i++) {
+@@ -668,6 +732,11 @@ int main(int argc, char *argv[])
+ 
+ 
+     CommandLine cmd;
++    std::string flowFile, flowFcts;
++    cmd.AddValue("flowFile", "flows: `from to bytes nanoseconds kind path` on a line for each", flowFile);
++    cmd.AddValue("flowFcts", "file for `flow FCT`, by line and in ns", flowFcts);
++    uint32_t unscheduled = 100;
++    cmd.AddValue("unscheduled", "first packets of a TCP flow, whose threshold Reverie and ABM raise 1,024-fold", unscheduled);
+     cmd.AddValue("conf", "config file path", confFile);
+     cmd.AddValue("powertcp", "enable powertcp", powertcp);
+     cmd.AddValue("thetapowertcp", "enable theta-powertcp, delay version", thetapowertcp);
+@@ -1398,7 +1467,7 @@ int main(int argc, char *argv[])
+     /*General TCP Socket settings. Mostly used by various congestion control algorithms in common*/
+     Config::SetDefault ("ns3::TcpSocket::ConnTimeout", TimeValue (MilliSeconds (10))); // syn retry interval
+     Config::SetDefault ("ns3::TcpSocketBase::MinRto", TimeValue (MicroSeconds (1000)) );  //(MilliSeconds (5))
+-    Config::SetDefault ("ns3::TcpSocketBase::RTTBytes", UintegerValue ( packet_payload_size*100 )); //packet_payload_size*1000 // This many number of first bytes will be prioritized by ABM. It is not necessarily RTTBytes
++    Config::SetDefault ("ns3::TcpSocketBase::RTTBytes", UintegerValue ( packet_payload_size*unscheduled )); //packet_payload_size*1000 // This many number of first bytes will be prioritized by ABM. It is not necessarily RTTBytes
+     Config::SetDefault ("ns3::TcpSocketBase::ClockGranularity", TimeValue (NanoSeconds (10))); //(MicroSeconds (100))
+     Config::SetDefault ("ns3::RttEstimator::InitialEstimation", TimeValue (MicroSeconds (10))); //TimeValue (MicroSeconds (80))
+     Config::SetDefault ("ns3::TcpSocket::SndBufSize", UintegerValue (1073725440)); //1073725440
+@@ -1428,6 +1497,10 @@ int main(int argc, char *argv[])
+             incast_tcp(fromLeafId, tcpqueryRequestRate, tcprequestSize, cdfTable, flowCount, SERVER_COUNT, LEAF_COUNT, START_TIME, END_TIME, FLOW_LAUNCH_END_TIME);
+         }
+     }
++    if (!flowFile.empty()) {
++        fileFcts.open(flowFcts);
++        install_flows(flowFile, START_TIME, END_TIME);
++    }
+ std::cout << "apps finished" << std::endl;
+     topof.close();
+     tracef.close();
 --- a/simulator/ns-3.39/src/point-to-point/model/rdma-queue-pair.cc
 +++ b/simulator/ns-3.39/src/point-to-point/model/rdma-queue-pair.cc
 @@ -1,3 +1,4 @@
@@ -125,7 +255,7 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  #include <ns3/hash.h>
  #include <ns3/uinteger.h>
  #include <ns3/seq-ts-header.h>
-@@ -48,6 +49,8 @@
+@@ -48,6 +49,8 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
  	hp.m_incStage = 0;
  	hp.m_lastGap = 0;
  	hp.u = 1;
@@ -134,3 +264,15 @@ abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what
  	for (uint32_t i = 0; i < IntHeader::maxHop; i++) {
  		hp.hopState[i].u = 1;
  		hp.hopState[i].incStage = 0;
+--- a/simulator/ns-3.39/src/point-to-point/model/switch-node.cc
++++ b/simulator/ns-3.39/src/point-to-point/model/switch-node.cc
+@@ -104,6 +104,9 @@ int SwitchNode::GetOutDev(Ptr<const Packet> p, CustomHeader &ch) {
+ 		buf.u32[2] = ch.ack.sport | ((uint32_t)ch.ack.dport << 16);
+ 
+ 	uint32_t idx = EcmpHash(buf.u8, 12, m_ecmpSeed) % nexthops.size();
++	static const bool byPort = getenv("PATH_BY_PORT") != NULL;
++	if (byPort)
++		idx = std::min(buf.u32[2] & 0xffff, buf.u32[2] >> 16) % nexthops.size();
+ 	// if (nexthops.size()>1){ std::cout << "selected " << idx << std::endl; }
+ 	return nexthops[idx];
+ }

@@ -3,10 +3,9 @@
 use super::{Source, hpcc_2019};
 use crate::kernel::Duration;
 use crate::model::buffer::Buffer;
-use crate::model::port::{Link, Queue, Speed};
+use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::bfc;
 use crate::model::roce;
-use std::num::NonZeroU32;
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -33,7 +32,7 @@ pub const fn queues(packet: u32) -> [Queue; QUEUES] {
     let mut queues = [Queue::new(u64::MAX); QUEUES];
     let mut class = 1;
     while class < QUEUES {
-        queues[class].quantum = NonZeroU32::new(packet);
+        queues[class].round_robin = Some(RoundRobin::Deficit(packet));
         class += 1;
     }
     queues

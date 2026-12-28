@@ -1,6 +1,7 @@
 //! packet networks on the kernel: packets, ports, switches, hosts, transports, applications
 
 pub mod app;
+mod both;
 mod buffer;
 mod cbfc;
 pub mod dcpim;
@@ -36,6 +37,7 @@ pub mod uet;
 pub mod workload;
 
 pub use app::{Application, Host, RingAllReduce};
+pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
 pub use dcpim::Dcpim;
@@ -55,7 +57,7 @@ pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
-    QueueDiscipline, Speed, Trimming, WhileDown, cable,
+    QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
 pub use program::{Asic, Hop, Program, Signal};
 pub use random::Random;

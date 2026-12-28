@@ -1,29 +1,51 @@
-//! deficit round robin (Shreedhar and Varghese, SIGCOMM 1995): classes of a port that send by
-//! turns, each as many bytes a turn as its quantum on average
+//! round robin: classes of a port that send by turns
 
-use super::port::Queue;
+use super::port::{Queue, RoundRobin};
 
 #[derive(Clone)]
 pub(super) struct Turns {
     first: usize,
-    /// quantum and deficit of `first` and of the classes after it
-    classes: Box<[(u32, u32)]>,
+    /// `first` and the classes after it: what each sends in a turn, and its deficit, in bytes
+    /// or in packets
+    classes: Box<[(RoundRobin, u32)]>,
     /// whose turn it is, counted from `first`
     turn: usize,
 }
 
+impl RoundRobin {
+    /// what a turn adds to the deficit
+    fn quantum(self) -> u32 {
+        match self {
+            RoundRobin::Packet => 1,
+            RoundRobin::Deficit(bytes) => bytes,
+        }
+    }
+
+    /// what a packet takes from it
+    fn cost(self, bytes: u32) -> u32 {
+        match self {
+            RoundRobin::Packet => 1,
+            RoundRobin::Deficit(_) => bytes,
+        }
+    }
+}
+
 impl Turns {
-    /// `None` if no class has a quantum
+    /// `None` if no class takes turns
     pub(super) fn new(queues: &[Queue]) -> Option<Turns> {
-        let first = (queues.iter()).position(|queue| queue.quantum.is_some())?;
-        let quanta = queues[first..].iter().map_while(|queue| queue.quantum);
-        let mut classes: Box<[_]> = quanta.map(|quantum| (quantum.get(), 0)).collect();
+        let first = (queues.iter()).position(|queue| queue.round_robin.is_some())?;
+        let turns = queues[first..].iter().map_while(|queue| queue.round_robin);
+        let mut classes: Box<[_]> = turns.map(|turn| (turn, 0)).collect();
         let mut rest = queues[first + classes.len()..].iter();
         assert!(
-            rest.all(|queue| queue.quantum.is_none()),
-            "classes with a quantum are next to each other"
+            rest.all(|queue| queue.round_robin.is_none()),
+            "classes that take turns are next to each other"
         );
-        classes[0].1 = classes[0].0;
+        assert!(
+            classes.iter().all(|(turn, _)| turn.quantum() > 0),
+            "a class with a quantum of 0 never sends"
+        );
+        classes[0].1 = classes[0].0.quantum();
         Some(Turns {
             first,
             classes,
@@ -39,10 +61,10 @@ impl Turns {
         }
         loop {
             let class = self.first + self.turn;
-            let (_, deficit) = &mut self.classes[self.turn];
-            match next(class) {
-                Some(bytes) if bytes <= *deficit => {
-                    *deficit -= bytes;
+            let (turn, deficit) = &mut self.classes[self.turn];
+            match next(class).map(|bytes| turn.cost(bytes)) {
+                Some(cost) if cost <= *deficit => {
+                    *deficit -= cost;
                     return class;
                 }
                 Some(_) => {}
@@ -50,8 +72,8 @@ impl Turns {
                 None => *deficit = 0,
             }
             self.turn = (self.turn + 1) % self.classes.len();
-            let (quantum, deficit) = &mut self.classes[self.turn];
-            *deficit = deficit.saturating_add(*quantum);
+            let (turn, deficit) = &mut self.classes[self.turn];
+            *deficit = deficit.saturating_add(turn.quantum());
         }
     }
 }
@@ -60,11 +82,11 @@ impl Turns {
 mod tests {
     use super::*;
     use crate::model::Random;
-    use std::num::NonZeroU32;
 
+    /// no turns for a class with a quantum of 0
     fn turns(quanta: &[u32]) -> Turns {
         let queue = |quantum: &u32| Queue {
-            quantum: NonZeroU32::new(*quantum),
+            round_robin: (*quantum > 0).then_some(RoundRobin::Deficit(*quantum)),
             ..Queue::new(1)
         };
         let queues: Vec<Queue> = quanta.iter().map(queue).collect();
@@ -102,6 +124,24 @@ mod tests {
         }
         let both = [(); 6].map(|()| turns.pick(0, |_| Some(1_000)));
         assert_eq!(both, [0, 1, 0, 1, 0, 1]);
+    }
+
+    /// whatever its size, and beside a class that counts bytes
+    #[test]
+    fn a_class_can_send_a_packet_a_turn() {
+        let queue = |round_robin| Queue {
+            round_robin: Some(round_robin),
+            ..Queue::new(1)
+        };
+        let queues = [
+            queue(RoundRobin::Packet),
+            queue(RoundRobin::Packet),
+            queue(RoundRobin::Deficit(2_000)),
+        ];
+        let mut turns = Turns::new(&queues).expect("all take turns");
+        let sizes = [60, 9_000, 1_000];
+        let sent = [(); 8].map(|()| turns.pick(0, |class| Some(sizes[class])));
+        assert_eq!(sent, [0, 1, 2, 2, 0, 1, 2, 2]);
     }
 
     #[test]
