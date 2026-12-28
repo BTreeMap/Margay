@@ -8,8 +8,7 @@ use super::time::{Duration, Time};
 
 #[derive(Clone, Default)]
 pub(super) struct Edges {
-    /// edges of the node at place `p`: `edges[first[p]..first[p + 1]]`
-    first: Vec<u32>,
+    /// those of a node next to each other
     edges: Vec<EdgeState>,
     /// of the node being visited: the first, and how many
     from: u32,
@@ -34,15 +33,9 @@ pub(super) struct To {
 }
 
 impl Edges {
-    pub(super) fn new() -> Edges {
-        Edges {
-            first: vec![0],
-            ..Edges::default()
-        }
-    }
-
-    /// the node of the next place, with its edges. `home`: thread and place of every node
-    pub(super) fn node(&mut self, edges: &[Edge], home: &[(u32, u32)]) {
+    /// adds a node with its edges. `home`: thread and place of every node. what `begin` wants
+    pub(super) fn node(&mut self, edges: &[Edge], home: &[(u32, u32)]) -> (u32, u32) {
+        let from = self.edges.len() as u32;
         self.edges.extend(edges.iter().map(|edge| {
             let (thread, place) = home[edge.to as usize];
             let rank = edge.rank;
@@ -56,14 +49,13 @@ impl Edges {
                 },
             }
         }));
-        self.first.push(self.edges.len() as u32);
+        (from, self.edges.len() as u32 - from)
     }
 
-    /// the node at `place` is visited
+    /// a node is visited: the first of its edges, and how many it has
     #[inline(always)]
-    pub(super) fn begin(&mut self, place: u32) {
-        let [from, end] = [place, place + 1].map(|place| self.first[place as usize]);
-        (self.from, self.count) = (from, end - from);
+    pub(super) fn begin(&mut self, own: (u32, u32)) {
+        (self.from, self.count) = own;
     }
 
     /// checks a message of that node that leaves and arrives at these times

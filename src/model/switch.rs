@@ -177,6 +177,12 @@ struct Egress<'a, H, S: Program<H>, O> {
 
 impl<H, S: Program<H>> Switch<H, S> {
     pub(super) fn new(program: S, made: Made) -> Switch<H, S> {
+        const {
+            assert!(
+                !S::PORT_BY_PORT || !S::DEPARTURES,
+                "`departed` is more than `departs`"
+            );
+        }
         let Made {
             number,
             ports,
@@ -246,8 +252,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
-        let large = inbox.is_large() && inbox.next_input() == Time::MAX;
-        if !S::PORT_BY_PORT || !large {
+        if !S::PORT_BY_PORT || !inbox.can_divide() {
             return self.in_order(inbox, out);
         }
         // ports that share nothing need no common order of events
@@ -279,40 +284,47 @@ impl<H, S: Program<H>> Switch<H, S> {
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
         // a packet without a route is of no port, and what is no packet is about the port it
         // comes in at
-        inbox.divide(ports + 1, |from, frame| match frame {
-            Frame::Packet(packet) => {
-                let port = routes.after(packet, &mut turns[from.0 as usize]);
-                port.map_or(ports, |port| port.min(ports))
-            }
-            _ => from.0.min(ports),
+        inbox.divide(ports + 1, |from, frame| {
+            let port = match frame {
+                Frame::Packet(packet) => routes.after(packet, &mut turns[from.0 as usize]),
+                _ => Some(from.0),
+            };
+            let Some(port) = port.filter(|port| *port < ports) else {
+                return ports;
+            };
+            waiting[port as usize / 64] |= 1 << (port % 64);
+            port
         });
         let mut next = Time::MAX;
-        for port in 0..ports {
-            let deliveries = inbox.group(port);
-            let (word, bit) = (&mut waiting[port as usize / 64], 1 << (port % 64));
-            if deliveries.len() == 0 && *word & bit == 0 {
-                continue;
+        for word in 0..waiting.len() {
+            let mut left = waiting[word];
+            while left != 0 {
+                let port = word as u32 * u64::BITS + left.trailing_zeros();
+                let bit = left & left.wrapping_neg();
+                left ^= bit;
+                let state = &mut chassis.egress[port as usize];
+                let at = &mut chassis.ports[port as usize];
+                let mut alone = Alone::<SHARED, H, S, R, A> {
+                    most: at.queue_length(),
+                    at,
+                    shared: chassis.buffer.as_deref_mut().filter(|_| SHARED),
+                    wire: Lane { port, state, out },
+                };
+                let before = alone.most;
+                for delivery in inbox.group(port) {
+                    alone.catch_up(delivery.time);
+                    alone.receive(delivery);
+                }
+                alone.catch_up(until);
+                if SHARED && let Some(shared) = &mut alone.shared {
+                    shared.rose(alone.most - before);
+                }
+                let due = alone.at.due();
+                if due == Time::MAX {
+                    waiting[word] ^= bit;
+                }
+                next = next.min(due);
             }
-            let state = &mut chassis.egress[port as usize];
-            let at = &mut chassis.ports[port as usize];
-            let mut alone = Alone::<SHARED, H, S, R, A> {
-                most: at.queue_length(),
-                at,
-                shared: chassis.buffer.as_deref_mut().filter(|_| SHARED),
-                wire: Lane { port, state, out },
-            };
-            let before = alone.most;
-            for delivery in deliveries {
-                alone.catch_up(delivery.time);
-                alone.receive(delivery);
-            }
-            alone.catch_up(until);
-            if SHARED && let Some(shared) = &mut alone.shared {
-                shared.rose(alone.most - before);
-            }
-            let due = alone.at.due();
-            *word = *word & !bit | if due < Time::MAX { bit } else { 0 };
-            next = next.min(due);
         }
         for delivery in inbox.group(ports) {
             if let Some(headers) = delivery.body {

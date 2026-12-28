@@ -35,7 +35,9 @@ pub(super) struct Order {
     keys: Vec<u64>,
     /// the bits that are the place
     places: u64,
-    /// by message, the group it is in, and by group, where its keys end
+    /// of few messages in groups: how far to shift a key for its group. else 64, and by
+    /// message, the group it is in, and by group, where its keys end
+    group: u32,
     groups: Vec<u32>,
     ends: Vec<u32>,
 }
@@ -55,7 +57,8 @@ pub struct Delivery<M> {
 #[derive(Clone, Copy)]
 struct Key {
     from: u64,
-    /// bits for the edge, and for the place
+    /// all bits, those for the edge, and those for the place
+    bits: u32,
     edge: u32,
     place: u32,
 }
@@ -63,10 +66,14 @@ struct Key {
 impl Key {
     /// none if the times are too far apart for 64 bits
     fn new((from, until): (u64, u64), edges: u32, items: usize) -> Option<Key> {
-        let bits = |most: u64| u64::BITS - most.leading_zeros();
         let (edge, place) = (bits(edges.into()), bits(items as u64));
-        let fits = bits(until - from) + edge + place <= u64::BITS;
-        fits.then_some(Key { from, edge, place })
+        let key = Key {
+            from,
+            bits: bits(until - from) + edge + place,
+            edge,
+            place,
+        };
+        (key.bits <= u64::BITS).then_some(key)
     }
 
     #[inline(always)]
@@ -81,19 +88,25 @@ impl Key {
     }
 }
 
+/// that a number up to `most` takes
+fn bits(most: u64) -> u32 {
+    u64::BITS - most.leading_zeros()
+}
+
 impl<'a, M: Copy, I> Inbox<'a, M, I> {
-    /// `items`: all of times from `from` to `until`, those over one edge as they were sent
+    /// `input`: time of the first of `inputs`. `items`: all of times from `from` to `until`,
+    /// those over one edge as they were sent
     #[inline(always)]
     pub(super) fn new(
         (from, until): (u64, u64),
-        inputs: &'a mut VecDeque<(u64, I)>,
+        (inputs, input): (&'a mut VecDeque<(u64, I)>, u64),
         (items, edges): (&'a mut [Delivery<M>], u32),
         order: &'a mut Order,
     ) -> Inbox<'a, M, I> {
         Inbox {
             from,
             until,
-            input: Inbox::<M, I>::due(inputs, until),
+            input: if input <= until { input } else { END },
             inputs,
             plain: items.len() < 2 || edges < 2,
             next: if items.is_empty() { END } else { from },
@@ -110,11 +123,6 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         Time::from_ps(self.until)
     }
 
-    fn due(inputs: &VecDeque<(u64, I)>, until: u64) -> u64 {
-        let due = inputs.front().filter(|(time, _)| *time <= until);
-        due.map_or(END, |(time, _)| *time)
-    }
-
     /// time of the next input. `Time::MAX`: none is due
     #[inline(always)]
     pub fn next_input(&self) -> Time {
@@ -126,7 +134,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             return None;
         }
         let (time, input) = self.inputs.pop_front()?;
-        self.input = Inbox::<M, I>::due(self.inputs, self.until);
+        let next = self.inputs.front().filter(|(time, _)| *time <= self.until);
+        self.input = next.map_or(END, |(time, _)| *time);
         Some((Time::from_ps(time), input))
     }
 
@@ -191,12 +200,11 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.items.iter()
     }
 
-    /// whether there are enough messages to `divide`
+    /// whether it can `divide`: messages alone are due, and their times are not far apart
     #[inline(always)]
-    pub fn is_large(&self) -> bool {
-        const LARGE: usize = 8;
-        self.items.len() >= LARGE
-            && Key::new((self.from, self.until), self.edges, self.items.len()).is_some()
+    pub fn can_divide(&self) -> bool {
+        let key = Key::new((self.from, self.until), self.edges, self.items.len());
+        self.input == END && key.is_some()
     }
 
     /// for a node whose parts share nothing: puts each message in one of `groups` groups, and
@@ -204,18 +212,32 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// `which` may change a message, and gets those over one edge as they were sent
     #[inline(always)]
     pub fn divide(&mut self, groups: u32, mut which: impl FnMut(InEdge, &mut M) -> u32) {
+        const MANY: usize = 12;
         let count = self.items.len();
-        let key = Key::new((self.from, self.until), self.edges, count).expect("`is_large`");
+        let key = Key::new((self.from, self.until), self.edges, count).expect("`can_divide`");
         let order = &mut *self.order;
         order.places = key.places();
+        order.groups.clear();
+        let which = |item: &mut Delivery<M>| which(item.from, &mut item.message);
+        order.groups.extend(self.items.iter_mut().map(which));
+        let items = (0..).zip(&*self.items).zip(&order.groups);
+        if count < MANY && key.bits + bits(groups.into()) < u64::BITS {
+            // the group is the first part of a key, and the keys of one are next to each other
+            order.group = key.bits;
+            let key = |((at, item), group): ((u64, &Delivery<M>), &u32)| {
+                u64::from(*group) << key.bits | key.of(at, item)
+            };
+            order.keys.clear();
+            order.keys.extend(items.map(key));
+            order.keys.sort_unstable();
+            return;
+        }
+        order.group = u64::BITS;
         order.ends.clear();
         order.ends.resize(groups as usize, 0);
-        order.groups.clear();
-        order.groups.extend(self.items.iter_mut().map(|item| {
-            let group = which(item.from, &mut item.message);
-            order.ends[group as usize] += 1;
-            group
-        }));
+        for group in &order.groups {
+            order.ends[*group as usize] += 1;
+        }
         let mut before = 0;
         for end in &mut order.ends {
             before += std::mem::replace(end, before);
@@ -223,27 +245,38 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         if order.keys.len() < count {
             order.keys.resize(count, 0);
         }
-        for ((at, item), group) in (0..).zip(&*self.items).zip(&order.groups) {
+        for ((at, item), group) in items {
             let end = &mut order.ends[*group as usize];
             order.keys[*end as usize] = key.of(at, item);
             *end += 1;
         }
     }
 
-    /// the messages of a group, in order. each group once
+    /// the messages of a group, in order. each group once, those before it first, and none left
+    /// out that has any
     #[inline(always)]
     pub fn group(&mut self, group: u32) -> impl ExactSizeIterator<Item = &Delivery<M>> {
         let Order {
-            keys, places, ends, ..
+            keys,
+            places,
+            group: shift,
+            ends,
+            ..
         } = &mut *self.order;
-        let end = ends[group as usize] as usize;
-        let start = group
-            .checked_sub(1)
-            .map_or(0, |before| ends[before as usize] as usize);
-        let keys = &mut keys[start..end];
-        if keys.len() > 1 {
-            keys.sort_unstable();
-        }
+        let keys = if *shift < u64::BITS {
+            let left = &keys[self.taken..];
+            let own = left.iter().take_while(|key| *key >> *shift == group.into());
+            &left[..own.count()]
+        } else {
+            let start = group
+                .checked_sub(1)
+                .map_or(0, |before| ends[before as usize]);
+            let keys = &mut keys[start as usize..ends[group as usize] as usize];
+            if keys.len() > 1 {
+                keys.sort_unstable();
+            }
+            keys
+        };
         self.taken += keys.len();
         let (items, places) = (&*self.items, *places);
         (keys.iter()).map(move |key| &items[(key & places) as usize])
@@ -266,9 +299,9 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         M: Hash,
         I: Hash,
     {
-        let due = match self.inputs.front() {
-            None => 0,
-            Some(_) => self.inputs.partition_point(|(time, _)| *time <= self.until),
+        let due = match self.input {
+            END => 0,
+            _ => self.inputs.partition_point(|(time, _)| *time <= self.until),
         };
         let input = due.checked_sub(1).map_or(0, |last| self.inputs[last].0);
         let last = self.items.iter().map(|item| item.time.as_ps()).max();

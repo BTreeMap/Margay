@@ -96,8 +96,8 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     }
 
     #[inline(always)]
-    pub(super) fn begin(&mut self, from: u64, id: NodeId, place: u32) {
-        self.edges.begin(place);
+    pub(super) fn begin(&mut self, from: u64, id: NodeId, own: (u32, u32)) {
+        self.edges.begin(own);
         (self.from, self.began, self.id) = (from, from, id);
     }
 

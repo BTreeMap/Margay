@@ -14,6 +14,8 @@ pub(super) struct Calendar {
     /// for passes `pass..pass + NEAR`, by `pass % NEAR` and phase: how many nodes, and a bit
     /// for each place in `words` words
     near: Vec<(u32, Box<[u64]>)>,
+    /// bit `pass % NEAR`: that pass has a visit, or had one
+    filled: u64,
     /// places, for later passes
     far: Wheel<u32>,
 }
@@ -29,6 +31,7 @@ impl Calendar {
             pass: 0,
             phases,
             near: (0..NEAR as usize * phases).map(|_| none()).collect(),
+            filled: 0,
             far: Wheel::default(),
         }
     }
@@ -40,6 +43,7 @@ impl Calendar {
             *count = 0;
             places.fill(0);
         }
+        self.filled = 0;
         self.far.clear();
     }
 
@@ -63,20 +67,25 @@ impl Calendar {
         // it is set for a node that was put off to this pass, came sooner, and comes again
         *count += u32::from(*word & bit == 0);
         *word |= bit;
+        self.filled |= 1 << (pass % NEAR);
     }
 
     /// the first pass from `pass` on that visits a node
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
-        let visits = |pass: &u64| {
-            let first = self.slot(*pass, 0);
-            (self.near[first..first + self.phases].iter()).any(|(count, _)| *count > 0)
-        };
-        let near = (pass..self.pass + NEAR).find(visits);
-        near.or_else(|| self.far.soonest())
+        // those behind the one in progress are of passes ahead
+        let behind = self.filled.rotate_right((pass % NEAR) as u32);
+        let ahead = behind & (u64::MAX >> (pass - self.pass));
+        match ahead {
+            0 => self.far.soonest(),
+            ahead => Some(pass + u64::from(ahead.trailing_zeros())),
+        }
     }
 
     /// goes on to `pass`. there is nothing to visit in the passes before it
     pub(super) fn turn(&mut self, pass: u64) {
+        if pass > self.pass {
+            self.filled &= !(1 << (self.pass % NEAR));
+        }
         self.pass = pass;
         let last = pass + NEAR - 1;
         if !self.far.skips(last) {

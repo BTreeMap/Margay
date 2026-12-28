@@ -16,11 +16,16 @@ use std::collections::VecDeque;
 pub struct Sequential<N: Node> {
     nodes: Vec<N>,
     out: OutboxOf<N>,
+    /// by node, for `Outbox::begin`
+    edges: Vec<(u32, u32)>,
     /// by node, those not yet given
     inputs: Vec<VecDeque<(u64, N::Input)>>,
     /// by node: when it has something to do though no message comes
     next: Vec<u64>,
     checksums: Option<Checksums>,
+    /// of a visit, for their memory
+    items: Vec<Delivery<N::Message>>,
+    order: Order,
     stopped: Option<Violation>,
 }
 
@@ -38,16 +43,18 @@ impl<N: Node> Sequential<N> {
         let sealed = inputs.seal();
         let count = sealed.nodes.len();
         let home: Vec<(u32, u32)> = (0..count as u32).map(|node| (0, node)).collect();
-        let mut edges = Edges::new();
-        for node in 0..count as u32 {
-            edges.node(sealed.from(node), &home);
-        }
+        let mut all = Edges::default();
+        let edges = (0..count as u32).map(|node| all.node(sealed.from(node), &home));
+        let edges = edges.collect();
         let mut run = Sequential {
             checksums: checksum.then(|| Checksums::new(count)),
             nodes: sealed.nodes,
-            out: Outbox::new(edges, Cells::none(), Away::Queue(Queue::new())),
+            out: Outbox::new(all, Cells::none(), Away::Queue(Queue::new())),
+            edges,
             inputs: (0..count).map(|_| VecDeque::new()).collect(),
             next: vec![NEVER; count],
+            items: Vec::new(),
+            order: Order::default(),
             stopped: None,
         };
         for (time, node, input) in sealed.events {
@@ -101,23 +108,29 @@ impl<N: Node> Sequential<N> {
 
     fn visit(&mut self, time: u64, node: u32) {
         let at = node as usize;
-        let mut items: Vec<Delivery<N::Message>> = self.queue().take(time, node);
         if self.next[at] <= time {
             self.next[at] = NEVER;
         }
         let Sequential {
             nodes,
             out,
+            edges,
             inputs,
             checksums,
+            items,
+            order,
             ..
         } = self;
-        let mut order = Order::default();
+        if let Away::Queue(queue) = &mut out.away {
+            queue.take(time, node, items);
+        }
         let given = (&mut items[..], u32::MAX);
-        let mut inbox = Inbox::new((time, time), &mut inputs[at], given, &mut order);
+        let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
+        let inputs = &mut inputs[at];
+        let mut inbox = Inbox::new((time, time), (inputs, input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);
-        out.begin(time, NodeId(node), node);
+        out.begin(time, NodeId(node), edges[at]);
         let next = nodes[at].visit(&mut inbox, out).as_ps();
         if let Some((now, rule)) = out.broken {
             out.records.clear();
@@ -132,7 +145,7 @@ impl<N: Node> Sequential<N> {
             inbox.is_empty() && next > time,
             "a node does all that is due"
         );
-        let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
+        let input = inputs.front().map_or(NEVER, |(time, _)| *time);
         self.wake(node, next.min(input));
     }
 
@@ -194,9 +207,12 @@ where
         Sequential {
             nodes: self.nodes.clone(),
             out: self.out.copy(),
+            edges: self.edges.clone(),
             inputs: self.inputs.clone(),
             next: self.next.clone(),
             checksums: self.checksums.clone(),
+            items: Vec::new(),
+            order: Order::default(),
             stopped: self.stopped,
         }
     }

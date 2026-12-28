@@ -20,6 +20,9 @@ pub(super) struct Plan {
     /// parts of a pass between which threads exchange messages
     pub(super) phases: usize,
     pub(super) step: u64,
+    /// per node: how many passes after the one that sends it a message is for, at most, if it
+    /// takes no longer than its edge says
+    pub(super) ahead: Vec<u64>,
     /// per node: its thread, and its place among the nodes of the thread. a thread visits
     /// the nodes of a phase in the order of their places
     pub(super) home: Vec<(u32, u32)>,
@@ -66,6 +69,15 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
         home[at] = (thread[at], *place);
         *place += 1;
     }
+    let step = graph.step();
+    let mut ahead = vec![0; nodes];
+    for (from, reach) in (0..).zip(&graph.reach) {
+        for edge in sealed.from(from) {
+            let to = edge.to as usize;
+            let time = edge.minimum.saturating_add(*reach);
+            ahead[to] = (time.saturating_sub(graph.reach[to]) / step + 1).max(ahead[to]);
+        }
+    }
     let farthest = graph.reach.iter().max().copied().unwrap_or(0);
     let visit = |(phase, reach): (u32, &u64)| Visit {
         phase,
@@ -73,7 +85,8 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
     };
     Plan {
         phases: phase.iter().max().map_or(1, |last| *last as usize + 1),
-        step: graph.step(),
+        step,
+        ahead,
         visits: phase.into_iter().zip(&graph.reach).map(visit).collect(),
         home,
     }

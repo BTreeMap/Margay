@@ -3,7 +3,7 @@
 //! state is in the cache for many events, and no queue holds the events of all nodes. threads
 //! exchange messages between the phases of a pass
 
-use super::bounds::{END, Visit};
+use super::bounds::END;
 use super::calendar::Calendar;
 use super::cells::{Cells, NEVER};
 use super::checksum::{Checksum, Checksums};
@@ -32,20 +32,38 @@ pub struct Parallel<N: Node> {
     stopped: Option<Violation>,
 }
 
-/// the nodes of one thread, by place
+/// the nodes of one thread
 struct Crew<N: Node> {
-    nodes: Vec<N>,
-    ids: Vec<NodeId>,
-    /// those not yet given
-    inputs: Vec<VecDeque<(u64, N::Input)>>,
-    /// how many edges lead to each
-    fan_in: Vec<u32>,
+    /// by place
+    seats: Vec<Seat<N>>,
     out: OutboxOf<N>,
     checksums: Option<Checksums>,
     /// for its memory
     order: InOrder,
     /// the first here
     violation: Option<Violation>,
+}
+
+/// a node, and what a visit needs beside what is to come to it
+struct Seat<N: Node> {
+    node: N,
+    id: NodeId,
+    /// how many edges lead to it
+    fan_in: u32,
+    /// for `Outbox::begin`
+    edges: (u32, u32),
+    /// those not yet given, and the time of the first. `NEVER`: none
+    inputs: VecDeque<(u64, N::Input)>,
+    input: u64,
+}
+
+impl<N: Node> Seat<N> {
+    /// later ones after those of the same time
+    fn expect(&mut self, time: u64, input: N::Input) {
+        let at = self.inputs.partition_point(|(other, _)| *other <= time);
+        self.inputs.insert(at, (time, input));
+        self.input = time.min(self.input);
+    }
 }
 
 /// how far a run has come: the pass to do, and the last time that counts, which is that of
@@ -78,7 +96,7 @@ impl<N: Node> Parallel<N> {
     }
 
     fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
-        let sealed = inputs.seal();
+        let mut sealed = inputs.seal();
         let threads = threads.clamp(1, sealed.nodes.len().max(1));
         let plan = plan(&sealed, threads);
         assert!(
@@ -89,51 +107,48 @@ impl<N: Node> Parallel<N> {
             visits,
             phases,
             step,
+            ahead,
             home,
         } = plan;
         let home: Arc<[(u32, u32)]> = home.into();
         let last = visits.iter().map(|visit| visit.lag).max().unwrap_or(0);
-        let mut edges: Vec<Edges> = (0..threads).map(|_| Edges::new()).collect();
-        let mut orders = vec![Vec::new(); threads];
-        let mut ids = vec![Vec::new(); threads];
         let mut by_place: Vec<u32> = (0..home.len() as u32).collect();
         by_place.sort_unstable_by_key(|node| home[*node as usize]);
-        for node in &by_place {
-            let (thread, _) = home[*node as usize];
-            edges[thread as usize].node(sealed.from(*node), &home);
-            orders[thread as usize].push(visits[*node as usize]);
-            ids[thread as usize].push(NodeId(*node));
-        }
-        type Share = (((Edges, Vec<Visit>), Vec<NodeId>), u32);
-        let crew = |(((edges, order), ids), thread): Share| {
+        let mut nodes: Vec<Option<N>> = sealed.nodes.drain(..).map(Some).collect();
+        let crew = |thread: u32| {
+            let (mut edges, mut seats) = (Edges::default(), Vec::new());
+            let (mut order, mut far) = (Vec::new(), Vec::new());
+            let here = |node: &&u32| home[**node as usize].0 == thread;
+            for node in by_place.iter().filter(here) {
+                let at = *node as usize;
+                order.push(visits[at]);
+                far.push(ahead[at]);
+                seats.push(Seat {
+                    node: nodes[at].take().expect("each has one place"),
+                    id: NodeId(*node),
+                    fan_in: sealed.fan_in[at],
+                    edges: edges.node(sealed.from(*node), &home),
+                    inputs: VecDeque::new(),
+                    input: NEVER,
+                });
+            }
             let calendar = Calendar::new((step, last), phases, order);
-            let cells = Cells::new(thread, calendar);
+            let cells = Cells::new(thread, calendar, &far);
             let away = Away::Threads((0..threads).map(|_| Vec::new()).collect());
             Crew {
-                nodes: Vec::with_capacity(ids.len()),
-                inputs: ids.iter().map(|_| VecDeque::new()).collect(),
-                fan_in: ids.iter().map(|id| sealed.fan_in[id.0 as usize]).collect(),
-                checksums: checksum.then(|| Checksums::new(ids.len())),
-                ids,
+                checksums: checksum.then(|| Checksums::new(seats.len())),
+                seats,
                 out: Outbox::new(edges, cells, away),
                 order: InOrder::default(),
                 violation: None,
             }
         };
-        let mut crews: Vec<Crew<N>> = (edges.into_iter().zip(orders).zip(ids).zip(0..))
-            .map(crew)
-            .collect();
-        let mut nodes: Vec<Option<N>> = sealed.nodes.into_iter().map(Some).collect();
-        for node in by_place {
-            let (thread, _) = home[node as usize];
-            let node = nodes[node as usize].take();
-            (crews[thread as usize].nodes).push(node.expect("each has one place"));
-        }
+        let mut crews: Vec<Crew<N>> = (0..threads as u32).map(crew).collect();
         for (time, node, input) in sealed.events {
             let (thread, place) = home[node as usize];
             let crew = &mut crews[thread as usize];
             crew.out.cells.expect(place, time);
-            crew.inputs[place as usize].push_back((time, input));
+            crew.seats[place as usize].expect(time, input);
         }
         Parallel {
             crews,
@@ -183,9 +198,7 @@ impl<N: Node> Parallel<N> {
         }
         let time = instant(time)?;
         let crew = &mut self.crews[thread as usize];
-        let inputs = &mut crew.inputs[place as usize];
-        let at = inputs.partition_point(|(other, _)| *other <= time);
-        inputs.insert(at, (time, input));
+        crew.seats[place as usize].expect(time, input);
         crew.out.cells.expect(place, time);
         Ok(())
     }
@@ -209,7 +222,7 @@ impl<N: Node> Parallel<N> {
 
     pub fn node(&self, id: NodeId) -> &N {
         let (thread, place) = self.home[id.0 as usize];
-        &self.crews[thread as usize].nodes[place as usize]
+        &self.crews[thread as usize].seats[place as usize].node
     }
 
     /// in the order added
@@ -289,11 +302,13 @@ where
     N::Input: Clone,
 {
     fn clone(&self) -> Parallel<N> {
+        let seat = |seat: &Seat<N>| Seat {
+            node: seat.node.clone(),
+            inputs: seat.inputs.clone(),
+            ..*seat
+        };
         let crew = |crew: &Crew<N>| Crew {
-            nodes: crew.nodes.clone(),
-            ids: crew.ids.clone(),
-            inputs: crew.inputs.clone(),
-            fan_in: crew.fan_in.clone(),
+            seats: crew.seats.iter().map(seat).collect(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
             order: InOrder::default(),
@@ -404,45 +419,46 @@ impl<N: Node> Crew<N> {
     }
 
     /// has the node do all that is due in the pass in progress, up to and including `until`
+    #[inline(always)]
     fn visit(&mut self, place: u32, until: u64) {
-        let at = place as usize;
         let Crew {
-            nodes,
-            ids,
-            inputs,
-            fan_in,
+            seats,
             out,
             checksums,
             order,
             violation,
         } = self;
-        let (node, id) = (&mut nodes[at], ids[at]);
-        let (from, last) = out.cells.window(place);
-        let limit = last.min(until);
-        let mut items = out.cells.open(place, limit, limit < last);
-        let given = (&mut items[..], fan_in[at]);
-        let mut inbox = Inbox::new((from, limit), &mut inputs[at], given, order);
+        let at = place as usize;
+        let seat = &mut seats[at];
+        let Some(((from, limit), mut items)) = out.cells.open(place, until) else {
+            return;
+        };
+        let (inputs, given) = (&mut seat.inputs, (&mut items[..], seat.fan_in));
+        let mut inbox = Inbox::new((from, limit), (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);
-        out.begin(from, id, place);
-        let next = node.visit(&mut inbox, out).as_ps();
+        out.begin(from, seat.id, seat.edges);
+        let next = seat.node.visit(&mut inbox, out).as_ps();
         if let Some((time, rule)) = out.broken.take() {
             let broken = Violation {
                 time: Time::from_ps(time),
-                node: id,
+                node: seat.id,
                 rule,
             };
             *violation = first(*violation, Some(broken));
             out.cells.silence(place);
-            inputs[at].clear();
+            seat.inputs.clear();
+            seat.input = NEVER;
             return;
         }
         assert!(
             inbox.is_empty() && next > limit,
             "a node does all that is due"
         );
-        let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
-        out.cells.close(place, next.min(input), items);
+        if seat.input <= limit {
+            seat.input = seat.inputs.front().map_or(NEVER, |(time, _)| *time);
+        }
+        out.cells.close(place, next.min(seat.input), items);
     }
 
     /// adds what this thread found in the pass

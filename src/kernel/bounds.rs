@@ -15,12 +15,7 @@ pub(super) struct Visit {
 
 /// how many passes ahead the calendar has a bit for each node
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const NEAR: u64 = 16;
-
-/// passes whose messages are with their node, the one in progress first. a power of 2. what is
-/// for later ones waits in a wheel: the end of a long link has thousands under way
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const KEPT: u64 = 8;
+pub(super) const NEAR: u64 = 64;
 
 /// 2^63. no event is at this time or later, so there is room above the number of any pass: for
 /// `NEAR` more, and for `u64::MAX`, which stands for none

@@ -713,7 +713,10 @@ impl Port {
             self.queued -= bytes;
             self.tx.transmit(now, first, self.queued, out);
             queue.packets.pop_front();
-            self.waiting &= !(u32::from(queue.packets.is_empty()) << class);
+            if queue.packets.is_empty() {
+                queue.packets.clear();
+                self.waiting &= !(1 << class);
+            }
         } else {
             self.serve_with_care(now, class, out);
         }

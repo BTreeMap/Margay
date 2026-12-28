@@ -87,7 +87,7 @@ impl Node for Apart {
     type Record = (u32, u64);
 
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
-        if !inbox.is_large() || inbox.next_input() < Time::MAX {
+        if !inbox.can_divide() {
             return self.0.visit(inbox, out);
         }
         inbox.divide(PARTS, |_, number| part(*number));

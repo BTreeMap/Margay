@@ -45,7 +45,7 @@ pub trait Program<H>: Clone {
     /// state per port on the sending side, which `departs` keeps
     type Egress: Clone + Default;
 
-    /// it does nothing but `departs`. the ports of a switch then run each on its own, which
+    /// it does nothing but `departs`. a switch may then serve one port after the other, which
     /// is faster
     const PORT_BY_PORT: bool = false;
     /// `departs` does something
