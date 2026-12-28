@@ -2,6 +2,7 @@
 
 use super::directory::HostId;
 use super::host::Flow;
+use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
@@ -14,10 +15,11 @@ pub trait Application: Sized {
 
     fn input<H: Host<Self>>(&mut self, input: Self::Input, host: &mut H);
     fn timer<H: Host<Self>>(&mut self, timer: Self::Timer, host: &mut H);
-    /// the transport is done with `flow`, which this application started. a transport
-    /// with acknowledgements says so when the last byte is acknowledged
+    /// the transport is done with `flow`, which this application started: the last byte is
+    /// acknowledged, or it has left if the transport has no acknowledgements (Homa, open loop)
     fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
-    /// flow `id` from `src` has arrived in full
+    /// flow `id` from `src` has arrived in full. nothing tells its sender so but the ACK, one way
+    /// later
     fn received<H: Host<Self>>(&mut self, _src: HostId, _id: u32, _host: &mut H) {}
 }
 
@@ -46,21 +48,24 @@ impl Application for () {
     }
 }
 
-/// one member of a ring all-reduce. in each step every member sends a chunk to the next and
-/// receives one from the one before. it begins the next step `compute` after its chunk is
-/// sent and the chunk for it has arrived, and step 0 when it is started
+/// one member of a ring all-reduce (Patarasuk and Yuan, 2009). in each step it sends a chunk to
+/// `next`: its own in step 0, and then the one that came from `prev` in the step before. a step
+/// ends when the chunk for it has arrived, and all before that. chunks are the flows with the
+/// numbers of the steps
 #[derive(Clone, Debug)]
 pub struct RingAllReduce {
+    prev: HostId,
     next: HostId,
     /// payload bytes sent per step
     chunk: u64,
     /// 2 (n - 1) for an all-reduce over n members
     steps: u32,
     compute: Duration,
+    window: u32,
     /// the step in progress
     step: u32,
-    sent: u32,
-    arrived: u32,
+    acknowledged: PsnSet,
+    arrived: PsnSet,
     began: Option<Time>,
     computing: bool,
 }
@@ -74,18 +79,35 @@ pub struct Done {
 }
 
 impl RingAllReduce {
-    pub fn new(next: HostId, chunk: u64, steps: u32, compute: Duration) -> RingAllReduce {
+    /// `compute`: from the end of a step to the start of the next, to reduce a chunk
+    pub fn new(
+        [prev, next]: [HostId; 2],
+        chunk: u64,
+        steps: u32,
+        compute: Duration,
+    ) -> RingAllReduce {
         RingAllReduce {
+            prev,
             next,
             chunk,
             steps,
             compute,
+            window: u32::MAX,
             step: 0,
-            sent: 0,
-            arrived: 0,
+            acknowledged: PsnSet::default(),
+            arrived: PsnSet::default(),
             began: None,
             computing: false,
         }
+    }
+
+    /// a step also has to wait until fewer than `chunks` are on their way to `next`:
+    /// `Application::sent` has not come for them, or for one before them. NCCL has room for 8
+    /// (`NCCL_STEPS`), and a program that waits for its own send in every step for 1
+    pub fn window(mut self, chunks: u32) -> RingAllReduce {
+        assert!(chunks > 0, "a window of no chunk");
+        self.window = chunks;
+        self
     }
 
     /// steps ended so far
@@ -101,24 +123,26 @@ impl RingAllReduce {
         });
     }
 
-    /// ends the step in progress if its chunk is sent and the chunk for it is here
+    fn can_end(&self) -> bool {
+        let on_the_way = self.step + 1 - self.acknowledged.next();
+        self.arrived.next() > self.step && on_the_way < self.window
+    }
+
+    /// ends all steps that can end now
     fn advance<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
-        let Some(began) = self.began.filter(|_| !self.computing) else {
+        let Some(began) = self.began else {
             return;
         };
-        if self.step >= self.steps || self.sent <= self.step || self.arrived <= self.step {
-            return;
-        }
-        self.step += 1;
-        if self.step == self.steps {
-            let (steps, took) = (self.steps, host.now() - began);
-            return host.record(|| Done { steps, took });
-        }
-        match self.compute == Duration::ZERO {
-            true => self.send(host),
-            false => {
+        while !self.computing && self.step < self.steps && self.can_end() {
+            self.step += 1;
+            if self.step == self.steps {
+                let (steps, took) = (self.steps, host.now() - began);
+                host.record(|| Done { steps, took });
+            } else if self.compute > Duration::ZERO {
                 self.computing = true;
                 host.timer(self.compute, ());
+            } else {
+                self.send(host);
             }
         }
     }
@@ -133,21 +157,185 @@ impl Application for RingAllReduce {
         if self.began.is_none() && self.steps > 0 {
             self.began = Some(host.now());
             self.send(host);
+            self.advance(host);
         }
     }
 
     fn timer<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
         self.computing = false;
         self.send(host);
-    }
-
-    fn sent<H: Host<RingAllReduce>>(&mut self, _: Flow, host: &mut H) {
-        self.sent += 1;
         self.advance(host);
     }
 
-    fn received<H: Host<RingAllReduce>>(&mut self, _: HostId, _: u32, host: &mut H) {
-        self.arrived += 1;
+    fn sent<H: Host<RingAllReduce>>(&mut self, flow: Flow, host: &mut H) {
+        self.acknowledged.insert(flow.id);
         self.advance(host);
+    }
+
+    fn received<H: Host<RingAllReduce>>(&mut self, src: HostId, id: u32, host: &mut H) {
+        if src == self.prev {
+            self.arrived.insert(id);
+            self.advance(host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Random;
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    /// what a member did in one call
+    struct Desk {
+        now: Time,
+        flows: Vec<u32>,
+        timers: Vec<Duration>,
+        done: Option<Done>,
+    }
+
+    impl Host<RingAllReduce> for Desk {
+        fn now(&self) -> Time {
+            self.now
+        }
+        fn id(&self) -> HostId {
+            unreachable!("a member knows its neighbors alone")
+        }
+        fn start(&mut self, flow: Flow) {
+            self.flows.push(flow.id);
+        }
+        fn timer(&mut self, delay: Duration, (): ()) {
+            self.timers.push(delay);
+        }
+        fn record(&mut self, record: impl Fn() -> Done) {
+            assert!(self.done.replace(record()).is_none());
+        }
+    }
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum What {
+        Start,
+        Compute,
+        Arrived(u32),
+        Acknowledged(u32),
+    }
+
+    /// a ring in which chunk `step` of member `m` takes `ways[m][step].0` to the next member
+    /// and its ACK `.1` back. returns how long each member takes
+    fn runs(members: &mut [RingAllReduce], starts: &[u64], ways: &[Vec<(u64, u64)>]) -> Vec<u64> {
+        let count = members.len();
+        let mut events: BinaryHeap<_> = (0..)
+            .zip(starts)
+            .map(|(member, start)| Reverse((*start, member, What::Start)))
+            .collect();
+        let mut took = vec![0; count];
+        while let Some(Reverse((now, at, what))) = events.pop() {
+            let mut desk = Desk {
+                now: Time::from_ps(now),
+                flows: Vec::new(),
+                timers: Vec::new(),
+                done: None,
+            };
+            let (member, before) = (&mut members[at], HostId(((at + count - 1) % count) as u32));
+            let flow = |id| Flow {
+                dst: HostId(0),
+                id,
+                size: 1,
+            };
+            match what {
+                What::Start => member.input((), &mut desk),
+                What::Compute => member.timer((), &mut desk),
+                What::Arrived(id) => member.received(before, id, &mut desk),
+                What::Acknowledged(id) => member.sent(flow(id), &mut desk),
+            }
+            for id in desk.flows {
+                let (there, back) = ways[at][id as usize];
+                let arrived = (now + there, (at + 1) % count, What::Arrived(id));
+                let acknowledged = (now + there + back, at, What::Acknowledged(id));
+                events.extend([arrived, acknowledged].map(Reverse));
+            }
+            let computed = desk
+                .timers
+                .iter()
+                .map(|delay| Reverse((now + delay.as_ps(), at, What::Compute)));
+            events.extend(computed);
+            if let Some(done) = desk.done {
+                took[at] = done.took.as_ps();
+            }
+        }
+        took
+    }
+
+    /// the same by recurrence over the steps
+    fn takes((window, compute): (u32, u64), starts: &[u64], ways: &[Vec<(u64, u64)>]) -> Vec<u64> {
+        let (count, steps) = (starts.len(), ways[0].len());
+        let mut sent = starts.to_vec();
+        // when all chunks up to that of a step are at a member, and acknowledged to it
+        let (mut here, mut free) = (vec![0; count], vec![vec![0]; count]);
+        let mut ended = sent.clone();
+        for step in 0..steps {
+            for at in 0..count {
+                let (there, back) = ways[at][step];
+                let next = (at + 1) % count;
+                here[next] = (sent[at] + there).max(here[next]);
+                let last = free[at][step];
+                free[at].push(last.max(sent[at] + there + back));
+            }
+            for at in 0..count {
+                // the ACK of the chunk `window` steps before the next one
+                let needed = (step as u64 + 2).saturating_sub(window.into());
+                ended[at] = sent[at].max(here[at]).max(free[at][needed as usize]);
+                sent[at] = ended[at] + compute;
+            }
+        }
+        let took = ended.iter().zip(starts);
+        took.map(|(ended, start)| ended - start).collect()
+    }
+
+    #[test]
+    fn a_ring_is_as_fast_as_what_its_steps_wait_for() {
+        for seed in 0..400 {
+            let mut random = Random::new(seed, 0, 0);
+            let mut below = |most| random.below(most);
+            let count = 2 + below(6) as u32;
+            let steps = 2 * (count - 1);
+            let window = [1, 2, 3, 8, u32::MAX][below(5) as usize];
+            let compute = below(3) * 70;
+            let starts: Vec<u64> = (0..count).map(|_| below(500)).collect();
+            // so different that chunks and ACKs overtake each other
+            let way = |below: &mut dyn FnMut(u64) -> u64| (1 + below(400), 1 + below(400));
+            let ways: Vec<Vec<_>> = (0..count)
+                .map(|_| (0..steps).map(|_| way(&mut below)).collect())
+                .collect();
+            let member = |at| {
+                let ends = [at + count - 1, at + 1].map(|end| HostId(end % count));
+                RingAllReduce::new(ends, 1, steps, Duration::from_ps(compute)).window(window)
+            };
+            let mut members: Vec<_> = (0..count).map(member).collect();
+            let took = runs(&mut members, &starts, &ways);
+            assert_eq!(
+                took,
+                takes((window, compute), &starts, &ways),
+                "seed {seed}"
+            );
+        }
+    }
+
+    /// a host may get other flows than those of the ring
+    #[test]
+    fn a_flow_from_elsewhere_is_no_chunk() {
+        let mut member = RingAllReduce::new([HostId(1), HostId(2)], 1, 4, Duration::ZERO);
+        let mut desk = Desk {
+            now: Time::ZERO,
+            flows: Vec::new(),
+            timers: Vec::new(),
+            done: None,
+        };
+        member.input((), &mut desk);
+        member.received(HostId(3), 0, &mut desk);
+        assert_eq!((member.step(), &desk.flows[..]), (0, &[0][..]));
+        member.received(HostId(1), 0, &mut desk);
+        assert_eq!((member.step(), &desk.flows[..]), (1, &[0, 1][..]));
     }
 }

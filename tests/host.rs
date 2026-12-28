@@ -510,10 +510,15 @@ fn ring_done<R>(trace: &[(Time, NodeId, Record<R, Done>)]) -> Vec<Done> {
     done.collect()
 }
 
+/// the hosts before and after `member` in a ring
+fn beside(member: u32, members: u32) -> [HostId; 2] {
+    [member + members - 1, member + 1].map(|host| HostId(host % members))
+}
+
 /// `members` hosts on one switch in a ring, every one started at time zero
 fn ring<T>(
     members: u32,
-    (chunk, steps, compute): (u64, u32, Duration),
+    (chunk, steps, compute, window): (u64, u32, Duration, u32),
     transport: impl Fn(u32) -> T,
 ) -> Run<T, RingAllReduce>
 where
@@ -525,7 +530,8 @@ where
     let mut network = Network::new(1);
     let switch = network.switch(LATENCY);
     for member in 0..members {
-        let app = RingAllReduce::new(HostId((member + 1) % members), chunk, steps, compute);
+        let app = RingAllReduce::new(beside(member, members), chunk, steps, compute);
+        let app = app.window(window);
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport(member), app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
     }
@@ -539,7 +545,7 @@ where
 fn a_ring_waits_for_each_chunk_before_the_next_step() {
     let compute = Duration::from_us(1);
     let transport = |_| OpenLoop::new(PACKET, 64, 1, false);
-    let (run, hosts, trace) = ring(3, (PAYLOAD, 4, compute), transport);
+    let (run, hosts, trace) = ring(3, (PAYLOAD, 4, compute, 1), transport);
     let across = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
     let want = Done {
         steps: 4,
@@ -553,29 +559,29 @@ fn a_ring_waits_for_each_chunk_before_the_next_step() {
     }
 }
 
-/// two members, a chunk of one segment, no compute. TCP is done with a chunk when its
-/// ACK is back, after the chunk has arrived: a step is one segment and one ACK, each over
-/// two links and a switch
+/// two members, a chunk of one segment, no compute. a chunk is sent on when it has arrived, over
+/// two links and a switch. TCP is done with it when its ACK is back, by the same way, and with
+/// a window of 1 a step lasts until then
 #[test]
-fn a_ring_over_tcp_waits_for_the_acknowledgement() {
+fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
     let config = tcp::Config::new(Duration::from_ms(10), None);
-    let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO), |_| {
-        Tcp::new(config, Algorithm::RENO)
-    });
-    let (data, ack) = (8 + 1_500, 8 + 40);
-    let trip = BYTE * (2 * data + 2 * ack) + CABLE * 4 + LATENCY * 2;
-    let want = Done {
-        steps: 3,
-        took: trip * 3,
-    };
-    assert_eq!(ring_done(&trace), [want; 2]);
-    let flows = trace.iter().filter(|(.., record)| {
-        matches!(
-            record,
-            Record::Transport(tcp::Record::Done { timeouts: 0, .. })
-        )
-    });
-    assert_eq!(flows.count(), 2 * 3);
+    let (data, ack, ifg) = (8 + 1_500, 8 + 40, 12);
+    let way = |bytes| BYTE * (2 * bytes) + CABLE * 2 + LATENCY;
+    // the ACK of a chunk leaves just before the next chunk
+    let one_way = way(data) * 3 + BYTE * (2 * (ack + ifg));
+    for (window, took) in [(1, (way(data) + way(ack)) * 3), (2, one_way), (3, one_way)] {
+        let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO, window), |_| {
+            Tcp::new(config, Algorithm::RENO)
+        });
+        assert_eq!(ring_done(&trace), [Done { steps: 3, took }; 2]);
+        let flows = trace.iter().filter(|(.., record)| {
+            matches!(
+                record,
+                Record::Transport(tcp::Record::Done { timeouts: 0, .. })
+            )
+        });
+        assert_eq!(flows.count(), 2 * 3);
+    }
 }
 
 /// an all-reduce over four members is six steps. over NDP every member ends, and every
@@ -597,8 +603,12 @@ fn a_ring_over_ndp_ends() {
     let switch = network.switch(LATENCY);
     let (members, steps) = (4, 6);
     for member in 0..members {
-        let next = HostId((member + 1) % members);
-        let app = RingAllReduce::new(next, 300_000, steps, Duration::from_us(5));
+        let app = RingAllReduce::new(
+            beside(member, members),
+            300_000,
+            steps,
+            Duration::from_us(5),
+        );
         let transport = Ndp::new(config, Random::new(1, member, 0));
         let host = network.host(switch, LINK, (&queues, &queues), transport, app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
@@ -633,7 +643,7 @@ fn a_ring_waits_for_a_packet_that_is_overtaken() {
     let (slow, fast) = (network.switch(LATENCY), network.switch(LATENCY));
     let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
     for member in 0..2 {
-        let app = RingAllReduce::new(HostId(1 - member), 2 * PAYLOAD, 3, Duration::ZERO);
+        let app = RingAllReduce::new(beside(member, 2), 2 * PAYLOAD, 3, Duration::ZERO);
         let transport = OpenLoop::new(PACKET, 64, 1, true);
         let host = (network.host(slow, far, queues, transport, app)).unwrap();
         network.attach(host, fast, LINK, queues).unwrap();
@@ -659,7 +669,7 @@ fn a_ring_waits_for_ever_for_a_lost_packet() {
     let mut network = Network::new(1);
     let switch = network.switch(LATENCY);
     for member in 0..2 {
-        let app = RingAllReduce::new(HostId(1 - member), 3 * PAYLOAD, 1, Duration::ZERO);
+        let app = RingAllReduce::new(beside(member, 2), 3 * PAYLOAD, 1, Duration::ZERO);
         let transport = OpenLoop::new(PACKET, 64, 1, false);
         let host = network.host(switch, [LINK, lossy], (&ROOMY, &ROOMY), transport, app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
@@ -671,4 +681,31 @@ fn a_ring_waits_for_ever_for_a_lost_packet() {
         let arrived = host.transport().received(HostId(from), 0);
         assert_eq!((host.app().step(), arrived.packets), (0, 2));
     }
+}
+
+/// the switch drops what it has for member 1 in the first step. member 1 never ends that step,
+/// whatever comes after, and each of the others ends one more than the member before it
+#[test]
+fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    for member in 0..4 {
+        let app = RingAllReduce::new(beside(member, 4), PAYLOAD, 4, Duration::ZERO);
+        let transport = OpenLoop::new(PACKET, 64, 1, false);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, app);
+        network.start(Time::ZERO, host.unwrap(), ()).unwrap();
+    }
+    let to_1 = network.address(HostId(1), 0).unwrap().port;
+    let step = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
+    (network.link_down(
+        Time::ZERO,
+        (switch, to_1),
+        Time::ZERO + step,
+        WhileDown::Drop,
+    ))
+    .unwrap();
+    let (run, hosts, trace) = run(network);
+    let step = |host: &NodeId| run.node(*host).host().unwrap().app().step();
+    let steps: Vec<_> = hosts.iter().map(step).collect();
+    assert_eq!((steps, ring_done(&trace)), (vec![3, 0, 1, 2], vec![]));
 }

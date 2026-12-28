@@ -22,7 +22,7 @@ Items are in order of work, without dates.
 
 ## Performance
 
-1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is about 3x.
+1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is 2.3x to 2.8x.
 2. A port with a single FIFO queue that computes when a packet leaves as the packet arrives, and does not queue it. We estimate that this saves 15% of the instructions of a packet-hop.
 3. Runs on more than 2 cores, which we have not measured.
 4. The candidates in [acceleration.md](acceleration.md#open-questions).

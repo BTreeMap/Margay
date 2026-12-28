@@ -71,7 +71,9 @@ let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 let transport = Both::new(roce, tcp, |flow| flow.id < 1_000_000);
 ```
 
-A flow that depends on earlier ones needs an `Application`. `RingAllReduce` is one: a member starts a step when the previous one has completed. An application sees its `Host`, which starts flows and sets timers, and hears when a flow it sent is acknowledged and when a flow for it has arrived.
+A flow that depends on earlier ones needs an `Application`. An application sees its `Host`, which starts flows and sets timers. It hears when a flow for it has arrived, and when a flow it sent is acknowledged, which is one way later. csg-htsim and the ns-3 frontend of ASTRA-sim know only the second time, and start what depends on a flow then.
+
+`RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and `window` limits how many of its chunks are on their way at once. With a window of 1 it waits for the ACK of each chunk, and every step of the ring takes one way longer.
 
 ## Running
 
