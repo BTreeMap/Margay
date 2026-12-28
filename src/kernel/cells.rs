@@ -230,17 +230,17 @@ impl<M, B> Cells<M, B> {
 }
 
 impl<M: Copy, B> Cells<M, B> {
-    /// the slot for a message to a part that arrives at `time`, which is a place in `lists`, and
-    /// the time from which on it is another. none if the message has to be `put_off`
+    /// the pass for a message to a part that arrives at `time`, its slot, which is a place in
+    /// `lists`, and the time from which on it is another. none if the message has to be `put_off`
     #[inline(always)]
-    pub(super) fn near(&self, place: u32, time: u64) -> Option<(u32, u64)> {
+    pub(super) fn near(&self, place: u32, time: u64) -> Option<(u64, u32, u64)> {
         let (calendar, cell) = (&self.calendar, &self.cells[place as usize]);
         let pass = calendar.bounds.pass_of(cell.lag, time);
         if pass + calendar.back >= calendar.front + u64::from(cell.kept) {
             return None;
         }
         let (_, until) = calendar.bounds.now(pass).window(cell.lag);
-        Some((cell.list(pass) as u32, until + 1))
+        Some((pass, cell.list(pass) as u32, until + 1))
     }
 
     /// the messages of a slot, if there is memory for one more
@@ -250,19 +250,18 @@ impl<M: Copy, B> Cells<M, B> {
         list.filter(|list| list.len() < list.capacity())
     }
 
-    /// where a message for this slot of a part is written, which arrives at `time`
-    pub(super) fn room(&mut self, place: u32, slot: u32, time: u64) -> &mut Vec<Delivery<M>> {
-        let cell = &self.cells[place as usize];
+    /// where a message for this pass and slot of a part is written
+    #[inline(always)]
+    pub(super) fn room(&mut self, place: u32, pass: u64, slot: u32) -> &mut Vec<Delivery<M>> {
         let items = &mut self.lists[slot as usize];
         // so the calendar hears of the first message for each slot
         let is_right = !items.is_empty() || items.capacity() == 0;
         debug_assert!(is_right, "a slot that is empty has no memory");
         if items.len() == items.capacity() {
             if items.is_empty() {
-                let pass = self.calendar.bounds.pass_of(cell.lag, time);
                 self.calendar.add(place, pass);
             }
-            self.free.widen(items, cell.size);
+            self.free.widen(items, self.cells[place as usize].size);
         }
         items
     }
@@ -270,7 +269,7 @@ impl<M: Copy, B> Cells<M, B> {
     pub(super) fn push(&mut self, place: u32, item: Delivery<M>) {
         let time = item.time.as_ps();
         match self.near(place, time) {
-            Some((slot, _)) => self.room(place, slot, time).push(item),
+            Some((pass, slot, _)) => self.room(place, pass, slot).push(item),
             None => self.put_off(place, item),
         }
     }
@@ -321,8 +320,9 @@ impl<M: Copy, B> Cells<M, B> {
         let items = mail.single.iter_mut().map(|(_, item)| item);
         store.unpack(items, &mut mail.bodies);
         for (place, item) in mail.single.drain(..) {
-            let slot = self.cells[place as usize].list(self.now.pass) as u32;
-            self.room(place, slot, item.time.as_ps()).push(item);
+            let pass = self.now.pass;
+            let slot = self.cells[place as usize].list(pass) as u32;
+            self.room(place, pass, slot).push(item);
         }
     }
 
@@ -410,15 +410,14 @@ impl<M: Copy, B> Cells<M, B> {
             return None;
         }
         let mut items = std::mem::take(kept);
-        if until < last {
-            let mut later = self.free.take(bits(items.len()));
-            later.extend(items.extract_if(.., |item| !is_due(item)));
-            if later.is_empty() {
-                self.free.give(later);
-            } else {
-                *kept = later;
-                self.calendar.add(place, pass);
+        if until < last && !items.iter().all(is_due) {
+            // the next run comes back to the others
+            std::mem::swap(kept, &mut items);
+            if gets_any {
+                items = self.free.take(cell.size);
+                items.extend(kept.extract_if(.., |item| is_due(item)));
             }
+            self.calendar.add(place, pass);
         }
         Some(Visit {
             times: (from.max(self.begun), last.min(until)),
@@ -437,8 +436,11 @@ impl<M: Copy, B> Cells<M, B> {
         items: Vec<Delivery<M>>,
         mut others: Vec<Vec<Delivery<M>>>,
     ) {
-        others.drain(..).for_each(|items| self.free.give(items));
-        self.others = others;
+        if !others.is_empty() {
+            others.drain(..).for_each(|items| self.free.give(items));
+        }
+        // it was empty since `open`
+        std::mem::forget(std::mem::replace(&mut self.others, others));
         let cell = &mut self.cells[place as usize];
         if !items.is_empty() {
             cell.size = bits(items.len());
@@ -461,10 +463,10 @@ impl<M: Copy, B> Cells<M, B> {
         }
     }
 
-    /// a run begins, or goes on, with nothing to come before `first`. returns the first pass that
-    /// has something to do
-    pub(super) fn go_on(&mut self, first: u64) -> Option<u64> {
-        self.begun = first;
+    /// a run begins, or goes on. returns the first pass that has something to do. `begun`:
+    /// nothing is to come before
+    pub(super) fn go_on(&mut self, begun: u64) -> Option<u64> {
+        self.begun = begun;
         self.soonest(self.calendar.pass())
     }
 

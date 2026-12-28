@@ -31,6 +31,8 @@ pub struct Parallel<N: Node> {
     first: Arc<[u32]>,
     phases: usize,
     step: u64,
+    /// the run has done all that was due before this time
+    begun: u64,
     stopped: Option<Violation>,
 }
 
@@ -86,10 +88,15 @@ impl Turn {
     /// what follows the reports of all threads
     fn next<N: Node>(self, bounds: Bounds, report: &mut Report<N>) -> Turn {
         let until = (report.broken).map_or(self.until, |(time, ..)| self.until.min(time));
+        Turn::new(report.soonest.take(), until, bounds)
+    }
+
+    /// `soonest`: the first pass with something to do, which may all be later than `until`
+    fn new(soonest: Option<u64>, until: u64, bounds: Bounds) -> Turn {
         let is_due =
             |pass: &u64| pass.checked_sub(1).and_then(|last| bounds.covered(last)) < Some(until);
         Turn {
-            pass: report.soonest.take().filter(is_due),
+            pass: soonest.filter(is_due),
             until,
         }
     }
@@ -208,6 +215,7 @@ impl<N: Node> Parallel<N> {
             first: first.into(),
             phases,
             step,
+            begun: 0,
             stopped: None,
         }
     }
@@ -259,6 +267,7 @@ impl<N: Node> Parallel<N> {
         let crew = &mut self.crews[thread as usize];
         crew.seats[place as usize].expect(time, input);
         crew.out.cells.expect(place, time);
+        self.begun = self.begun.min(time);
         Ok(())
     }
 
@@ -336,18 +345,21 @@ where
         if let Some(violation) = self.stopped {
             return Err(violation);
         }
-        let Some(first) = self.next_event().filter(|first| *first <= until) else {
+        let until = until.as_ps().min(END - 1);
+        if until < self.begun {
             return Ok(());
-        };
-        let mut turn = Turn {
-            pass: None,
-            until: until.as_ps().min(END - 1),
-        };
+        }
+        let begun = std::mem::replace(&mut self.begun, until + 1);
+        let mut soonest = None;
         for crew in &mut self.crews {
             let out = &mut crew.out;
             out.recording = sink.keeps();
-            let pass = out.cells.go_on(first.as_ps());
-            turn.pass = turn.pass.into_iter().chain(pass).min();
+            let pass = out.cells.go_on(begun);
+            soonest = soonest.into_iter().chain(pass).min();
+        }
+        let turn = Turn::new(soonest, until, self.crews[0].out.cells.calendar.bounds);
+        if turn.pass.is_none() {
+            return Ok(());
         }
         let mut report = Report::new();
         match &mut self.crews[..] {
@@ -399,6 +411,7 @@ where
             first: self.first.clone(),
             phases: self.phases,
             step: self.step,
+            begun: self.begun,
             stopped: self.stopped,
         }
     }

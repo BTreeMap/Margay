@@ -307,11 +307,21 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             unsorted,
         } = &mut *self.order;
         (*places, *shift) = (key.places(), key.bits);
+        busy.clear();
+        busy.resize(groups.div_ceil(u64::BITS) as usize, 0);
+        if count == 1
+            && let [item] = &mut *self.items.own
+        {
+            let group = which(item.from, &mut item.message);
+            busy[group as usize / 64] = 1 << (group % 64);
+            ends.clear();
+            keys.clear();
+            keys.push(u64::from(group) << key.bits | key.of(0, item));
+            return;
+        }
         let is_many = count >= MANY;
         ends.clear();
         ends.resize(if is_many { groups as usize } else { 0 }, 0);
-        busy.clear();
-        busy.resize(groups.div_ceil(u64::BITS) as usize, 0);
         unsorted.clear();
         let (mut nth, mut others) = (0u64, self.items.others.iter_mut());
         let mut next = Some(&mut *self.items.own);
@@ -403,7 +413,14 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             _ => self.inputs.partition_point(|(time, _)| *time <= self.until),
         };
         let input = due.checked_sub(1).map_or(0, |last| self.inputs[last].0);
-        let last = self.items.iter().map(|item| item.time.as_ps()).max();
+        let mut last = input;
+        for items in std::iter::once(&*self.items.own)
+            .chain(self.items.others.iter().map(|items| &items[..]))
+        {
+            for item in items {
+                last = last.max(item.time.as_ps());
+            }
+        }
         if let Some(checksums) = checksums {
             self.sort();
             let messages = (0..self.items.count).map(|taken| {
@@ -421,9 +438,6 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             }
             messages.for_each(|item| checksums.message(place, item, bodies));
         }
-        (
-            (due + self.items.count) as u64,
-            last.unwrap_or(0).max(input),
-        )
+        ((due + self.items.count) as u64, last)
     }
 }

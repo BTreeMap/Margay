@@ -186,9 +186,9 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             return queue.push(to.place, item);
         }
         match self.cells.near(to.place, times.1) {
-            Some((slot, until)) => {
+            Some((pass, slot, until)) => {
                 (edge.slot, edge.until) = (slot, until);
-                self.cells.room(to.place, slot, times.1).push(item);
+                self.cells.room(to.place, pass, slot).push(item);
             }
             None => self.cells.put_off(to.place, item),
         }
