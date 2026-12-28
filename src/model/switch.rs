@@ -270,6 +270,12 @@ impl<H, S: Program<H>> Switch<H, S> {
         credits.used(port, class)
     }
 
+    /// whether its shared buffer, if it has one, counts what its ports have queued
+    pub(super) fn counts_right(&self) -> bool {
+        let Chassis { buffer, ports, .. } = &self.pipeline.chassis;
+        buffer.as_ref().is_none_or(|shared| shared.counts(ports))
+    }
+
     /// most bytes its shared buffer has held. none if it has none
     pub fn buffer_peak(&self) -> Option<u64> {
         let buffer = self.pipeline.chassis.buffer.as_ref();
@@ -290,12 +296,22 @@ impl<H, S: Program<H>> Switch<H, S> {
         let Some(shared) = &mut self.pipeline.chassis.buffer else {
             return self.by_port::<false, I, R, A>(inbox, out);
         };
-        let bytes = inbox.messages().map(|delivery| match &delivery.message {
-            Frame::Packet(packet) => u64::from(packet.bytes),
-            Frame::Pause { .. } => 0,
-            _ => u64::from(u32::MAX),
-        });
-        match shared.leaves_ports_apart(bytes.sum()) {
+        let mut bytes = 0;
+        let mut is_plain = true;
+        for delivery in inbox.messages() {
+            match &delivery.message {
+                Frame::Packet(packet) => {
+                    bytes += u64::from(packet.bytes);
+                    shared.longest = shared.longest.max(packet.bytes);
+                }
+                Frame::Pause { .. } => {}
+                // a port that drops all it has queued gives that back in `in_order` alone
+                Frame::LossOfSignal { .. } | Frame::Credits(..) | Frame::Connect(_) => {
+                    is_plain = false;
+                }
+            }
+        }
+        match is_plain && shared.leaves_ports_apart(bytes) {
             true => self.by_port::<true, I, R, A>(inbox, out),
             false => self.in_order(inbox, out),
         }

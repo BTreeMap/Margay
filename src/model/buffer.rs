@@ -142,6 +142,17 @@ impl Shared {
         self.peak
     }
 
+    /// whether it holds what `ports` have queued, and knows of each lossless packet there
+    pub(super) fn counts(&self, ports: &[Port]) -> bool {
+        let queued: u64 = ports.iter().map(Port::queue_length).sum();
+        let knows = |(number, port): (u32, &Port)| {
+            let mut lossless =
+                (0..port.classes() as u8).filter(|class| self.lossless(*class).is_some());
+            lossless.all(|class| self.queued[self.slot(number, class)].len() == port.packets(class))
+        };
+        self.used + self.credited == queued && (0..).zip(ports).all(knows)
+    }
+
     fn lossless(&self, class: u8) -> Option<Pfc> {
         let pfc = self.buffer.pfc?;
         (pfc.classes >> class & 1 != 0).then_some(pfc)

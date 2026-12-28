@@ -10,7 +10,8 @@ use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Trimming, Xoff,
+    PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed, Trimming,
+    WhileDown, Xoff,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -399,4 +400,91 @@ fn a_buffer_fares_the_same_in_both_orders() {
     };
     let (dropped, pauses) = (count(|port| port.dropped), count(|port| port.pauses));
     assert!(dropped > 100 && pauses > 20, "{dropped} {pauses}");
+}
+
+/// a receiver at a tenth of the speed. the first packet is on its wire for 3.2 us, longer than
+/// a visit of the switch, and the next two come meanwhile. room for 2 is left: the queue counts
+/// the packet on the wire
+#[test]
+fn a_packet_on_the_wire_takes_room_in_a_later_visit() {
+    let mut network = Network::new(1);
+    network.buffer(Buffer::new(10_000));
+    let switch = network.switch(LATENCY);
+    let queues = [Queue::new(1 << 40)];
+    let slow = ethernet(10, Duration::from_ns(10));
+    for link in [slow, LINK, LINK, LINK] {
+        let host = OpenLoop::new(4_000, 64, 0, false);
+        let queues = (&queues[..], &queues[..]);
+        network.host(switch, link, queues, host, ()).unwrap();
+    }
+    for (from, ns) in [(1, 0), (2, 2_000), (3, 2_100)] {
+        let flow = Flow {
+            dst: HostId(0),
+            id: from,
+            size: 3_936,
+        };
+        let start = Time::ZERO + Duration::from_ns(ns);
+        network.start(start, HostId(from), flow).unwrap();
+    }
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    let (_, step) = run.pass();
+    assert!(step < Duration::from_ns(1_000), "a visit ends before");
+    run.run(Time::MAX, &mut ()).unwrap();
+    let dropped = run.each(|node| {
+        let ports = node.switch().map(|_| node.ports());
+        ports.map_or(0, |ports| ports.map(|port| port.counters().dropped).sum())
+    });
+    assert_eq!(dropped.iter().sum::<u64>(), 1);
+}
+
+/// 100 packets come within 8.1 us to a port that sends one a microsecond, to an optical circuit
+/// switch: 91 are queued when the last has come. at 15 us the light is gone, and the port drops
+/// the 85 it has left. later as many come again
+#[test]
+fn a_port_without_light_gives_its_buffer_back() {
+    let mut network = Network::new(1);
+    network.buffer(Buffer::new(1 << 40));
+    let queues = [Queue::new(1 << 24)];
+    let ocs = network.ocs(Duration::ZERO);
+    let ten = Duration::from_ns(10);
+    let fiber = Link::new(Speed::gbps(8), ten);
+    let hosts = [(); 2].map(|()| {
+        let switch = network.switch(LATENCY);
+        let lock = Duration::ZERO;
+        network.fiber(switch, ocs, fiber, &queues, lock).unwrap();
+        let host = OpenLoop::new(PACKET as u32, 64, 0, false);
+        let link = ethernet(100, ten);
+        let queues = (&queues[..], &queues[..]);
+        network.host(switch, link, queues, host, ()).unwrap()
+    });
+    network.connect(ocs, 0, 1).unwrap();
+    network.detect_loss_of_signal(ocs, WhileDown::Drop).unwrap();
+    let us = |us| Time::ZERO + Duration::from_us(us);
+    network.reconfigure(us(15), ocs, 0, None).unwrap();
+    network.reconfigure(us(20), ocs, 0, Some(1)).unwrap();
+    for (id, start) in [(0, us(0)), (1, us(200))] {
+        let flow = Flow {
+            dst: hosts[1],
+            id,
+            size: 100 * PAYLOAD,
+        };
+        network.start(start, hosts[0], flow).unwrap();
+    }
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    for stop in [14, 25, 199, 400] {
+        run.run(us(stop), &mut ()).unwrap();
+        run.each(|node| {
+            let ports = node
+                .ports()
+                .map(|port| (port.counters(), port.queue_length()));
+            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            (ports.collect::<Vec<_>>(), peak)
+        });
+        let switch = run.node(nodes.switches[0]).switch().unwrap();
+        assert_eq!(switch.buffer_peak(), Some(91 * PACKET), "at {stop} us");
+    }
+    let dropped = run.node(nodes.switches[0]).ports();
+    assert_eq!(dropped.map(|port| port.counters().dropped).sum::<u64>(), 85);
 }

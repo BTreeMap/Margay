@@ -73,7 +73,7 @@ pub struct Irn {
 pub struct Roce<C: RateControl> {
     config: Config,
     control: C,
-    sending: BTreeMap<u32, Sending<C>>,
+    sending: BTreeMap<u32, Box<Sending<C>>>,
     ports: Vec<Serving>,
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// flows that have arrived, by their size: a packet that comes again is acknowledged
@@ -450,8 +450,8 @@ impl<C: RateControl> Roce<C> {
             sending.progress = now;
         }
         if sending.unacknowledged == sending.flow.size {
-            let Sending { flow, began, .. } = *sending;
-            let Sending { sent, timeouts, .. } = *sending;
+            let Sending { flow, began, .. } = **sending;
+            let Sending { sent, timeouts, .. } = **sending;
             self.sending.remove(&id);
             let serving = &mut self.ports[port as usize];
             if let Ok(place) = serving.find(id) {
@@ -608,7 +608,7 @@ impl<C: RateControl> Transport for Roce<C> {
             sending.wake = began + rto;
             nic.timer(rto, Timer::Rto(flow.id));
         }
-        self.sending.insert(flow.id, sending);
+        self.sending.insert(flow.id, Box::new(sending));
         self.schedule(flow.id, port, began);
         self.serve(port, nic);
     }

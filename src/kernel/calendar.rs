@@ -97,6 +97,12 @@ impl Calendar {
         self.filled |= 1 << (pass % NEAR);
     }
 
+    /// whether it was added for `pass` and that is still to come. so too if that is far
+    pub(super) fn has(&self, place: u32, pass: u64) -> bool {
+        let slot = self.slot(pass, self.parts[place as usize].phase);
+        !self.is_near(pass) || self.near[slot].1[place as usize / 64] >> (place % 64) & 1 != 0
+    }
+
     /// the first pass from `pass` on that has a visit. `pass`: that in progress, or later
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
         // those behind the one in progress are of passes ahead

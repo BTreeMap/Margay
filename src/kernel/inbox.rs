@@ -279,12 +279,14 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.items.iter()
     }
 
-    /// whether it can `divide`: messages alone are due, and their times are not far apart
+    /// whether it can `divide`: messages alone are due, and their times are not far apart. never
+    /// if the visit is for one time, as all of `Sequential` are: so a node does everything in
+    /// order there, and tests compare that with what it does here
     #[inline(always)]
     pub fn can_divide(&self, groups: u32) -> bool {
         let key = Key::new((self.from, self.until), self.edges, self.items.places());
         let fits = |key: Key| key.bits + bits(groups.into()) <= u64::BITS;
-        self.input == END && key.is_some_and(fits)
+        self.from < self.until && self.input == END && key.is_some_and(fits)
     }
 
     /// for a node whose parts share nothing: puts each message in one of `groups` groups, and

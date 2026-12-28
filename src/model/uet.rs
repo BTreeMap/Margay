@@ -212,9 +212,9 @@ pub struct Uet {
     config: Config,
     random: Random,
     /// the PDCs it sends on, by receiver
-    senders: BTreeMap<HostId, Sender>,
+    senders: BTreeMap<HostId, Box<Sender>>,
     /// the PDCs it receives on, by sender
-    receivers: BTreeMap<HostId, Receiver>,
+    receivers: BTreeMap<HostId, Box<Receiver>>,
     /// the credit for them
     pacer: Pacer,
     /// a `Timer::Credit` is pending
@@ -1095,8 +1095,9 @@ impl Transport for Uet {
 
     fn start<N: Nic<Uet>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
-        let sender = (self.senders.entry(flow.dst))
-            .or_insert_with(|| Sender::new(flow.dst, &self.config, &mut self.random, nic));
+        let sender = (self.senders.entry(flow.dst)).or_insert_with(|| {
+            Box::new(Sender::new(flow.dst, &self.config, &mut self.random, nic))
+        });
         if sender.flows.is_empty() {
             sender.ccc.restart();
         }

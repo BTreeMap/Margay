@@ -256,7 +256,11 @@ where
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         match self {
             Device::Host(host) => host.visit(inbox, out),
-            Device::Switch(switch) => switch.visit(inbox, out),
+            Device::Switch(switch) => {
+                let next = switch.visit(inbox, out);
+                debug_assert!(switch.counts_right(), "a buffer holds what is queued in it");
+                next
+            }
             Device::Ocs(ocs) => ocs.visit(inbox, out),
         }
     }

@@ -373,8 +373,8 @@ impl<M: Copy, B> Cells<M, B> {
     }
 
     /// begins the visit of a part: the first and the last time that it is for, and the messages
-    /// of these. `until`: when the run ends, which may be within the pass, or before it for this
-    /// part, and then there is no visit
+    /// of these. none if it has nothing to do. `until`: when the run ends, which may be within
+    /// the pass, or before it for this part
     #[inline(always)]
     pub(super) fn open(
         &mut self,
@@ -391,17 +391,23 @@ impl<M: Copy, B> Cells<M, B> {
         }
         let (pass, cell) = (self.now.pass, &mut self.cells[place as usize]);
         let (from, last) = self.now.window(cell.lag);
+        if cell.listed <= pass {
+            cell.listed = NONE;
+        }
         let kept = &mut self.lists[cell.list(pass)];
         let is_due = |item: &Delivery<M>| item.time.as_ps() <= until;
-        if until < last && cell.next > until && !kept.iter().any(is_due) {
-            if !kept.is_empty() || cell.next <= last {
+        let gets_any = match until < last {
+            true => kept.iter().any(is_due),
+            false => !kept.is_empty() || !self.others.is_empty(),
+        };
+        if cell.next > last.min(until) && !gets_any {
+            if !kept.is_empty() {
                 // the next run comes back to it
                 self.calendar.add(place, pass);
             }
+            // what it had to do here may have moved to a later time
+            self.wake(place);
             return None;
-        }
-        if cell.listed <= pass {
-            cell.listed = NONE;
         }
         let mut items = std::mem::take(kept);
         if until < last {
@@ -439,8 +445,15 @@ impl<M: Copy, B> Cells<M, B> {
             self.free.give(items);
         }
         cell.next = next;
-        if next < NEVER {
-            let pass = self.calendar.bounds.pass_of(cell.lag, next);
+        self.wake(place);
+    }
+
+    /// the calendar has the part at `Cell::next`, unless it has it sooner
+    #[inline(always)]
+    fn wake(&mut self, place: u32) {
+        let cell = &mut self.cells[place as usize];
+        if cell.next < NEVER {
+            let pass = self.calendar.bounds.pass_of(cell.lag, cell.next);
             if pass < cell.listed {
                 cell.listed = pass;
                 self.calendar.add(place, pass);
@@ -463,6 +476,10 @@ impl<M: Copy, B> Cells<M, B> {
         if !self.handed.is_empty() {
             (0..self.own).for_each(|place| self.join(place, store));
         }
+        debug_assert!(
+            self.are_listed(),
+            "a part is in the calendar when it is due"
+        );
         if self.calendar.back > 0 {
             self.calendar.reopen();
             return None;
@@ -471,6 +488,15 @@ impl<M: Copy, B> Cells<M, B> {
         let items = self.lists.iter().flatten().chain(far);
         let next = self.cells.iter().map(|cell| cell.next);
         items.map(|item| item.time.as_ps()).chain(next).min()
+    }
+
+    /// whether the calendar has every part no later than at `Cell::next`
+    fn are_listed(&self) -> bool {
+        (0..).zip(&self.cells).all(|(place, cell)| {
+            let due = |next| self.calendar.bounds.pass_of(cell.lag, next);
+            cell.next == NEVER
+                || cell.listed <= due(cell.next) && self.calendar.has(place, cell.listed)
+        })
     }
 
     /// whether an input at `time` is for a pass too long over to go back to
@@ -510,11 +536,7 @@ impl<M: Copy, B> Cells<M, B> {
     pub(super) fn expect(&mut self, place: u32, time: u64) {
         let cell = &mut self.cells[place as usize];
         cell.next = time.min(cell.next);
-        let pass = self.calendar.bounds.pass_of(cell.lag, time);
-        if pass < cell.listed {
-            cell.listed = pass;
-            self.calendar.add(place, pass);
-        }
+        self.wake(place);
     }
 
     /// the part gets nothing more

@@ -10,12 +10,14 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MessageHandler, Multipath, Ndp,
-    Network, PortCounters, PortId, Program, Queue, Random, Record, Speed, SwitchId, Tcp, Transport,
-    Trimming, Uet,
+    Alpha, Buffer, ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking,
+    MessageHandler, Multipath, Ndp, Network, OpenLoop, Pfc, PortCounters, PortId, Program, Queue,
+    QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Speed, SwitchId, Tcp, Transport,
+    Trimming, Uet, WhileDown, Xoff,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
+use std::num::NonZeroU64;
 
 #[derive(Clone)]
 struct Whole;
@@ -307,4 +309,240 @@ fn dctcp_down_and_up_again() {
         step
     };
     assert_eq!(step(false), step(true));
+}
+
+/// draws a network
+struct Dice(Random);
+
+impl Dice {
+    fn between(&mut self, least: u64, most: u64) -> u64 {
+        least + self.0.below(most - least + 1)
+    }
+
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.0.below(of.len() as u64) as usize]
+    }
+
+    fn is(&mut self, percent: u64) -> bool {
+        self.0.below(100) < percent
+    }
+
+    fn some<T>(&mut self, percent: u64, what: impl FnOnce(&mut Dice) -> T) -> Option<T> {
+        self.is(percent).then(|| what(self))
+    }
+
+    fn time(&mut self, us: u64) -> Time {
+        Time::from_ps(self.0.below(us * 1_000_000))
+    }
+
+    fn cable(&mut self, gbps: u64) -> Link {
+        let most = self.one(&[20, 500, 3_000]);
+        ethernet(gbps, Duration::from_ns(self.between(1, most)))
+    }
+
+    fn link(&mut self) -> Link {
+        let loss = match self.between(0, 14) {
+            0 => LossModel::Every(NonZeroU64::new(self.between(5, 40)).unwrap()),
+            1 => LossModel::Bernoulli(self.between(1, 1 << 28) as u32),
+            2 => LossModel::LinkLayerRetry {
+                chance: self.between(1, 1 << 28) as u32,
+                turnaround: Duration::from_ns(self.between(0, 2_000)),
+            },
+            _ => LossModel::None,
+        };
+        let gbps = self.one(&[10, 25, 100, 400]);
+        Link {
+            loss,
+            ..self.cable(gbps)
+        }
+    }
+
+    /// those of a port, for `classes`. bit `c` of `lossless`: class `c` is under PFC.
+    /// `ranks`: packets may be served by rank
+    fn queues(&mut self, classes: u64, lossless: u32, ranks: bool) -> Vec<Queue> {
+        // the last classes take turns
+        let turns = self.between(0, 3 * classes);
+        let queue = |class: u64| {
+            let mut queue = Queue::new(self.between(3_000, 60_000));
+            queue.marking = self.some(40, |dice| {
+                let kmin = dice.between(0, 15_000);
+                Marking {
+                    kmin,
+                    kmax: kmin + dice.one(&[0, 5_000, 20_000]),
+                    pmax: dice.one(&[Marking::ALWAYS, 200_000]),
+                    at: dice.one(&[MarkAt::Enqueue, MarkAt::Dequeue, MarkAt::Port]),
+                    last_hop: dice.is(80),
+                }
+            });
+            if class >= turns {
+                let by = [RoundRobin::Packet, RoundRobin::Deficit(1_500)];
+                queue.round_robin = Some(self.one(&by));
+            }
+            if lossless >> class & 1 != 0 {
+                queue.size = 1 << 40;
+                return queue;
+            }
+            match self.between(0, 5) {
+                0 if class > 0 && lossless & 1 == 0 => {
+                    queue.trimming = Some(Trimming {
+                        bytes: 64,
+                        class: 0,
+                        newest: self.is(50),
+                        last_hop: self.is(50),
+                    });
+                }
+                1 if ranks && class < turns => queue.discipline = QueueDiscipline::Pfabric,
+                2 => {
+                    queue.shaper = Some(Shaper {
+                        rate: Rate::gbps(self.one(&[1, 8, 40])),
+                        burst: self.between(4_000, 20_000) as u32,
+                    });
+                }
+                _ => {}
+            }
+            queue
+        };
+        (0..classes).map(queue).collect()
+    }
+
+    fn buffer(&mut self, lossless: u32) -> Buffer {
+        let alpha = |dice: &mut Dice| dice.one(&[Alpha(1, 8), Alpha(1, 1), Alpha(8, 1)]);
+        Buffer {
+            alpha: self.some(50, alpha),
+            pfc: (lossless != 0).then(|| Pfc {
+                classes: lossless,
+                xoff: match self.is(50) {
+                    true => Xoff::Bytes(self.between(5_000, 40_000)),
+                    false => Xoff::Free(alpha(self)),
+                },
+                resume: self.between(0, 5_000),
+            }),
+            ..Buffer::new(self.one(&[20_000, 100_000, 1 << 40]))
+        }
+    }
+
+    /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
+    /// flows, outages and changes of circuits
+    fn network(&mut self) -> Network<OpenLoop> {
+        let mut network = Network::new(self.between(0, 1_000));
+        let by = [
+            Multipath::Ecmp,
+            Multipath::SourceRouting,
+            Multipath::RoundRobin,
+        ];
+        let by = self.one(&by);
+        network.multipath(by);
+        if self.is(20) {
+            network.cut_through(64);
+        }
+        let (classes, ranks) = (self.between(1, 3), by != Multipath::SourceRouting);
+        let has_circuits = self.is(30);
+        let lossless = match !has_circuits && self.is(30) {
+            true => self.between(1, (1 << classes) - 1) as u32,
+            false => 0,
+        };
+        if lossless != 0 || self.is(50) {
+            network.buffer(self.buffer(lossless));
+        }
+
+        let latency = Duration::from_ns(self.between(0, 600));
+        let count = self.between(2, 4);
+        let switches: Vec<SwitchId> = (0..count).map(|_| network.switch(latency)).collect();
+        let ocs = has_circuits.then(|| {
+            let ocs = network.ocs(Duration::from_ns(self.between(0, 2_000)));
+            for switch in &switches {
+                let (cable, queues) = (self.cable(100), self.queues(classes, lossless, ranks));
+                (network.fiber(*switch, ocs, cable, &queues, Duration::ZERO)).unwrap();
+            }
+            if self.is(70) {
+                let packets = self.one(&[WhileDown::Hold, WhileDown::Drop]);
+                network.detect_loss_of_signal(ocs, packets).unwrap();
+            }
+            network.connect(ocs, 0, 1).unwrap();
+            ocs
+        });
+        for (at, switch) in switches.iter().enumerate().skip(1) {
+            for _ in 0..self.between(1, 2) {
+                let (to, link) = (self.one(&switches[..at]), self.link());
+                let queues = self.queues(classes, lossless, ranks);
+                network.link(*switch, to, link, &queues).unwrap();
+            }
+        }
+        let mut hosts = Vec::new();
+        for switch in &switches {
+            for _ in 0..3 {
+                let (bytes, class) = (self.between(200, 4_000), self.between(0, classes - 1));
+                let host = OpenLoop::new(bytes as u32, 64, class as u8, self.is(50));
+                let queues = [(); 2].map(|()| self.queues(classes, lossless, ranks));
+                let queues = (&queues[0][..], &queues[1][..]);
+                hosts.push((network.host(*switch, self.link(), queues, host, ())).unwrap());
+            }
+        }
+
+        let mut starts: Vec<Time> = (0..self.between(10, 60)).map(|_| self.time(40)).collect();
+        starts.sort_unstable();
+        for (id, start) in (0..).zip(starts) {
+            let (from, to) = (
+                self.between(0, 3 * count - 1),
+                self.between(1, 3 * count - 1),
+            );
+            let flow = Flow {
+                dst: hosts[((from + to) % (3 * count)) as usize],
+                id,
+                size: self.between(1, 60_000),
+            };
+            network.start(start, hosts[from as usize], flow).unwrap();
+        }
+        for _ in 0..self.between(0, 4) {
+            let (switch, time, until) = (self.one(&switches), self.time(60), self.time(90));
+            let port = PortId::from((switch, self.between(0, 3) as u32));
+            let packets = self.one(&[WhileDown::Hold, WhileDown::Drop]);
+            // some name a port of a circuit switch, or are over before they begin
+            let _ = match self.between(0, 2) {
+                0 => network.cable_down(time, port, until),
+                1 => network.switch_down(time, switch, until),
+                _ => network.link_down(time, port, until, packets),
+            };
+        }
+        for ocs in ocs.iter().cycle().take(self.between(0, 4) as usize) {
+            let to = self.some(70, |dice| dice.between(1, count - 1) as u32);
+            network.reconfigure(self.time(80), *ocs, 0, to).unwrap();
+        }
+        network
+    }
+}
+
+#[test]
+fn any_network_fares_the_same_in_both_orders() {
+    let (mut lost, mut marked, mut paused) = (0, 0, 0);
+    for seed in 0..400 {
+        let dice = &mut Dice(Random::new(seed, 0, 0));
+        let (inputs, _) = dice.network().build().unwrap();
+        let mut run = Both::on(inputs, &[1, 2]);
+        let step = Duration::from_us(dice.between(3, 30));
+        let mut stop = Time::ZERO;
+        // no further: where the circuits changed, packets can go round in a loop
+        while stop < Time::ZERO + Duration::from_us(200) {
+            stop = stop + step;
+            run.run(stop, &mut Vec::new()).unwrap();
+            run.each(|node| {
+                let ports = node.ports().map(|port| {
+                    let queued = [0, 1, 2].map(|class| port.class_queue_length(class));
+                    (port.counters(), queued)
+                });
+                let peak = node.switch().and_then(|switch| switch.buffer_peak());
+                (ports.collect::<Vec<_>>(), peak)
+            });
+        }
+        for port in run.nodes().flat_map(|node| node.ports()) {
+            let counters = port.counters();
+            lost += counters.dropped + counters.trimmed;
+            marked += counters.marked;
+            paused += counters.pauses;
+        }
+    }
+    assert!(
+        lost > 10_000 && marked > 1_000 && paused > 100,
+        "{lost} {marked} {paused}"
+    );
 }

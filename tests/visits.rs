@@ -224,3 +224,66 @@ fn a_part_has_its_own_edges() {
     let node = leaf;
     assert_eq!(broken, Err(Violation { time, node, rule }));
 }
+
+/// has a deadline, which all that comes puts off, as an ACK does an RTO
+#[derive(Clone)]
+struct Patient(Time);
+
+const PATIENCE: Duration = Duration::from_ns(900);
+
+impl Node for Patient {
+    type Message = ();
+    type Body = Infallible;
+    type Input = ();
+    type Record = &'static str;
+
+    fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
+        inbox.sort();
+        let least = inbox.next_input().min(inbox.next_message()).min(self.0);
+        assert!(least <= inbox.until(), "visited for nothing");
+        loop {
+            let (input, message) = (inbox.next_input(), inbox.next_message());
+            let now = input.min(message).min(self.0);
+            if now > inbox.until() {
+                return self.0;
+            }
+            if now == self.0 {
+                out.did(now);
+                out.record(now, 0, || "too late");
+                self.0 = Time::MAX;
+                continue;
+            }
+            if now == input {
+                inbox.input();
+                out.send((now, now + LEAST), OutEdge(0), &(), None);
+            } else {
+                inbox.message();
+                out.record(now, 0, || "in time");
+            }
+            self.0 = now + PATIENCE;
+        }
+    }
+}
+
+#[test]
+fn a_deadline_that_moves_is_kept_wherever_a_run_stops() {
+    let mut inputs = Inputs::new();
+    let [a, b] = [(); 2].map(|()| inputs.node(Patient(Time::MAX)).unwrap());
+    inputs.edge(a, b, LEAST).unwrap();
+    inputs.edge(b, a, LEAST).unwrap();
+    let mut at = Time::ZERO;
+    for nth in 0..200 {
+        at = at + Duration::from_ps(mix(nth, 1) % 1_200_000);
+        inputs.event(at, a, ()).unwrap();
+    }
+    for step in [Duration::from_ps(7_001), Duration::from_us(300)] {
+        let mut run = Both::new(inputs.clone());
+        let (mut stop, mut trace) = (Time::ZERO, Vec::new());
+        while run.next_event().is_some() {
+            stop = stop + step;
+            run.run(stop, &mut trace).unwrap();
+        }
+        let late = trace.iter().filter(|(.., what)| *what == "too late");
+        assert!(late.count() > 20);
+    }
+}
