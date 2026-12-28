@@ -28,7 +28,7 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 
 ## The argument
 
-`Parallel` advances nodes in passes, by a step L each. Not all are equally far. A node has a lag, the time by which it is behind the nodes that run furthest. In a network the spines have none, a leaf has the delay from a leaf to a spine, and a host has that from a host to a spine.
+`Parallel` advances nodes in passes, by a step L each. Not all are equally far. A node has a lag, the time by which it is behind the nodes that run furthest. If a pass goes from the hosts to the leaves to the spines, the spines have none, a leaf has the delay from a leaf to a spine, and a host has that from a host to a spine.
 
 After p passes a node with lag g has done everything before p × L - g. Call this time run(p). A message that a node sends in the next pass leaves at run(p) or later, so over an edge with delay d it arrives at run(p) + d or later. By then its receiver has had p passes, or p + 1 if a pass visits it before the sender. The edge is safe if run(p) + d of the sender is not less than what the receiver has run. Both sides grow by L per pass, so this is one comparison for all passes: the lag of the sender must not exceed that of the receiver plus d, or if the receiver comes first, the lag plus L must not.
 

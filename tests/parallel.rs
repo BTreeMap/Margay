@@ -57,6 +57,51 @@ fn any_parts_and_any_stops_give_the_run_of_one() {
     }
 }
 
+/// a run stops several times in a pass, and between packets. then nothing happens for so long
+/// that its calendar has no room for what comes next
+#[test]
+fn a_run_that_stops_often_is_the_same_run() {
+    for (seed, step) in [(1, 700), (2, 90_000), (3, 90_000), (4, 900_000)] {
+        let mut network = Network::new(seed);
+        let queues = [Queue::new(1 << 24)];
+        let far = Link {
+            delay: Duration::from_us(300),
+            ..ethernet(100, Duration::from_ns(10))
+        };
+        let near = ethernet(100, Duration::from_ns(50));
+        let switches = [(); 2].map(|()| network.switch(Duration::from_ns(250)));
+        network
+            .link(switches[0], switches[1], far, &queues)
+            .unwrap();
+        let hosts = [0, 0, 1, 1].map(|at| {
+            let nic = OpenLoop::new(1_500, 60, 0, false);
+            let host = network.host(switches[at], near, (&queues, &queues), nic, ());
+            host.unwrap()
+        });
+        let mut dice = seed;
+        for id in 0..100 {
+            let [src, dst] = [0; 2].map(|_| random(&mut dice, 4) as usize);
+            // 10 at a time, with gaps between their packets, and then nothing for long
+            let later = u64::from(id / 10) * 150_000 + u64::from(id % 10) * 300;
+            let start = Time::ZERO + Duration::from_ns(later + random(&mut dice, 300));
+            let flow = Flow {
+                dst: hosts[if src == dst { (dst + 1) % 4 } else { dst }],
+                id,
+                size: 1 + random(&mut dice, 3_000),
+            };
+            network.start(start, hosts[src], flow).unwrap();
+        }
+        let (inputs, _) = network.build().unwrap();
+        let mut run = Both::on(inputs, &[1, 2]);
+        let (mut until, mut trace) = (Time::ZERO, Vec::new());
+        while let Some(next) = run.next_event() {
+            until = until.max(next) + Duration::from_ps(random(&mut dice, step));
+            run.run(until, &mut trace).unwrap();
+        }
+        assert_eq!(trace.len(), 100, "every flow arrives");
+    }
+}
+
 /// a run is copied half way, and the copy gets ten input events more, some at one time. it
 /// is then the run that had them from the start, and the first run is what it would have been
 #[test]

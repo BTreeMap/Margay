@@ -5,9 +5,9 @@ use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::inbox::{Delivery, Inbox, Order};
+use super::inbox::{Delivery, Inbox, Items, Order};
 use super::inputs::{Inputs, instant, own_parts};
-use super::node::{At, Away, Node, NodeId, Outbox, OutboxOf, Part};
+use super::node::{At, Node, NodeId, Outbox, OutboxOf, Part};
 use super::time::Time;
 use super::trace::Sink;
 use std::collections::VecDeque;
@@ -44,11 +44,10 @@ impl<N: Node> Sequential<N> {
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
         let sealed = inputs.seal();
         let count = sealed.parts.len();
-        let home: Vec<(u32, u32)> = (0..count as u32).map(|part| (0, part)).collect();
         let (mut edges, mut first, mut parts) = (Edges::default(), Vec::new(), Vec::new());
         for (place, part) in (0..).zip(&sealed.parts) {
             if part.number == 0 {
-                let own = edges.node(sealed.edges(part.node), &home);
+                let own = edges.node(sealed.edges(part.node), |part| part);
                 first.push((place, own));
             }
             parts.push(At {
@@ -61,7 +60,7 @@ impl<N: Node> Sequential<N> {
         let mut run = Sequential {
             checksums: checksum.then(|| Checksums::new(count)),
             nodes: sealed.nodes,
-            out: Outbox::new(edges, Cells::none(), Away::Queue(Queue::new())),
+            out: Outbox::new(edges, Cells::none(), Some(Queue::new())),
             parts,
             first: first.into_iter().map(|(place, _)| place).collect(),
             inputs: (0..count).map(|_| VecDeque::new()).collect(),
@@ -77,30 +76,19 @@ impl<N: Node> Sequential<N> {
         run
     }
 
-    fn queue(&mut self) -> &mut Queue<N::Message> {
-        match &mut self.out.away {
-            Away::Queue(queue) => queue,
-            Away::Threads(_) => unreachable!("made with a queue"),
-        }
-    }
-
     /// the part has something to do at `time`, and at no other time that was said before
     fn wake(&mut self, part: u32, time: u64) {
-        let next = std::mem::replace(&mut self.next[part as usize], time);
-        if time != next && time < NEVER {
-            self.queue().wake(part, time);
-        }
-        let Sequential { next, out, .. } = self;
-        if let Away::Queue(queue) = &mut out.away {
-            queue.forget(next);
+        let before = std::mem::replace(&mut self.next[part as usize], time);
+        if let Some(queue) = &mut self.out.queue {
+            if time != before && time < NEVER {
+                queue.wake(part, time);
+            }
+            queue.forget(&self.next);
         }
     }
 
     fn least(&self) -> Option<(u64, u32)> {
-        match &self.out.away {
-            Away::Queue(queue) => queue.peek(),
-            Away::Threads(_) => None,
-        }
+        self.out.queue.as_ref()?.peek()
     }
 
     /// does all that is due up to and including `until`
@@ -134,10 +122,10 @@ impl<N: Node> Sequential<N> {
             order,
             ..
         } = self;
-        if let Away::Queue(queue) = &mut out.away {
+        if let Some(queue) = &mut out.queue {
             queue.take(time, part, items);
         }
-        let given = (&mut items[..], u32::MAX);
+        let given = (Items::new(items, &mut []), u32::MAX);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
         let (this, times) = (parts[at], (time, time));

@@ -328,6 +328,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let mut stack = In::<T, A, S>(&mut self.stack, PhantomData);
+        out.bodies.fetch(inbox.messages());
         handle(&mut stack, &mut self.timers, inbox, out)
     }
 }

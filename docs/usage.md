@@ -75,7 +75,7 @@ A flow that depends on earlier ones needs an `Application`. `RingAllReduce` is o
 
 ## Running
 
-`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
+`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
 - `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops and pauses.

@@ -2,7 +2,7 @@
 
 use super::bounds::END;
 use super::cells::{Cells, Queue};
-use super::edges::{Edges, To};
+use super::edges::Edges;
 use super::error::Rule;
 use super::inbox::{Delivery, Inbox};
 use super::store::{Slot, Store};
@@ -71,9 +71,9 @@ pub struct Outbox<M, B, R> {
     /// no message that leaves before this is one of the visit. `u64::MAX` once a rule is broken
     from: u64,
     pub(super) edges: Edges,
-    /// messages to the nodes of this thread, and all others
-    pub(super) cells: Cells<M>,
-    pub(super) away: Away<M, B>,
+    /// what is to come, of `Parallel`, and of `Sequential`
+    pub(super) cells: Cells<M, B>,
+    pub(super) queue: Option<Queue<M>>,
     pub(super) records: Vec<Entry<R>>,
     pub(super) recording: bool,
     pub(super) broken: Option<(u64, Rule)>,
@@ -99,23 +99,17 @@ pub(super) struct At {
 /// with its time, its part, and its lane there
 pub(super) type Entry<R> = (u64, Part, u32, R);
 
-#[derive(Clone)]
-pub(super) enum Away<M, B> {
-    /// `Sequential` has all in one queue, and no cells
-    Queue(Queue<M>),
-    /// per thread: messages to its nodes, with their places and bodies
-    Threads(Vec<Vec<Mail<M, B>>>),
-}
-
-pub(super) type Mail<M, B> = (u32, Delivery<M>, Option<B>);
-
 impl<M: Copy, B, R> Outbox<M, B, R> {
-    pub(super) fn new(edges: Edges, cells: Cells<M>, away: Away<M, B>) -> Outbox<M, B, R> {
+    pub(super) fn new(
+        edges: Edges,
+        cells: Cells<M, B>,
+        queue: Option<Queue<M>>,
+    ) -> Outbox<M, B, R> {
         Outbox {
             bodies: Store::default(),
             edges,
             cells,
-            away,
+            queue,
             records: Vec::new(),
             recording: false,
             broken: None,
@@ -162,17 +156,19 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             body,
             message: *message,
         };
-        if to.thread != self.cells.thread {
-            return self.leave(to, item());
-        }
+        // of `Sequential` always
         if times.1 >= edge.until {
+            if let Some(queue) = &mut self.queue {
+                return queue.push(to.place, item());
+            }
             let Some(next) = self.cells.near(to.place, times.1) else {
                 return self.cells.put_off(to.place, item());
             };
             (edge.slot, edge.until) = next;
         }
         // made where it stays, and not copied there
-        self.cells.room(to.place, edge.slot).push(item());
+        let room = self.cells.room(to.place, edge.slot, times.1);
+        room.push(item());
     }
 
     /// hands a message to the next part of the node, which gets it as if it had come there
@@ -190,21 +186,9 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         }
         // it counts once
         self.events -= 1;
-        match &mut self.away {
-            Away::Queue(queue) => queue.push(next, *delivery),
-            Away::Threads(_) => self.cells.push(next, *delivery),
-        }
-    }
-
-    /// a message to a node of another thread, or of `Sequential`
-    #[inline(never)]
-    fn leave(&mut self, to: To, item: Delivery<M>) {
-        match &mut self.away {
-            Away::Queue(queue) => queue.push(to.place, item),
-            Away::Threads(threads) => {
-                let body = item.body.map(|slot| self.bodies.take(slot));
-                threads[to.thread as usize].push((to.place, item, body));
-            }
+        match &mut self.queue {
+            Some(queue) => queue.push(next, *delivery),
+            None => self.cells.push(next, *delivery),
         }
     }
 
@@ -246,7 +230,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             broken: self.broken,
             last: self.last,
             events: self.events,
-            ..Outbox::new(self.edges.clone(), self.cells.clone(), self.away.clone())
+            ..Outbox::new(self.edges.clone(), self.cells.clone(), self.queue.clone())
         }
     }
 

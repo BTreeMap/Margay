@@ -11,7 +11,7 @@
 
 mod options;
 
-use margay::kernel::{Duration, NodeId, Sequential, Time};
+use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7::{SWIFT, swift};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::Config;
@@ -127,7 +127,7 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
     }
 
     let (inputs, nodes) = network.build()?;
-    let mut run = Sequential::new(inputs);
+    let mut run = Parallel::new(inputs, 1);
     let port: NodeId = nodes.switches[leaf.0 as usize];
     let mut until = |time: Duration| -> Result<Snapshot, Box<dyn Error>> {
         run.run(Time::ZERO + time, &mut ())?;

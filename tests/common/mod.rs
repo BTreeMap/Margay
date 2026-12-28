@@ -19,6 +19,8 @@ pub enum Source {
 pub struct Both<N: Node> {
     one: Sequential<N>,
     many: Vec<Parallel<N>>,
+    /// calls of `run`
+    runs: u32,
 }
 
 impl<N: Node + Clone> Clone for Both<N>
@@ -30,6 +32,7 @@ where
         Both {
             one: self.one.clone(),
             many: self.many.clone(),
+            runs: self.runs,
         }
     }
 }
@@ -52,6 +55,7 @@ where
                 .map(|threads| Parallel::with_checksum(inputs.clone(), threads))
                 .into(),
             one: Sequential::with_checksum(inputs),
+            runs: 0,
         }
     }
 
@@ -61,10 +65,12 @@ where
         Both {
             many: threads.iter().map(parallel).collect(),
             one: Sequential::with_checksum(inputs),
+            runs: 0,
         }
     }
 
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
+        self.runs += 1;
         let keeps = sink.keeps();
         let mut trace = Vec::new();
         let outcome = match keeps {
@@ -93,8 +99,10 @@ where
                     "on {threads} threads"
                 );
             }
-            // from here on the copy runs
-            *other = other.clone();
+            // from every second stop on the copy runs
+            if self.runs.is_multiple_of(2) {
+                *other = other.clone();
+            }
         }
         for (time, node, record) in trace {
             sink.record(time, node, record);

@@ -49,8 +49,8 @@ pub struct Segment {
     src: HostId,
     flow: u32,
     payload: u32,
-    /// on the last packet of a flow, how many it has. 0 on the others
-    packets: u32,
+    /// on the last packet of a flow, how many it has
+    packets: Option<u32>,
     /// `Transport::start` of its flow
     began: Time,
 }
@@ -148,7 +148,7 @@ impl OpenLoop {
                     src: nic.host(),
                     flow: flow.id,
                     payload,
-                    packets: if last { packets } else { 0 },
+                    packets: last.then_some(packets),
                     began,
                 },
             };
@@ -221,8 +221,8 @@ impl Transport for OpenLoop {
         } = packet.header;
         let (arrived, total) = self.received.entry((src, flow)).or_default();
         arrived.latest = nic.now();
-        if packets > 0 {
-            *total = Some(packets);
+        if packets.is_some() {
+            *total = packets;
         }
         if packet.trim.trimmed() {
             arrived.trimmed += 1;

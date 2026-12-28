@@ -96,10 +96,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 
-    // on 2 threads
+    // on 1 thread
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
-    Parallel::new(inputs, 2).run(Time::MAX, &mut trace)?;
+    Parallel::new(inputs, 1).run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {
         if let Record::Transport(tcp::Record::Done { dst, fct, .. }) = record {
             let ms = fct.as_ps() as f64 / 1e9;

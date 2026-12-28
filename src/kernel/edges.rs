@@ -25,40 +25,34 @@ pub(super) struct EdgeState {
     from: u32,
 }
 
-/// the part at the far end: its thread, its place there, and the edge's number among those
-/// that lead to its node
+/// the part at the far end: its place among those that this thread sends to, and the edge's
+/// number among those that lead to its node
 #[derive(Clone, Copy)]
 pub(super) struct To {
-    pub(super) thread: u32,
     pub(super) place: u32,
     pub(super) rank: u32,
 }
 
 impl Edges {
-    /// adds those of a node. `home`: thread and place of every part. returns where they begin
-    pub(super) fn node(&mut self, edges: &[Edge], home: &[(u32, u32)]) -> u32 {
+    /// adds those of a node. `place`: that of a part. returns where they begin
+    pub(super) fn node(&mut self, edges: &[Edge], mut place: impl FnMut(u32) -> u32) -> u32 {
         let first = self.edges.len() as u32;
-        self.edges.extend(edges.iter().map(|edge| {
-            let (thread, place) = home[edge.to as usize];
-            let rank = edge.rank;
-            EdgeState {
-                minimum: edge.minimum,
-                last: 0,
-                until: 0,
-                slot: 0,
-                to: To {
-                    thread,
-                    place,
-                    rank,
-                },
-                from: home[edge.from as usize].1,
-            }
+        self.edges.extend(edges.iter().map(|edge| EdgeState {
+            minimum: edge.minimum,
+            last: 0,
+            until: 0,
+            slot: 0,
+            to: To {
+                place: place(edge.to),
+                rank: edge.rank,
+            },
+            from: place(edge.from),
         }));
         first
     }
 
-    /// passes start anew
-    pub(super) fn restart(&mut self) {
+    /// all messages of a run have been rearranged
+    pub(super) fn forget(&mut self) {
         self.edges.iter_mut().for_each(|edge| edge.until = 0);
     }
 

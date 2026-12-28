@@ -121,16 +121,6 @@ impl<T> Wheel<T> {
         let slots = self.levels.iter().flat_map(|level| &level.slots);
         slots.flatten().map(|(_, entry)| entry)
     }
-
-    /// starts anew at pass 0, without entries
-    pub(super) fn clear(&mut self) {
-        self.pass = 0;
-        for level in &mut self.levels {
-            level.filled = 0;
-            level.first = [u64::MAX; SLOTS];
-            level.slots.iter_mut().for_each(Vec::clear);
-        }
-    }
 }
 
 #[cfg(test)]

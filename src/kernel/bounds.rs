@@ -25,8 +25,8 @@ pub(super) const END: u64 = 0x8000_0000_0000_0000;
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// after so many passes a node has got its events up to this long after `base`, that time
-/// not included, and none from it on
+/// after so many passes a node has got its events up to this time, that not included, and none
+/// from it on
 pub(super) open spec fn run(step: int, visit: Visit, passes: int) -> int {
     let past = step * passes - visit.lag;
     if past < 0 { 0 } else { past }
@@ -55,9 +55,9 @@ proof fn no_message_comes_late(
         forall|pass: int| pass >= 0 ==>
             #[trigger] in_time(bounds.step as int, from, to, delay, after, pass),
         pass >= 0,
-        bounds.base + run(bounds.step as int, from, pass) <= sent,
+        run(bounds.step as int, from, pass) <= sent,
         sent + delay <= arrives,
-        arrives < bounds.base + run(bounds.step as int, to, due + 1),
+        arrives < run(bounds.step as int, to, due + 1),
     ensures
         due >= had(pass, after),
 {
@@ -92,8 +92,6 @@ pub(super) fn is_safe(step: u64, from: Visit, to: Visit, delay: u64, after: bool
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
-    /// nothing is to come before it when the first pass begins
-    pub(super) base: u64,
     pub(super) step: u64,
     /// no `lag` is greater
     pub(super) last: u64,
@@ -107,14 +105,12 @@ impl Bounds {
         requires step >= 1,
         ensures
             bounds.is_whole(),
-            bounds.base == base,
             bounds.step == step,
             bounds.last == last,
     ))]
-    pub(super) fn new(base: u64, step: u64, last: u64) -> Bounds {
+    pub(super) fn new(step: u64, last: u64) -> Bounds {
         let inverse = u64::MAX / step;
         Bounds {
-            base,
             step,
             last,
             inverse,
@@ -125,18 +121,18 @@ impl Bounds {
     #[cfg_attr(verus_keep_ghost, verus_spec(pass =>
         requires
             self.is_whole(),
-            self.base <= time < END,
+            time < END,
             lag < END,
         ensures
             forall|visit: Visit| visit.lag == lag ==> {
-                &&& self.base + #[trigger] run(self.step as int, visit, pass as int) <= time
-                &&& time < self.base + run(self.step as int, visit, pass + 1)
+                &&& #[trigger] run(self.step as int, visit, pass as int) <= time
+                &&& time < run(self.step as int, visit, pass + 1)
             },
     ))]
     #[inline(always)]
     pub(super) fn pass_of(&self, lag: u64, time: u64) -> u64 {
         // `beyond / step` for every message: 2 products take less time than a division
-        let beyond = time - self.base + lag;
+        let beyond = time + lag;
         #[cfg(verus_keep_ghost)]
         proof! {
             product_fits(beyond, self.inverse);
@@ -153,15 +149,15 @@ impl Bounds {
     /// up to when `pass` takes a node, that time not included, if one adds `Visit::lag`
     #[cfg_attr(verus_keep_ghost, verus_spec(end =>
         ensures
-            end == capped(self.base + self.step * (pass + 1)),
-            forall|visit: Visit| self.base + self.step * (pass + 1) >= self.base + visit.lag ==>
-                self.base + #[trigger] run(self.step as int, visit, pass + 1) + visit.lag
-                    == self.base + self.step * (pass + 1),
+            end == capped(self.step * (pass + 1)),
+            forall|visit: Visit| self.step * (pass + 1) >= visit.lag ==>
+                #[trigger] run(self.step as int, visit, pass + 1) + visit.lag
+                    == self.step * (pass + 1),
     ))]
     pub(super) fn end(&self, pass: u64) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof! { no_overflow(self.step, pass); }
-        cap(self.base as u128 + self.step as u128 * (pass as u128 + 1))
+        cap(self.step as u128 * (pass as u128 + 1))
     }
 
     /// `pass`, to be in progress
@@ -169,11 +165,7 @@ impl Bounds {
         ensures now.is_of(*self), now.pass == pass,
     ))]
     pub(super) fn now(&self, pass: u64) -> Now {
-        let begin = if pass == 0 {
-            self.base
-        } else {
-            self.end(pass - 1)
-        };
+        let begin = if pass == 0 { 0 } else { self.end(pass - 1) };
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.step * 0 == 0) by (nonlinear_arith);
@@ -188,14 +180,13 @@ impl Bounds {
     /// the last time that every node has run to after `pass`
     #[cfg_attr(verus_keep_ghost, verus_spec(covered =>
         ensures covered is Some ==> forall|visit: Visit| visit.lag <= self.last ==>
-            covered->0 < self.base + #[trigger] run(self.step as int, visit, pass + 1),
+            covered->0 < #[trigger] run(self.step as int, visit, pass + 1),
     ))]
     pub(super) fn covered(&self, pass: u64) -> Option<u64> {
         #[cfg(verus_keep_ghost)]
         proof! { no_overflow(self.step, pass); }
-        let end = self.base as u128 + self.step as u128 * (pass as u128 + 1);
-        let past = self.base as u128 + self.last as u128;
-        if end <= past {
+        let end = self.step as u128 * (pass as u128 + 1);
+        if end <= self.last as u128 {
             None
         } else {
             Some(cap(end - self.last as u128 - 1))
@@ -219,25 +210,20 @@ impl Now {
         with Ghost(bounds): Ghost<Bounds>, Ghost(visit): Ghost<Visit>
         requires
             self.is_of(bounds),
-            base == bounds.base,
             lag < END,
             visit.lag == lag,
             run(bounds.step as int, visit, self.pass + 1) > 0,
-            base + run(bounds.step as int, visit, self.pass as int) < END,
+            run(bounds.step as int, visit, self.pass as int) < END,
         ensures
-            window.0 == base + run(bounds.step as int, visit, self.pass as int),
+            window.0 == run(bounds.step as int, visit, self.pass as int),
             window.1 < END,
-            window.1 + 1 == base + run(bounds.step as int, visit, self.pass + 1)
-                || window.1 + 1 == END < base + run(bounds.step as int, visit, self.pass + 1),
+            window.1 + 1 == run(bounds.step as int, visit, self.pass + 1)
+                || window.1 + 1 == END < run(bounds.step as int, visit, self.pass + 1),
     ))]
     #[inline(always)]
-    pub(super) fn window(&self, base: u64, lag: u64) -> (u64, u64) {
+    pub(super) fn window(&self, lag: u64) -> (u64, u64) {
         let end = self.end - lag;
-        let from = if self.begin > lag && self.begin - lag > base {
-            self.begin - lag
-        } else {
-            base
-        };
+        let from = self.begin.saturating_sub(lag);
         (from, if end > END { END - 1 } else { end - 1 })
     }
 }
@@ -253,8 +239,8 @@ impl Bounds {
 
 impl Now {
     pub(super) open spec fn is_of(self, bounds: Bounds) -> bool {
-        &&& self.begin == capped(bounds.base + bounds.step * self.pass)
-        &&& self.end == capped(bounds.base + bounds.step * (self.pass + 1))
+        &&& self.begin == capped(bounds.step * self.pass)
+        &&& self.end == capped(bounds.step * (self.pass + 1))
     }
 }
 
@@ -375,25 +361,23 @@ mod tests {
 
     #[test]
     fn every_time_is_in_one_pass() {
-        for (step, lag, base) in
-            (1..6).flat_map(|step| (0..9).flat_map(move |lag| [(step, lag, 0), (step, lag, 5)]))
-        {
+        for (step, lag) in (1..6).flat_map(|step| (0..9).map(move |lag| (step, lag))) {
             let visit = Visit { phase: 0, lag };
-            let bounds = Bounds::new(base, step, 8);
-            for time in base..base + 60 {
+            let bounds = Bounds::new(step, 8);
+            for time in 0..60 {
                 let pass = bounds.pass_of(lag, time);
-                let ends = [pass, pass + 1].map(|passes| base + run(step, visit, passes));
+                let ends = [pass, pass + 1].map(|passes| run(step, visit, passes));
                 assert!((ends[0]..ends[1]).contains(&time));
                 assert!(time + lag < bounds.end(pass));
                 assert!(pass == 0 || time + lag >= bounds.end(pass - 1));
-                assert_eq!(bounds.now(pass).window(base, lag), (ends[0], ends[1] - 1));
+                assert_eq!(bounds.now(pass).window(lag), (ends[0], ends[1] - 1));
                 if let Some(covered) = bounds.covered(pass) {
                     let last = Visit { phase: 0, lag: 8 };
-                    assert_eq!(covered + 1, base + run(step, last, pass + 1));
+                    assert_eq!(covered + 1, run(step, last, pass + 1));
                 }
             }
         }
-        let far = Bounds::new(0, 1 << 40, 0);
+        let far = Bounds::new(1 << 40, 0);
         assert_eq!(far.end(1 << 40), u64::MAX);
         assert_eq!(far.covered(1 << 40), Some(u64::MAX));
     }
@@ -406,13 +390,9 @@ mod tests {
             .flat_map(|step| times.map(|time| times.map(|lag| (*step, time, lag))))
             .flatten()
         {
-            assert_eq!(
-                Bounds::new(0, step, 0).pass_of(lag, time),
-                (time + lag) / step
-            );
+            assert_eq!(Bounds::new(step, 0).pass_of(lag, time), (time + lag) / step);
         }
-        let (last, late) = (Bounds::new(0, END - 1, 0), Bounds::new(END - 1, 5, 0));
-        assert_eq!(last.now(1).window(0, 7), (END - 8, END - 1));
-        assert_eq!(late.now(0).window(END - 1, 3), (END - 1, END - 1));
+        let last = Bounds::new(END - 1, 0);
+        assert_eq!(last.now(1).window(7), (END - 8, END - 1));
     }
 }

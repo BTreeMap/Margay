@@ -19,7 +19,7 @@ pub struct Inbox<'a, M, I> {
     inputs: &'a mut VecDeque<(u64, I)>,
     /// time of the next that is due
     input: u64,
-    items: &'a mut [Delivery<M>],
+    items: Items<'a, M>,
     /// as many as lead to the node
     edges: u32,
     order: &'a mut Order,
@@ -28,6 +28,62 @@ pub struct Inbox<'a, M, I> {
     /// messages taken, and the time of the next in order
     taken: usize,
     next: u64,
+}
+
+/// the messages of a visit. each has a place: that among `own`, or `1 << shift` and more for
+/// what another thread sent
+pub(super) struct Items<'a, M> {
+    own: &'a mut [Delivery<M>],
+    others: &'a mut [Vec<Delivery<M>>],
+    count: usize,
+    shift: u32,
+}
+
+impl<'a, M> Items<'a, M> {
+    #[inline(always)]
+    pub(super) fn new(
+        own: &'a mut [Delivery<M>],
+        others: &'a mut [Vec<Delivery<M>>],
+    ) -> Items<'a, M> {
+        let (mut count, mut most) = (own.len(), own.len());
+        for items in &*others {
+            count += items.len();
+            most = most.max(items.len());
+        }
+        Items {
+            own,
+            others,
+            count,
+            shift: bits(most as u64),
+        }
+    }
+
+    /// more than any place
+    fn places(&self) -> u64 {
+        match self.others.len() as u64 {
+            0 => self.count as u64,
+            others => (others + 1) << self.shift,
+        }
+    }
+
+    #[inline(always)]
+    fn at(&self, place: usize) -> &Delivery<M> {
+        match self.own.get(place) {
+            Some(item) => item,
+            None => self.other(place),
+        }
+    }
+
+    #[inline(never)]
+    fn other(&self, place: usize) -> &Delivery<M> {
+        let (items, place) = (place >> self.shift, place & ((1 << self.shift) - 1));
+        &self.others[items - 1][place]
+    }
+
+    /// in the order of their places
+    fn iter(&self) -> impl Iterator<Item = &Delivery<M>> {
+        self.own.iter().chain(self.others.iter().flatten())
+    }
 }
 
 /// the order in which a node gets its messages. kept from visit to visit for its memory
@@ -68,9 +124,9 @@ struct Key {
 }
 
 impl Key {
-    /// none if the times are too far apart for 64 bits
-    fn new((from, until): (u64, u64), edges: u32, items: usize) -> Option<Key> {
-        let (edge, place) = (bits(edges.into()), bits(items as u64));
+    /// none if the times are too far apart for 64 bits. `places`: none is higher
+    fn new((from, until): (u64, u64), edges: u32, places: u64) -> Option<Key> {
+        let (edge, place) = (bits(edges.into()), bits(places));
         let key = Key {
             from,
             bits: bits(until - from) + edge + place,
@@ -105,7 +161,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         part: u32,
         (from, until): (u64, u64),
         (inputs, input): (&'a mut VecDeque<(u64, I)>, u64),
-        (items, edges): (&'a mut [Delivery<M>], u32),
+        (items, edges): (Items<'a, M>, u32),
         order: &'a mut Order,
     ) -> Inbox<'a, M, I> {
         Inbox {
@@ -114,8 +170,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             until,
             input: if input <= until { input } else { END },
             inputs,
-            plain: items.len() < 2 || edges < 2,
-            next: if items.is_empty() { END } else { from },
+            plain: items.others.is_empty() && (items.count < 2 || edges < 2),
+            next: if items.count == 0 { END } else { from },
             items,
             edges,
             order,
@@ -157,22 +213,33 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         if !self.plain {
             self.make_keys();
         }
-        self.next = self.peek().map_or(END, |at| self.items[at].time.as_ps());
+        self.next = self.peek().map_or(END, |at| self.items.at(at).time.as_ps());
     }
 
     fn make_keys(&mut self) {
         let Order { keys, places, .. } = &mut *self.order;
         keys.clear();
-        match Key::new((self.from, self.until), self.edges, self.items.len()) {
+        match Key::new((self.from, self.until), self.edges, self.items.places()) {
             Some(key) => {
-                keys.extend((0..).zip(&*self.items).map(|(at, item)| key.of(at, item)));
+                let of = |(at, item)| key.of(at, item);
+                keys.extend((0..).zip(&*self.items.own).map(of));
+                for (nth, others) in (1u64..).zip(&*self.items.others) {
+                    keys.extend((nth << self.items.shift..).zip(others).map(of));
+                }
                 *places = key.places();
                 keys.sort_unstable();
             }
             None => {
                 // places in order, which are keys as well
-                let mut by_time: Vec<_> = (0..self.items.len()).collect();
-                by_time.sort_by_key(|at| (self.items[*at].time, self.items[*at].from));
+                let own = 0..self.items.own.len();
+                let others = (1usize..)
+                    .zip(&*self.items.others)
+                    .flat_map(|(nth, items)| {
+                        let first = nth << self.items.shift;
+                        first..first + items.len()
+                    });
+                let mut by_time: Vec<_> = own.chain(others).collect();
+                by_time.sort_by_key(|at| (self.items.at(*at).time, self.items.at(*at).from));
                 let bits = u64::BITS / 2;
                 keys.extend(
                     (0..)
@@ -187,7 +254,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// place of the next message
     #[inline(always)]
     fn peek(&self) -> Option<usize> {
-        (self.taken < self.items.len()).then(|| match self.plain {
+        (self.taken < self.items.count).then(|| match self.plain {
             true => self.taken,
             false => (self.order.keys[self.taken] & self.order.places) as usize,
         })
@@ -203,8 +270,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     pub fn message(&mut self) -> Option<&Delivery<M>> {
         let at = self.peek()?;
         self.taken += 1;
-        self.next = self.peek().map_or(END, |at| self.items[at].time.as_ps());
-        Some(&self.items[at])
+        self.next = self.peek().map_or(END, |at| self.items.at(at).time.as_ps());
+        Some(self.items.at(at))
     }
 
     /// all of the visit, in no order
@@ -215,7 +282,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// whether it can `divide`: messages alone are due, and their times are not far apart
     #[inline(always)]
     pub fn can_divide(&self, groups: u32) -> bool {
-        let key = Key::new((self.from, self.until), self.edges, self.items.len());
+        let key = Key::new((self.from, self.until), self.edges, self.items.places());
         let fits = |key: Key| key.bits + bits(groups.into()) <= u64::BITS;
         self.input == END && key.is_some_and(fits)
     }
@@ -226,8 +293,9 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     #[inline(always)]
     pub fn divide(&mut self, groups: u32, mut which: impl FnMut(InEdge, &mut M) -> u32) {
         const MANY: usize = 12;
-        let count = self.items.len();
-        let key = Key::new((self.from, self.until), self.edges, count).expect("`can_divide`");
+        let count = self.items.count;
+        let key = Key::new((self.from, self.until), self.edges, self.items.places());
+        let key = key.expect("`can_divide`");
         let Order {
             keys,
             places,
@@ -243,14 +311,19 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         busy.clear();
         busy.resize(groups.div_ceil(u64::BITS) as usize, 0);
         unsorted.clear();
-        unsorted.extend((0..).zip(&mut *self.items).map(|(at, item)| {
-            let group = which(item.from, &mut item.message);
-            match is_many {
-                true => ends[group as usize] += 1,
-                false => busy[group as usize / 64] |= 1 << (group % 64),
-            }
-            u64::from(group) << key.bits | key.of(at, item)
-        }));
+        let (mut nth, mut others) = (0u64, self.items.others.iter_mut());
+        let mut next = Some(&mut *self.items.own);
+        while let Some(items) = next {
+            unsorted.extend((nth << self.items.shift..).zip(items).map(|(at, item)| {
+                let group = which(item.from, &mut item.message);
+                match is_many {
+                    true => ends[group as usize] += 1,
+                    false => busy[group as usize / 64] |= 1 << (group % 64),
+                }
+                u64::from(group) << key.bits | key.of(at, item)
+            }));
+            (nth, next) = (nth + 1, others.next().map(|items| &mut items[..]));
+        }
         if !is_many {
             unsorted.sort_unstable();
             return std::mem::swap(keys, unsorted);
@@ -302,13 +375,13 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             keys
         };
         self.taken += keys.len();
-        let (items, places) = (&*self.items, *places);
-        (keys.iter()).map(move |key| &items[(key & places) as usize])
+        let (items, places) = (&self.items, *places);
+        (keys.iter()).map(move |key| items.at((key & places) as usize))
     }
 
     /// nothing is left that is due
     pub(super) fn is_empty(&self) -> bool {
-        self.taken == self.items.len() && self.next_input() == Time::MAX
+        self.taken == self.items.count && self.next_input() == Time::MAX
     }
 
     /// before the node has got any: how many inputs and messages there are, and the time of
@@ -331,13 +404,13 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         let last = self.items.iter().map(|item| item.time.as_ps()).max();
         if let Some(checksums) = checksums {
             self.sort();
-            let messages = (0..self.items.len()).map(|taken| {
+            let messages = (0..self.items.count).map(|taken| {
                 self.taken = taken;
                 self.peek().expect("one of them")
             });
             let messages: Vec<usize> = messages.collect();
             self.taken = 0;
-            let mut messages = messages.iter().map(|at| &self.items[*at]).peekable();
+            let mut messages = messages.iter().map(|at| self.items.at(*at)).peekable();
             for (time, input) in self.inputs.iter().take(due) {
                 while let Some(item) = messages.next_if(|item| item.time.as_ps() < *time) {
                     checksums.message(place, item, bodies);
@@ -347,7 +420,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             messages.for_each(|item| checksums.message(place, item, bodies));
         }
         (
-            (due + self.items.len()) as u64,
+            (due + self.items.count) as u64,
             last.unwrap_or(0).max(input),
         )
     }

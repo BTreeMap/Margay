@@ -1,23 +1,23 @@
 //! the run of `Sequential`, fast, on one thread or several. it goes through the nodes in
 //! passes (`plan`): a visit gives a node all that it is sure to have for some time, so its
 //! state is in the cache for many events, and no queue holds the events of all nodes. threads
-//! exchange messages between the phases of a pass
+//! meet at the beginning of each phase of a pass, and hand over the lists of messages that are
+//! due in it
 
-use super::bounds::END;
+use super::bounds::{Bounds, END};
 use super::calendar::Calendar;
-use super::cells::{Cells, NEVER};
+use super::cells::{Cells, NEVER, Packed, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
-use super::inbox::{Inbox, Order as InOrder};
+use super::inbox::{Inbox, Items, Order as InOrder};
 use super::inputs::{Inputs, instant, own_parts};
-use super::node::{At, Away, Entry, Mail, Node, NodeId, Outbox, OutboxOf, Part};
+use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
 use super::trace::Sink;
-use std::collections::VecDeque;
-use std::mem;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -39,6 +39,9 @@ struct Crew<N: Node> {
     nodes: Vec<N>,
     /// by place
     seats: Vec<Seat<N>>,
+    /// the parts of other threads that these send to, by place, where those of this one end:
+    /// thread and place there
+    away: Vec<(u32, u32)>,
     out: OutboxOf<N>,
     checksums: Option<Checksums>,
     /// for its memory
@@ -71,16 +74,28 @@ impl<N: Node> Seat<N> {
     }
 }
 
-/// how far a run has come: the pass to do, and the last time that counts, which is that of
-/// the first violation if there is one
+/// how far a run has come, the same for all threads: the pass to do, none if it is over, and
+/// the last time that counts, which is that of the first violation if there is one
 #[derive(Clone, Copy)]
 struct Turn {
-    pass: u64,
+    pass: Option<u64>,
     until: u64,
-    over: bool,
 }
 
-/// what the threads found in a pass
+impl Turn {
+    /// what follows the reports of all threads
+    fn next<N: Node>(self, bounds: Bounds, report: &mut Report<N>) -> Turn {
+        let until = (report.broken).map_or(self.until, |(time, ..)| self.until.min(time));
+        let is_due =
+            |pass: &u64| pass.checked_sub(1).and_then(|last| bounds.covered(last)) < Some(until);
+        Turn {
+            pass: report.soonest.take().filter(is_due),
+            until,
+        }
+    }
+}
+
+/// what the threads found, up to some pass
 struct Report<N: Node> {
     /// the next pass that has a visit
     soonest: Option<u64>,
@@ -131,20 +146,27 @@ impl<N: Node> Parallel<N> {
         let mut own: Vec<Option<(u32, u32)>> = vec![None; count];
         let crew = |thread: u32| {
             let (mut edges, mut here, mut seats) = (Edges::default(), Vec::new(), Vec::new());
-            let (mut order, mut far) = (Vec::new(), Vec::new());
-            let is_here = |part: &&u32| home[**part as usize].0 == thread;
-            for part in by_place.iter().filter(is_here) {
+            let is_here = |part: &u32| home[*part as usize].0 == thread;
+            let parts: Vec<u32> = by_place.iter().copied().filter(is_here).collect();
+            // those of this thread, and then those of others that they send to
+            let (mut known, mut places) = (parts.clone(), BTreeMap::new());
+            let mut place = |part: u32| match home[part as usize] {
+                (at, place) if at == thread => place,
+                _ => *places.entry(part).or_insert_with(|| {
+                    known.push(part);
+                    known.len() as u32 - 1
+                }),
+            };
+            for part in &parts {
                 let (at, this) = (*part as usize, sealed.parts[*part as usize]);
                 let node = this.node.0 as usize;
                 let (place, own) = *own[node].get_or_insert_with(|| {
                     here.extend(nodes[node].take());
                     (
                         here.len() as u32 - 1,
-                        edges.node(sealed.edges(this.node), &home),
+                        edges.node(sealed.edges(this.node), &mut place),
                     )
                 });
-                order.push(visits[at]);
-                far.push(ahead[at]);
                 seats.push(Seat {
                     node: place,
                     fan_in: sealed.fan_in[node],
@@ -158,14 +180,17 @@ impl<N: Node> Parallel<N> {
                     input: NEVER,
                 });
             }
-            let calendar = Calendar::new((step, last), phases, order);
-            let cells = Cells::new(thread, calendar, &far);
-            let away = Away::Threads((0..threads).map(|_| Vec::new()).collect());
+            let order = known.iter().map(|part| visits[*part as usize]);
+            let calendar = Calendar::new((step, last), phases, order.collect());
+            let ahead: Vec<u64> = known.iter().map(|part| ahead[*part as usize]).collect();
+            let cells = Cells::new(parts.len() as u32, calendar, &ahead);
+            let away = known[parts.len()..].iter();
             Crew {
                 nodes: here,
                 checksums: checksum.then(|| Checksums::new(seats.len())),
                 seats,
-                out: Outbox::new(edges, cells, away),
+                away: away.map(|part| home[*part as usize]).collect(),
+                out: Outbox::new(edges, cells, None),
                 order: InOrder::default(),
                 broken: None,
             }
@@ -228,10 +253,20 @@ impl<N: Node> Parallel<N> {
             return Err(InputError::Past(time));
         }
         let time = instant(time)?;
+        if self.crews[thread as usize].out.cells.is_early(place, time) {
+            self.rearrange(time);
+        }
         let crew = &mut self.crews[thread as usize];
         crew.seats[place as usize].expect(time, input);
         crew.out.cells.expect(place, time);
         Ok(())
+    }
+
+    /// the passes of all threads begin with that of `first` again
+    fn rearrange(&mut self, first: u64) {
+        for crew in &mut self.crews {
+            crew.out.cells.rearrange(first, &mut crew.out.edges);
+        }
     }
 
     /// time of the last event
@@ -277,7 +312,7 @@ impl<N: Node> Parallel<N> {
         self.crews.len()
     }
 
-    /// parts of a pass, between which threads exchange messages
+    /// parts of a pass. threads meet at the beginning of each
     pub fn phases(&self) -> usize {
         self.phases
     }
@@ -304,23 +339,29 @@ where
         let Some(first) = self.next_event().filter(|first| *first <= until) else {
             return Ok(());
         };
-        for crew in &mut self.crews {
-            crew.out.recording = sink.keeps();
-            crew.out.cells.restart(first.as_ps());
-            crew.out.edges.restart();
-        }
-        let turn = Turn {
-            pass: 0,
+        let mut turn = Turn {
+            pass: None,
             until: until.as_ps().min(END - 1),
-            over: false,
         };
+        for crew in &mut self.crews {
+            let out = &mut crew.out;
+            out.recording = sink.keeps();
+            let pass = out.cells.go_on(first.as_ps());
+            turn.pass = turn.pass.into_iter().chain(pass).min();
+        }
         let mut report = Report::new();
         match &mut self.crews[..] {
             [crew] => crew.alone(turn, self.phases, &mut report, sink),
             crews => together(crews, turn, self.phases, &mut report, sink),
         }
+        let mut first = None;
         for crew in &mut self.crews {
             report.records.append(&mut crew.out.records);
+            let least = crew.out.cells.stop(&mut crew.out.bodies);
+            first = first.into_iter().chain(least).min();
+        }
+        if let Some(first) = first {
+            self.rearrange(first);
         }
         report.write(sink);
         self.stopped = report.broken.map(|(time, part, rule)| Violation {
@@ -346,6 +387,7 @@ where
         let crew = |crew: &Crew<N>| Crew {
             nodes: crew.nodes.clone(),
             seats: crew.seats.iter().map(seat).collect(),
+            away: crew.away.clone(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
             order: InOrder::default(),
@@ -375,84 +417,91 @@ impl<N: Node> Crew<N> {
         report: &mut Report<N>,
         sink: &mut impl Sink<N::Record>,
     ) {
-        while !turn.over {
-            self.out.cells.turn(turn.pass);
+        while let Some(pass) = turn.pass {
+            self.out.cells.turn(pass);
             for phase in 0..phases as u32 {
-                self.visit_all(phase, turn);
+                self.visit_all(phase, turn.until);
             }
-            self.report(turn, report);
-            turn = self.next(turn, report);
+            self.report(pass + 1, report);
+            turn = turn.next(self.out.cells.calendar.bounds, report);
             report.write(sink);
         }
     }
 
-    /// one of several threads. thread 0 decides what follows each pass
+    /// one of several threads. they meet at the beginning of each phase. `ready`: called when
+    /// all have done a pass
     fn beside(
         &mut self,
         thread: usize,
         phases: usize,
         shared: &Shared<N>,
-        mut decide: impl FnMut(&mut Crew<N>, Turn, &mut Report<N>) -> Turn,
+        mut ready: impl FnMut(&mut Report<N>),
     ) {
         let _lost = Lost(&shared.barrier);
+        let bounds = self.out.cells.calendar.bounds;
+        let (mut pass, mut round) = (shared.turn().pass.unwrap_or(0), 0);
         loop {
-            let turn = *lock(&shared.turn);
-            if turn.over {
-                return;
-            }
-            self.out.cells.turn(turn.pass);
-            for phase in 0..phases as u32 {
-                self.visit_all(phase, turn);
-                self.post(thread, shared);
-                if !shared.barrier.wait() {
-                    return;
-                }
-                self.collect(thread, shared);
-            }
-            self.report(turn, &mut lock(&shared.report));
-            if !shared.barrier.wait() {
+            self.out.cells.turn(pass);
+            self.report(pass, &mut lock(&shared.report));
+            self.post((round, 0), thread, shared);
+            if !shared.barrier.wait(|| shared.decide(bounds)) {
                 return;
             }
             if thread == 0 {
-                let next = decide(self, turn, &mut lock(&shared.report));
-                *lock(&shared.turn) = next;
+                ready(&mut lock(&shared.ready));
             }
-            if !shared.barrier.wait() {
-                return;
+            self.collect(round, thread, shared);
+            round += 1;
+            let turn = shared.turn();
+            match turn.pass {
+                Some(next) if next == pass => (),
+                // nothing is due before, and nobody has posted anything
+                Some(next) => {
+                    pass = next;
+                    continue;
+                }
+                // what was posted is for a later run
+                None => return,
             }
+            self.visit_all(0, turn.until);
+            for phase in 1..phases as u32 {
+                self.post((round, phase), thread, shared);
+                if !shared.barrier.wait(|| ()) {
+                    return;
+                }
+                self.collect(round, thread, shared);
+                round += 1;
+                self.visit_all(phase, turn.until);
+            }
+            pass += 1;
         }
     }
 
-    /// hands over the messages for nodes of other threads
-    fn post(&mut self, thread: usize, shared: &Shared<N>) {
-        let Away::Threads(threads) = &mut self.out.away else {
-            return;
-        };
-        let away = threads.iter_mut().enumerate();
-        for (to, messages) in away.filter(|(_, messages)| !messages.is_empty()) {
-            let mut mail = lock(&shared.mail[to * shared.threads + thread]);
-            match mail.is_empty() {
-                true => mem::swap(&mut *mail, messages),
-                false => mail.append(messages),
-            }
+    /// hands over what other threads need for this phase
+    fn post(&mut self, (round, phase): (usize, u32), thread: usize, shared: &Shared<N>) {
+        let mut from = 0;
+        let Outbox { cells, bodies, .. } = &mut self.out;
+        while let Some((place, packed)) = cells.hand_over(phase, from, bodies) {
+            from = place + 1;
+            let (to, there) = self.away[place as usize - self.seats.len()];
+            lock(shared.mail(round, (thread, to as usize))).push((there, packed));
         }
     }
 
     /// takes in what other threads have posted for this one
-    fn collect(&mut self, thread: usize, shared: &Shared<N>) {
-        for mail in &shared.mail[thread * shared.threads..][..shared.threads] {
-            for (place, mut item, body) in lock(mail).drain(..) {
-                item.body = body.map(|body| self.out.bodies.put(body));
-                self.out.cells.push(place, item);
+    fn collect(&mut self, round: usize, thread: usize, shared: &Shared<N>) {
+        for from in 0..shared.threads {
+            for (place, packed) in lock(shared.mail(round, (from, thread))).drain(..) {
+                self.out.cells.take_over(place, packed);
             }
         }
     }
 
-    fn visit_all(&mut self, phase: u32, turn: Turn) {
+    fn visit_all(&mut self, phase: u32, until: u64) {
         let mut from = 0;
         while let Some(place) = self.out.cells.calendar.visit(phase, from) {
             from = place + 1;
-            self.visit(place, turn.until);
+            self.visit(place, until);
         }
     }
 
@@ -466,14 +515,20 @@ impl<N: Node> Crew<N> {
             checksums,
             order,
             broken,
+            ..
         } = self;
         let at = place as usize;
         let seat = &mut seats[at];
-        let Some(((from, limit), mut items)) = out.cells.open(place, until) else {
+        let Some(visit) = out.cells.open(place, until, &mut out.bodies) else {
             return;
         };
-        let (inputs, given) = (&mut seat.inputs, (&mut items[..], seat.fan_in));
-        let (part, times) = (seat.at.part.number, (from, limit));
+        let Visit {
+            times: (from, limit),
+            mut items,
+            mut others,
+        } = visit;
+        let given = (Items::new(&mut items, &mut others), seat.fan_in);
+        let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);
@@ -493,32 +548,20 @@ impl<N: Node> Crew<N> {
         if seat.input <= limit {
             seat.input = seat.inputs.front().map_or(NEVER, |(time, _)| *time);
         }
-        out.cells.close(place, next.min(seat.input), items);
+        (out.cells).close(place, next.min(seat.input), items, others);
     }
 
-    /// adds what this thread found in the pass
-    fn report(&mut self, turn: Turn, report: &mut Report<N>) {
+    /// adds what this thread found in the passes before `pass`, and the first that it has
+    /// something to do in from there on
+    fn report(&mut self, pass: u64, report: &mut Report<N>) {
         let cells = &self.out.cells;
-        let covered = cells.calendar.bounds.covered(turn.pass);
-        let soonest = cells.soonest(turn.pass + 1);
+        let soonest = cells.soonest(pass);
         report.soonest = report.soonest.into_iter().chain(soonest).min();
         report.broken = first(report.broken, self.broken);
-        if let Some(covered) = covered {
+        let bounds = cells.calendar.bounds;
+        if let Some(covered) = pass.checked_sub(1).and_then(|last| bounds.covered(last)) {
             let passed = |entry: &mut Entry<N::Record>| entry.0 <= covered;
             (report.records).extend(self.out.records.extract_if(.., passed));
-        }
-    }
-
-    /// what follows the pass, from the reports of all threads
-    fn next(&mut self, turn: Turn, report: &mut Report<N>) -> Turn {
-        let bounds = self.out.cells.calendar.bounds;
-        let until = (report.broken).map_or(turn.until, |(time, ..)| turn.until.min(time));
-        let soonest = report.soonest.take();
-        let next = soonest.filter(|pass| bounds.covered(pass - 1) < Some(until));
-        Turn {
-            pass: next.unwrap_or(turn.pass),
-            until,
-            over: next.is_none(),
         }
     }
 }
@@ -553,15 +596,46 @@ impl<N: Node> Report<N> {
     }
 }
 
-type MailOf<N> = Vec<Mail<<N as Node>::Message, <N as Node>::Body>>;
+/// from one thread to another: messages for parts there, by place
+type Mail<N> = Mutex<Vec<(u32, Packed<<N as Node>::Message, <N as Node>::Body>)>>;
 
 struct Shared<N: Node> {
     threads: usize,
     barrier: Barrier,
-    /// from thread `f` to thread `t`: `mail[t * threads + f]`
-    mail: Vec<Mutex<MailOf<N>>>,
-    turn: Mutex<Turn>,
+    /// for rounds with an even number and the others: a thread may post for the next while
+    /// another collects
+    mail: [Vec<Mail<N>>; 2],
+    /// `Turn`, with `u64::MAX` for none
+    pass: AtomicU64,
+    until: AtomicU64,
+    /// of the passes done by all, and by some
+    ready: Mutex<Report<N>>,
     report: Mutex<Report<N>>,
+}
+
+impl<N: Node> Shared<N> {
+    fn mail(&self, round: usize, (from, to): (usize, usize)) -> &Mail<N> {
+        &self.mail[round % 2][to * self.threads + from]
+    }
+
+    fn turn(&self) -> Turn {
+        let pass = self.pass.load(Ordering::Relaxed);
+        Turn {
+            pass: (pass < u64::MAX).then_some(pass),
+            until: self.until.load(Ordering::Relaxed),
+        }
+    }
+
+    /// every thread has reported and waits
+    fn decide(&self, bounds: Bounds) {
+        let report = &mut *lock(&self.report);
+        let turn = self.turn().next(bounds, report);
+        (self.pass).store(turn.pass.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.until.store(turn.until, Ordering::Relaxed);
+        let mut ready = lock(&self.ready);
+        ready.broken = report.broken;
+        ready.records.append(&mut report.records);
+    }
 }
 
 /// a thread for each crew. this one has the first
@@ -579,33 +653,26 @@ fn together<N>(
     N::Record: Send,
 {
     let threads = crews.len();
+    let mail = |_| Mutex::new(Vec::new());
     let shared = Shared {
         threads,
         barrier: Barrier::new(threads),
-        mail: (0..threads * threads)
-            .map(|_| Mutex::new(Vec::new()))
-            .collect(),
-        turn: Mutex::new(turn),
+        mail: std::array::from_fn(|_| (0..threads * threads).map(mail).collect()),
+        pass: AtomicU64::new(turn.pass.unwrap_or(u64::MAX)),
+        until: AtomicU64::new(turn.until),
+        ready: Mutex::new(Report::new()),
         report: Mutex::new(Report::new()),
     };
     thread::scope(|scope| {
         let (first, others) = crews.split_first_mut().expect("two crews or more");
         for (thread, crew) in (1..).zip(others) {
             let shared = &shared;
-            scope.spawn(move || {
-                crew.beside(thread, phases, shared, |_, turn, _| turn);
-            });
+            scope.spawn(move || crew.beside(thread, phases, shared, |_| ()));
         }
-        first.beside(0, phases, &shared, |crew, turn, report| {
-            let next = crew.next(turn, report);
-            report.write(sink);
-            next
-        });
+        first.beside(0, phases, &shared, |ready| ready.write(sink));
     });
-    *report = shared
-        .report
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+    let ready = shared.ready.into_inner();
+    *report = ready.unwrap_or_else(PoisonError::into_inner);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -631,10 +698,12 @@ impl Barrier {
         }
     }
 
-    /// returns once every thread has called it. false if one will not
-    fn wait(&self) -> bool {
+    /// returns once every thread has called it. the last runs `meanwhile` before any goes on.
+    /// false if one will not come
+    fn wait(&self, meanwhile: impl FnOnce()) -> bool {
         let round = self.round.load(Ordering::Acquire);
         if self.here.fetch_add(1, Ordering::AcqRel) + 1 == self.threads {
+            meanwhile();
             self.here.store(0, Ordering::Relaxed);
             self.round.store(round.wrapping_add(1), Ordering::Release);
         }
