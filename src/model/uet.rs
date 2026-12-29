@@ -21,7 +21,7 @@ use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::peers::Peers;
-use super::psn::PsnSet;
+use super::psn::{PsnSet, nearest};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
@@ -47,6 +47,8 @@ pub struct Config {
     pub spraying: Spraying,
     /// EVs a sender uses at a time on each plane
     pub evs: u16,
+    /// PSN of the first packet of a PDC, the same at all hosts. the standard has a random one
+    pub start_psn: u32,
     /// a receiver ACKs once this many bytes have arrived since its last ACK
     pub ack_gen_trigger: u32,
     /// and counts a packet for at least this many
@@ -74,7 +76,8 @@ pub struct EarlyLoss {
 }
 
 /// header of a PDS packet. `src` is the host that sent it, and names the PDC with the host
-/// it is for. a PSN counts the packets of a PDC from 0
+/// it is for. a PSN counts the packets of a PDC from `Config::start_psn` on, and goes on from 0
+/// after 2^32 - 1
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Pds {
@@ -250,16 +253,16 @@ struct Sender {
     begun: usize,
     acked: PsnSet,
     /// lowest PSN not acknowledged: the packet of `sent[0]`
-    una: u32,
+    una: u64,
     /// the packets from `una` on that were sent
     sent: VecDeque<Sent>,
     /// to send again, lowest first
-    rtx: BTreeSet<u32>,
+    rtx: BTreeSet<u64>,
     /// of the packets that left once the lowest PSN that may be in flight. they left in the
     /// order of their PSNs
-    fresh: u32,
+    fresh: u64,
     /// the transmissions of those sent again, oldest first: when, and which PSN
-    again: VecDeque<(Time, u32)>,
+    again: VecDeque<(Time, u64)>,
     /// when the last packet or probe left
     last: Time,
     /// the number of the latest probes, and when they left
@@ -315,7 +318,7 @@ struct Sent {
     lost: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Receiver {
     arrived: PsnSet,
     /// the flow of the last packet, and how many of its packets have arrived. and the others with
@@ -326,7 +329,7 @@ struct Receiver {
     rcvd_bytes: u64,
     ack_gen_count: u32,
     /// word of `arrived` for the next SACK
-    sack: u32,
+    sack: u64,
     /// an ACK was asked for while packets were missing. the packets to come may not ask
     owed: bool,
 }
@@ -373,8 +376,8 @@ impl Sender {
             dst,
             flows: VecDeque::new(),
             begun: 0,
-            acked: PsnSet::default(),
-            una: 0,
+            acked: PsnSet::before(config.start_psn.into()),
+            una: config.start_psn.into(),
             sent: VecDeque::new(),
             rtx: BTreeSet::new(),
             fresh: 0,
@@ -392,17 +395,22 @@ impl Sender {
         }
     }
 
-    fn slot(&mut self, psn: u32) -> Option<&mut Sent> {
+    /// the PSN of one of its packets, or of one before them, that an answer carries
+    fn psn(&self, carried: u32) -> u64 {
+        nearest(carried, self.una)
+    }
+
+    fn slot(&mut self, psn: u64) -> Option<&mut Sent> {
         self.sent.get_mut(psn.checked_sub(self.una)? as usize)
     }
 
     /// `psn`, if it was sent and is not acknowledged
-    fn unacked(&mut self, psn: u32) -> Option<Sent> {
+    fn unacked(&mut self, psn: u64) -> Option<Sent> {
         let acked = self.acked.has(psn);
         self.slot(psn).copied().filter(|_| !acked)
     }
 
-    fn in_flight(&mut self, psn: u32) -> Option<Sent> {
+    fn in_flight(&mut self, psn: u64) -> Option<Sent> {
         self.unacked(psn).filter(|sent| !sent.lost)
     }
 
@@ -413,12 +421,12 @@ impl Sender {
             let (number, at) = self.asked;
             return (number == cause.psn).then_some(at);
         }
-        let sent = self.unacked(cause.psn)?;
+        let sent = self.unacked(self.psn(cause.psn))?;
         (sent.again == u8::from(cause.retx)).then_some(sent.at)
     }
 
     /// the oldest transmission in flight. forgets what is older
-    fn oldest(&mut self) -> Option<(Time, u32)> {
+    fn oldest(&mut self) -> Option<(Time, u64)> {
         self.fresh = self.fresh.max(self.una);
         let fresh = loop {
             let Some(sent) = self.sent.get((self.fresh - self.una) as usize) else {
@@ -471,8 +479,7 @@ impl Sender {
                 (psn, sent.flow, sent.bytes, false)
             }
             None => {
-                let psn = (self.una.checked_add(self.sent.len() as u32))
-                    .expect("each of the 2^32 PSNs of a PDC is used once");
+                let psn = self.una + self.sent.len() as u64;
                 let sending = (self.flows.get_mut(self.begun)).expect("asked by `may_send`");
                 let flow = sending.flow.id;
                 let before = u64::from(sending.sent) * u64::from(config.mss);
@@ -505,7 +512,7 @@ impl Sender {
         sending.retransmits += u32::from(retx);
         let request = Request {
             src: nic.host(),
-            psn,
+            psn: psn as u32,
             flow,
             packets: sending.packets,
             payload: bytes - config.header,
@@ -540,14 +547,15 @@ impl Sender {
 
     /// what the ACK says has arrived. returns the flows that have now arrived in full
     fn acknowledge(&mut self, ack: &Ack) -> Vec<Sending> {
-        let caused = (!ack.cause.p).then_some(ack.cause.psn);
-        let mut complete: Vec<Sending> = (self.acked.next()..ack.cack_psn)
+        let caused = (!ack.cause.p).then_some(self.psn(ack.cause.psn));
+        let (cack, sack) = (self.psn(ack.cack_psn), self.psn(ack.sack_psn));
+        let mut complete: Vec<Sending> = (self.acked.next()..cack)
             .chain(caused)
             .filter_map(|psn| self.arrived(psn))
             .collect();
-        let mut news = ack.sack_bitmap & !self.acked.word(ack.sack_psn / 64);
+        let mut news = ack.sack_bitmap & !self.acked.word(sack / 64);
         while news != 0 {
-            complete.extend(self.arrived(ack.sack_psn + news.trailing_zeros()));
+            complete.extend(self.arrived(sack + u64::from(news.trailing_zeros())));
             news &= news - 1;
         }
         let next = self.acked.next();
@@ -556,7 +564,7 @@ impl Sender {
         complete
     }
 
-    fn arrived(&mut self, psn: u32) -> Option<Sending> {
+    fn arrived(&mut self, psn: u64) -> Option<Sending> {
         let sent = self.unacked(psn)?;
         self.acked.insert(psn);
         if sent.lost {
@@ -576,7 +584,7 @@ impl Sender {
     }
 
     /// `psn`, sent and not acknowledged, is to be sent again. returns its flow
-    fn repeat(&mut self, psn: u32) -> &mut Sending {
+    fn repeat(&mut self, psn: u64) -> &mut Sending {
         let sent = self.slot(psn).expect("it was sent");
         sent.lost = true;
         let (flow, bytes) = (sent.flow, sent.bytes);
@@ -586,7 +594,7 @@ impl Sender {
     }
 
     /// takes `psn`, which is in flight, for lost. returns its flow
-    fn lose(&mut self, now: Time, psn: u32, config: &Config, down: u16) -> &mut Sending {
+    fn lose(&mut self, now: Time, psn: u64, config: &Config, down: u16) -> &mut Sending {
         let sent = *self.slot(psn).expect("it is in flight");
         self.ccc.on_inferred_loss(config, sent.bytes.into());
         // a link that is down at one end says nothing of the paths between
@@ -613,9 +621,10 @@ impl Sender {
         else {
             return;
         };
+        let sack = self.psn(ack.sack_psn);
         let mut lacks = !ack.sack_bitmap;
         while lacks != 0 {
-            let psn = ack.sack_psn + lacks.trailing_zeros();
+            let psn = sack + u64::from(lacks.trailing_zeros());
             lacks &= lacks - 1;
             match self.in_flight(psn) {
                 Some(sent) if sent.at + reordering_window <= cause => {
@@ -670,7 +679,7 @@ impl Sender {
         self.last = nic.now();
         let ports = 0..self.planes.len() as u32;
         let ports: Vec<u32> = ports.filter(|port| self.uses(*port, down)).collect();
-        let last = self.una + self.sent.len() as u32 - 1;
+        let last = self.una + self.sent.len() as u64 - 1;
         let words = (self.una / 64..=last / 64).filter(|word| self.acked.word(*word) != u64::MAX);
         for (word, port) in words.zip(ports.iter().cycle()) {
             let ev = self.planes[*port as usize].paths.next(random);
@@ -682,14 +691,14 @@ impl Sender {
     fn probe<N: Nic<Uet>>(
         &self,
         (port, (ev, entropy)): (u32, (u16, u32)),
-        psn: u32,
+        psn: u64,
         config: &Config,
         nic: &mut N,
     ) {
         let probe = Probe {
             src: nic.host(),
             number: self.asked.0,
-            psn,
+            psn: psn as u32,
             path: Path {
                 port: port as u8,
                 ev,
@@ -891,9 +900,11 @@ impl Uet {
             retx: request.retx,
             p: false,
         };
-        let receiver = self.receivers.get_or_make(request.src, Receiver::default);
+        let start = self.config.start_psn;
+        let receiver = (self.receivers).get_or_make(request.src, || Receiver::new(start));
         let first = receiver.rcvd_bytes == 0;
-        let duplicate = receiver.arrived.has(request.psn);
+        let psn = receiver.psn(request.psn);
+        let duplicate = receiver.arrived.has(psn);
         if packet.trim.trimmed() && !duplicate {
             let last_hop = packet.trim == Trim::TrimmedLastHop;
             let nack = Nack {
@@ -903,7 +914,7 @@ impl Uet {
             };
             return self.reply(back, request.entropy, Pds::Nack(nack), nic);
         }
-        let complete = !duplicate && receiver.accept(packet.bytes, request, &self.config);
+        let complete = !duplicate && receiver.accept(psn, packet.bytes, request, &self.config);
         let gaps = receiver.arrived.has_gaps();
         let owed = receiver.owed && !gaps;
         receiver.owed = (receiver.owed || request.ar) && gaps;
@@ -973,6 +984,7 @@ impl Uet {
         };
         // acknowledged meanwhile, or taken for lost already: nothing in flight to take back
         let Cause { psn, path, m, .. } = nack.cause;
+        let psn = sender.psn(psn);
         let Some(sent) = sender.in_flight(psn) else {
             return;
         };
@@ -1081,16 +1093,35 @@ impl Uet {
             retx: false,
             p: true,
         };
-        let receiver = self.receivers.get_or_make(probe.src, Receiver::default);
-        let ack = receiver.ack(probe.psn / 64, cause, (nic.host(), self.down));
+        let start = self.config.start_psn;
+        let receiver = (self.receivers).get_or_make(probe.src, || Receiver::new(start));
+        let word = receiver.psn(probe.psn) / 64;
+        let ack = receiver.ack(word, cause, (nic.host(), self.down));
         self.reply((probe.src, port, from), probe.entropy, Pds::Ack(ack), nic);
     }
 }
 
 impl Receiver {
+    fn new(start_psn: u32) -> Receiver {
+        Receiver {
+            arrived: PsnSet::before(start_psn.into()),
+            flow: (0, 0),
+            flows: BTreeMap::new(),
+            rcvd_bytes: 0,
+            ack_gen_count: 0,
+            sack: 0,
+            owed: false,
+        }
+    }
+
+    /// the PSN that a packet carries
+    fn psn(&self, carried: u32) -> u64 {
+        nearest(carried, self.arrived.next())
+    }
+
     /// a packet of `bytes` that did not arrive before. true if it was the last of its flow
-    fn accept(&mut self, bytes: u32, request: &Request, config: &Config) -> bool {
-        self.arrived.insert(request.psn);
+    fn accept(&mut self, psn: u64, bytes: u32, request: &Request, config: &Config) -> bool {
+        self.arrived.insert(psn);
         self.rcvd_bytes += u64::from(bytes);
         self.ack_gen_count += request.payload.max(config.ack_gen_min_pkt_add);
         let (flow, arrived) = &mut self.flow;
@@ -1109,12 +1140,12 @@ impl Receiver {
     }
 
     /// with this word of `arrived` for its SACK
-    fn ack(&self, word: u32, cause: Cause, (src, down): (HostId, u16)) -> Ack {
+    fn ack(&self, word: u64, cause: Cause, (src, down): (HostId, u16)) -> Ack {
         Ack {
             src,
             cause,
-            cack_psn: self.arrived.next(),
-            sack_psn: word * 64,
+            cack_psn: self.arrived.next() as u32,
+            sack_psn: (word * 64) as u32,
             sack_bitmap: self.arrived.word(word),
             rcvd_bytes: self.rcvd_bytes.div_ceil(256) as u32,
             down,
@@ -1124,7 +1155,7 @@ impl Receiver {
     /// the word for the next SACK: round and round from the lowest PSN missing to the
     /// highest that arrived, so that an ACK that is lost costs one round. the example of
     /// 3.5.12.4.3 says each word once, unless more of it arrives
-    fn next_word(&mut self) -> u32 {
+    fn next_word(&mut self) -> u64 {
         let words = self.arrived.next() / 64..=self.arrived.last_word();
         let word = match words.contains(&self.sack) {
             true => self.sack,

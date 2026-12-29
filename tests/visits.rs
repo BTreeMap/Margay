@@ -300,6 +300,20 @@ fn an_input_is_for_one_part_or_for_all() {
 #[derive(Clone)]
 struct Line {
     is_last: bool,
+    /// it says of this message that it left at `LAST`
+    lies_of: Option<u64>,
+}
+
+/// with any delay it is an early time in 64 bits
+const LAST: Time = Time::from_ps(u64::MAX);
+
+impl Line {
+    fn left(&self, nth: u64, now: Time) -> Time {
+        match self.lies_of == Some(nth) {
+            true => LAST,
+            false => now,
+        }
+    }
 }
 
 impl Node for Line {
@@ -324,8 +338,8 @@ impl Node for Line {
             });
             if let Some((_, messages)) = inbox.next_group() {
                 let onward = (0..).map_while(|nth| messages.get(nth));
-                let onward = onward.map(|(now, place)| Onward {
-                    now,
+                let onward = (0..).zip(onward).map(|(nth, (now, place))| Onward {
+                    now: self.left(nth, now),
                     arrival: now + Duration::from_ps(messages.note(place).into()),
                     place,
                 });
@@ -344,7 +358,8 @@ impl Node for Line {
             if self.is_last {
                 out.record(time, 0, || nth);
             } else {
-                out.send((time, time + takes), edge, &(nth, takes), None);
+                let left = self.left(nth, time);
+                out.send((left, time + takes), edge, &(nth, takes), None);
             }
         }
         Time::MAX
@@ -357,7 +372,9 @@ fn messages_sent_on_at_once_are_the_same_as_one_by_one() {
     let mut broken = 0;
     for seed in 0..400 {
         let mut inputs = Inputs::new();
-        let [a, b, c] = [false, false, true].map(|is_last| inputs.node(Line { is_last }).unwrap());
+        let lies_of = None;
+        let node = |is_last| inputs.node(Line { is_last, lies_of }).unwrap();
+        let [a, b, c] = [false, false, true].map(node);
         for (from, to) in [(a, b), (b, c), (c, a)] {
             inputs.edge(from, to, LEAST).unwrap();
         }
@@ -387,6 +404,33 @@ fn messages_sent_on_at_once_are_the_same_as_one_by_one() {
         broken += u32::from(run.run(Time::MAX, &mut Vec::new()).is_err());
     }
     assert!((50..350).contains(&broken), "{broken} broke a rule");
+}
+
+/// what is written down before a violation that says it is the last depends on how far each
+/// executor is
+#[test]
+fn no_message_arrives_before_it_left() {
+    for lies_of in 0..8 {
+        let mut inputs = Inputs::new();
+        let node = |(is_last, lies_of)| inputs.node(Line { is_last, lies_of }).unwrap();
+        let [a, b, c] = [(false, None), (false, Some(lies_of)), (true, None)].map(node);
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            inputs.edge(from, to, LEAST).unwrap();
+        }
+        inputs.event(Time::ZERO, a, vec![[LEAST; 2]; 8]).unwrap();
+        let mut run = Both::with_checksum(inputs);
+        let rule = Rule::ShortDelay {
+            edge: OutEdge(0),
+            delay: Duration::ZERO,
+            minimum: LEAST,
+        };
+        let violation = Violation {
+            time: LAST,
+            node: b,
+            rule,
+        };
+        assert_eq!(run.run(Time::MAX, &mut ()), Err(violation));
+    }
 }
 
 /// has a deadline, which all that comes puts off, as an ACK does an RTO

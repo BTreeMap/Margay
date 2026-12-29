@@ -69,6 +69,25 @@ proof fn no_message_comes_late(
 
 } // verus!
 
+/// whether a message takes `least` at least, as the theorem has it. `now` is what a node says
+#[cfg_attr(verus_keep_ghost, verus_spec(does =>
+    ensures does == (now + least <= arrival),
+))]
+#[inline(always)]
+pub(super) fn takes(now: u64, arrival: u64, least: u64) -> bool {
+    arrival >= now && arrival - now >= least
+}
+
+/// `takes`, and the message does not overtake one that arrives at `before`
+#[cfg_attr(verus_keep_ghost, verus_spec(does =>
+    requires least <= before,
+    ensures does == (now + least <= arrival && before <= arrival),
+))]
+#[inline(always)]
+pub(super) fn follows(now: u64, arrival: u64, least: u64, before: u64) -> bool {
+    (arrival >= before) & (now <= arrival.wrapping_sub(least))
+}
+
 /// whether no message over an edge can come late. `after`: a pass visits `to` after `from`
 #[cfg_attr(verus_keep_ghost, verus_spec(safe =>
     ensures safe ==> forall|pass: int| pass >= 0 ==>

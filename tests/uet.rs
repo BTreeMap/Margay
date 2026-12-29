@@ -125,6 +125,49 @@ fn a_short_flow_takes_its_packets_and_one_round_trip() {
     assert_eq!((port(0).packets, port(0).bytes), (3, 3 * ACK));
 }
 
+/// a PDC goes on from PSN 0 after 2^32 - 1. packets are trimmed or dropped, lost and late, and
+/// up to 12 or 150 of a flow are on their way
+#[test]
+fn a_pdc_goes_on_after_the_last_psn() {
+    let lossy = Link {
+        loss: LossModel::Bernoulli(u32::MAX / 50),
+        ..LINK
+    };
+    for (trimming, has_window) in [(true, true), (false, true), (true, false)] {
+        let ended = |start_psn: u32| {
+            let config = config(trimming);
+            let config = uet::Config {
+                start_psn,
+                nscc: config.nscc.filter(|_| has_window),
+                early_loss: Some(EARLY),
+                ..config
+            };
+            let trimmed = Trimming {
+                bytes: 64,
+                class: 0,
+                newest: false,
+                last_hop: true,
+            };
+            let data = Queue {
+                trimming: trimming.then_some(trimmed),
+                ..Queue::new(12 * PACKET)
+            };
+            let down = [Queue::new(1 << 30), data];
+            let (_, _, trace) = star(config, 3, 150, &down, lossy);
+            done(&trace)
+        };
+        let from_zero = ended(0);
+        assert!(from_zero.iter().all(|(_, done)| done.retransmits > 0));
+        for before in [64, 128] {
+            assert_eq!(ended(0u32.wrapping_sub(before)), from_zero, "{before}");
+        }
+        // the words of a SACK begin elsewhere
+        for before in [1, 77, 149] {
+            assert_eq!(ended(0u32.wrapping_sub(before)).len(), 3, "{before}");
+        }
+    }
+}
+
 /// messages are not interleaved on a PDC (UE 1.1, 3.5.8.1): a flow of 1 packet leaves behind the
 /// 8 packets of one that started before it
 #[test]

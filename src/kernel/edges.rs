@@ -1,6 +1,6 @@
 //! the edges from the nodes of one thread, and what they allow
 
-use super::bounds::END;
+use super::bounds::{END, takes};
 use super::error::Rule;
 use super::inputs::Edge;
 use super::node::{At, OutEdge};
@@ -69,7 +69,7 @@ impl Edges {
         (now, time): (u64, u64),
     ) -> Option<&mut EdgeState> {
         let edge = (self.edges).get_mut(at.edges as usize + number.0 as usize)?;
-        let is_slow = time.checked_sub(now)? >= edge.minimum;
+        let is_slow = takes(now, time, edge.minimum);
         if edge.from != at.place || !is_slow || time < edge.last || time >= edge.until {
             return None;
         }
@@ -95,7 +95,7 @@ impl Edges {
         let Some(edge) = edge.filter(|edge| edge.from == at.place) else {
             return Err(Rule::NoSuchEdge(number));
         };
-        if time < now.saturating_add(edge.minimum) || time < edge.last || time >= END {
+        if !takes(now, time, edge.minimum) || time < edge.last || time >= END {
             return Err(edge.why(number, (now, time)));
         }
         edge.last = time;
@@ -108,7 +108,7 @@ impl EdgeState {
     fn why(&self, edge: OutEdge, (now, time): (u64, u64)) -> Rule {
         if time >= END {
             Rule::TimeOverflow
-        } else if time < now.saturating_add(self.minimum) {
+        } else if !takes(now, time, self.minimum) {
             Rule::ShortDelay {
                 edge,
                 delay: Duration::from_ps(time.saturating_sub(now)),

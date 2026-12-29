@@ -47,6 +47,7 @@ pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
         rccc: None,
         spraying: Spraying::Retire { probes: 3 },
         evs: EVS / planes,
+        start_psn: 0,
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER,
         ack_gen_min_pkt_add: ue_1_1::ACK_GEN_MIN_PKT_ADD,
         rto: base_rtt.times(10),

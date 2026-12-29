@@ -126,9 +126,9 @@ impl RingAllReduce {
     }
 
     fn can_end(&self) -> bool {
-        let on_the_way = self.step + 1 - self.acknowledged.next();
+        let on_the_way = self.step + 1 - self.acknowledged.next() as u32;
         let is_last = self.step + 1 == self.steps;
-        self.arrived.next() > self.step && (is_last || on_the_way < self.window)
+        self.arrived.next() > self.step.into() && (is_last || on_the_way < self.window)
     }
 
     /// ends all steps that can end now
