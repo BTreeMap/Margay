@@ -12,8 +12,8 @@ use super::routes::Routes;
 use super::uplinks::{Ports, has};
 use super::{Input, Loss, NO_PORT, Record, Wire};
 use crate::kernel::{
-    Delivery, Duration, Effects, Group, InEdge, Inbox, OutEdge, Outbox, Slot, Sort, Store, Time,
-    Timers,
+    Delivery, Duration, Effects, Group, InEdge, Inbox, Onward, OutEdge, Outbox, Slot, Sort, Store,
+    Time, Timers,
 };
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -75,7 +75,9 @@ struct Chassis<H, S: Program<H>> {
     turns: Box<[u16]>,
     /// ports of this switch by number, for a packet whose destination attaches here
     here: Vec<u32>,
+    /// kept for their memory
     room: Room,
+    onward: Vec<Onward>,
     buffer: Option<Box<Shared>>,
     credits: Option<Box<Credits>>,
     /// per port: the program asked for `port_idle`
@@ -243,6 +245,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             egress,
             here: (0..ports.len() as u32).collect(),
             room: Room::default(),
+            onward: Vec::new(),
             notify: vec![false; ports.len()],
             departed: Vec::new(),
             paused: Vec::new(),
@@ -364,7 +367,9 @@ impl<H, S: Program<H>> Switch<H, S> {
             Sort { group, note }
         });
         dues.others.copy_from_slice(&dues.waiting);
-        chassis.fetch(&dues.waiting);
+        if inbox.count() >= chassis.ports.len() {
+            chassis.touch();
+        }
         let mut next = Time::MAX;
         while let Some((port, mut arrivals)) = inbox.next_group() {
             if port == ports {
@@ -551,9 +556,13 @@ impl Dues {
     }
 }
 
+/// for fewer packets `Port::sweep` takes longer than one call for each
+const MANY: usize = 4;
+
 /// a port that is served on its own. `SHARED`: it counts what it holds in a buffer
 struct Alone<'a, const SHARED: bool, H, S: Program<H>, R, A> {
     at: &'a mut Port,
+    onward: &'a mut Vec<Onward>,
     lane: Lane<'a, SHARED, H, S, R, A>,
 }
 
@@ -561,12 +570,18 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
     /// all that the port does in a visit. returns when it is due after that
     #[inline(never)]
     fn visit(mut self, arrivals: &mut Group<Frame>, until: Time, room: &mut Room) -> Time {
+        let are_many = arrivals.len() >= MANY && self.at.is_plain();
+        if are_many && !SHARED && !S::DEPARTS && self.at.calm(arrivals, until, self.onward) {
+            let edge = OutEdge(self.lane.port);
+            self.lane.out.send_on(edge, arrivals, self.onward);
+            return self.at.due();
+        }
         let before = self.lane.most;
         let mut next = 0;
         loop {
-            next = (self.at).sweep(arrivals, next, until, room, &mut self.lane);
-            let edge = OutEdge(self.lane.port);
-            self.lane.out.send_on(edge, arrivals, &room.onward);
+            if are_many {
+                next = (self.at).sweep(arrivals, next, until, room, &mut self.lane);
+            }
             let Some((time, place)) = arrivals.get(next) else {
                 break;
             };
@@ -888,6 +903,9 @@ impl<H, S: Program<H>> Chassis<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let at = &mut self.ports[port as usize];
+        if arrivals.is_empty() && at.due() > until {
+            return at.due();
+        }
         let alone = Alone::<SHARED, H, S, R, A> {
             lane: Lane {
                 port,
@@ -897,33 +915,19 @@ impl<H, S: Program<H>> Chassis<H, S> {
                 out,
             },
             at,
+            onward: &mut self.onward,
         };
         alone.visit(arrivals, until, &mut self.room)
     }
 
-    /// reads something of every line that the ports are going to need. most are out of the cache,
-    /// and come from memory all at once if a visit asks for all before it needs the first
+    /// reads something of all that the ports are going to need. in a large network that is out of
+    /// the cache, and comes from memory all at once if a visit asks for all before it needs the
+    /// first
     #[inline(never)]
-    fn fetch(&self, waiting: &[u64]) {
-        let first: u64 = self.ports.iter().map(Port::queue_length).sum();
-        let bits = |(word, bits): (usize, &u64)| {
-            let (mut bits, first) = (*bits, word * 64);
-            std::iter::from_fn(move || {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits.wrapping_sub(1);
-                (bit < 64).then_some(first + bit)
-            })
-        };
-        let ports = || {
-            waiting
-                .iter()
-                .enumerate()
-                .flat_map(bits)
-                .map(|port| &self.ports[port])
-        };
-        let second: u64 = ports().map(Port::fetch_classes).sum();
-        let third: u64 = ports().map(Port::fetch_packets).sum();
-        std::hint::black_box((first, second, third));
+    fn touch(&self) {
+        let queued: u64 = self.ports.iter().map(Port::queue_length).sum();
+        let waits = self.ports.iter().filter(|port| port.queue_length() > 0);
+        std::hint::black_box((queued, waits.map(Port::touch).sum::<u64>()));
     }
 
     /// packets that no port gets: without a route, or with a TTL that is used up

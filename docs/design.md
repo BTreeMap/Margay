@@ -21,7 +21,7 @@ A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb
 
 Most nodes do not need that freedom. The trait `Handler` has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. All hosts are written this way.
 
-Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact.
+Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact. At 3.2 Tb/s it takes 2.5 ps, and a packet with an odd number of bytes is sent half a picosecond too fast.
 
 Events of one time at one node have a fixed order: inputs first, then what the node has set for itself, then messages by the number of the edge that brings them, and over one edge as they were sent. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
 
@@ -84,7 +84,7 @@ A switch goes through the packets of a visit in one of 2 orders.
 
 The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the second order, so every test that runs on both executors compares the two. `tests/port_by_port.rs` does this for 400 random networks and compares every loss, counter and queue.
 
-A packet that finds its output port idle is sent on at once. One that has to wait is queued, because priorities and marking at dequeue depend on what arrives in the meantime, and is sent when the switch next comes to that port. Neither takes an event of its own. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
+A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later. If only one class has packets, one begins when it arrives or when the packet before it has left, whichever is later. All that it found in the queue has left by then, so the longest wait in a visit bounds the length of the queue. If that is below the thresholds of the class, no packet can be marked, trimmed or dropped, and the switch does not compute the queue length at all. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone.
 

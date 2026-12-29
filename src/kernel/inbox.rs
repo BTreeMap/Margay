@@ -364,6 +364,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.from < self.until && self.input == END && self.above_place().is_some()
     }
 
+    /// how many messages the visit has
+    #[inline(always)]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
     /// for a node whose parts share nothing: puts the messages in so many groups, and `next_group`
     /// gives one after the other. that takes less than to put them all in order. `which` may
     /// change a message. it gets those over one edge as they were sent

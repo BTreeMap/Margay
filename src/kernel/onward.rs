@@ -13,17 +13,20 @@ pub struct Onward {
     pub place: Place,
 }
 
+/// fewer are sent one by one
+const MANY: usize = 3;
+
 impl<M: Copy, B, R> Outbox<M, B, R> {
     /// `send` for each of them, in this order
     #[inline(always)]
     pub fn send_on(&mut self, edge: OutEdge, group: &Group<M>, mut onward: &[Onward]) {
         while let [first, others @ ..] = onward {
-            let count = self.send_run(edge, group, onward);
-            onward = &onward[count..];
-            if count == 0 {
-                let item = group.items()[first.place.index()].at(0);
-                self.send((first.now, first.arrival), edge, &item.message, item.body);
-                onward = others;
+            // the first of a visit goes where none went before
+            let item = group.items()[first.place.index()].at(0);
+            self.send((first.now, first.arrival), edge, &item.message, item.body);
+            onward = others;
+            if others.len() >= MANY {
+                onward = &others[self.send_run(edge, group, others)..];
             }
         }
     }

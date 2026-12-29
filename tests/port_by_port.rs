@@ -421,6 +421,46 @@ impl Dice {
         }
     }
 
+    /// hosts at one switch that send to the first of them about as much as its link carries, and
+    /// the us that this takes
+    fn port(&mut self) -> (Network<OpenLoop>, u64) {
+        let mut network = Network::new(self.between(0, 1_000));
+        // at 128, 3,200 and 12,800 Gb/s a byte takes no whole ps
+        let gbps = self.one(&[10, 100, 128, 3_200, 12_800]);
+        let mut link = self.cable(gbps);
+        if self.is(50) {
+            (link.preamble, link.ifg) = (0, 0);
+        }
+        let classes = self.between(1, 3);
+        let switch = network.switch(Duration::from_ns(self.between(0, 600)));
+        let mut hosts = Vec::new();
+        for _ in 0..self.between(3, 9) {
+            let bytes = self.one(&[100, 500, 4_000]);
+            let (bytes, class) = (self.between(bytes / 2, bytes), self.between(0, classes - 1));
+            let host = OpenLoop::new(bytes as u32, 40, class as u8, false);
+            let mut queues = self.queues(classes, 0, false);
+            for queue in &mut queues {
+                queue.size = self.between(4_000, 20_000);
+            }
+            hosts.push((network.host(switch, link, (&queues, &queues), host, ())).unwrap());
+        }
+        let sizes: Vec<u64> = (0..self.between(5, 40))
+            .map(|_| self.between(1, 9_000))
+            .collect();
+        // with headers
+        let ns = sizes.iter().sum::<u64>() * 9 / gbps;
+        let window = ns * self.between(50, 150) / 100 + 1;
+        let mut starts: Vec<u64> = sizes.iter().map(|_| self.0.below(window)).collect();
+        starts.sort_unstable();
+        for (id, (start, size)) in (0..).zip(starts.into_iter().zip(sizes)) {
+            let from = self.between(1, hosts.len() as u64 - 1);
+            let (start, dst) = (Time::ZERO + Duration::from_ns(start), hosts[0]);
+            let flow = Flow { dst, id, size };
+            network.start(start, hosts[from as usize], flow).unwrap();
+        }
+        (network, window / 1_000 + 1)
+    }
+
     /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
     /// flows, outages and changes of circuits
     fn network(&mut self) -> Network<OpenLoop> {
@@ -512,39 +552,61 @@ impl Dice {
     }
 }
 
+/// packets lost, marked and paused of all ports
+fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64; 3] {
+    let (inputs, _) = network.build().unwrap();
+    let mut run = Both::on(inputs, &[1, 2]);
+    let step = Duration::from_ns(dice.between(us * 30, us * 300));
+    let mut stop = Time::ZERO;
+    while run.next_event().is_some() {
+        stop = match stop < Time::ZERO + Duration::from_us(us) {
+            true => stop + step,
+            false => Time::MAX,
+        };
+        run.run(stop, &mut Vec::new()).unwrap();
+        run.each(|node| {
+            let ports = node.ports().map(|port| {
+                let queued = [0, 1, 2].map(|class| port.class_queue_length(class));
+                (port.counters(), queued)
+            });
+            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            (ports.collect::<Vec<_>>(), peak)
+        });
+    }
+    let ports = run.nodes().flat_map(|node| node.ports());
+    let counts = ports.map(|port| {
+        let counters = port.counters();
+        let lost = counters.dropped + counters.trimmed;
+        [lost, counters.marked, counters.pauses]
+    });
+    counts.fold([0; 3], |all, port| [0, 1, 2].map(|at| all[at] + port[at]))
+}
+
 #[test]
 fn any_network_fares_the_same_in_both_orders() {
-    let (mut lost, mut marked, mut paused) = (0, 0, 0);
+    let mut counts = [0; 3];
     for seed in 0..400 {
         let dice = &mut Dice(Random::new(seed, 0, 0));
-        let (inputs, _) = dice.network().build().unwrap();
-        let mut run = Both::on(inputs, &[1, 2]);
-        let step = Duration::from_us(dice.between(3, 30));
-        let mut stop = Time::ZERO;
-        while run.next_event().is_some() {
-            stop = match stop < Time::ZERO + Duration::from_us(100) {
-                true => stop + step,
-                false => Time::MAX,
-            };
-            run.run(stop, &mut Vec::new()).unwrap();
-            run.each(|node| {
-                let ports = node.ports().map(|port| {
-                    let queued = [0, 1, 2].map(|class| port.class_queue_length(class));
-                    (port.counters(), queued)
-                });
-                let peak = node.switch().and_then(|switch| switch.buffer_peak());
-                (ports.collect::<Vec<_>>(), peak)
-            });
-        }
-        for port in run.nodes().flat_map(|node| node.ports()) {
-            let counters = port.counters();
-            lost += counters.dropped + counters.trimmed;
-            marked += counters.marked;
-            paused += counters.pauses;
-        }
+        let network = dice.network();
+        let ran = fares_the_same(network, dice, 100);
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
+    let [lost, marked, paused] = counts;
     assert!(
         lost > 10_000 && marked > 1_000 && paused > 100,
-        "{lost} {marked} {paused}"
+        "{counts:?}"
     );
+}
+
+#[test]
+fn any_port_fares_the_same_in_both_orders() {
+    let mut counts = [0; 3];
+    for seed in 0..600 {
+        let dice = &mut Dice(Random::new(seed, 1, 0));
+        let (network, us) = dice.port();
+        let ran = fares_the_same(network, dice, us);
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
+    }
+    let [lost, marked, _] = counts;
+    assert!(lost > 10_000 && marked > 10_000, "{counts:?}");
 }

@@ -13,8 +13,10 @@ use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+mod calm;
 mod sweep;
 
+use sweep::Serialization;
 pub(super) use sweep::{NO_PACKET, Room, note};
 
 /// a packet at a switch or in a queue, and where its headers are in the store of the run
@@ -29,8 +31,8 @@ pub const fn cable(metres: u64) -> Duration {
     Duration::from_ns(5).times(metres)
 }
 
-/// link speed. kept as the time of 8 bytes: whole picoseconds up to 64 Tb/s, where one byte
-/// takes 2.5 ps at 3.2 Tb/s
+/// link speed. kept as the time of 8 bytes, which is a whole number of picoseconds at 3.2 Tb/s
+/// too, where one byte takes 2.5
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Speed(Duration);
 
@@ -340,7 +342,7 @@ pub(super) struct Profile {
     classes: Box<[Limits]>,
     /// each class has one order, and no packet needs a random number to be sent
     is_plain: bool,
-    rate: sweep::Rate,
+    wire: Serialization,
 }
 
 /// what a queue does with a packet that finds or leaves so much in it
@@ -403,7 +405,7 @@ impl Profile {
                 .map(|queue| Limits::new(queue, link.speed))
                 .collect(),
             is_plain: sweep::is_plain(queues, link.loss),
-            rate: sweep::Rate::new(&link, u32::MAX),
+            wire: Serialization::new(&link, u32::MAX),
         }
     }
 
@@ -412,7 +414,7 @@ impl Profile {
     pub(super) fn cut_through(self, bytes: u32) -> Profile {
         Profile {
             head: bytes,
-            rate: sweep::Rate::new(&self.link, bytes),
+            wire: Serialization::new(&self.link, bytes),
             ..self
         }
     }
@@ -1196,18 +1198,18 @@ impl Port {
         }
     }
 
-    pub(super) fn fetch_classes(&self) -> u64 {
-        self.queues.iter().map(|queue| queue.bytes).sum()
-    }
-
-    pub(super) fn fetch_packets(&self) -> u64 {
-        let first = |queue: &Class| {
-            queue
+    /// reads something of all that `sweep` needs of the packets that wait
+    pub(super) fn touch(&self) -> u64 {
+        let first = |class: &Class| {
+            class
                 .packets
                 .front()
-                .map_or(0, |queued| queued.packet.bytes())
+                .map_or(0, |first| first.packet.bytes())
         };
-        self.queues.iter().map(first).map(u64::from).sum()
+        self.queues
+            .iter()
+            .map(|class| u64::from(first(class)))
+            .sum()
     }
 
     /// bytes queued, the packet on the wire not counted

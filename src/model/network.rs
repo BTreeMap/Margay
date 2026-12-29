@@ -201,7 +201,7 @@ impl std::fmt::Display for NetworkError {
             NetworkError::TooMany(count) => {
                 write!(
                     f,
-                    "{count} switches, or ports of one, and not 65,536 at most"
+                    "{count} switches or ports of a switch, and an address has room for 65,536"
                 )
             }
             NetworkError::NoSuchSwitch(switch) => write!(f, "no switch {}", switch.0),

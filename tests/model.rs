@@ -780,11 +780,12 @@ fn addresses_have_room_for_65536_switches_and_ports() {
         for _ in 1..switches {
             network.switch(LATENCY);
         }
-        for _ in 0..hosts {
-            let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
-            network.host(first, LINK, queues, burst(false), ()).unwrap();
+        let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
+        let mut hosts = (0..hosts).map(|_| network.host(first, LINK, queues, burst(false), ()));
+        match hosts.find_map(Result::err) {
+            Some(error) => Some(error),
+            None => network.build().err(),
         }
-        network.build().err()
     };
     let too_many = Some(NetworkError::TooMany(65_537));
     assert_eq!(refused(65_537, 1), too_many);
@@ -803,7 +804,6 @@ fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
     }
 }
 
-/// at the first packet, while the port is idle
 /// said as the flow starts, and not after 2^32 - 1 packets
 #[test]
 #[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
@@ -845,6 +845,15 @@ fn a_trimmed_packet_needs_a_queue() {
     };
     let (network, _) = star(2, &[CONTROL, queue]);
     let _ = network.build();
+}
+
+#[test]
+fn a_byte_takes_no_whole_picoseconds_at_3200_gbps() {
+    let speed = Speed::gbps(3_200);
+    assert_eq!(speed, Speed::gbps(800).times(4));
+    let times = [1, 2, 3, 1_000].map(|bytes| speed.time(bytes).as_ps());
+    assert_eq!(times, [2, 5, 7, 2_500]);
+    assert_eq!(speed.bytes(Duration::from_ps(2_499)), 999);
 }
 
 /// in a release build too: a time past 2^64 ps does not start again at zero
