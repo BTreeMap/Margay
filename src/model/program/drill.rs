@@ -1,7 +1,8 @@
 //! DRILL (Ghorbani et al., SIGCOMM 2017): every switch sends every packet to the shortest of
 //! a few of its queues, some picked at random and some it kept in mind
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, PacketOf, Program, Stages};
+use crate::model::packet::SwitchId;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -12,7 +13,7 @@ pub struct Drill {
     /// m: shortest queues kept in mind
     memory: usize,
     /// per switch a packet may be for, the ports kept in mind, shortest queue first
-    kept: BTreeMap<u32, Vec<u32>>,
+    kept: BTreeMap<SwitchId, Vec<u32>>,
 }
 
 impl Drill {
@@ -34,7 +35,8 @@ impl<H> Program<H> for Drill {
     type Record = Infallible;
     type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
+    const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let count = asic.next_hops(packet.dst).len();

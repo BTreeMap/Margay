@@ -53,10 +53,10 @@ pub use homa::Homa;
 pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
-pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
+pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Headers, Packet, Trim};
+pub use packet::{Address, Ecn, Headers, Packet, SwitchId, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,

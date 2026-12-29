@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::phost_2015;
 use margay::model::{
-    Fastpass, Flow, HostId, Link, LossModel, Network, Phost, Queue, Record, Speed, SwitchId,
-    Transport, fastpass, phost,
+    Fastpass, Flow, HostId, Link, LossModel, Network, Phost, Queue, Record, Speed, Transport,
+    fastpass, phost,
 };
 use std::fmt::Debug;
 
@@ -53,10 +53,7 @@ where
         (network.host(switch, link, (&queues, &own), transport(number), ())).unwrap();
     }
     let first = network.address(HostId(0), 0).unwrap();
-    (network
-        .link_from((SwitchId(first.switch()), first.port()))
-        .unwrap())
-    .loss = loss;
+    network.link_from(first).unwrap().loss = loss;
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * MSS);
         (network.start(*at, HostId(*from), Flow { dst, id, size })).unwrap();

@@ -5,7 +5,8 @@
 use super::app::Application;
 use super::directory::HostId;
 use super::host::Transport;
-use super::network::{Network, NetworkError, SwitchId};
+use super::network::{Network, NetworkError};
+use super::packet::SwitchId;
 use super::port::{Link, Queue};
 use super::program::Program;
 use crate::kernel::Duration;

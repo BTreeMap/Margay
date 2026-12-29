@@ -6,7 +6,9 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::tcp::{Ack, Cause, Config, CongestionControl, Tcp, Window};
-use margay::model::{Flow, HostId, Link, Network, Nic, Packet, Queue, Signal, Speed, Transport};
+use margay::model::{
+    Flow, HostId, Link, Network, Nic, Packet, Queue, Signal, Speed, SwitchId, Transport,
+};
 use std::convert::Infallible;
 
 /// 10 Gb/s: 125,000 bytes in 100 us
@@ -122,7 +124,7 @@ fn both_ends_hear_the_worst_port_of_a_way() {
         let said = |value, switch, port| {
             Some(Signal {
                 value,
-                switch,
+                switch: SwitchId(switch),
                 port,
             })
         };
@@ -187,7 +189,7 @@ fn a_congestion_control_hears_where_its_way_is_full() {
     let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
     let Some(Signal {
         value,
-        switch: 0,
+        switch: SwitchId(0),
         port: 0,
     }) = sender.congestion(0).unwrap().0
     else {

@@ -2,7 +2,7 @@
 //! delays of its paths differ can go on over another path in order. LetFlow then picks one
 //! at random: a flow on a crowded path pauses more often, and so leaves it more often
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::Address;
 use crate::rapid;
@@ -41,7 +41,7 @@ impl FlowletTable {
         if self.table.is_empty() {
             self.table = vec![None; self.size];
         }
-        let address = |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
+        let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
         let (src, dst) = (address(packet.src), address(packet.dst));
         let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
         let entry = &mut self.table[hash as usize & (self.size - 1)];
@@ -70,8 +70,7 @@ impl<H> Program<H> for LetFlow {
     type Record = Infallible;
     type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
-    const FLOWS_BY_ENTROPY: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let count = asic.next_hops(packet.dst).len() as u64;

@@ -1084,8 +1084,8 @@ impl Prr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::HostId;
     use crate::model::tcp::Algorithm;
+    use crate::model::{HostId, SwitchId};
 
     const SEGMENT: u64 = 1_460;
 
@@ -1097,7 +1097,7 @@ mod tests {
             id: 0,
             size: u64::MAX,
         };
-        let dst = Address::new(0, 0);
+        let dst = Address::new(SwitchId(0), 0);
         let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
         (sender.path.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
         sender.path.state = State::Prr(Prr::new(7 * SEGMENT, 9 * SEGMENT));

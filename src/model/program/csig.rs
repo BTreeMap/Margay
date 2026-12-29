@@ -7,6 +7,7 @@
 
 use super::{Hop, Program, Signal, Stages};
 use crate::kernel::Duration;
+use crate::model::packet::SwitchId;
 use std::convert::Infallible;
 
 /// every switch of a network is to have the same
@@ -78,13 +79,15 @@ impl<H> Program<H> for Csig {
     type PortState = Meter;
 
     const STAGES: Stages = Stages::Egress;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
-    fn port_state(&self, switch: u32, port: u32) -> Meter {
+    fn port_state(&self, switch: SwitchId, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");
         Meter {
             signal: self.signal,
             interval: self.interval,
-            at: (switch, port),
+            at: (switch.0, port),
             ..Meter::default()
         }
     }
@@ -99,7 +102,7 @@ impl<H> Program<H> for Csig {
             let (switch, port) = meter.at;
             *worst = Some(Signal {
                 value,
-                switch,
+                switch: SwitchId(switch),
                 port,
             });
         }
@@ -133,7 +136,7 @@ mod tests {
             signal: SignalType::MinRelativeAbw,
             interval: Duration::from_us(1),
         };
-        let mut meter = Program::<()>::port_state(&csig, 3, 4);
+        let mut meter = Program::<()>::port_state(&csig, SwitchId(3), 4);
         let mut said = |ns, sent, trimmed, shim| {
             let hop = Hop {
                 now: Time::ZERO + Duration::from_ns(ns),
@@ -150,7 +153,7 @@ mod tests {
             tag
         };
         let tag = |value| {
-            let (switch, port) = (3, 4);
+            let (switch, port) = (SwitchId(3), 4);
             Tag {
                 worst: Some(Signal {
                     value,

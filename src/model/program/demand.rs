@@ -7,10 +7,10 @@
 //! says again what a ToR or the circuit switch has missed.
 //! simplified: one circuit switch, with one fiber to each rack
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::Duration;
 use crate::model::host::MessageHandler;
-use crate::model::packet::{Connections, Headers, Packet};
+use crate::model::packet::{Connections, Headers, Packet, SwitchId};
 use crate::model::roce::control::RateControl;
 use crate::model::tcp::CongestionControl;
 use std::collections::VecDeque;
@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// where the switch of a rack attaches. ports are its own unless it says otherwise
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rack {
-    pub switch: u32,
+    pub switch: SwitchId,
     /// to the controller, and the controller's port to it
     pub control: (u32, u32),
     /// to the circuit switch, and the port there
@@ -36,7 +36,7 @@ pub type MatchingAlgorithm = fn(&[Arc<[u64]>], &[Option<u32>]) -> Vec<Option<u32
 #[derive(Clone, Debug)]
 pub struct Config {
     /// the controller: a switch without hosts, and its port to the circuit switch
-    pub controller: (u32, u32),
+    pub controller: (SwitchId, u32),
     pub racks: Vec<Rack>,
     /// between two reports of a rack, and between two decisions
     pub period: Duration,
@@ -122,10 +122,10 @@ struct Tor<H> {
 
 impl<H> DemandAware<H> {
     pub fn new(config: Config) -> DemandAware<H> {
-        let switches = config.racks.iter().map(|rack| rack.switch + 1).max();
+        let switches = config.racks.iter().map(|rack| rack.switch.0 + 1).max();
         let mut racks = vec![None; switches.unwrap_or(0) as usize];
         for (at, rack) in (0..).zip(&config.racks) {
-            racks[rack.switch as usize] = Some(at);
+            racks[rack.switch.0 as usize] = Some(at);
         }
         DemandAware {
             config: Arc::new(config),
@@ -253,11 +253,12 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
     type Record = NewMatching;
     type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
+    const FLOWS_BY_ENTROPY: bool = false;
 
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {
         let (config, racks) = (&self.config, self.config.racks.len());
-        let own = self.racks.get(asic.switch() as usize).copied().flatten();
+        let own = self.racks.get(asic.switch().0 as usize).copied().flatten();
         self.role = match own {
             Some(at) => Role::Tor(Tor::new(config.racks[at as usize], racks)),
             None => Role::Controller {
@@ -272,7 +273,7 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let to = packet.dst.switch();
         match &mut self.role {
-            Role::Tor(tor) if to != asic.switch() => match self.racks.get(to as usize) {
+            Role::Tor(tor) if to != asic.switch() => match self.racks.get(to.0 as usize) {
                 Some(Some(to)) => {
                     if let Some(packet) = tor.enqueue(*to as usize, packet, self.config.voq_size) {
                         return asic.drop(packet);

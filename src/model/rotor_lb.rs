@@ -12,9 +12,9 @@
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::ocs::CircuitSchedule;
-use super::packet::{Address, Packet};
+use super::packet::{Address, Packet, SwitchId};
 use super::port::Speed;
-use super::program::{Asic, PacketOf, Program};
+use super::program::{Asic, PacketOf, Program, Stages};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -80,7 +80,7 @@ pub enum Timer {
     /// uplink `.0` gets its next circuit
     Slot(u32),
     /// the offers from rack `.0` are answered
-    Decide(u32),
+    Decide(SwitchId),
     /// a packet may leave by the pace
     Pace,
 }
@@ -109,7 +109,7 @@ pub struct RotorLb {
     stored: BTreeMap<HostId, VecDeque<Piece>>,
     uplinks: Vec<Uplink>,
     /// by rack, those not yet answered
-    offers: BTreeMap<u32, Vec<Offer>>,
+    offers: BTreeMap<SwitchId, Vec<Offer>>,
     /// packets that have come, by flow
     incoming: BTreeMap<(HostId, u32), u32>,
     /// `port_idle` is to come
@@ -183,7 +183,7 @@ struct Offer {
 #[derive(Clone)]
 struct Uplink {
     /// rack at the far end, and what may go to each of its hosts. false: all of it has gone
-    peer: Option<u32>,
+    peer: Option<SwitchId>,
     grants: Vec<Grant>,
     ready: bool,
     /// of the quota
@@ -425,7 +425,7 @@ impl RotorLb {
     }
 
     /// the uplink that has a circuit to `rack`
-    fn uplink_to(&self, rack: u32, nic: &impl Nic<RotorLb>) -> Option<u32> {
+    fn uplink_to(&self, rack: SwitchId, nic: &impl Nic<RotorLb>) -> Option<u32> {
         let (here, now) = (nic.address(0).switch(), nic.now());
         (0..self.circuits.uplinks(here)).find(|uplink| {
             let circuit = self.circuits.circuit(here, *uplink, now);
@@ -434,7 +434,7 @@ impl RotorLb {
     }
 
     /// answers the offers of the hosts of `rack`
-    fn decide(&mut self, rack: u32, nic: &mut impl Nic<RotorLb>) {
+    fn decide(&mut self, rack: SwitchId, nic: &mut impl Nic<RotorLb>) {
         let offers = self.offers.remove(&rack).unwrap_or_default();
         let Some(uplink) = self.uplink_to(rack, nic) else {
             return;
@@ -739,7 +739,7 @@ impl<H> Program<H> for Direct {
     type Record = Infallible;
     type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, dst) = (asic.switch(), packet.dst);

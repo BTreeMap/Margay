@@ -330,7 +330,7 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     let took = ACROSS + SLOT * 23;
     assert_eq!(ran.received(), [(first.latest, hosts[0], 0, took)]);
     // the second sender, by where it attaches
-    let from = Address::new(0, 1);
+    let from = Address::new(SwitchId(0), 1);
     let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
     assert_eq!(dropped.count(), 16);
 }

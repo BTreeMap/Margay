@@ -15,7 +15,7 @@ use margay::model::presets::mrc_2026::{self, FABRIC_LINK, NIC_LINK, SWITCH, roce
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
     Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
-    Queue, Random, Record, Roce, Speed, SwitchId, Transport, Uet,
+    Queue, Random, Record, Roce, Speed, Transport, Uet,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -147,9 +147,7 @@ where
         // what comes in at the NIC, so a packet meets it once, and its ACK once
         for port in 0..planes {
             let leaf = network.address(*host, port).ok_or("no such port")?;
-            network
-                .link_from((SwitchId(leaf.switch()), leaf.port()))?
-                .loss = loss;
+            network.link_from(leaf)?.loss = loss;
         }
         network.start(Time::ZERO, *host, ())?;
     }

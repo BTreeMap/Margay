@@ -123,7 +123,7 @@ pub fn handle<H: Handler>(
 ) -> Time {
     let until = inbox.until();
     inbox.sort();
-    while !out.is_over() {
+    while !out.has_violation() {
         let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
         let now = input.min(timer).min(message);
         if now > until {
@@ -134,7 +134,7 @@ pub fn handle<H: Handler>(
                 handler.input(now, input, &mut Effects { now, timers, out });
             }
         } else if now == timer {
-            out.did(now);
+            out.count_event(now);
             if let Some(timer) = timers.pop() {
                 handler.timer(now, timer, &mut Effects { now, timers, out });
             }

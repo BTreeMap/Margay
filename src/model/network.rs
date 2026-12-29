@@ -7,7 +7,7 @@ use super::cbfc::{Credits, SET};
 use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, Transport};
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
-use super::packet::{Address, CONTROL};
+use super::packet::{Address, CONTROL, SwitchId};
 use super::port::{
     Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown,
 };
@@ -21,10 +21,6 @@ use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-/// in the order switches were added
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct SwitchId(pub u32);
 
 /// in the order they were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -46,6 +42,13 @@ impl From<(SwitchId, u32)> for PortId {
 impl From<(HostId, u32)> for PortId {
     fn from((host, port): (HostId, u32)) -> PortId {
         PortId::Host(host, port)
+    }
+}
+
+/// the one of the switch, toward the host
+impl From<Address> for PortId {
+    fn from(address: Address) -> PortId {
+        PortId::Switch(address.switch(), address.port())
     }
 }
 
@@ -396,7 +399,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     ) -> Result<Address, NetworkError> {
         let (port, index) = (self.ports(switch)?, self.index(host)?);
         fits(switch.0.max(port) as usize + 1)?;
-        let address = Address::new(switch.0, port);
+        let address = Address::new(switch, port);
         let ends = (End::Switch(switch.0), End::Host(index));
         self.cable(ends.0, ends.1, link.into(), [down.to_vec(), up.to_vec()]);
         self.hosts[index].0.push(address);
@@ -584,7 +587,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let (near, port) = match port {
             PortId::Host(host, port) => {
                 let far = self.hosts[host.0 as usize].0[port as usize];
-                return (End::Switch(far.switch()), far.port());
+                return (End::Switch(far.switch().0), far.port());
             }
             PortId::Switch(switch, port) => (switch.0, port),
         };
@@ -593,7 +596,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let at = match far {
             End::Host(host) => {
                 let mut addresses = self.hosts[host].0.iter();
-                addresses.position(|address| (address.switch(), address.port()) == (near, port))
+                addresses.position(|address| {
+                    (address.switch(), address.port()) == (SwitchId(near), port)
+                })
             }
             End::Switch(far) => {
                 // cables between the same two switches are in one order at both
@@ -849,7 +854,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     fn check_symmetry(&self, routes: &[Routes], directory: &Directory) -> Result<(), NetworkError> {
         let far = self.far_ends();
         let mut edges: Vec<u32> = (self.hosts.iter())
-            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch()))
+            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch().0))
             .collect();
         edges.sort_unstable();
         edges.dedup();
@@ -878,7 +883,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         };
         for (number, a) in edges.iter().enumerate() {
             for b in &edges[number + 1..] {
-                let at = |switch| Address::new(switch, 0);
+                let at = |switch| Address::new(SwitchId(switch), 0);
                 let paths = directory.paths(at(*a), at(*b));
                 let source_routed = self.multipath == Multipath::SourceRouting;
                 if paths > 1 && !source_routed || !(0..paths).all(|path| symmetric(*a, *b, path)) {
@@ -921,7 +926,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let mut planes: BTreeMap<u32, Vec<(Vec<u32>, HostId)>> = BTreeMap::new();
         for (host, (addresses, ..)) in (0..).map(HostId).zip(&self.hosts) {
             for (port, address) in (0..).zip(addresses) {
-                let plane = plane_of(&mut before, address.switch());
+                let plane = plane_of(&mut before, address.switch().0);
                 let plane = planes.entry(plane).or_default();
                 match plane.last_mut() {
                     Some((ports, last)) if *last == host => ports.push(port),
@@ -983,7 +988,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             .map(|(_, ports)| ports.len() as u32)
             .collect();
         let mut directory = Directory::new(&attached, &ports, self.multipath);
-        let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch()).collect();
+        let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch().0).collect();
         let found = |to, paths: &[u32]| directory.set_paths(to, paths);
         let drafts = self.drafts(&circuits, has_hosts, found);
         let routes = self.finish(drafts, &mut BTreeSet::new());
@@ -1028,7 +1033,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             };
             let optical = &self.optical[ocs as usize];
             let rotation = optical.rotation.as_ref()?;
-            let far = |port: u32| optical.ports[port as usize].switch;
+            let far = |port: u32| SwitchId(optical.ports[port as usize].switch);
             let lock = optical.ports[at as usize].lock;
             Some(Uplink {
                 port,

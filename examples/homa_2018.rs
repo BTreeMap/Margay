@@ -18,7 +18,7 @@ mod options;
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::homa::{Done, Homa};
 use margay::model::presets::homa_2018::{FABRIC, SCHEDULED, homa};
-use margay::model::program::{Asic, Hop, PacketOf, Program};
+use margay::model::program::{Asic, Hop, PacketOf, Program, Stages};
 use margay::model::workload::exponential;
 use margay::model::{Application, Device, Flow, Host, HostId, Network, Random, Record};
 use options::Options;
@@ -176,6 +176,8 @@ impl<H> Program<H> for Watch {
     /// when the packet on the wire will have left
     type PortState = Time;
 
+    const STAGES: Stages = Stages::Pipelines;
+
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let ports = asic.next_hops(packet.dst).len() as u64;
         let pick = asic.random().below(ports) as usize;
@@ -184,7 +186,7 @@ impl<H> Program<H> for Watch {
         if now > self.from && now <= self.until {
             let on_wire = asic.port_state(number).max(&now).as_ps() - now.as_ps();
             let queued = port.queue_length() + on_wire / port.speed().time(1).as_ps();
-            let tier = match (asic.switch() < FABRIC.spines, port.faces_host()) {
+            let tier = match (asic.switch().0 < FABRIC.spines, port.faces_host()) {
                 (true, _) => 1,
                 (false, false) => 0,
                 (false, true) => 2,

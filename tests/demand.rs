@@ -72,7 +72,7 @@ fn run_with(
     let mut network: Network<OpenLoop, (), Program> = Network::with_program(
         1,
         DemandAware::new(Config {
-            controller: (0, 0),
+            controller: (SwitchId(0), 0),
             racks: Vec::new(),
             period: PERIOD,
             drain,
@@ -98,7 +98,7 @@ fn run_with(
             network.link(rack, core, link, &ROOMY).unwrap();
         }
         plan.push(Rack {
-            switch: rack.0,
+            switch: rack,
             control: (1, at),
             fiber: (2, there.unwrap()),
             uplink: core.map(|_| 3),
@@ -114,7 +114,7 @@ fn run_with(
         Some(Fault::Rack(from, until)) => lost((controller, 0), from, until),
         Some(Fault::CircuitSwitch(from, until)) => lost((controller, racks), from, until),
         Some(Fault::Fiber(from, until)) => {
-            let port = (SwitchId(plan[0].switch), plan[0].fiber.0);
+            let port = (plan[0].switch, plan[0].fiber.0);
             network.cable_down(at(from), port, at(until)).unwrap();
         }
         None => {}
@@ -122,9 +122,9 @@ fn run_with(
     // reports are there 261 ns after they leave
     let start = Time::ZERO + Duration::from_ns(300);
     network.program_input(start, controller, Start).unwrap();
-    let first_rack = plan[0].switch as usize;
+    let first_rack = plan[0].switch.0 as usize;
     network.program(DemandAware::new(Config {
-        controller: (controller.0, racks),
+        controller: (controller, racks),
         racks: plan,
         period: PERIOD,
         drain,

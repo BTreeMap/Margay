@@ -226,7 +226,8 @@ impl<H: Clone> Program<H> for Mmu<H> {
     type Record = Infallible;
     type PortState = ();
 
-    const DEQUEUED: bool = true;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,
@@ -274,7 +275,7 @@ impl<H: Clone> Program<H> for Mmu<H> {
         self.packets[slot(port, class)].push_back((at as u32, bytes));
         if self.stored(at, class, bytes.into()) {
             self.pauses += 1;
-            asic.pause(from, class, true);
+            asic.pause(from, class);
         }
     }
 
@@ -285,7 +286,7 @@ impl<H: Clone> Program<H> for Mmu<H> {
         let queue = &mut self.packets[slot(port, class)];
         let (at, bytes) = queue.pop_front().expect("sent before it left");
         if self.released(at as usize, class, bytes.into()) {
-            asic.pause(at / CLASSES as u32, class, false);
+            asic.resume(at / CLASSES as u32, class);
         }
     }
 }

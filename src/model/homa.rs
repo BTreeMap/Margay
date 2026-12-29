@@ -484,7 +484,7 @@ impl Transport for Homa {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Random;
+    use crate::model::{Random, SwitchId};
 
     fn config(cutoffs: &[u64], by_bytes_left: bool) -> Config {
         Config {
@@ -541,7 +541,7 @@ mod tests {
         for _ in 0..500 {
             let size = 1 + dice.below(60);
             let mut message = Receiving {
-                from: Address::new(0, 0),
+                from: Address::new(SwitchId(0), 0),
                 size,
                 until: 0,
                 beyond: BTreeMap::new(),

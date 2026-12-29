@@ -412,7 +412,7 @@ impl Node for Patient {
                 return self.0;
             }
             if now == self.0 {
-                out.did(now);
+                out.count_event(now);
                 out.record(now, 0, || "too late");
                 self.0 = Time::MAX;
                 continue;

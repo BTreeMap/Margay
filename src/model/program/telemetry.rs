@@ -3,6 +3,7 @@
 
 use super::{Hop, Program, Stages};
 use crate::kernel::{Duration, Time};
+use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use crate::rapid;
 use std::convert::Infallible;
@@ -31,9 +32,11 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     type PortState = u64;
 
     const STAGES: Stages = Stages::Egress;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
-    fn port_state(&self, switch: u32, port: u32) -> u64 {
-        rapid::hash(&[switch.into(), port.into()], 0)
+    fn port_state(&self, switch: SwitchId, port: u32) -> u64 {
+        rapid::hash(&[switch.0.into(), port.into()], 0)
     }
 
     #[inline(always)]

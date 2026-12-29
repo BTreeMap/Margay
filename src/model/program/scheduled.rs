@@ -3,9 +3,9 @@
 //! switch writes down in which time slice the packet came, and the others keep to the
 //! routes of that slice
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
-use crate::model::packet::Packet;
+use crate::model::packet::{Packet, SwitchId};
 use crate::model::routes::Routes;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -44,9 +44,9 @@ impl RoutingSchedule {
 
     /// the port at which `packet` leaves `switch` by the routes of `slice`. in place of a
     /// turn under `Multipath::RoundRobin` its entropy value counts
-    pub fn port<C>(&self, slice: u32, switch: u32, packet: &mut Packet<C>) -> Option<u32> {
+    pub fn port<C>(&self, slice: u32, switch: SwitchId, packet: &mut Packet<C>) -> Option<u32> {
         let mut turn = packet.entropy as u16;
-        self.routes[slice as usize][switch as usize].after(
+        self.routes[slice as usize][switch.0 as usize].after(
             (packet.src, packet.dst),
             &mut packet.entropy,
             &mut turn,
@@ -66,7 +66,8 @@ impl<H> Program<H> for ScheduledRouting {
     type Record = Infallible;
     type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
+    const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let ScheduledRouting(schedule) = self;

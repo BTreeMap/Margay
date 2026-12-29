@@ -8,20 +8,25 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+/// a packet switch, in the order they were added
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SwitchId(pub u32);
+
 /// a host, by the switch port it attaches to. the switch in the upper half
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Address(u32);
 
 impl Address {
     /// panics for a switch or a port above 65,535. a `Network` has none
-    pub const fn new(switch: u32, port: u32) -> Address {
+    pub const fn new(switch: SwitchId, port: u32) -> Address {
+        let SwitchId(switch) = switch;
         assert!(switch | port <= 0xffff, "65,536 of them at most");
         Address(switch << 16 | port)
     }
 
     #[inline(always)]
-    pub const fn switch(self) -> u32 {
-        self.0 >> 16
+    pub const fn switch(self) -> SwitchId {
+        SwitchId(self.0 >> 16)
     }
 
     #[inline(always)]
@@ -40,7 +45,7 @@ impl fmt::Debug for Address {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let (switch, port) = (self.switch(), self.port());
         f.debug_struct("Address")
-            .field("switch", &switch)
+            .field("switch", &switch.0)
             .field("port", &port)
             .finish()
     }
@@ -429,7 +434,7 @@ mod tests {
     #[test]
     fn a_descriptor_has_all_of_a_packet() {
         let (dst, src) = ((65_535, 65_535), (0, 1));
-        let [dst, src] = [dst, src].map(|(switch, port)| Address::new(switch, port));
+        let [dst, src] = [dst, src].map(|(switch, port)| Address::new(SwitchId(switch), port));
         for class in [0, 1, 31] {
             for ecn in [Ecn::NotEct, Ecn::Ect, Ecn::Ce] {
                 for trim in [

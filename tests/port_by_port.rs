@@ -29,6 +29,9 @@ impl<H> Program<H> for Whole {
     type Input = Infallible;
     type Record = Infallible;
     type PortState = ();
+
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 }
 
 /// a program that does nothing

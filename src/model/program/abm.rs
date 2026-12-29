@@ -4,7 +4,7 @@
 //! the queue drains. packets of a flow's first RTT, which no congestion control holds back,
 //! have an alpha of their own
 
-use super::{Asic, Hop, PacketOf, Program};
+use super::{Asic, Hop, PacketOf, Program, Stages};
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
 use std::convert::Infallible;
@@ -116,6 +116,10 @@ impl<H: Clone> Program<H> for Abm<H> {
     type Record = Infallible;
     /// bytes sent, by class
     type PortState = Vec<u64>;
+
+    const STAGES: Stages = Stages::Pipelines;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         if !std::mem::replace(&mut self.measuring, true) {

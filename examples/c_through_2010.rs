@@ -13,7 +13,7 @@ use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATI
 use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
 use margay::model::tcp::{self, Segment, Tcp};
-use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, WhileDown};
+use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, SwitchId, WhileDown};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..bbr_2016::TCP
     };
     let mut demand = demand::Config {
-        controller: (0, 2),
+        controller: (SwitchId(0), 2),
         racks: Vec::new(),
         period: PERIOD,
         drain: DRAIN,
@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let there = network.fiber(rack, ocs, link(HOST), &queue, Duration::ZERO)?;
         network.link(rack, core, link(PACKET), &queue)?;
         demand.racks.push(Rack {
-            switch: rack.0,
+            switch: rack,
             control: (1, at),
             fiber: (2, there),
             uplink: Some(3),

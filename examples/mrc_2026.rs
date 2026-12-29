@@ -27,7 +27,7 @@ use margay::model::presets::mrc_2026::{
 use margay::model::uet;
 use margay::model::{
     Application, Device, Flow, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath,
-    Network, Queue, Random, Record, RingAllReduce, Speed, SwitchId, Uet,
+    Network, Queue, Random, Record, RingAllReduce, Speed, Uet,
 };
 use options::Options;
 use std::error::Error;
@@ -233,8 +233,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // what comes in at the NIC, so a packet meets it once, and its ACK once
                 for port in 0..4 {
                     let leaf = network.address(*host, port).ok_or("no such port")?;
-                    let port = (SwitchId(leaf.switch()), leaf.port());
-                    network.link_from(port)?.loss = loss;
+                    network.link_from(leaf)?.loss = loss;
                 }
                 network.start(Time::ZERO, *host, ())?;
             }

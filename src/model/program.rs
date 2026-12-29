@@ -15,7 +15,7 @@ pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;
 
-use super::packet::{Address, Connections, Headers, Packet};
+use super::packet::{Address, Connections, Headers, Packet, SwitchId};
 use super::port::{Admission, Port, Speed};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -27,27 +27,32 @@ use std::hash::Hash;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Signal {
     pub value: u64,
-    pub switch: u32,
+    pub switch: SwitchId,
     pub port: u32,
 }
 
-/// where in a switch a program runs
+/// where in a switch a program runs. what it leaves out is not called
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stages {
     None,
-    /// it does nothing but `Program::egress`. the ports of a switch then run each on its own,
-    /// which is faster
+    /// `Program::egress` alone. the ports of a switch then run each on its own, which is faster
     Egress,
+    /// all but `Program::dequeued`, for about 1% less time
+    Pipelines,
     All,
 }
 
 impl Stages {
     pub(super) const fn port_by_port(self) -> bool {
-        !matches!(self, Stages::All)
+        matches!(self, Stages::None | Stages::Egress)
     }
 
     pub(super) const fn has_egress(self) -> bool {
         !matches!(self, Stages::None)
+    }
+
+    pub(super) const fn has_dequeued(self) -> bool {
+        matches!(self, Stages::All)
     }
 }
 
@@ -66,13 +71,12 @@ pub trait Program<H>: Clone {
     type PortState: Clone + Default;
 
     const STAGES: Stages = Stages::All;
-    /// `dequeued` is to be called
-    const DEQUEUED: bool = false;
-    /// it picks next hops itself, in place of `Asic::forward`. a transport with
-    /// `Transport::SYMMETRIC_ROUTING` cannot go with it
-    const PICKS_NEXT_HOPS: bool = false;
-    /// it tells flows apart by their entropy values, which `Multipath::SourceRouting` uses up
-    const FLOWS_BY_ENTROPY: bool = false;
+    /// `false`: every packet takes the port of `Asic::forward`. a transport that has
+    /// `Transport::SYMMETRIC_ROUTING` goes with no other program
+    const PICKS_NEXT_HOPS: bool = true;
+    /// `false`: entropy values are nothing to it. `Multipath::SourceRouting`, which uses them
+    /// up, goes with no other program
+    const FLOWS_BY_ENTROPY: bool = true;
 
     /// a packet of a transport to forward, from port `from`
     #[inline(always)]
@@ -92,7 +96,7 @@ pub trait Program<H>: Clone {
     /// the link of `port` has gone down, or up before its time
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// what `egress` starts with at `port` of `switch`
-    fn port_state(&self, _switch: u32, _port: u32) -> Self::PortState {
+    fn port_state(&self, _switch: SwitchId, _port: u32) -> Self::PortState {
         Self::PortState::default()
     }
     /// a packet goes on the wire
@@ -151,8 +155,8 @@ impl Hop {
 /// what a program may do during one call. a port number the switch does not have panics
 pub trait Asic<H, S: Program<H>> {
     fn now(&self) -> Time;
-    /// its number
-    fn switch(&self) -> u32;
+    /// the one that runs the program
+    fn switch(&self) -> SwitchId;
     /// the ports on the shortest paths to `dst`. where it attaches here, that port
     fn next_hops(&self, dst: Address) -> &[u32];
     fn ports(&self) -> &[Port];
@@ -165,8 +169,9 @@ pub trait Asic<H, S: Program<H>> {
     /// `send`, with a threshold on the queue of the packet's class: a packet with which it
     /// would hold more bytes is trimmed or dropped, as where it is full
     fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) -> Admission;
-    /// pauses `class` at the far end of `port`, or lets it go on
-    fn pause(&mut self, port: u32, class: u8, paused: bool);
+    /// pauses `class` at the far end of `port` until `resume`
+    fn pause(&mut self, port: u32, class: u8);
+    fn resume(&mut self, port: u32, class: u8);
     /// bytes left of the buffer that the queues share, if they share one
     fn free_buffer(&self) -> Option<u64>;
     /// the packet ends here: there is no room for it, or no route
@@ -197,4 +202,6 @@ impl<H> Program<H> for () {
     type PortState = ();
 
     const STAGES: Stages = Stages::None;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 }

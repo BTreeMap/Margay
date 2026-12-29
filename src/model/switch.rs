@@ -5,7 +5,7 @@
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
-use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet};
+use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet, SwitchId};
 use super::port::{Admission, NO_PACKET, Outage, Port, Room, note};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
@@ -208,12 +208,6 @@ struct Egress<'a, H, S: Program<H>, O> {
 
 impl<H, S: Program<H>> Switch<H, S> {
     pub(super) fn new(program: S, made: Made) -> Switch<H, S> {
-        const {
-            assert!(
-                !S::STAGES.port_by_port() || !S::DEQUEUED,
-                "`dequeued` is more than `egress`"
-            );
-        }
         let Made {
             number,
             ports,
@@ -228,7 +222,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             Port::are_numbered(ports.iter()),
             "port n of a switch has number n"
         );
-        let egress = |port| program.port_state(number, port);
+        let egress = |port| program.port_state(SwitchId(number), port);
         let egress = (0..ports.len() as u32).map(egress).collect();
         let side = |beyond| Side {
             dues: Dues {
@@ -312,7 +306,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let cuts = &self.sides[inbox.part() as usize].cuts;
-        if !S::STAGES.port_by_port() || !inbox.can_divide() || cuts.matter(inbox.from()) {
+        if !S::STAGES.port_by_port() || !inbox.can_divide() || cuts.matter(inbox.since()) {
             return self.in_order(inbox, out);
         }
         // ports that share nothing need no common order of events
@@ -426,7 +420,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         let until = inbox.until();
         inbox.sort();
         dues.begin(until, &pipeline.chassis.ports);
-        while !out.is_over() {
+        while !out.has_violation() {
             let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
             let due = dues.next();
             let now = input.min(due).min(timer).min(message);
@@ -464,7 +458,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 };
                 pipeline.tx_done(now, port, bus);
             } else if now == timer {
-                out.did(now);
+                out.count_event(now);
                 let set = timers.pop();
                 let bus = &mut Bus {
                     effects: Effects::new(now, timers, out),
@@ -885,7 +879,7 @@ impl<H, S: Program<H>> Pipeline<H, S> {
     /// the program hears of what has left, and of what leaves as it does so
     #[inline(always)]
     fn dequeued(&mut self, now: Time, out: &mut impl Out<H, S>) {
-        if !S::DEQUEUED {
+        if !S::STAGES.has_dequeued() {
             return;
         }
         let mut next = 0;
@@ -1211,7 +1205,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
                 shared.changed(class, at.class_queue_length(class), 0);
             }
         }
-        if S::DEQUEUED {
+        if S::STAGES.has_dequeued() {
             for class in 0..at.classes() as u8 {
                 let lost = std::iter::repeat_n((port, class), at.packets(class));
                 self.dequeued.extend(lost);
@@ -1270,11 +1264,11 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
 
     #[inline(always)]
     fn egress(&mut self, hop: impl FnOnce(&Descriptor) -> Hop, packet: &Descriptor, headers: Slot) {
-        if !S::DEQUEUED && !S::STAGES.has_egress() {
+        if !S::STAGES.has_egress() {
             return;
         }
         let hop = hop(packet);
-        if S::DEQUEUED {
+        if S::STAGES.has_dequeued() {
             self.dequeued.push((hop.port, hop.class));
         }
         let headers = self.out.headers().get_mut(headers);
@@ -1298,14 +1292,14 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         self.now
     }
 
-    fn switch(&self) -> u32 {
-        self.chassis.number
+    fn switch(&self) -> SwitchId {
+        SwitchId(self.chassis.number)
     }
 
     fn next_hops(&self, dst: Address) -> &[u32] {
         let chassis = &self.chassis;
-        if dst.switch() != chassis.number {
-            return chassis.routes.next_hops(dst.switch());
+        if dst.switch().0 != chassis.number {
+            return chassis.routes.next_hops(dst.switch().0);
         }
         let port = dst.port() as usize;
         chassis.here.get(port..=port).unwrap_or(&[])
@@ -1357,8 +1351,12 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         self.enqueue((self.from, port, threshold), packet)
     }
 
-    fn pause(&mut self, port: u32, class: u8, paused: bool) {
-        (self.chassis).pause_by_program(self.now, (port, class), paused, self.out);
+    fn pause(&mut self, port: u32, class: u8) {
+        (self.chassis).pause_by_program(self.now, (port, class), true, self.out);
+    }
+
+    fn resume(&mut self, port: u32, class: u8) {
+        (self.chassis).pause_by_program(self.now, (port, class), false, self.out);
     }
 
     fn free_buffer(&self) -> Option<u64> {
@@ -1376,7 +1374,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
-        let here = Address::new(self.chassis.number, port);
+        let here = Address::new(SwitchId(self.chassis.number), port);
         let packet = Packet {
             class,
             ..Packet::new(here, here, bytes, Headers::Message(message))

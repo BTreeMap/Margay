@@ -260,7 +260,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// the first time of the visit
     #[inline(always)]
-    pub fn from(&self) -> Time {
+    pub fn since(&self) -> Time {
         Time::from_ps(self.from)
     }
 

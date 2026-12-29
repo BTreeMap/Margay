@@ -100,7 +100,7 @@ impl Program<open_loop::Segment> for Watch {
 
     fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
         let Order::Tell(port) = order;
-        let (number, sent) = (Said(asic.switch()), *asic.port_state(port));
+        let (number, sent) = (Said(asic.switch().0), *asic.port_state(port));
         asic.send_message(port, 0, 64, number);
         asic.record(|| Seen::Sent(sent));
     }
