@@ -74,7 +74,7 @@ impl Bfc {
 
     /// place of the flow of `packet`, which leaves by `port`
     fn entry<P>(&self, port: u32, packet: &Packet<P>) -> usize {
-        let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
+        let address = |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
         let (src, dst) = (address(packet.src), address(packet.dst));
         let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
         let entries = self.config.entries;

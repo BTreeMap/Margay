@@ -41,9 +41,9 @@ impl Directory {
         }
         for (host, addresses) in (0..).zip(hosts) {
             for address in addresses {
-                let at = directory.ports[address.switch as usize] + address.port;
+                let at = directory.ports[address.switch() as usize] + address.port();
                 directory.hosts[at as usize] = host;
-                let edge = &mut directory.edge[address.switch as usize];
+                let edge = &mut directory.edge[address.switch() as usize];
                 if *edge == u32::MAX {
                     *edge = directory.edges;
                     directory.edges += 1;
@@ -101,10 +101,10 @@ impl Directory {
 
     /// the host that attaches at `address`
     pub fn host(&self, address: Address) -> Option<HostId> {
-        let first = self.ports.get(address.switch as usize)?;
-        let end = (self.ports.get(address.switch as usize + 1))
+        let first = self.ports.get(address.switch() as usize)?;
+        let end = (self.ports.get(address.switch() as usize + 1))
             .map_or(self.hosts.len(), |end| *end as usize);
-        let at = (*first as usize).checked_add(address.port as usize)?;
+        let at = (*first as usize).checked_add(address.port() as usize)?;
         let host = self.hosts[..end].get(at)?;
         (*host != u32::MAX).then_some(HostId(*host))
     }
@@ -124,7 +124,7 @@ impl Directory {
     /// 0 if there is none, or if no host attaches at one of the two
     pub fn paths(&self, from: Address, to: Address) -> u32 {
         let edge = |address: Address| {
-            (self.edge.get(address.switch as usize)).filter(|edge| **edge != u32::MAX)
+            (self.edge.get(address.switch() as usize)).filter(|edge| **edge != u32::MAX)
         };
         let (Some(a), Some(b)) = (edge(from), edge(to)) else {
             return 0;
@@ -138,7 +138,7 @@ mod tests {
     use super::*;
 
     fn at(switch: u32, port: u32) -> Address {
-        Address { switch, port }
+        Address::new(switch, port)
     }
 
     /// three switches of 2, 3 and 1 ports. hosts at switch 0 and switch 1, one of them

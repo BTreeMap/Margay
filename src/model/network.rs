@@ -264,6 +264,14 @@ impl std::fmt::Display for NetworkError {
 
 impl std::error::Error for NetworkError {}
 
+/// so many switches, or ports of one, have an `Address`
+fn fits(count: usize) -> Result<(), NetworkError> {
+    match count <= 1 << u16::BITS {
+        true => Ok(()),
+        false => Err(NetworkError::TooMany(count)),
+    }
+}
+
 /// purposes of the streams of a switch: the salt of its hash, and its program. ports use
 /// their numbers
 const SALT: u32 = u32::MAX;
@@ -386,12 +394,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         link: impl Into<[Link; 2]>,
         (down, up): (&[Queue], &[Queue]),
     ) -> Result<Address, NetworkError> {
-        let address = Address {
-            switch: switch.0,
-            port: self.ports(switch)?,
-        };
-        let index = self.index(host)?;
-        let ends = (End::Switch(address.switch), End::Host(index));
+        let (port, index) = (self.ports(switch)?, self.index(host)?);
+        fits(switch.0.max(port) as usize + 1)?;
+        let address = Address::new(switch.0, port);
+        let ends = (End::Switch(switch.0), End::Host(index));
         self.cable(ends.0, ends.1, link.into(), [down.to_vec(), up.to_vec()]);
         self.hosts[index].0.push(address);
         Ok(address)
@@ -577,7 +583,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let (near, port) = match port {
             PortId::Host(host, port) => {
                 let far = self.hosts[host.0 as usize].0[port as usize];
-                return (End::Switch(far.switch), far.port);
+                return (End::Switch(far.switch()), far.port());
             }
             PortId::Switch(switch, port) => (switch.0, port),
         };
@@ -586,7 +592,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let at = match far {
             End::Host(host) => {
                 let mut addresses = self.hosts[host].0.iter();
-                addresses.position(|address| (address.switch, address.port) == (near, port))
+                addresses.position(|address| (address.switch(), address.port()) == (near, port))
             }
             End::Switch(far) => {
                 // cables between the same two switches are in one order at both
@@ -842,7 +848,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     fn check_symmetry(&self, routes: &[Routes], directory: &Directory) -> Result<(), NetworkError> {
         let far = self.far_ends();
         let mut edges: Vec<u32> = (self.hosts.iter())
-            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch))
+            .flat_map(|(addresses, ..)| addresses.iter().map(|address| address.switch()))
             .collect();
         edges.sort_unstable();
         edges.dedup();
@@ -871,7 +877,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         };
         for (number, a) in edges.iter().enumerate() {
             for b in &edges[number + 1..] {
-                let at = |switch| Address { switch, port: 0 };
+                let at = |switch| Address::new(switch, 0);
                 let paths = directory.paths(at(*a), at(*b));
                 let source_routed = self.multipath == Multipath::SourceRouting;
                 if paths > 1 && !source_routed || !(0..paths).all(|path| symmetric(*a, *b, path)) {
@@ -914,7 +920,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let mut planes: BTreeMap<u32, Vec<(Vec<u32>, HostId)>> = BTreeMap::new();
         for (host, (addresses, ..)) in (0..).map(HostId).zip(&self.hosts) {
             for (port, address) in (0..).zip(addresses) {
-                let plane = plane_of(&mut before, address.switch);
+                let plane = plane_of(&mut before, address.switch());
                 let plane = planes.entry(plane).or_default();
                 match plane.last_mut() {
                     Some((ports, last)) if *last == host => ports.push(port),
@@ -938,11 +944,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     fn check_size(&self) -> Result<(), NetworkError> {
         let ports = self.switches.iter().map(|(_, ports)| ports.len());
-        let most = ports.fold(self.switches.len(), usize::max);
-        match most <= 1 << u16::BITS {
-            true => Ok(()),
-            false => Err(NetworkError::TooMany(most)),
-        }
+        fits(ports.fold(self.switches.len(), usize::max))
     }
 
     /// pFabric's queue tells flows apart by entropy values, which source routing uses up
@@ -980,7 +982,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             .map(|(_, ports)| ports.len() as u32)
             .collect();
         let mut directory = Directory::new(&attached, &ports, self.multipath);
-        let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch).collect();
+        let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch()).collect();
         let found = |to, paths: &[u32]| directory.set_paths(to, paths);
         let drafts = self.drafts(&circuits, has_hosts, found);
         let routes = self.finish(drafts, &mut BTreeSet::new());

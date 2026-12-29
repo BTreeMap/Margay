@@ -98,8 +98,8 @@ impl<H> Program<H> for Routing {
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
-        if dst.switch == here {
-            asic.send(dst.port, packet);
+        if dst.switch() == here {
+            asic.send(dst.port(), packet);
             return;
         }
         let Some((_, shim)) = packet.header.transport() else {
@@ -123,7 +123,7 @@ impl<H> Program<H> for Routing {
             let periods = labels.ports.len() as u64 / u64::from(labels.racks).pow(2);
             let period = now.as_ps() / labels.period.as_ps() % periods;
             Way {
-                route: (period as u32 * labels.racks + here) * labels.racks + dst.switch,
+                route: (period as u32 * labels.racks + here) * labels.racks + dst.switch(),
                 hop: 0,
             }
         });

@@ -529,9 +529,9 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
     }
 
     #[inline(always)]
-    fn enqueue(&mut self, port: u32, packet: Packet<HeadersOf<T::Header, S>>) -> Admission {
-        let (packet, headers) = packet.split();
-        let headers = self.out.bodies().put(headers);
+    fn enqueue(&mut self, port: u32, packet: Packet<T::Header>, shim: S::Shim) -> Admission {
+        let (packet, header) = packet.split();
+        let headers = (self.out.bodies()).put(Headers::Transport { header, shim });
         let packet = (&packet, headers);
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
@@ -636,12 +636,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        self.enqueue(port, packet.seal(S::Shim::default()))
+        self.enqueue(port, packet, S::Shim::default())
     }
 
     #[inline(always)]
     fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        self.enqueue(port, packet.seal(S::reflect(&self.shim)))
+        self.enqueue(port, packet, S::reflect(&self.shim))
     }
 
     #[inline(always)]

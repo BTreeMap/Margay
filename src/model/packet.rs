@@ -3,15 +3,47 @@
 use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
 use crate::kernel::Time;
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-/// a host, by the switch port it attaches to
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Address {
-    pub switch: u32,
-    pub port: u32,
+/// a host, by the switch port it attaches to. the switch in the upper half
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address(u32);
+
+impl Address {
+    /// panics for a switch or a port above 65,535. a `Network` has none
+    pub const fn new(switch: u32, port: u32) -> Address {
+        assert!(switch | port <= 0xffff, "65,536 of them at most");
+        Address(switch << 16 | port)
+    }
+
+    #[inline(always)]
+    pub const fn switch(self) -> u32 {
+        self.0 >> 16
+    }
+
+    #[inline(always)]
+    pub const fn port(self) -> u32 {
+        self.0 & 0xffff
+    }
+}
+
+impl Hash for Address {
+    fn hash<S: Hasher>(&self, state: &mut S) {
+        (self.switch(), self.port()).hash(state);
+    }
+}
+
+impl fmt::Debug for Address {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (switch, port) = (self.switch(), self.port());
+        f.debug_struct("Address")
+            .field("switch", &switch)
+            .field("port", &port)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -61,19 +93,12 @@ pub struct Packet<H> {
 /// message with its time is then half a line of the cache
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Descriptor {
-    dst: Short,
-    src: Short,
+    dst: Address,
+    src: Address,
     entropy: u32,
     rank: u32,
     bytes: u16,
     state: State,
-}
-
-/// an address. `Network::build` has no switch and no port with a number above
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Short {
-    switch: u16,
-    port: u16,
 }
 
 /// from the lowest bit on: 5 for the class, 2 for ECN, 2 for trimming, and 7 for the TTL,
@@ -106,36 +131,15 @@ impl State {
     }
 }
 
-impl From<Address> for Short {
-    #[inline(always)]
-    fn from(Address { switch, port }: Address) -> Short {
-        let short = |number: u32| u16::try_from(number).expect("65,536 of them at most");
-        Short {
-            switch: short(switch),
-            port: short(port),
-        }
-    }
-}
-
-impl From<Short> for Address {
-    #[inline(always)]
-    fn from(Short { switch, port }: Short) -> Address {
-        Address {
-            switch: switch.into(),
-            port: port.into(),
-        }
-    }
-}
-
 impl Descriptor {
     #[inline(always)]
     pub fn dst(&self) -> Address {
-        self.dst.into()
+        self.dst
     }
 
     #[inline(always)]
     pub fn src(&self) -> Address {
-        self.src.into()
+        self.src
     }
 
     #[inline(always)]
@@ -300,8 +304,8 @@ impl<H> Packet<H> {
     pub(super) fn split(self) -> (Descriptor, H) {
         let state = State::new(self.class, self.ecn, self.trim, self.ttl);
         let descriptor = Descriptor {
-            dst: self.dst.into(),
-            src: self.src.into(),
+            dst: self.dst,
+            src: self.src,
             entropy: self.entropy,
             rank: self.rank,
             bytes: u16::try_from(self.bytes).expect("a packet has 65,535 bytes at most"),
@@ -425,7 +429,7 @@ mod tests {
     #[test]
     fn a_descriptor_has_all_of_a_packet() {
         let (dst, src) = ((65_535, 65_535), (0, 1));
-        let [dst, src] = [dst, src].map(|(switch, port)| Address { switch, port });
+        let [dst, src] = [dst, src].map(|(switch, port)| Address::new(switch, port));
         for class in [0, 1, 31] {
             for ecn in [Ecn::NotEct, Ecn::Ect, Ecn::Ce] {
                 for trim in [

@@ -233,7 +233,7 @@ impl<H: Clone> ConWeave<H> {
         if paused || late && !flow.stable {
             let picks = [(); 2].map(|()| asic.random().below(config.paths.into()) as u32);
             let busy = |path: &u32| {
-                let until = self.busy.get(&(packet.dst.switch, *path));
+                let until = self.busy.get(&(packet.dst.switch(), *path));
                 until.is_some_and(|until| *until > now)
             };
             let free = picks.iter().find(|path| !busy(path));
@@ -399,10 +399,10 @@ impl<H: Clone> Program<H> for ConWeave<H> {
         let here = asic.switch();
         let tag = packet.header.transport().and_then(|(_, tag)| *tag);
         match tag {
-            Some(tag) if packet.dst.switch == here => self.arrive(tag, packet, asic),
+            Some(tag) if packet.dst.switch() == here => self.arrive(tag, packet, asic),
             Some(_) => self.pass(packet, asic),
-            None if packet.src.switch == here
-                && packet.dst.switch != here
+            None if packet.src.switch() == here
+                && packet.dst.switch() != here
                 && self.config.classes >> packet.class & 1 == 1 =>
             {
                 self.depart(packet, asic)
@@ -413,12 +413,12 @@ impl<H: Clone> Program<H> for ConWeave<H> {
 
     fn message<X: Asic<H, Self>>(&mut self, _: u32, message: Message, asic: &mut X) {
         let (now, key) = (asic.now(), message.flow);
-        if key.src.switch != asic.switch() {
+        if key.src.switch() != asic.switch() {
             return answer(self.config, message, asic);
         }
         if let Signal::Notify { path } = message.signal {
             let until = now + self.config.path_busy;
-            self.busy.insert((key.dst.switch, path), until);
+            self.busy.insert((key.dst.switch(), path), until);
             return;
         }
         let Some(flow) = self.sending.flows.get_mut(&key) else {

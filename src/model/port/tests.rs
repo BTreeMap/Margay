@@ -49,7 +49,7 @@ fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Ad
 
 /// packet `number` of the flow `entropy`
 fn packet(entropy: u32, rank: u32, number: u32) -> Packet<u32> {
-    let here = Address { switch: 0, port: 0 };
+    let here = Address::new(0, 0);
     Packet {
         entropy,
         rank,
@@ -294,7 +294,7 @@ impl Wire for Far {
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
         if let Loss::Dropped { src, .. } = loss() {
-            self.dropped.push((now.as_ps(), src.port));
+            self.dropped.push((now.as_ps(), src.port()));
         }
     }
 
@@ -364,10 +364,7 @@ impl Port {
 
 /// packet `number`, which says so in its source too
 fn numbered(number: u32, class: u8, bytes: u32) -> Packet<u32> {
-    let from = Address {
-        switch: 0,
-        port: number,
-    };
+    let from = Address::new(0, number);
     Packet {
         src: from,
         bytes,

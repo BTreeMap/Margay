@@ -54,7 +54,7 @@ where
     }
     let first = network.address(HostId(0), 0).unwrap();
     (network
-        .link_from((SwitchId(first.switch), first.port))
+        .link_from((SwitchId(first.switch()), first.port()))
         .unwrap())
     .loss = loss;
     for (id, (at, from, to, packets)) in (0..).zip(flows) {

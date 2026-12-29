@@ -1256,10 +1256,10 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     fn next_hops(&self, dst: Address) -> &[u32] {
         let chassis = &self.chassis;
-        if dst.switch != chassis.number {
-            return chassis.routes.next_hops(dst.switch);
+        if dst.switch() != chassis.number {
+            return chassis.routes.next_hops(dst.switch());
         }
-        let port = dst.port as usize;
+        let port = dst.port() as usize;
         chassis.here.get(port..=port).unwrap_or(&[])
     }
 
@@ -1328,10 +1328,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
-        let here = Address {
-            switch: self.chassis.number,
-            port,
-        };
+        let here = Address::new(self.chassis.number, port);
         let packet = Packet {
             class,
             ..Packet::new(here, here, bytes, Headers::Message(message))

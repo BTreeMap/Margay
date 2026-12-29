@@ -202,7 +202,7 @@ mod tests {
         interval: Duration::from_us(1),
         share: false,
     };
-    const BACK: (u32, Address, u32) = (0, Address { switch: 0, port: 0 }, 0);
+    const BACK: (u32, Address, u32) = (0, Address::new(0, 0), 0);
 
     /// who, all it was given, and nanoseconds until the next
     fn grants(pacer: &mut Pacer, count: usize) -> Vec<(u32, u32, u64)> {

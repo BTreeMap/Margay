@@ -142,8 +142,8 @@ fn the_directory_knows_each_plane() {
         // 4 spines and 2 leaves a plane, spines first: the leaves are switches 4 and 5,
         // 10 and 11, 16 and 17. a leaf's ports 0 to 3 go up
         let leaves = (6 * port + 4, 6 * port + 5);
-        assert_eq!((at(0, port).switch, at(3, port).switch), leaves);
-        assert_eq!((at(0, port).port, at(1, port).port), (4, 5));
+        assert_eq!((at(0, port).switch(), at(3, port).switch()), leaves);
+        assert_eq!((at(0, port).port(), at(1, port).port()), (4, 5));
         assert_eq!(directory.host(at(3, port)), Some(fabric.hosts[3]));
         assert_eq!(directory.paths(at(0, port), at(1, port)), 1);
         assert_eq!(directory.paths(at(0, port), at(2, port)), 4);
@@ -243,7 +243,7 @@ fn a_description_of_hosts_is_checked() {
         NetworkError::NoSuchSwitch(nowhere)
     );
     let second = network.attach(host, switch, LINK, queues).unwrap();
-    assert_eq!((second.switch, second.port), (0, 1));
+    assert_eq!((second.switch(), second.port()), (0, 1));
     assert_eq!(network.address(host, 1), Some(second));
     assert_eq!(
         (network.address(host, 2), network.address(nobody, 0)),
@@ -695,7 +695,7 @@ fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
     }
-    let to_1 = network.address(HostId(1), 0).unwrap().port;
+    let to_1 = network.address(HostId(1), 0).unwrap().port();
     let step = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
     (network.link_down(
         Time::ZERO,
