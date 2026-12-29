@@ -1369,13 +1369,7 @@ impl Port {
     /// marks `packet` if its class marks at this moment and `bytes`, those of its class, or
     /// those of the port are enough
     #[inline(always)]
-    fn mark(
-        &mut self,
-        now: Time,
-        class: u8,
-        (at, bytes): (MarkAt, u64),
-        packet: &mut Descriptor,
-    ) {
+    fn mark(&mut self, now: Time, class: u8, (at, bytes): (MarkAt, u64), packet: &mut Descriptor) {
         let Some(marking) = self.limits(class).config.marking else {
             return;
         };

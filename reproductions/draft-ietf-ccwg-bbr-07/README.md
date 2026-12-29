@@ -1,6 +1,6 @@
 # BBR version 3
 
-BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) adds loss to the model of [version 1](../bbr-2016/README.md): if a bandwidth probe loses more than 2% of its packets, the sender bounds its data in flight. We compare margay's version with 2 studies of the authors' Linux kernel on testbeds. The queueing delay matches the numbers that Bless et al. give in their text for 1 and 2 flows, and is 7% to 11% lower for 32 flows. Beside CUBIC, Jain's index is within 0.04 of Zeynali et al. for buffers of up to 4 BDPs and within 0.12 for 8 and 16.
+BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) adds loss to the model of [version 1](../bbr-2016/README.md): if a bandwidth probe loses more than 2% of its packets, the sender bounds its data in flight. We compare margay's version with 2 studies of the authors' Linux kernel on testbeds. The queueing delay matches the numbers that Bless et al. give in their text for 1 and 2 flows, and is 7% to 11% lower for 32 flows. Beside CUBIC, Jain's index is within 0.05 of Zeynali et al. for buffers of up to 4 BDPs and within 0.12 for 8 and 16.
 
 ## Setup
 
@@ -14,10 +14,10 @@ As in both studies the bottleneck has 100 Mb/s and a drop-tail queue. Packets ar
 | --- | --- | --- |
 | 1 of version 1, 50 ms, 8 BDPs | peaks of 0.25 to 0.3 | peaks of 0.26 |
 | 1 of version 3, 50 ms, 8 BDPs | peaks near 1.25³ - 1 = 0.95 | peaks of 0.90 |
-| 2, 50 ms, 0.8 BDP | median above 0.4, up to 0.6% loss | median 0.40 to 0.52, 0.26% to 0.30% loss |
-| 2, 50 ms, 1 BDP | median above 0.5, up to 0.6% loss | median 0.48 to 0.56, 0.28% to 0.37% loss |
-| 2, 50 ms, 2 and 8 BDPs | median above 1.0, at times above 1.5 | median 1.13 to 1.18, 99th percentile 1.50 to 1.54 |
-| 32, 10 ms, 8 BDPs, no offloading | median 3.67 | median 3.26 to 3.42 |
+| 2, 50 ms, 0.8 BDP | median above 0.4, up to 0.6% loss | median 0.34 to 0.53, 0.24% to 0.34% loss |
+| 2, 50 ms, 1 BDP | median above 0.5, up to 0.6% loss | median 0.38 to 0.60, 0.22% to 0.29% loss |
+| 2, 50 ms, 2 and 8 BDPs | median above 1.0, at times above 1.5 | median 1.13 to 1.18, 99th percentile 1.49 to 1.51 |
+| 32, 10 ms, 8 BDPs, no offloading | median 3.67 | median 3.28 to 3.40 |
 
 A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multiplies the data in flight by 1.25. With pacing 1% below the estimate, as in the draft, that is (1.25 × 0.99)³ - 1 = 0.90.
 
@@ -35,11 +35,11 @@ A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multip
 | 8 | 0.882 | 0.989 to 1.000 | 0.981 | 0.993 to 0.999 |
 | 16 | 0.829 | 0.941 to 0.942 | 0.922 | 0.993 to 0.999 |
 
-With buffers up to 1 BDP BBR gets 86 to 88 Mb/s and CUBIC 7 to 9. At 2 BDPs BBR gets 1.6x to 1.7x the goodput of CUBIC, and at 16 BDPs CUBIC gets 1.7x that of BBR. When 2 BBR flows start together they have an index of 0.982 to 1.000, and 0.984 to 0.999 in the paper.
+With buffers up to 1 BDP BBR gets 86 to 88 Mb/s and CUBIC 7 to 9. At 2 BDPs BBR gets 1.6x to 1.8x the goodput of CUBIC, and at 16 BDPs CUBIC gets 1.7x that of BBR. When 2 BBR flows start together they have an index of 0.995 to 1.000, and 0.984 to 0.999 in the paper.
 
-At 2 BDPs the result depends on CUBIC's timer. The queue takes the RTT above 200 ms, and Linux's RTO is always at least 200 ms longer than the smoothed RTT. With the RTO of RFC 6298 and a minimum of 200 ms the timer expires in fast recovery, before the ACK of a retransmission can arrive. The index is then 0.989 to 0.998.
+At 2 BDPs the result depends on CUBIC's timer. The queue takes the RTT above 200 ms, and Linux's RTO is always at least 200 ms longer than the smoothed RTT. With the RTO of RFC 6298 and a minimum of 200 ms the timer expires in fast recovery, before the ACK of a retransmission can arrive. The index is then 0.987 to 1.000.
 
-A late flow converges faster in margay. With 16 BDPs the paper reports more than 4 minutes. In margay the second flow reaches 80% of the first one's goodput after 33 to 47 s, in means over 5 s. The queue of 2 flows never exceeds 1.8 BDPs, so all buffers from 2 BDPs on give the same run. The paper measured a kernel from 2023, and the draft has changed since.
+A late flow converges faster in margay. With 16 BDPs the paper reports more than 4 minutes. In margay the second flow reaches 80% of the first one's goodput after 32 to 50 s, in means over 5 s. The queue of 2 flows never exceeds 1.8 BDPs, so all buffers from 2 BDPs on give the same run. The paper measured a kernel from 2023, and the draft has changed since.
 
 ## Random loss
 

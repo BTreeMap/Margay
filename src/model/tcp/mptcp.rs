@@ -349,7 +349,7 @@ impl<C: CongestionControl> Mptcp<C> {
     pub fn new(config: Config, congestion: C) -> Mptcp<C> {
         assert!(config.subflows > 0, "a flow has a subflow at least");
         assert!(
-            config.tcp.tdns == 1 && !config.tcp.persistent_connections,
+            config.tcp.tdns == 1 && config.tcp.persistent_connections.is_none(),
             "MPTCP has one TDN and new connections"
         );
         assert!(

@@ -1,9 +1,10 @@
 # DCTCP
 
-In [DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) switches mark packets above a queue threshold K, and senders reduce their window by the fraction of marked packets. This page has 4 comparisons.
+In [DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) switches mark packets above a queue threshold K, and senders reduce their window by the fraction of marked packets. This page has 5 comparisons.
 
 - With the analysis in Section 3.3 of the paper: for 2, 10 and 40 long flows the maximum queue is within 1 packet.
-- With ns-3.49 under the same rules: for the same flows the maximum queue is within 1 packet, and the period of its oscillations within 1.4%.
+- With ns-2 and the code of the authors: for the same flows the maximum queue is within 2 packets, and the period of its oscillations within 2.2%.
+- With ns-3.49 under the same rules: the maximum queue is within 1 packet, and the period within 1.4%.
 - With ns-3.49 for Reno and CUBIC, which react to a mark as to a loss (RFC 3168): the maximum queue is within 1 packet, and the period within 1.7% except for 40 CUBIC flows.
 - With the paper's testbed with 2 bottlenecks: the throughput of each group of senders is within 2.4%, except with delayed ACKs and a minimum window of 1 segment.
 
@@ -23,9 +24,21 @@ The analysis predicts a maximum queue of K + N, an amplitude of the queue oscill
 
 No packet is dropped and the queue never empties, so the link is fully utilized. With 40 flows a window is 3 packets. The amplitude is then 13% below the analysis and the period 16% above. The paper says the same of its ns-2 runs: the analysis is best below 10 flows, and at 40 flows the queue varies less because the flows desynchronize.
 
+## The authors' ns-2
+
+[ns-2.tcl](ns-2.tcl) has the same flows on ns-2.35 with the DCTCP that the first author of the paper wrote. The authors of [pFabric](../pfabric-2013/README.md) and [PIAS](../pias-2015/README.md) have published it, and `ns-2.sh` there builds it. The scripts that come with it let a window grow by a whole packet once as many ACKs have come as it has packets, with a part of a packet counted as one. The analysis has a window grow evenly. margay runs with the preset `dctcp-2010`, and grows its windows as these scripts do.
+
+| Flows | Max queue, ns-2 | margay | Amplitude, ns-2 | margay | Period, ns-2 | margay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 42 | 43 | 11 | 11 | 5.72 | 5.72 |
+| 10 | 51 | 51 | 20 | 22 | 2.77 | 2.83 |
+| 40 | 78 | 80 | 48 | 56 | 1.80 | 1.79 |
+
+In ns-2 the sender reduces its window at the first ACK with an echo, and does not grow it with that ACK. All others grow it, those with an echo too. margay's `Reduction::Immediate` does the same.
+
 ## ns-3.49
 
-[ns-3.cc](ns-3.cc) builds the scenario from ns-3's parts: a RED queue with a single threshold and no averaging, `TcpDctcp`, and a `BulkSendApplication` per flow. ns-3 as shipped spreads a window reduction over an RTT (PRR, RFC 6937) and does not grow the window meanwhile, as [Linux](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp_input.c) does. With `--prr=0` it reduces the window immediately. The paper's sender reduces immediately and keeps growing with every ACK. The preset `ns-3.49` has ns-3's rules, 5 of which differ from the paper's.
+[ns-3.cc](ns-3.cc) builds the scenario from ns-3's parts: a RED queue with a single threshold and no averaging, `TcpDctcp`, and a `BulkSendApplication` per flow. ns-3 as shipped spreads a window reduction over an RTT (PRR, RFC 6937) and does not grow the window meanwhile, as [Linux](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp_input.c) does. With `--prr=0` it reduces the window immediately, and still does not grow it for an RTT. The preset `ns-3.49` has ns-3's rules, 5 of which differ from the paper's.
 
 | Flows | Reduction | Max queue, ns-3 | margay | Amplitude, ns-3 | margay | Period, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -85,7 +98,7 @@ ns-3's example (`dctcp-example.cc`) also marks at random between 2 thresholds, a
 
 - The paper gives no initial value for α. `dctcp-2010` starts at 0, Linux and ns-3 at 1. The numbers above are taken long after the start, and the periods with either value are within 0.4%.
 - `linux-6.18` is written from the source of Linux and has not been compared with a running kernel.
-- Not run: the paper's benchmark with production traffic on 45 servers, and ns-2.
+- Not run: the paper's benchmark with production traffic on 45 servers.
 
 ## How to run
 
@@ -94,6 +107,7 @@ $ cargo run --release --features mimalloc --example dctcp_2010
 $ cargo run --release --features mimalloc --example dctcp_2010 -- classic
 $ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks
 $ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks -- 200 1000
+$ target/ns2-pias/ns reproductions/dctcp-2010/ns-2.tcl 10
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2 --prr=0
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2 --tcp=cubic
@@ -102,4 +116,4 @@ $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3-example.patch --deviceQueu
     --minTh1=19 --maxTh1=19 --minTh10=64 --maxTh10=64 --delAckCount=1
 ```
 
-The fourth command has delayed ACKs: the timer of the receiver and the minimum RTO, in ms. [ns-3-example.patch](ns-3-example.patch) adds the options of the last command to ns-3's example, and `--leastWindow` for the minimum window. Its thresholds are 1 below the paper's because the device queue holds a packet that RED does not count. Averages are written to `target/reproductions/dctcp-2010-ns-3-example/dctcp-example-fairness.dat`.
+The fourth command has delayed ACKs: the timer of the receiver and the minimum RTO, in ms. The first run of [pias-2015/ns-2.sh](../pias-2015/ns-2.sh) builds `target/ns2-pias/ns`. [ns-3-example.patch](ns-3-example.patch) adds the options of the last command to ns-3's example, and `--leastWindow` for the minimum window. Its thresholds are 1 below the paper's because the device queue holds a packet that RED does not count. Averages are written to `target/reproductions/dctcp-2010-ns-3-example/dctcp-example-fairness.dat`.

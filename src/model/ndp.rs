@@ -197,7 +197,7 @@ impl Ndp {
         };
         let since = nic.now() - self.pacer.last;
         let idle = self.pacer.waiting.values().all(VecDeque::is_empty);
-        if idle && since >= self.config.pull_interval {
+        if idle && !self.pacer.armed && since >= self.config.pull_interval {
             self.pacer.last = nic.now();
         } else {
             if idle && !self.pacer.armed {

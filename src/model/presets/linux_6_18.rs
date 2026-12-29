@@ -35,8 +35,13 @@ pub const TCP: Config = Config {
 
 /// `tcp_reno_cong_avoid`: growth by every segment acknowledged, and in congestion avoidance
 /// by one once cwnd is, the count starting again when cwnd is reduced
-pub const RENO: Algorithm =
-    Algorithm::Reno(Reno::new(Increase::PerWindow { restart: true }, u32::MAX));
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(
+    Increase::PerWindow {
+        restart: true,
+        round_up: false,
+    },
+    u32::MAX,
+));
 
 /// `tcp_cubic.c`
 pub const CUBIC: Algorithm = Algorithm::LinuxCubic(LinuxCubic::new(rfc_9438::PARAMETERS, true));

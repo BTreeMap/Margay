@@ -22,7 +22,7 @@ In the first scenario long flows share 1 link with an RTT of 100 µs. The table 
 
 The paper reports about 95% and a max queue of 1.34 KB. Many flows exceed 94.8% because credits vary in size and short ones pass the rate limit more often. With credits of one size margay has 94.6% to 94.8%.
 
-When a flow joins another one, its goodput is 2.5, 3.1 and 3.9 Gb/s after 0.3, 1 and 2 ms in ns-2, and 2.4, 3.2 and 3.8 Gb/s in margay (mean over 20 seeds, in intervals of 100 µs).
+When a flow joins another one, its goodput is 2.5, 3.1 and 3.9 Gb/s after 0.3, 1 and 2 ms in ns-2, and 2.5, 3.2 and 4.2 Gb/s in margay (mean over 20 seeds, in intervals of 100 µs).
 
 The second scenario is the paper's fat tree with 192 hosts, 3:1 oversubscribed at the ToR switches. Web search flows arrive for 100 ms as a Poisson process that loads the ToR uplinks to 60%. The table shows the mean FCT in µs. The last column is the difference on the same flows.
 
@@ -71,7 +71,7 @@ Without the feedback from credit loss, the paper reports 83.3% with 2 links and 
 
 ## Differences
 
-- margay counts a packet as queued until its last bit has left, and ns-2 until its first. With a queue of only 2 credits margay therefore drops more of them. If we count as ns-2 does, the parking lot has the values of ns-2 (99.6% to 99.7%, 97.1% to 97.4%, and 95.9% to 96.2%).
+- margay counts a packet as queued until its last bit has left, and ns-2 until its first. With a queue of only 2 credits margay therefore drops more of them. If we count as ns-2 does, the parking lot has the values of ns-2 within 0.3 points (99.6% to 99.8%, 96.9% to 97.1%, and 95.6% to 95.9%).
 - The authors' simulator differs from Algorithm 1 of the paper, and margay follows the simulator. The target loss falls from 12.5% to 0 as a flow approaches the maximum rate, and is 10% in the paper. The aggressiveness factor grows by 0.05 per RTT without loss, and in the paper by half the way to 1/2.
 - The paper reports that a new flow converges within 3 RTTs, without a definition. In both simulators its goodput is 60% to 70% of the fair share by then if α = `w_init` = 1/2, and within 5% of it after 20 RTTs.
 - In margay the receiver confirms that a flow has arrived, which the paper leaves to TCP above ExpressPass. This adds 1 or 2 packets of 84 bytes to a flow.

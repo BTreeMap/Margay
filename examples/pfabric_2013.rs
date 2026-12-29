@@ -26,11 +26,11 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcpim_2022::{self, DCPIM};
 use margay::model::presets::pfabric_2013::{
-    DATA_MINING, DCTCP, DCTCP_QUEUE, FABRIC, HOST_DELAY, PFABRIC, QUEUE, WEB_SEARCH,
+    DATA_MINING, DCTCP, DCTCP_QUEUE, FABRIC, HOST_DELAY, PFABRIC, QUEUE, RENO, WEB_SEARCH,
 };
 use margay::model::presets::phost_2015::{self, IMC10};
 use margay::model::presets::pias_2015;
-use margay::model::tcp::{self, Algorithm, Config, Rank, Tcp};
+use margay::model::tcp::{self, Config, Rank, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Phost, Queue, Random,
@@ -324,7 +324,7 @@ fn main() -> Result<(), Fail> {
             tcp::Record::Done { flow, fct, .. } => Some((flow, fct)),
             _ => None,
         };
-        let tcp = Tcp::new(config, Algorithm::RENO);
+        let tcp = Tcp::new(config, RENO);
         let tcp = |_| tcp.clone();
         simulate(&flows, (tcp, None, &queues), ended, fabric, run)
     };

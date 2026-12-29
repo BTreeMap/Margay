@@ -48,10 +48,9 @@ pub struct Config {
     /// in segments
     pub initial_window: u32,
     /// one connection carries the flows from a host to another, one after another: a flow
-    /// goes on with the window and the RTT of the one before it. after an RTO without one,
-    /// cwnd is `initial_window` again (RFC 5681, 4.1). an algorithm that sets the pace
-    /// itself begins anew
-    pub persistent_connections: bool,
+    /// goes on with the window and the RTT of the one before it. an algorithm that sets the
+    /// pace itself begins anew. none: each flow has a connection of its own
+    pub persistent_connections: Option<IdleRestart>,
     /// the RTT that the handshake of a connection has measured. without it the first is that of
     /// its first segment, and an RTO after an incast is longer
     pub handshake_rtt: Option<Duration>,
@@ -186,11 +185,21 @@ pub struct Dctcp {
     pub whole_segments: bool,
 }
 
+/// cwnd of a connection that was without a flow for longer than its RTO
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum IdleRestart {
+    /// what it was, but `initial_window` at most (RFC 5681, 4.1)
+    Rfc5681,
+    /// `initial_window`, also where it was less
+    Ns2,
+}
+
 /// how a sender reduces cwnd on ECE
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Reduction {
-    /// at once, and cwnd grows again with the next ACK: the paper
+    /// at once, and cwnd grows on, with every ACK but the first of those with ECE: the paper
     Immediate,
     /// at once, and no growth until everything sent before is acknowledged
     Cwr,
@@ -362,7 +371,7 @@ impl Config {
             mss: 1_460,
             header: 40,
             initial_window: 2,
-            persistent_connections: false,
+            persistent_connections: None,
             handshake_rtt: None,
             receive_window: None,
             min_rto,
@@ -729,7 +738,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                     nic.record(|| done);
                     nic.sent(sender.flow);
                     if let Some(sender) = self.senders.remove(&flow)
-                        && self.config.persistent_connections
+                        && self.config.persistent_connections.is_some()
                     {
                         let kept = sender.keep(nic.now());
                         self.idle.insert(kept.dst, Box::new(kept));

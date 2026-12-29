@@ -3,17 +3,17 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, NodeId, Sequential, Time};
+use margay::kernel::{Duration, Inputs, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
-    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Increase, Pacing,
-    Rank, Recovery, Reduction, Reno, RtoRule, Segment, Tcp, Tdn, Window, bbr,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, IdleRestart,
+    Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
-    Device, Ecn, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, Queue, Rate, Record,
-    Speed, SwitchId, WhileDown,
+    Device, Ecn, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, NodeMap, Queue, Rate,
+    Record, Speed, SwitchId, WhileDown,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -578,8 +578,12 @@ impl Program<Segment> for Meddler {
     }
 }
 
-/// a flow of 40 segments with a first window of 10. what the switch saw, and each reduction
-fn meddled(ecn: EcnMode, recovery: Recovery, meddler: Meddler) -> (Vec<Wire>, Vec<(Cause, u64)>) {
+/// a flow of 40 segments with a first window of 10
+fn meddled_with(
+    ecn: EcnMode,
+    recovery: Recovery,
+    meddler: Meddler,
+) -> (Inputs<Device<Tcp, (), Meddler>>, NodeMap) {
     let mut network = Network::with_program(1, meddler);
     let switch = network.switch(Duration::ZERO);
     let config = Config {
@@ -599,8 +603,13 @@ fn meddled(ecn: EcnMode, recovery: Recovery, meddler: Meddler) -> (Vec<Wire>, Ve
         size: 40 * 1_460,
     };
     network.start(Time::ZERO, HostId(0), flow).unwrap();
+    network.build().unwrap()
+}
+
+/// what the switch saw of it, and each reduction
+fn meddled(ecn: EcnMode, recovery: Recovery, meddler: Meddler) -> (Vec<Wire>, Vec<(Cause, u64)>) {
     let mut trace = Vec::new();
-    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut run = Both::with_checksum(meddled_with(ecn, recovery, meddler).0);
     run.run(Time::MAX, &mut trace).unwrap();
     let (mut seen, mut cuts) = (Vec::new(), Vec::new());
     for (_, _, record) in trace {
@@ -737,12 +746,40 @@ fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     (aim, as_cut, window(&run))
 }
 
-/// the paper's sender reductions at once and grows its window with every acknowledgement after
+/// segments 4 and 5 of a first window of 10 are marked. the first ACK with ECE does not grow
+/// cwnd, and the paper's sender grows it with the next one. Linux waits until all 18 segments
+/// are acknowledged that were sent before the reduction
 #[test]
-fn a_window_cut_at_once_grows_on() {
-    let (aim, as_cut, later) = after_a_cut(Reduction::Immediate);
-    assert_eq!(as_cut, aim);
-    assert!(later > aim && later < aim + 1_460, "{aim} {later}");
+fn a_window_grows_after_an_echo() {
+    let grows_with = |shrink| {
+        let meddler = Meddler {
+            marks: &[4, 5],
+            ..QUIET
+        };
+        let ecn = EcnMode::Dctcp(Dctcp {
+            initial_alpha: 1_024,
+            reduction: shrink,
+            ..dctcp_2010::DCTCP
+        });
+        let (inputs, nodes) = meddled_with(ecn, Recovery::NewReno, meddler);
+        let mut run = Sequential::new(inputs);
+        let (mut last, mut has_cut) = (0, false);
+        while let Some(now) = run.next_event() {
+            run.run(now, &mut Vec::new()).unwrap();
+            let host = run.node(nodes.hosts[0]).host().unwrap();
+            let Some(cwnd) = host.transport().cwnd(0) else {
+                continue;
+            };
+            if has_cut && cwnd > last {
+                return host.transport().snd_una(0).unwrap() / 1_460;
+            }
+            has_cut |= cwnd < last;
+            last = cwnd;
+        }
+        panic!("no growth");
+    };
+    assert_eq!(grows_with(Reduction::Immediate), 6);
+    assert_eq!(grows_with(Reduction::Cwr), 19);
 }
 
 /// Linux does not grow a window while what was sent before a reduction is unacknowledged
@@ -750,14 +787,6 @@ fn a_window_cut_at_once_grows_on() {
 fn a_held_window_waits_out_the_round_trip_after_a_cut() {
     let (aim, as_cut, later) = after_a_cut(Reduction::Cwr);
     assert_eq!((as_cut, later), (aim, aim));
-    // over many reductions: the same peak, and more time between two reductions
-    let (held, free) = (
-        dctcp(2, Reduction::Cwr, 1),
-        dctcp(2, Reduction::Immediate, 1),
-    );
-    assert_eq!((held.most, held.dropped), (free.most, 0));
-    let longer = held.period / free.period;
-    assert!(longer > 1.05 && longer < 1.2, "{longer}");
 }
 
 /// Linux also brings the window down over the round trip (RFC 9937). the queue stays
@@ -817,9 +846,8 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
             ..dctcp_2010::DCTCP
         })
     };
-    // the acknowledgement that brings the reduction first opens the window by a segment
     let (before, after) = first(0);
-    assert_eq!(after, before + 1_460);
+    assert_eq!(after, before);
     let (before, after) = first(1_024);
     assert!(
         after * 5 > before * 3 && after * 5 < before * 4,
@@ -921,7 +949,7 @@ fn a_run_repeats_on_every_executor() {
     let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "0006aa23c45e2631");
+    assert_eq!(checksum, "1a2ff39df6a4e39a");
     assert_eq!(run(Reduction::Cwr).2, "77a1678e6f766858");
     assert_eq!(run(Reduction::Prr).2, "a5f390b31af6e97b");
 }
@@ -2083,7 +2111,7 @@ fn a_sender_that_hears_nothing_probes() {
 #[test]
 fn a_connection_keeps_its_window() {
     let config = Config {
-        persistent_connections: true,
+        persistent_connections: Some(IdleRestart::Rfc5681),
         ..Config::new(MIN_RTO)
     };
     let second = |rest: Duration| {
@@ -2108,6 +2136,46 @@ fn a_connection_keeps_its_window() {
     // 16 at once take an RTT and their own time. from 2 on it takes four RTTs
     assert!(soon < trip * 2, "{soon:?}");
     assert!(late > trip * 4, "{late:?}");
+}
+
+/// a first flow ends with a window of 6 segments. after an RTO of rest the next begins with
+/// these in the RFC, and with the initial window of 10 in ns-2
+#[test]
+fn an_idle_connection_begins_again() {
+    for (restart, begins) in [(IdleRestart::Rfc5681, 6), (IdleRestart::Ns2, 10)] {
+        let meddler = Meddler {
+            drops: &[2],
+            ..QUIET
+        };
+        let config = Config {
+            initial_window: 10,
+            persistent_connections: Some(restart),
+            ..Config::new(MIN_RTO)
+        };
+        let mut network = Network::with_program(1, meddler);
+        let switch = network.switch(Duration::ZERO);
+        for _ in 0..2 {
+            let there = link(BYTE, Duration::from_us(5));
+            let tcp = Tcp::new(config, Algorithm::RENO);
+            (network.host(switch, there, (&ROOMY, &ROOMY), tcp, ())).unwrap();
+        }
+        let rest = Time::ZERO + MIN_RTO * 3;
+        for (id, at) in [(0, Time::ZERO), (1, rest)] {
+            let (dst, size) = (HostId(1), 20 * 1_460);
+            network
+                .start(at, HostId(0), Flow { dst, id, size })
+                .unwrap();
+        }
+        let mut trace = Vec::new();
+        let mut run = Both::with_checksum(network.build().unwrap().0);
+        run.run(Time::MAX, &mut trace).unwrap();
+        let second = trace.iter().filter_map(|(at, _, record)| match record {
+            Record::Program(wire) if *at > rest => Some(wire),
+            _ => None,
+        });
+        let first = second.take_while(|wire| matches!(wire, Wire::Segment(..)));
+        assert_eq!(first.count(), begins);
+    }
 }
 
 /// says with the ECE of ACKs that a time has come

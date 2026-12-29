@@ -15,7 +15,7 @@ use margay::model::presets::{
 use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
-use margay::model::tcp::{self, Algorithm, CongestionControl, Recovery, Tcp};
+use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
     Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
@@ -210,7 +210,7 @@ fn tcp_ends_every_flow() {
         tcp("a small window", small, &Algorithm::RENO);
         let kept = tcp::Config {
             recovery,
-            persistent_connections: true,
+            persistent_connections: Some(IdleRestart::Rfc5681),
             ..linux_6_18::TCP_DCTCP
         };
         tcp("CUBIC with DCTCP", kept, &rfc_9438::CUBIC);

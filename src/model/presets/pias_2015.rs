@@ -3,7 +3,7 @@
 use super::{Source, pfabric_2013};
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking, Queue};
-use crate::model::tcp::Config;
+use crate::model::tcp::{Config, IdleRestart};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -20,7 +20,7 @@ pub const HOST: Duration = Duration::from_us(20);
 /// DCTCP as the paper compares with it
 pub const DCTCP: Config = Config {
     initial_window: 70,
-    persistent_connections: true,
+    persistent_connections: Some(IdleRestart::Ns2),
     receive_window: Some(239),
     min_rto: Duration::from_ms(2),
     max_rto: Duration::from_ms(2),
@@ -69,7 +69,7 @@ const fn after(mut thresholds: [[u64; 7]; 5]) -> [[u64; 7]; 5] {
 /// pFabric as the paper compares with it
 pub const PFABRIC: Config = Config {
     initial_window: 70,
-    persistent_connections: true,
+    persistent_connections: Some(IdleRestart::Ns2),
     receive_window: Some(139),
     min_rto: Duration::from_us(250),
     max_rto: Duration::from_us(250),

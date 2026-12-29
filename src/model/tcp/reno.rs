@@ -10,11 +10,12 @@ pub enum Increase {
     /// per ACK, by mss * acked / cwnd: that RFC's equation 3 without its rounding, as
     /// ns-2 computes it
     PerAck,
-    /// one segment once as many are acknowledged as cwnd has whole ones, as Linux and ns-3
-    /// count what that RFC recommends
+    /// one segment once as many are acknowledged as cwnd has, which that RFC recommends
     PerWindow {
-        /// the count starts again when cwnd is reduced. Linux's does, ns-3's does not
+        /// the count starts again when cwnd is reduced: Linux and ns-2, but not ns-3
         restart: bool,
+        /// a part of a segment in cwnd counts as one: ns-2, but not Linux and ns-3
+        round_up: bool,
     },
 }
 
@@ -50,7 +51,7 @@ impl CongestionControl for Reno {
         let Window { cwnd, ssthresh } = window;
         let mss = ack.mss;
         let mut acked = ack.acked.min(mss.saturating_mul(self.abc_limit.into()));
-        if self.increase == Increase::PerAck {
+        let Increase::PerWindow { round_up, .. } = self.increase else {
             if *cwnd < *ssthresh {
                 *cwnd += acked;
                 return;
@@ -60,7 +61,7 @@ impl CongestionControl for Reno {
             self.cwnd_cnt -= more * *cwnd;
             *cwnd += more;
             return;
-        }
+        };
         let below = acked.min(ssthresh.saturating_sub(*cwnd));
         *cwnd += below;
         acked -= below;
@@ -69,7 +70,10 @@ impl CongestionControl for Reno {
             self.cwnd_cnt += acked;
             return;
         }
-        let whole = (*cwnd / mss).max(1) * mss;
+        let whole = match round_up {
+            true => cwnd.div_ceil(mss),
+            false => (*cwnd / mss).max(1),
+        } * mss;
         // counted at a larger cwnd: no more than a segment for it
         if self.cwnd_cnt >= whole {
             self.cwnd_cnt = 0;
@@ -82,7 +86,7 @@ impl CongestionControl for Reno {
     }
 
     fn reduce(&mut self, _: Cause, _: &Window, flight: u64, mss: u64) -> u64 {
-        if self.increase == (Increase::PerWindow { restart: true }) {
+        if let Increase::PerWindow { restart: true, .. } = self.increase {
             self.cwnd_cnt = 0;
         }
         (flight / 2).max(2 * mss)
@@ -134,15 +138,24 @@ mod tests {
         assert_eq!(window.cwnd, 1_001 * SEGMENT + 145);
     }
 
-    /// a window of 3.5 segments has 3 in flight, and grows by one when these are acknowledged
+    const fn stepped(restart: bool, round_up: bool) -> Reno {
+        Reno::new(Increase::PerWindow { restart, round_up }, u32::MAX)
+    }
+
+    /// a window of 3.5 segments has 3 in flight, and grows by one when these are acknowledged.
+    /// in ns-2 it takes 4
     #[test]
-    fn a_part_of_a_segment_does_not_slow_growth() {
-        let stepped = Reno::new(Increase::PerWindow { restart: false }, u32::MAX);
-        let (mut reno, mut window) = (stepped, avoiding(3));
-        window.cwnd += SEGMENT / 2;
-        for grown in [0, 0, 1, 1, 1, 1, 2] {
-            acknowledge(&mut reno, &mut window);
-            assert_eq!(window.cwnd, (3 + grown) * SEGMENT + SEGMENT / 2);
+    fn a_part_of_a_segment_counts_as_one_in_ns_2() {
+        for (round_up, steps) in [
+            (false, [0, 0, 1, 1, 1, 1, 2, 2, 2]),
+            (true, [0, 0, 0, 1, 1, 1, 1, 1, 2]),
+        ] {
+            let (mut reno, mut window) = (stepped(true, round_up), avoiding(3));
+            window.cwnd += SEGMENT / 2;
+            for grown in steps {
+                acknowledge(&mut reno, &mut window);
+                assert_eq!(window.cwnd, (3 + grown) * SEGMENT + SEGMENT / 2);
+            }
         }
     }
 
@@ -150,15 +163,14 @@ mod tests {
     /// segments and eleven at eleven
     #[test]
     fn a_stepped_window_grows_once_a_window_is_acknowledged() {
-        let stepped = Reno::new(Increase::PerWindow { restart: true }, u32::MAX);
-        let (mut reno, mut window) = (stepped, avoiding(10));
+        let (mut reno, mut window) = (stepped(true, false), avoiding(10));
         for acknowledged in 1..=21 {
             acknowledge(&mut reno, &mut window);
             let grown = [0, 10, 21].iter().filter(|at| **at <= acknowledged).count() as u64 - 1;
             assert_eq!(window.cwnd, (10 + grown) * SEGMENT, "{acknowledged}");
         }
         // slow start ends at the threshold, and the rest of the bytes count above it
-        let (mut reno, mut window) = (stepped, avoiding(3));
+        let (mut reno, mut window) = (stepped(true, false), avoiding(3));
         window.ssthresh = 3 * SEGMENT + 730;
         acknowledge(&mut reno, &mut window);
         assert_eq!((window.cwnd, reno.cwnd_cnt), (3 * SEGMENT + 730, 730));
@@ -166,7 +178,7 @@ mod tests {
         // is unacknowledged, two segments at least
         for (restart, left) in [(true, 0), (false, 730)] {
             let mut cut = Reno {
-                increase: Increase::PerWindow { restart },
+                increase: stepped(restart, false).increase,
                 ..reno
             };
             let ssthresh = cut.reduce(Cause::DupAcks, &window, 10 * SEGMENT, SEGMENT);
@@ -177,7 +189,7 @@ mod tests {
             );
         }
         // what was counted at a larger window is worth one segment and no more
-        let (mut reno, mut window) = (stepped, avoiding(4));
+        let (mut reno, mut window) = (stepped(true, false), avoiding(4));
         reno.cwnd_cnt = 9 * SEGMENT;
         acknowledge(&mut reno, &mut window);
         assert_eq!((window.cwnd, reno.cwnd_cnt), (5 * SEGMENT, SEGMENT));

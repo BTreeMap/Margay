@@ -32,8 +32,13 @@ pub const TCP: Config = Config {
 
 /// `TcpLinuxReno`: growth by every segment acknowledged, and in congestion avoidance by one
 /// once cwnd is, the count kept when cwnd is reduced
-pub const RENO: Algorithm =
-    Algorithm::Reno(Reno::new(Increase::PerWindow { restart: false }, u32::MAX));
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(
+    Increase::PerWindow {
+        restart: false,
+        round_up: false,
+    },
+    u32::MAX,
+));
 
 /// `TcpVegas`
 pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {

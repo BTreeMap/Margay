@@ -4,7 +4,9 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, MarkAt, Marking, Queue, QueueDiscipline, Speed};
-use crate::model::tcp::{Config, Dctcp, EcnMode, Rank, Recovery, Reduction};
+use crate::model::tcp::{
+    Algorithm, Config, Dctcp, EcnMode, Increase, Rank, Recovery, Reduction, Reno,
+};
 use crate::model::workload::FlowSizeCdf;
 
 /// the paper
@@ -38,6 +40,15 @@ pub const QUEUE: Queue = Queue {
     ..Queue::new(36_000)
 };
 
+/// growth of cwnd in the authors' ns-2, under every scheme
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(
+    Increase::PerWindow {
+        restart: true,
+        round_up: true,
+    },
+    1,
+));
+
 /// a window of a BDP at once, a short RTO, and nothing else to find losses
 pub const PFABRIC: Config = Config {
     initial_window: 12,
@@ -70,7 +81,7 @@ pub const DCTCP: Config = Config {
     recovery: Recovery::Timeout,
     ecn: EcnMode::Dctcp(Dctcp {
         shift_g: 4,
-        initial_alpha: 0,
+        initial_alpha: 60,
         reduction: Reduction::Immediate,
         min_cwnd: 1,
         whole_segments: false,

@@ -173,6 +173,18 @@ fn a_flow_waits_for_its_first_epoch() {
     }
 }
 
+/// a request that comes as an epoch begins is one of that epoch, and begins no other beside it
+#[test]
+fn a_request_at_the_begin_of_an_epoch_is_in_time() {
+    let epoch = TIMESLOT * 8;
+    let start = Time::ZERO + (epoch * 5 - crosses(CONTROL));
+    let fcts = fastpass(LossModel::None, &[(us(0), 1, 0, 100), (start, 2, 3, 1)]);
+    let long = allocated(us(0)) + after_allocation(100) - Time::ZERO;
+    // its allocation leaves the arbiter behind that of the first flow
+    let short = crosses(CONTROL) + CONTROL + after_allocation(1);
+    assert_eq!(fcts, [long, short]);
+}
+
 /// senders with one receiver share its timeslots, and no queue forms
 #[test]
 fn a_timeslot_is_for_one_sender_and_one_receiver() {

@@ -268,7 +268,7 @@ propagation delay 20.34 ms, RTT 22.5 ms, 1165 KB/s, window 26.3 packets
 propagation delay 30.34 ms, RTT 32.8 ms, 1183 KB/s, window 38.8 packets
 propagation delay 40.34 ms, RTT 42.0 ms, 1290 KB/s, window 54.2 packets
 mean queue 9.9 packets
-$ mathis_1997 chance 1000 2 1460 30
+$ mathis_1997 chance 1000 2 1460 30 1
 C 0.878, loss rate 1 in 991, 2 timeouts
 $ appenzeller_2004 100 64 80 120 1
 utilization 90.33%, 60398 dropped

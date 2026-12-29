@@ -556,7 +556,13 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
         match credits {
-            None => at.admit(self.now, at.queue_of(packet.0.class()), packet, limit, self.out),
+            None => at.admit(
+                self.now,
+                at.queue_of(packet.0.class()),
+                packet,
+                limit,
+                self.out,
+            ),
             Some(credits) => credits.admit(self.now, port, at, packet, limit, self.out),
         }
     }

@@ -16,11 +16,11 @@ Both simulators run the same messages at 80% load. We leave out the start, in wh
 
 | Workload | Simulated time | Messages | Mean completion time | Mean slowdown, by size | 99th percentile, by size |
 | --- | --- | --- | --- | --- | --- |
-| W1, key-value store | 1 ms | 407,052 | -0.2% | -0.4% to 0.1% | -0.8% to 0.6% |
-| W2, web search RPCs | 2 ms | 467,926 | 0.0% | -0.3% to 0.2% | -0.6% to 0.5% |
-| W3, all RPCs of a datacenter | 5 ms | 207,973 | 0.5% | -0.2% to 0.3% | -0.7% to 0.8% |
-| W4, Hadoop | 20 ms | 19,071 | 1.0% | -1.1% to 1.0% | -1.2% to 3.9% |
-| W5, web search flows | 50 ms | 2,403 | 1.1% | -2.4% to 1.7% | too few messages |
+| W1, key-value store | 1 ms | 407,052 | -0.2% | -0.4% to 0.0% | -0.6% to 1.1% |
+| W2, web search RPCs | 2 ms | 467,926 | 0.0% | -0.3% to 0.2% | -0.7% to 0.6% |
+| W3, all RPCs of a datacenter | 5 ms | 207,973 | 0.5% | -0.2% to 0.2% | -0.3% to 1.3% |
+| W4, Hadoop | 20 ms | 19,071 | 1.1% | -0.6% to 1.0% | -2.0% to 1.8% |
+| W5, web search flows | 50 ms | 2,402 | 1.2% | -2.4% to 1.4% | too few messages |
 
 Long messages take 1% longer in margay. A scheduled packet of HomaSimulation has 14 bytes less header and 14 bytes more payload than an unscheduled one, and margay has one header size for all.
 
@@ -35,13 +35,13 @@ Table 1 of the paper gives queue lengths at 80% load in KiB, as seen by arriving
 | Aggregation to ToR, mean | paper | 0.8 | 1.1 | 1.8 | 1.7 | 1.6 |
 | | margay | 0.8 | 1.1 | 1.8 | 1.7 | 1.6 |
 | ToR to host, mean | paper | 1.7 | 5.5 | 12.8 | 17.3 | 17.3 |
-| | margay | 1.7 | 5.5 | 12.8 | 17.7 | 17.4 |
+| | margay | 1.7 | 5.5 | 12.8 | 17.7 | 17.5 |
 | ToR to aggregation, max | paper | 21.1 | 30.0 | 50.3 | 82.7 | 93.6 |
-| | margay | 13.2 | 22.2 | 42.4 | 51.3 | 62.9 |
+| | margay | 13.7 | 24.6 | 45.4 | 85.3 | 65.2 |
 | Aggregation to ToR, max | paper | 22.4 | 34.1 | 57.1 | 92.2 | 78.1 |
-| | margay | 18.5 | 25.2 | 53.7 | 68.8 | 51.0 |
+| | margay | 14.4 | 30.7 | 55.6 | 60.1 | 55.6 |
 | ToR to host, max | paper | 58.7 | 93.0 | 117.9 | 146.1 | 126.4 |
-| | margay | 33.3 | 75.1 | 105.0 | 136.2 | 116.6 |
+| | margay | 33.8 | 76.2 | 99.6 | 134.2 | 116.8 |
 
 Of the 15 means, 13 are identical. The max grows with the length of a run, and the authors' configuration simulates 1.2 to 3.75 s where we simulate 20 ms (W1) to 1.9 s (W5).
 
@@ -49,9 +49,9 @@ The next table compares statements in the paper's text. The slowdown is the 99th
 
 | | Paper | margay |
 | --- | --- | --- |
-| 99th percentile slowdown, shorter half of messages | at most 2.2 | 1.96, 2.01, 2.23, 2.11 and 1.89 for W1 to W5 |
+| 99th percentile slowdown, shorter half of messages | at most 2.2 | 1.96, 2.01, 2.23, 2.11 and 1.88 for W1 to W5 |
 | Sustained load with 1 grant at a time | about 63% | 62.5% |
-| With 7 | 89% | 88.7% |
+| With 7 | 89% | 88.8% |
 
 A receiver that grants to one message at a time idles whenever the sender of that message serves another first. `tests/homa.rs` checks the example that the paper draws for this to the picosecond.
 

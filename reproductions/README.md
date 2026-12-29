@@ -26,7 +26,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | the paper, 2 flows | after a flow ends the other fills the link in 8 µs under Bolt and 15 µs under HPCC, and in 1 and 20 µs in the paper |
 | [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap |
 | | the paper | 99th percentile FCT of short flows under HPCC 6x to 11x that under BFC with incast, and 5x to 30x in the paper |
-| [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 1.6% in incasts |
+| [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 2.3% in incasts |
 
 ## Receiver-driven transports and priorities
 
@@ -48,7 +48,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 7 of 14 cases, at most 3.7% outside it in 5, and 5% and 8% above it under DRILL |
-| [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave, ECMP and LetFlow |
+| [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.6% for ConWeave and ECMP, and 3.3% for LetFlow |
 | [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 3 of 4 cases, 2.8% above it in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 11% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |

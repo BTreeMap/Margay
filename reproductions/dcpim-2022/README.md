@@ -25,11 +25,11 @@ margay is `examples/pfabric_2013.rs` with `paper=dcpim-2022 scheme=dcpim` and th
 
 The ideal is a central scheduler that always serves the flow with the least left. For flows of up to 1 BDP the paper gives a mean of 1.03 to 1.04 and a 99th percentile of 1.09 to 1.16.
 
-The hard case for a matching is that every host sends to every other. We start 730 kB for each of the 20,592 pairs at once. The last flow ends after 10.57 ms in margay and after 10.59 ms in the authors' simulator, so on average 81% of the capacity is used. From 70% to 90% of the flows on, it is 91% and 92%. The paper reports 93.5% with long flows.
+The hard case for a matching is that every host sends to every other. We start 730 kB for each of the 20,592 pairs at once. The last flow ends after 10.56 ms in margay and after 10.59 ms in the authors' simulator, so on average 81% of the capacity is used. From 70% to 90% of the flows on, it is 91% and 92%. The paper reports 93.5% with long flows.
 
 ## Differences
 
-- The authors' simulator sends the newest token of a flow first, so an old one can expire and its packet has to wait for another. margay sends the oldest first. A flow of 4.4 MB alone takes 407.7 µs in margay and 447.3 µs there.
+- The authors' simulator sends the newest token of a flow first, so an old one can expire and its packet has to wait for another. margay sends the oldest first. A flow of 4.4 MB alone takes 392 to 432 µs in margay and 429 to 453 µs there, by the point of a matching at which it starts.
 - In the authors' simulator a sender can take back channels that receivers have accepted beyond its 4. margay has no message for that.
 - In both a lost announcement or ACK of a flow is not sent again. Nothing is lost in these runs.
 - The largest load that dcPIM sustains, its behavior beside incasts, and the other topologies of the paper are not measured.

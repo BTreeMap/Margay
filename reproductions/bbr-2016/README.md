@@ -1,6 +1,6 @@
 # BBR
 
-[BBR](https://doi.org/10.1145/3012426.3022184) (Cardwell et al., ACM Queue 2016) models its path by the maximum delivery rate and the minimum RTT, paces at the former and keeps about 2 BDPs in flight. This page is about version 1. [BBR version 3](../draft-ietf-ccwg-bbr-07/README.md) has its own. margay's BBR fills a 10 Mb/s link with a mean queue of 4 packets, where the paper reports essentially none, and its goodput with up to 10% random loss is within 4% of what its gains predict. ns-3.49 keeps a queue of 27 packets in the same scenario because of a bug in its rate samples. With the bug fixed it has 3.
+[BBR](https://doi.org/10.1145/3012426.3022184) (Cardwell et al., ACM Queue 2016) models its path by the maximum delivery rate and the minimum RTT, paces at the former and keeps about 2 BDPs in flight. This page is about version 1. [BBR version 3](../draft-ietf-ccwg-bbr-07/README.md) has its own. margay's BBR fills a 10 Mb/s link with a mean queue of 4 packets, where the paper reports essentially none, and its goodput with up to 10% random loss is within 3% of what its gains predict. ns-3.49 keeps a queue of 27 packets in the same scenario because of a bug in its rate samples. With the bug fixed it has 3.
 
 ## Setup
 
@@ -39,7 +39,7 @@ The bottleneck has 100 Mb/s and an RTT of 100 ms and drops packets at random, as
 | 20% | 77.2 | 1.2 to 17.9 | 0.2 |
 | 30% | 67.6 | 0.3 to 0.6 | 0.1 |
 
-As in the paper, CUBIC loses 90% of its goodput at 0.1% loss. The paper's BBR stays at the upper bound up to 5% loss and close to it up to 15%. margay's BBR is 8% below the bound at 5% loss and 16% at 10%, which follows from its gains. Probing at 1.25 fills the link, so the estimate is the link rate times 1 - p. The 6 phases with a gain of 1 pace at 99% of that and lose p again. Together with ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10% loss, within 4% of margay. Above a loss rate of 19%, 1 - 1/(1.25 × 0.99), even the probing phase delivers less than the estimate, and the estimate collapses.
+As in the paper, CUBIC loses 90% of its goodput at 0.1% loss. The paper's BBR stays at the upper bound up to 5% loss and close to it up to 15%. margay's BBR is 8% below the bound at 5% loss and 15% at 10%, which follows from its gains. Probing at 1.25 fills the link, so the estimate is the link rate times 1 - p. The 6 phases with a gain of 1 pace at 99% of that and lose p again. Together with ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10% loss, within 3% of margay. Above a loss rate of 19%, 1 - 1/(1.25 × 0.99), even the probing phase delivers less than the estimate, and the estimate collapses.
 
 ns-3 has 87.5 Mb/s at 1% loss. It has no RACK, so a segment that is lost twice waits for the RTO.
 

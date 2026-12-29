@@ -12,7 +12,7 @@
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49, rfc_9438};
+use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49, pfabric_2013, rfc_9438};
 use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, EcnMode, Reduction, Tcp};
 use margay::model::{Flow, Link, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
@@ -213,6 +213,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             with(dctcp_2010::DCTCP, paper),
             Algorithm::RENO,
             "dctcp-2010:",
+        ),
+        (
+            with(dctcp_2010::DCTCP, paper),
+            pfabric_2013::RENO,
+            "dctcp-2010, growth as in the authors' ns-2:",
         ),
         (
             with(held(ns_3_49::DCTCP), ns_3_49::TCP),

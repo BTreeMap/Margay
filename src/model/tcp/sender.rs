@@ -6,13 +6,15 @@ use super::congestion::{
 };
 use super::repath::Entropy;
 use super::{
-    Cause, Config, EcnMode, Rank, Record, Recovery, Reduction, RtoRule, Segment, Tcp, Tdn, Timer,
+    Cause, Config, EcnMode, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule, Segment, Tcp,
+    Tdn, Timer,
 };
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
 use crate::model::packet::{Address, Ecn, Packet};
 use crate::model::rate::Rate;
+use std::ops::RangeInclusive;
 
 /// names as RFC 793, RFC 5681, RFC 6298, RFC 6582 and RFC 8985 have them
 #[derive(Clone)]
@@ -70,6 +72,8 @@ pub(super) struct Path<C> {
     pub dctcp: Alpha,
     /// no reduction for ECN before `snd_una` passes this
     cwr_end: u64,
+    /// the last ACK had ECE
+    echoes: bool,
 }
 
 /// a reduction for loss, which may turn out to be for nothing
@@ -274,11 +278,14 @@ impl<C: CongestionControl> Sender<C> {
         if self.pacing_rate.is_some() {
             return;
         }
-        let rested = self.began - kept.since > kept.rto;
         let first = u64::from(config.initial_window) * u64::from(config.mss);
-        let most = if rested { first } else { u64::MAX };
-        kept.path.renew(most);
-        kept.others.iter_mut().for_each(|path| path.renew(most));
+        let cwnd = match config.persistent_connections {
+            _ if self.began - kept.since <= kept.rto => 0..=u64::MAX,
+            Some(IdleRestart::Ns2) => first..=first,
+            _ => 0..=first,
+        };
+        kept.path.renew(&cwnd);
+        kept.others.iter_mut().for_each(|path| path.renew(&cwnd));
         (self.path, self.others, self.rto) = (kept.path, kept.others, kept.rto);
     }
 
@@ -576,6 +583,7 @@ impl<C: CongestionControl> Sender<C> {
         if let EcnMode::Dctcp(dctcp) = config.ecn {
             self.count_marks(config, dctcp.shift_g, (acked, ece), nic.now());
         }
+        self.path.echoes = ece;
         let Some(reduction) = config.ecn.reduction() else {
             return;
         };
@@ -678,12 +686,16 @@ impl<C: CongestionControl> Sender<C> {
             self.path.state = State::Open;
         }
         self.prr(acked, mss);
-        // Linux and ns-3 start the next reduction before they would grow cwnd
-        let grows_first = matches!(config.ecn.reduction(), None | Some(Reduction::Immediate));
-        let reduce_again = ece && cwr_done && !grows_first;
+        // Linux and ns-3 start the next reduction before they would grow cwnd. in the ns-2 of
+        // DCTCP's authors every ACK grows it but the first with ECE after one without
+        let reduces = match config.ecn.reduction() {
+            None => false,
+            Some(Reduction::Immediate) => ece && !self.path.echoes,
+            Some(_) => ece && cwr_done,
+        };
         // a window that is not half used says nothing about the path (RFC 7661)
         let used = self.path.peak.0 * 2 >= self.path.cwnd;
-        if used && matches!(self.path.state, State::Open | State::Loss) && !reduce_again {
+        if used && matches!(self.path.state, State::Open | State::Loss) && !reduces {
             let mut window = self.window();
             let ack = Ack {
                 now,
@@ -1090,12 +1102,13 @@ impl<C> Path<C> {
                 ..Alpha::default()
             },
             cwr_end: 0,
+            echoes: false,
         }
     }
 
-    /// for the next flow, with a cwnd of `most` at most
-    fn renew(&mut self, most: u64) {
-        self.cwnd = self.cwnd.min(most);
+    /// for the next flow, with its cwnd brought into the range `cwnd`
+    fn renew(&mut self, cwnd: &RangeInclusive<u64>) {
+        self.cwnd = self.cwnd.clamp(*cwnd.start(), *cwnd.end());
         (self.peak, self.state) = ((0, 0), State::Open);
         (self.recover, self.cwr_end, self.undo) = (0, 0, None);
         self.dctcp = Alpha {
