@@ -5,6 +5,8 @@
 //! `headroom` of them are for what comes after a pause. prints, for each length: the share of
 //! the link that one sender gets, and the packets dropped of seven senders to one receiver
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{tomahawk_ultra_bcm78920, ue_1_1};
@@ -12,6 +14,7 @@ use margay::model::{
     Buffer, CreditLimit, Device, Flow, HostId, Loss, Network, OpenLoop, Pfc, Queue, Record, Xoff,
     cable, open_loop,
 };
+use options::numbers;
 use std::error::Error;
 
 const PACKET: u32 = 4_160;
@@ -59,9 +62,8 @@ fn run(buffer: Buffer, metres: u64, senders: u32) -> Result<(f64, usize), Box<dy
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args().skip(1).map(|argument| argument.parse());
-    let mut next = |default: u64| arguments.next().unwrap_or(Ok(default));
-    let (each, headroom) = (next(256)? * 1_000, next(144)? * 1_000);
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [each, headroom] = numbers(&words, [256, 144])?.map(|kilobytes| kilobytes * 1_000);
     let pfc = Buffer {
         pfc: Some(Pfc {
             classes: 1 << CLASS,

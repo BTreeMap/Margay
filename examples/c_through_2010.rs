@@ -7,6 +7,8 @@
 //! Mb/s, for the first `seconds`. then come the time from the first circuit to 900 Mb/s, and
 //! that from its end until the goodput since then is 90 Mb/s for good
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016;
 use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATION};
@@ -14,6 +16,7 @@ use margay::model::presets::linux_6_18::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
 use margay::model::tcp::{self, Segment, Tcp};
 use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, SwitchId, WhileDown};
+use options::numbers;
 use std::error::Error;
 use std::sync::Arc;
 
@@ -28,12 +31,10 @@ fn in_turn(_: &[Arc<[u64]>], circuits: &[Option<u32>]) -> Vec<Option<u32>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args()
-        .skip(1)
-        .map(|argument| argument.parse::<u64>());
-    let mut next = |default| arguments.next().unwrap_or(Ok(default));
-    let (voq_size, window) = (next(256)? * 1_000, next(1_000)? as u32 * 1_000);
-    let (seconds, every) = (next(4)?.max(3), next(1)?);
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [voq_size, window, seconds, every] = numbers(&words, [256, 1_000, 4, 1])?;
+    let (voq_size, window) = (voq_size * 1_000, window as u32 * 1_000);
+    let seconds = seconds.max(3);
     let link = |speed: Speed| Link {
         preamble: 8,
         ifg: 12,

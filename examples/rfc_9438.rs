@@ -163,6 +163,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
+    if !arguments.is_empty() {
+        return Err("both of the RTT and one in how many packets is lost, or none".into());
+    }
     for (ms, table) in [(100, TABLE_1), (10, TABLE_2)] {
         let rtt = Duration::from_ms(ms);
         println!("RTT of {ms} ms: average window in segments");

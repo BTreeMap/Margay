@@ -11,6 +11,7 @@
 //! switch that makes room ahead of a circuit, and a window that follows it
 
 mod etalon;
+mod options;
 
 use etalon::{Retcp, Testbed, Tor};
 use margay::kernel::Duration;
@@ -20,6 +21,7 @@ use margay::model::presets::retcp_2020::{
 };
 use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49};
 use margay::model::tcp::{Algorithm, Config, EcnMode};
+use options::numbers;
 use std::error::Error;
 
 const TESTBED: Testbed = Testbed {
@@ -33,11 +35,12 @@ const TESTBED: Testbed = Testbed {
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args().skip(1);
-    let congestion = arguments.next().unwrap_or("retcp".into());
-    let mut next = |default: u64| arguments.next().map_or(Ok(default), |value| value.parse());
-    let (small, large) = (next(SMALL as u64)? as usize, next(LARGE as u64)? as usize);
-    let (ahead, weeks) = (Duration::from_us(next(150)?), next(3_000)?);
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let congestion = words.first().map_or("retcp", String::as_str);
+    let defaults = [SMALL as u64, LARGE as u64, 150, 3_000];
+    let [small, large, ahead, weeks] = numbers(words.get(1..).unwrap_or_default(), defaults)?;
+    let (small, large) = (small as usize, large as usize);
+    let ahead = Duration::from_us(ahead);
     let mut tor = Tor {
         room: [(small, usize::MAX), (large, usize::MAX)],
         ahead,
@@ -45,7 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tells: false,
     };
     let with = |algorithm: Algorithm, tor| etalon::run(TESTBED, (TCP, algorithm), tor, weeks);
-    let outcome = match congestion.as_str() {
+    let outcome = match congestion {
         "cubic" => with(linux_6_18::CUBIC, tor),
         "reno" => with(linux_6_18::RENO, tor),
         "bbr" => with(bbr_2016::bbr(1), tor),

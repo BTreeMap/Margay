@@ -92,6 +92,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("utilization {:.2}%, {dropped} dropped", used * 100.0);
         return Ok(());
     }
+    if !arguments.is_empty() {
+        return Err("all of flows, buffer, least and most RTT and seed, or none".into());
+    }
     println!("flows  buffer  packets | model   ns-2  router | margay");
     for row in TABLE {
         let (used, _) = run(row.flows, row.packets, (80, 120), 1)?;

@@ -9,11 +9,14 @@
 //! victim: four hosts of the first rack, and 0, 1 or 2 of the third, send to a host of the
 //! fourth, and a fifth host of the first sends to one of the second, where nothing is full
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcqcn_2015::{BUFFER, DCQCN, MARKING, ROCE, SPEED};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{Flow, HostId, Link, Network, NetworkError, Queue, Rate, Roce, SwitchId};
+use options::numbers;
 use std::error::Error;
 
 /// throughput is taken from here on, for as long again
@@ -105,9 +108,9 @@ where
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args().skip(1);
-    let ways = arguments.next().map_or(Ok(20), |count| count.parse())?;
-    let threads = arguments.next().map_or(Ok(1), |count| count.parse())?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [ways, threads] = numbers(&words, [20, 1])?;
+    let threads = threads as usize;
     let both = |flows: &[(usize, usize)]| -> Result<_, Box<dyn Error>> {
         let pfc = run(&FixedRate(Rate::of(SPEED)), flows, (ways, threads))?;
         Ok((pfc, run(&Dcqcn::new(DCQCN), flows, (ways, threads))?))

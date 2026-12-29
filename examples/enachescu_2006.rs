@@ -119,7 +119,11 @@ fn main() -> Result<(), Fail> {
         println!("{:.3}", one.run()?);
         return Ok(());
     }
-    let figure = arguments.first().map(String::as_str);
+    let figure = match &arguments[..] {
+        [] => None,
+        [figure] if ["1", "3", "4", "5b"].contains(&figure.as_str()) => Some(figure.as_str()),
+        _ => return Err("one of the figures 1, 3, 4 and 5b, a whole run, or none".into()),
+    };
     let wanted = |name: &str| figure.is_none_or(|figure| figure == name);
     if wanted("1") {
         println!("Figure 1: utilization, 40 flows, 100 Mb/s\nbuffer, packets  NewReno  paced");

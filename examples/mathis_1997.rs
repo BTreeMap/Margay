@@ -6,8 +6,8 @@
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
 //!   cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30
-//! is losses by chance of one packet in 1,000, every second packet acknowledged, segments
-//! of 1,460 bytes and 30 ms each way
+//! is one packet in 1,000 lost by chance, where `period` is every 1,000th, every second packet
+//! acknowledged, segments of 1,460 bytes and 30 ms each way
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
@@ -128,7 +128,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let [kind, one_in, answers, segment, one_way] = &arguments[..] {
         let answers: u32 = answers.parse()?;
         let case = Case {
-            chance: kind == "chance",
+            chance: match kind.as_str() {
+                "chance" => true,
+                "period" => false,
+                _ => return Err(format!("{kind}: chance or period").into()),
+            },
             one_in: one_in.parse()?,
             answers,
             abc: 1,
@@ -141,6 +145,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             seen.c, seen.one_in, seen.waits
         );
         return Ok(());
+    }
+    if !arguments.is_empty() {
+        return Err("all of chance or period, one in, ACKs, segment and one way, or none".into());
     }
     // acknowledgements: every packet, every second, and every second counted for two
     let ways = [(1, 1), (2, 1), (2, 2)];

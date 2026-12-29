@@ -5,6 +5,8 @@
 //! link with the delay of the way through the core, so that packets queue at the first and at
 //! the last hop only. prints how flow completion times differ, and the share of the packet-hops
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
@@ -12,6 +14,7 @@ use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     FatTree, Flow, HostId, Link, Network, Queue, Random, Rate, Record, Speed, Trimming, Uet,
 };
+use options::numbers;
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(800);
@@ -103,9 +106,8 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let threads = std::env::args()
-        .nth(1)
-        .map_or(Ok(1), |count| count.parse())?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [threads] = numbers(&words, [1])?.map(|count| count as usize);
     // across the core, `per` senders to a receiver
     let across = |per: u32, size| {
         let senders = if per == 1 { HOSTS } else { HOSTS / 2 };

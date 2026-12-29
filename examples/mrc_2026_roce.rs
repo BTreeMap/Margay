@@ -9,11 +9,14 @@
 //! maps the flows in `ways` ways, one per seed. prints a row for each: the payload throughput
 //! of every transfer in Gb/s over `ms` milliseconds, after as many
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{FABRIC_LINK, NIC_LINK, SWITCH, roce};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{Flow, LeafSpine, Link, Network, Queue, Rate, Roce, Speed};
+use options::numbers;
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(400);
@@ -88,10 +91,9 @@ where
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = std::env::args().skip(1);
-    let ways = arguments.next().map_or(Ok(10), |count| count.parse())?;
-    let over = Duration::from_ms(arguments.next().map_or(Ok(5), |ms| ms.parse())?);
-    let threads = arguments.next().map_or(Ok(1), |count| count.parse())?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [ways, ms, threads] = numbers(&words, [10, 5, 1])?;
+    let (over, threads) = (Duration::from_ms(ms), threads as usize);
     let across: Vec<_> = (0..8).map(|host| (host, host + 8)).collect();
     // the victim first
     let mut incast = vec![(7, 13)];
