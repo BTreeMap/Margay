@@ -28,6 +28,7 @@ pub struct OcsId(pub u32);
 
 /// the sending end of one direction of a link
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum PortId {
     Switch(SwitchId, u32),
     Host(HostId, u32),

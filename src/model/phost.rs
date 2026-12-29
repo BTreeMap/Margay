@@ -68,6 +68,7 @@ pub enum Segment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
     /// `Flow::id`, and `Flow::size`

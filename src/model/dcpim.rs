@@ -83,6 +83,7 @@ pub enum Segment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
     /// `Flow::id`, and `Flow::size`
@@ -94,6 +95,7 @@ pub struct Announced {
 
 /// of channels, in a round of a matching
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Offer {
     /// who sends this packet
     pub from: HostId,

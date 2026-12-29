@@ -583,7 +583,7 @@ impl<C: CongestionControl> Sender<C> {
             return;
         }
         let mss = u64::from(config.mss);
-        let mut ssthresh = self.reduced(Cause::Ecn, mss);
+        let mut ssthresh = self.reduced(Cause::Ecn, acked, mss);
         if let EcnMode::Dctcp(dctcp) = config.ecn {
             let mut less = (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
             if dctcp.whole_segments {
@@ -627,15 +627,16 @@ impl<C: CongestionControl> Sender<C> {
         self.path.cwnd = flight + may;
     }
 
-    /// ssthresh from the congestion control, for congestion found by `cause`
-    fn reduced(&mut self, cause: Cause, mss: u64) -> u64 {
+    /// ssthresh from the congestion control, for congestion found by `cause` in an ACK of `acked`
+    /// bytes
+    fn reduced(&mut self, cause: Cause, acked: u64, mss: u64) -> u64 {
         // without what NewReno adds for duplicate ACKs
         let cwnd = match self.path.state {
             State::NewReno { .. } => self.path.ssthresh,
             _ => self.path.cwnd,
         };
-        // more can be unacknowledged: what has arrived after a gap
-        let flight = (self.snd_max - self.snd_una).min(cwnd);
+        // before this ACK. more can be unacknowledged: what has arrived after a gap
+        let flight = (self.snd_max - self.snd_una + acked).min(cwnd);
         let window = Window {
             cwnd,
             ..self.window()
@@ -649,7 +650,7 @@ impl<C: CongestionControl> Sender<C> {
         let is_classic = matches!(config.ecn, EcnMode::Classic(_));
         match is_classic && self.snd_una <= self.path.cwr_end {
             true => self.path.ssthresh,
-            false => self.reduced(cause, config.mss.into()),
+            false => self.reduced(cause, 0, config.mss.into()),
         }
     }
 
@@ -998,7 +999,7 @@ impl<C: CongestionControl> Sender<C> {
                 Recovery::Timeout => false,
                 Recovery::NewReno | Recovery::Sack => self.silent > 0,
             };
-            let ssthresh = self.reduced(Cause::Timeout, mss);
+            let ssthresh = self.reduced(Cause::Timeout, 0, mss);
             if !stays {
                 self.path.ssthresh = ssthresh;
             }
@@ -1173,16 +1174,18 @@ mod tests {
 
     /// new segments leave for the duplicate ACKs of a recovery, so 40 can be outstanding with a
     /// window of 8. a loss after it halves the window, and so does an RTO in it, though cwnd has
-    /// a segment for each of these ACKs
+    /// a segment for each of these ACKs. an ACK with ECE for one of 8 leaves 7, and halves 8
     #[test]
-    fn a_loss_halves_the_window_and_not_what_is_outstanding() {
+    fn a_reduction_halves_the_window_and_not_what_is_outstanding() {
         let mut sender = nine_to_seven();
         sender.path.state = State::Open;
+        (sender.path.cwnd, sender.snd_max) = (8 * SEGMENT, 7 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::Ecn, SEGMENT, SEGMENT), 4 * SEGMENT);
         (sender.path.cwnd, sender.snd_max) = (8 * SEGMENT, 40 * SEGMENT);
-        assert_eq!(sender.reduced(Cause::DupAcks, SEGMENT), 4 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::DupAcks, 0, SEGMENT), 4 * SEGMENT);
         sender.path.state = State::NewReno { partial: true };
         (sender.path.cwnd, sender.path.ssthresh) = (41 * SEGMENT, 8 * SEGMENT);
-        assert_eq!(sender.reduced(Cause::Timeout, SEGMENT), 4 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::Timeout, 0, SEGMENT), 4 * SEGMENT);
     }
 
     /// below the target a window catches up by what was acknowledged and not yet sent for,

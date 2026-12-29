@@ -261,6 +261,7 @@ pub enum WhileDown {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Admission {
     /// on the wire or queued
     Accepted,

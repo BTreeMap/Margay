@@ -1,6 +1,6 @@
 # Reverie
 
-[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 43% to 55% fewer PFC pauses than SONiC in margay and 44% to 53% fewer in ns-3. Under bursts of TCP the lower FCT that the paper reports comes from a rule of the authors' program that its text does not have. Without that rule Reverie is slower than SONiC, by 9% to 13% in ns-3 and by 4% to 8% in margay.
+[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 45% to 55% fewer PFC pauses than SONiC in margay and 44% to 53% fewer in ns-3. Under bursts of TCP the lower FCT that the paper reports comes from a rule of the authors' program that its text does not have. Without that rule Reverie is slower than SONiC, by 9% to 13% in ns-3 and by 3% to 10% in margay.
 
 ## Setup
 
@@ -21,15 +21,15 @@ The load is that of the TCP flows on the uplinks. "Answers" is the mean FCT slow
 
 | Load | Buffer | Pauses, ns-3 | margay | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20% | SONiC | 5,004 | 5,139 | 12.1 | 12.2 | 11.8 | 12.4 |
-| | Reverie | 2,790 | 2,910 | 11.9 | 12.0 | 7.8 | 7.7 |
-| | Reverie, program | 2,848 | 2,875 | 11.9 | 11.9 | 7.3 | 7.7 |
-| 40% | SONiC | 6,388 | 6,369 | 13.5 | 13.4 | 16.5 | 17.3 |
-| | Reverie | 3,369 | 3,412 | 12.8 | 12.7 | 10.9 | 10.4 |
-| | Reverie, program | 3,229 | 3,264 | 12.8 | 12.8 | 9.9 | 9.8 |
-| 60% | SONiC | 8,579 | 8,887 | 15.1 | 15.0 | 16.9 | 26.4 |
-| | Reverie | 3,995 | 4,040 | 13.2 | 13.3 | 40.4 | 42.0 |
-| | Reverie, program | 4,139 | 4,061 | 13.2 | 13.2 | 11.0 | 10.0 |
+| 20% | SONiC | 5,004 | 5,153 | 12.1 | 12.2 | 11.8 | 12.4 |
+| | Reverie | 2,790 | 2,813 | 11.9 | 11.9 | 7.8 | 8.5 |
+| | Reverie, program | 2,848 | 2,824 | 11.9 | 11.9 | 7.3 | 8.0 |
+| 40% | SONiC | 6,388 | 6,338 | 13.5 | 13.3 | 16.5 | 17.2 |
+| | Reverie | 3,369 | 3,348 | 12.8 | 12.8 | 10.9 | 11.6 |
+| | Reverie, program | 3,229 | 3,295 | 12.8 | 12.8 | 9.9 | 9.3 |
+| 60% | SONiC | 8,579 | 8,830 | 15.1 | 15.0 | 16.9 | 22.1 |
+| | Reverie | 3,995 | 3,967 | 13.2 | 13.3 | 40.4 | 37.7 |
+| | Reverie, program | 4,139 | 4,001 | 13.2 | 13.2 | 11.0 | 10.1 |
 
 The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 55% and 11% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
 
@@ -39,24 +39,24 @@ The load is that of the RDMA flows. "Answers" is the mean FCT slowdown of the TC
 
 | Load | Buffer | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- |
-| 20% | SONiC | 17.4 | 18.4 | 9.0 | 10.2 |
-| | Reverie | 18.9 | 19.2 | 10.3 | 10.6 |
+| 20% | SONiC | 17.4 | 18.6 | 9.0 | 10.4 |
+| | Reverie | 18.9 | 19.1 | 10.3 | 9.6 |
 | | Reverie, program | 11.3 | 11.7 | 9.8 | 10.3 |
-| 40% | SONiC | 17.4 | 17.5 | 13.2 | 13.3 |
-| | Reverie | 18.9 | 18.5 | 13.8 | 13.2 |
-| | Reverie, program | 11.7 | 11.3 | 13.5 | 13.5 |
-| 60% | SONiC | 17.9 | 17.9 | 22.8 | 19.6 |
-| | Reverie | 20.2 | 19.4 | 21.6 | 20.8 |
-| | Reverie, program | 13.1 | 12.2 | 23.5 | 22.0 |
+| 40% | SONiC | 17.4 | 17.5 | 13.2 | 13.6 |
+| | Reverie | 18.9 | 18.3 | 13.8 | 13.7 |
+| | Reverie, program | 11.7 | 11.4 | 13.5 | 12.8 |
+| 60% | SONiC | 17.9 | 18.0 | 22.8 | 20.3 |
+| | Reverie | 20.2 | 19.7 | 21.6 | 20.6 |
+| | Reverie, program | 13.1 | 12.1 | 23.5 | 20.5 |
 
-All 94 packets of an answer are among the first 100 of its flow, so the program admits them as long as the pool has room. That gives the answers a slowdown 27% to 35% lower than under SONiC in ns-3 and 32% to 36% lower in margay, and the paper reports 33.7%. By the rule of the paper it is higher than under SONiC, by 9% to 13% in ns-3 and by 4% to 8% in margay.
+All 94 packets of an answer are among the first 100 of its flow, so the program admits them as long as the pool has room. That gives the answers a slowdown 27% to 35% lower than under SONiC in ns-3 and 33% to 37% lower in margay, and the paper reports 33.7%. By the rule of the paper it is higher than under SONiC, by 9% to 13% in ns-3 and by 3% to 10% in margay.
 
 The median over flows of the FCT in margay over that in ns-3 is between 0.99 and 1.01 in every row of both tables.
 
 ## Differences
 
-- The slowest answers over TCP take longer in ns-3. Under SONiC at 20% load 89 of the 4,128 need more than 2 ms there and 26 in margay. That is not traced.
-- Under bursts of TCP at 40% load, the switches with SONiC's buffer send 1,068 pauses in margay and 692 in ns-3. That is not traced.
+- The slowest answers over TCP take longer in ns-3. Under SONiC at 20% load 89 of the 4,128 need more than 2 ms there and 28 in margay. That is not traced.
+- Under bursts of TCP at 40% load, the switches with SONiC's buffer send 1,216 pauses in margay and 692 in ns-3. That is not traced.
 - The paper has 2 queries a second from each host. We have 20, so that 50 ms have 258 to 267 of them.
 - The program sets headroom aside for a class of control packets as well, whose bytes it does not count. The preset does the same with a class that has no traffic.
 - Not run: ABM, which the authors extend to lossless classes, PowerTCP for RDMA, which the paper has under bursts of TCP, and other sizes of bursts.

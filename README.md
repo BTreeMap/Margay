@@ -47,9 +47,9 @@ Two simulators can share an error, so the second compares margay with hardware a
 | Mechanism | Scenario | Reference | Agreement |
 | --- | --- | --- | --- |
 | Failures | MRC at 800 Gb/s with failed ports, paths and switches | hardware in the MRC paper | a failed port or ToR switch costs 12.5% of the throughput, a failure in the core nothing |
-| TCP over circuits | TDTCP and CUBIC on a hybrid network | testbed in the TDTCP paper | TDTCP has 26% more throughput, and 24% on the testbed |
+| TCP over circuits | TDTCP and CUBIC on a hybrid network | testbed in the TDTCP paper | TDTCP has 28% more throughput, and 24% on the testbed |
 | Queue dynamics | DCTCP with 2, 10 and 40 flows | analysis in the DCTCP paper | max queue within 1 packet |
-| Model-based TCP | BBRv3 beside CUBIC, 7 buffer sizes | Linux on a testbed | Jain's index within 0.07 for 6 sizes, 0.12 for the other |
+| Model-based TCP | BBRv3 beside CUBIC, 7 buffer sizes | Linux on a testbed | Jain's index within 0.04 for 5 sizes, 0.12 for the other 2 |
 
 Each reproduction has a page with the setup, the results, the differences and their causes, and the commands.
 

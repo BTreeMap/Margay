@@ -47,14 +47,14 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
-| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 11 of 14 cases, at most 9% outside it in 3 |
+| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 10 of 14 cases, at most 5.3% outside it in 4 |
 | [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave, ECMP and LetFlow |
-| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 2 of 4 cases, at most 4% above it in 2 |
-| | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
+| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 2 of 4 cases, at most 2.4% above it in 2 |
+| | the paper, 8 to 24 flows between 2 racks | mean FCT within 11% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
-| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.8, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 213, and 116 to 214 in ns-3 |
-| | the paper, 256 hosts | ABM lowers it by 90% and 94% at 40% and 80% load, as in the paper |
-| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 43% to 55% fewer PFC pauses than SONiC, and 44% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
+| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.1 to 10.8, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
+| | the paper, 256 hosts | ABM lowers it by 90% and 93% at 40% and 80% load, and by 90% and 94% in the paper |
+| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 45% to 55% fewer PFC pauses than SONiC, and 44% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
 
 ## Optical circuits
 
@@ -63,8 +63,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 1%, mean within 3% at 1%, 5% and 10% load |
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
-| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 26% more throughput than CUBIC, and 24% on the testbed |
-| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.84x the circuit utilization of CUBIC, and 1.91x on the testbed |
+| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 28% more throughput than CUBIC, and 24% on the testbed |
+| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.89x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
 ## TCP
@@ -72,18 +72,18 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [DCTCP](dctcp-2010/README.md), SIGCOMM 2010 | the paper's analysis, 2 to 40 flows | max queue within 1 packet |
-| | ns-3.49 | max queue within 3 packets |
+| | ns-3.49 | max queue within 1 packet, period within 3.3% |
 | | testbed with 2 bottlenecks | throughput within 2.6% |
-| [BBRv3](draft-ietf-ccwg-bbr-07/README.md) beside CUBIC | testbed with Linux (Zeynali et al., PAM 2024) | Jain's index within 0.07 for 6 buffer sizes and 0.12 for 1 |
+| [BBRv3](draft-ietf-ccwg-bbr-07/README.md) beside CUBIC | testbed with Linux (Zeynali et al., PAM 2024) | Jain's index within 0.04 for 5 buffer sizes and 0.12 for 2 |
 | [BBRv1](bbr-2016/README.md), ACM Queue 2016 | ns-3.49 with a bug fixed | mean queue of 4.0 packets, and 3.1 in ns-3 |
-| [MPTCP](mptcp-2011/README.md), SIGCOMM 2011 | htsim, 128 hosts | mean goodput of a permutation within 2.8 points with 1 to 8 subflows |
-| | the paper | short flows take 25% to 36% longer beside MPTCP than beside TCP, and 24% in the paper |
+| [MPTCP](mptcp-2011/README.md), SIGCOMM 2011 | htsim, 128 hosts | mean goodput of a permutation within 1.6 points with 1 to 8 subflows |
+| | the paper | short flows take 25% to 38% longer beside MPTCP than beside TCP, and 24% in the paper |
 | [CUBIC](rfc-9438/README.md), RFC 9438 | the RFC's window function | within 2% in time and 1% in window from loss to loss |
 | [Vegas](low-2000/README.md), Low et al. 2000 | the paper's model | queue of 9.8 packets, and 10 in the model |
-| [Square root law](mathis-1997/README.md), Mathis et al. 1997 | the paper's constants | 1.3% to 2.3% below at a loss rate of 0.01% |
-| [Sizing router buffers](appenzeller-2004/README.md), SIGCOMM 2004 | ns-2.35 | link utilization within 0.8 points in all 16 rows of the paper's table |
+| [Square root law](mathis-1997/README.md), Mathis et al. 1997 | the paper's constants | 1.2% to 2.4% below at a loss rate of 0.01% |
+| [Sizing router buffers](appenzeller-2004/README.md), SIGCOMM 2004 | ns-2.35 | link utilization within 0.7 points in all 16 rows of the paper's table |
 | [Very small buffers](enachescu-2006/README.md), INFOCOM 2006 | ns-2.35 | throughput within 0.02 for buffers of 2 to 200 packets |
-| [Incast](vasudevan-2009/README.md), Vasudevan et al., SIGCOMM 2009 | ns-2.35 | goodput collapses with a minimum RTO of 200 ms and not with 1 ms |
+| [Incast](vasudevan-2009/README.md), Vasudevan et al., SIGCOMM 2009 | ns-2.35 | goodput within 3% for up to 16 servers with a minimum RTO of 1 ms. With 200 ms it collapses in both |
 
 ## Running a comparison
 

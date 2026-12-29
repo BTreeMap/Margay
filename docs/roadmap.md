@@ -34,10 +34,10 @@ Items are in order of work, without dates.
 
 ## Differences not traced
 
-- DCTCP: the period of the queue oscillations is 7% to 8% from ns-3 with PRR at 2 and 40 flows.
 - Ultra Ethernet: 2% to 6% more retransmissions than uet-htsim in the 15:1 incast.
 - NDP: 2% to 3% fewer retransmissions than htsim at 10 Gb/s.
-- DRILL: flows up to 100 kB take 6% to 16% less than in ns-3.
+- Flows up to 100 kB take 9% to 17% less than in ns-3 under DRILL, and 3% to 10% more under CONGA at 70% load.
+- ABM: flows from 1 MB take 10% to 21% less than in ns-3 at 80% load.
 - MRC collectives: at 1% loss the all-to-all is up to 5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
-- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas utilizes the circuit 28 points less than on the testbed.
+- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas utilizes the circuit 18 points less than on the testbed.
 - CUBIC: 1.4% to 2.4% below the function of RFC 9438. Square root law: 3% to 5% below the fits in its paper.

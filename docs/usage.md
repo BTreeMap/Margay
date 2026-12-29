@@ -120,6 +120,8 @@ A cut loses the packet that is on the cable, what waits at both ends, and what t
 | load balancing, telemetry or in-network state | `Program` | `src/model/program/drill.rs` |
 | an application | `Application` | `src/model/app.rs` |
 
+A flow has a destination, an id and a size. What else a transport has to know of a flow, such as a deadline or a path, it looks up by the id in a table that it is built with.
+
 `Network::with_program` gives every switch a program. Draw random numbers only from the streams that the interface provides, and keep state in types with a fixed order such as `BTreeMap`. Then the result does not depend on the number of threads.
 
 C, C++ and ASTRA-sim use margay through its [bindings](../bindings/README.md).
@@ -148,5 +150,7 @@ From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1 if it 
 - Configurations start from a preset or a constructor and name what they change: `Queue { marking, ..Queue::new(size) }`. A new version may add a field.
 - A `match` on one of margay's enums has an arm for new variants.
 - A pattern for a record ends in `..`.
+
+The promise covers the trait `Handler` but not `Node` with its `Inbox` and `Outbox`, which may change with the way that switches work through their packets.
 
 Results can change when a model is corrected, and the release notes say so. To repeat a result, give the version and pin it with `margay = "=0.1.0"`.

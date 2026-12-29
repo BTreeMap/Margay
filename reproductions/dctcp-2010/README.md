@@ -1,9 +1,10 @@
 # DCTCP
 
-In [DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) switches mark packets above a queue threshold K, and senders reduce their window by the fraction of marked packets. This page has 3 comparisons.
+In [DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) switches mark packets above a queue threshold K, and senders reduce their window by the fraction of marked packets. This page has 4 comparisons.
 
 - With the analysis in Section 3.3 of the paper: for 2, 10 and 40 long flows the maximum queue is within 1 packet.
-- With ns-3.49 under the same rules: for 10 flows the maximum queue is within 1 packet, and the period of its oscillations within 0.4%.
+- With ns-3.49 under the same rules: for the same flows the maximum queue is within 1 packet, and the period of its oscillations within 3.3%.
+- With ns-3.49 for Reno and CUBIC, which react to a mark as to a loss (RFC 3168): the maximum queue is within 1 packet, and the period within 5% except for 40 CUBIC flows.
 - With the paper's testbed with 2 bottlenecks: the throughput of each group of senders is within 2.6%, except with delayed ACKs and a minimum window of 1 segment.
 
 margay is `examples/dctcp_2010.rs` and `examples/dctcp_2010_bottlenecks.rs`. Every sender below is a preset: [`dctcp-2010`](../../src/model/presets/dctcp-2010.md), [`ns-3.49`](../../src/model/presets/ns-3.49.md) or [`linux-6.18`](../../src/model/presets/linux-6.18.md).
@@ -29,15 +30,32 @@ No packet is dropped and the queue never empties, so the link is fully utilized.
 | Flows | Reduction | Max queue, ns-3 | margay | Amplitude, ns-3 | margay | Period, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2 | immediate | 42 | 43 | 10 | 9 | 5.92 | 5.80 |
-| | PRR, as shipped | 43 | 43 | 17 | 14 | 4.98 | 4.59 |
-| 10 | immediate | 51 | 51 | 28 | 29 | 3.04 | 3.05 |
-| | PRR, as shipped | 50 | 51 | 34 | 32 | 2.86 | 2.87 |
-| 40 | immediate | 82 | 79 | 74 | 61 | 1.96 | 1.92 |
-| | PRR, as shipped | 82 | 80 | 76 | 69 | 1.92 | 2.05 |
+| | PRR, as shipped | 43 | 43 | 17 | 16 | 4.98 | 4.82 |
+| 10 | immediate | 51 | 51 | 28 | 30 | 3.04 | 3.05 |
+| | PRR, as shipped | 50 | 50 | 34 | 33 | 2.86 | 2.91 |
+| 40 | immediate | 82 | 82 | 74 | 74 | 1.96 | 1.96 |
+| | PRR, as shipped | 82 | 82 | 76 | 79 | 1.92 | 1.94 |
 
-With an immediate reduction the periods agree within 2%, and for 2 and 10 flows the queue agrees within 1 packet. Not traced: the amplitude at 40 flows, and the period with PRR, which is 8% and 7% apart for 2 and 40 flows.
+With 40 flows a window is 3 packets, so rounding matters. Linux and ns-3 add a segment to a window once as many are acknowledged as it has whole segments, and PRR rounds up what may leave. If margay counts both in bytes, the amplitude at 40 flows is 68 and 69 packets. In Linux a window is always a whole number of segments, and what a reduction takes off is rounded down. With 40 flows and the preset `linux-6.18` this shortens the period from 1.96 to 1.52 RTTs.
 
 PRR makes the queue oscillate more than the analysis predicts. The queue stays above K for longer, and the marks that keep arriving start a second reduction as soon as the first ends. In a trace of ns-3 with 2 flows a window went from 65.8 to 58.8 packets in 2 reductions, where a single one would have left 62.4.
+
+## Reno and CUBIC with classic ECN
+
+With the ECN of RFC 3168 the receiver sets ECE on every ACK from a mark on until the sender confirms it with CWR, and the sender reduces its window as for a loss, once per window. The scenario is that of the table above, with `TcpLinuxReno` and `TcpCubic` in place of `TcpDctcp`, and PRR as shipped.
+
+| Sender | Flows | Max queue, ns-3 | margay | Amplitude, ns-3 | margay | Period, ns-3 | margay |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Reno | 2 | 43 | 43 | 41 | 41 | 25.8 | 24.6 |
+| | 10 | 51 | 51 | 50 | 50 | 6.72 | 6.79 |
+| | 40 | 80 | 81 | 79 | 80 | 2.29 | 2.29 |
+| CUBIC | 2 | 42 | 42 | 41 | 41 | 31.4 | 30.4 |
+| | 10 | 50 | 50 | 47 | 47 | 9.11 | 9.44 |
+| | 40 | 77 | 77 | 76 | 74 | 3.07 | 3.67 |
+
+With an immediate reduction all 6 periods are within 4.2%. For 40 CUBIC flows with PRR the queue settles into one of several patterns, by when the flows start. With 60 values from 0.2 to 12 µs between 2 starts, margay's period is 3.05 to 3.71 RTTs. With 8 values from 1 to 8 µs, that of ns-3 is 3.07 to 3.10.
+
+ns-3 has its CUBIC from Linux, and margay's here is the preset `linux-6.18`. It differs from RFC 9438 once a window is as large again as before its reduction. From then on the RFC adds 1 segment per RTT, and Linux 0.53 as before. With 2 flows the RFC's rule has a period of 23 RTTs.
 
 ## Two bottlenecks on the testbed
 
@@ -49,7 +67,7 @@ The table shows the mean throughput per sender in Mb/s. The receivers of the tes
 | --- | --- | --- | --- |
 | Testbed in the paper | 46 | 54 | about 475 |
 | margay, `dctcp-2010`, every packet acknowledged | 44.8 | 55.2 | 477.6 |
-| margay, `linux-6.18`, delayed ACKs | 45.3 | 54.7 | 477.3 |
+| margay, `linux-6.18`, delayed ACKs | 45.1 | 54.9 | 477.4 |
 | margay, `dctcp-2010`, delayed ACKs | 0.1 | 99.9 | 500.0 |
 | margay, `dctcp-2010` with a minimum window of 2, delayed ACKs | 44.9 | 55.1 | 477.6 |
 | ns-3.49, its example for this figure | 21.7 | 78.3 | 489.0 |
@@ -73,13 +91,15 @@ ns-3's example (`dctcp-example.cc`) also marks at random between 2 thresholds, a
 
 ```console
 $ cargo run --release --features mimalloc --example dctcp_2010
+$ cargo run --release --features mimalloc --example dctcp_2010 -- classic
 $ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks
 $ cargo run --release --features mimalloc --example dctcp_2010_bottlenecks -- 200 1000
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2 --prr=0
+$ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3.cc --flows=2 --tcp=cubic
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3-example.patch
 $ reproductions/ns-3.sh reproductions/dctcp-2010/ns-3-example.patch --deviceQueue=1p \
     --minTh1=19 --maxTh1=19 --minTh10=64 --maxTh10=64 --delAckCount=1
 ```
 
-The third command has delayed ACKs: the timer of the receiver and the minimum RTO, in ms. [ns-3-example.patch](ns-3-example.patch) adds the options of the last command to ns-3's example, and `--leastWindow` for the minimum window. Its thresholds are 1 below the paper's because the device queue holds a packet that RED does not count. Averages are written to `target/reproductions/dctcp-2010-ns-3-example/dctcp-example-fairness.dat`.
+The fourth command has delayed ACKs: the timer of the receiver and the minimum RTO, in ms. [ns-3-example.patch](ns-3-example.patch) adds the options of the last command to ns-3's example, and `--leastWindow` for the minimum window. Its thresholds are 1 below the paper's because the device queue holds a packet that RED does not count. Averages are written to `target/reproductions/dctcp-2010-ns-3-example/dctcp-example-fairness.dat`.

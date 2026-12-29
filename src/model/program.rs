@@ -33,6 +33,7 @@ pub struct Signal {
 
 /// where in a switch a program runs. what it leaves out is not called
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Stages {
     None,
     /// `Program::egress` alone. the ports of a switch then run each on its own, which is faster

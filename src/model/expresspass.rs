@@ -103,6 +103,7 @@ pub struct Done {
 }
 
 #[derive(Clone, Hash)]
+#[non_exhaustive]
 pub enum Timer {
     /// a receiver sends the credit of this number
     Credit(FlowKey, u32),
