@@ -73,7 +73,7 @@ fn run(
     let mut run = Parallel::new(inputs, 1);
     let mut counters = |until: Duration| -> Result<_, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut ())?;
-        Ok(run.node(nodes.switches[0][0]).port(0).counters())
+        Ok(run.node(nodes.switches[0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
     let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;

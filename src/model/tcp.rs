@@ -269,9 +269,9 @@ pub struct Tcp<C = Algorithm> {
     /// what every flow it sends starts with
     congestion: C,
     /// by `Flow::id`
-    senders: BTreeMap<u32, Sender<C>>,
+    senders: BTreeMap<u32, Box<Sender<C>>>,
     /// with `Config::persistent_connections`: what the last flow to a host has left
-    idle: BTreeMap<HostId, Kept<C>>,
+    idle: BTreeMap<HostId, Box<Kept<C>>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
     /// the flows that have arrived: what is left to do for one is to acknowledge its late
@@ -646,11 +646,11 @@ impl<C: CongestionControl> Transport for Tcp<C> {
         let congestion = self.congestion.clone();
         let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
         if let Some(kept) = self.idle.remove(&flow.dst) {
-            sender.go_on(&self.config, kept);
+            sender.go_on(&self.config, *kept);
         }
         sender.use_tdn(self.tdn);
         sender.fill(&self.config, false, nic);
-        self.senders.insert(flow.id, sender);
+        self.senders.insert(flow.id, Box::new(sender));
     }
 
     fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
@@ -675,7 +675,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                         && self.config.persistent_connections
                     {
                         let kept = sender.keep(nic.now());
-                        self.idle.insert(kept.dst, kept);
+                        self.idle.insert(kept.dst, Box::new(kept));
                     }
                 }
             }

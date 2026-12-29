@@ -5,18 +5,18 @@ use super::app::Application;
 use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
 use super::directory::{Directory, HostId};
-use super::host::{HostNode, MessageHandler, PortIn, Transport};
+use super::host::{HostNode, MessageHandler, Transport};
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL};
 use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
-use super::routes::{Draft, Far, Multipath, Routes, Table};
+use super::routes::{Draft, Multipath, Routes, Table};
 use super::switch::{Made, Switch};
-use super::switch_port::SwitchPort;
+use super::uplinks::{Way, has, uplinks};
 use super::{Device, Input};
-use crate::kernel::{Duration, InputError, Inputs, NodeId, Nodes, Time};
+use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -92,6 +92,19 @@ struct Optical {
 /// per optical circuit switch and port: the port it is connected to
 type Circuits = Vec<Vec<Option<u32>>>;
 
+/// by switch, of the shortest paths from there to one switch: how many hops, and how many paths
+struct Distances {
+    hops: Vec<u32>,
+    paths: Vec<u32>,
+}
+
+impl Distances {
+    fn swap(&mut self, a: u32, b: u32) {
+        self.hops.swap(a as usize, b as usize);
+        self.paths.swap(a as usize, b as usize);
+    }
+}
+
 struct Lightpath {
     /// at its far end
     switch: u32,
@@ -124,9 +137,8 @@ pub type NetworkInputs<T, A = (), S = ()> = Inputs<Device<T, A, S>>;
 /// which node is which device
 #[non_exhaustive]
 pub struct NodeMap {
-    /// by switch number and port: the node that has the port. one for all ports of a switch
-    /// where they share a buffer or a program
-    pub switches: Vec<Vec<NodeId>>,
+    /// by its number
+    pub switches: Vec<NodeId>,
     /// by `HostId`
     pub hosts: Vec<NodeId>,
     /// by its number
@@ -688,51 +700,96 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
     }
 
-    /// of every switch, the next hops on shortest paths to switch `to`, each a port and the
-    /// switch behind it, and the number of those paths
-    fn toward(&self, circuits: &Circuits, to: usize) -> (Vec<Vec<(u32, u32)>>, Vec<u32>) {
+    /// the switches beside `switch`, in order, one as often as it is joined to it
+    fn beside(&self, circuits: &Circuits, switch: u32) -> Vec<u32> {
+        let ends = self.switches[switch as usize].1.iter();
+        let mut beside: Vec<_> = ends.filter_map(|far| self.beyond(circuits, *far)).collect();
+        beside.sort_unstable();
+        beside
+    }
+
+    /// how far every switch is from switch `to`
+    fn toward(&self, circuits: &Circuits, to: u32) -> Distances {
         let count = self.switches.len();
-        let mut hops = vec![u32::MAX; count];
-        let mut reached = vec![to];
-        hops[to] = 0;
+        let (mut hops, mut paths) = (vec![u32::MAX; count], vec![0u32; count]);
+        (hops[to as usize], paths[to as usize]) = (0, 1);
+        let mut reached = vec![to as usize];
         let mut next = 0;
+        // nearest first, so the paths from one are all known when its turn comes
         while let Some(switch) = reached.get(next).copied() {
             next += 1;
             for far in &self.switches[switch].1 {
-                if let Some(beyond) = self.beyond(circuits, *far)
-                    && hops[beyond as usize] == u32::MAX
-                {
-                    hops[beyond as usize] = hops[switch] + 1;
-                    reached.push(beyond as usize);
+                let Some(beyond) = self.beyond(circuits, *far) else {
+                    continue;
+                };
+                let beyond = beyond as usize;
+                if hops[beyond] == u32::MAX {
+                    hops[beyond] = hops[switch] + 1;
+                    reached.push(beyond);
+                }
+                if hops[beyond] == hops[switch] + 1 {
+                    paths[beyond] = paths[beyond].saturating_add(paths[switch]);
                 }
             }
         }
-        let mut next_hops = vec![Vec::new(); count];
-        let mut paths = vec![0u32; count];
-        paths[to] = 1;
-        // nearest first, so what is behind a next hop is known
-        for switch in reached.into_iter().skip(1) {
-            for (port, far) in (0..).zip(&self.switches[switch].1) {
-                if let Some(beyond) = self.beyond(circuits, *far)
-                    && hops[beyond as usize].checked_add(1) == Some(hops[switch])
-                {
-                    next_hops[switch].push((port, beyond));
-                    paths[switch] = paths[switch].saturating_add(paths[beyond as usize]);
-                }
-            }
-        }
-        (next_hops, paths)
+        Distances { hops, paths }
     }
 
-    /// what a table says of `hops`: only source routing looks behind the next hop
-    fn weighed(&self, hops: &[(u32, u32)], paths: &[u32]) -> Vec<(u32, u32)> {
+    /// the ports of `switch` on shortest paths, in order, each with what a table says of the
+    /// paths behind it: only source routing looks there
+    fn next_hops(&self, circuits: &Circuits, switch: u32, to: &Distances) -> Vec<(u32, u32)> {
+        let own = to.hops[switch as usize];
+        let ports = (0..).zip(&self.switches[switch as usize].1);
+        let next = ports.filter_map(|(port, far)| {
+            let beyond = self.beyond(circuits, *far)?;
+            let is_nearer = to.hops[beyond as usize].checked_add(1) == Some(own);
+            is_nearer.then_some((port, beyond))
+        });
         if self.multipath != Multipath::SourceRouting {
-            return hops.iter().map(|(port, _)| (*port, 1)).collect();
+            return next.map(|(port, _)| (port, 1)).collect();
         }
-        let mut hops = hops.to_vec();
-        hops.sort_by_key(|(port, next)| (*next, *port));
-        let behind = |(port, next): (u32, u32)| (port, paths[next as usize]);
-        hops.into_iter().map(behind).collect()
+        let mut next: Vec<_> = next.collect();
+        next.sort_by_key(|(port, beyond)| (*beyond, *port));
+        let behind = |(port, beyond): (u32, u32)| (port, to.paths[beyond as usize]);
+        next.into_iter().map(behind).collect()
+    }
+
+    /// the tables of every switch for the way to each of `to`. `found` gets the numbers of
+    /// shortest paths to each
+    fn drafts(
+        &self,
+        circuits: &Circuits,
+        to: impl IntoIterator<Item = u32>,
+        mut found: impl FnMut(u32, &[u32]),
+    ) -> Vec<Draft> {
+        let count = self.switches.len();
+        let mut drafts: Vec<_> = (0..count).map(|_| Draft::new(count)).collect();
+        // two that have the same beside them, as the leaves of a Clos do, could change places:
+        // the way to one is that to the other but for the last hop
+        let mut alike: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
+        for to in to {
+            let beside = self.beside(circuits, to);
+            alike.entry(beside).or_default().push(to);
+        }
+        for (beside, alike) in &alike {
+            let (first, others) = alike.split_first().expect("one at least");
+            let mut distances = self.toward(circuits, *first);
+            for (switch, draft) in (0..).zip(&mut drafts) {
+                draft.set(*first, self.next_hops(circuits, switch, &distances));
+                draft.same(*first, others);
+            }
+            found(*first, &distances.paths);
+            for to in others {
+                distances.swap(*first, *to);
+                for switch in beside.iter().chain([first]) {
+                    let next_hops = self.next_hops(circuits, *switch, &distances);
+                    drafts[*switch as usize].set(*to, next_hops);
+                }
+                found(*to, &distances.paths);
+                distances.swap(*first, *to);
+            }
+        }
+        drafts
     }
 
     /// what is at the far end of the cable or circuit of each port of a switch, if that is a
@@ -894,10 +951,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         routes.collect()
     }
 
-    /// the routes of every switch, what hosts know of them, and which ports of a switch the
-    /// packets from each link leave at
-    fn routes(&self) -> (Vec<Routes>, Directory, Leaves) {
-        let count = self.switches.len();
+    /// the routes of every switch, and what hosts know of them
+    fn routes(&self) -> (Vec<Routes>, Directory) {
         let circuits = self.circuits();
         let attached: Vec<Vec<Address>> = (self.hosts.iter())
             .map(|(addresses, ..)| addresses.clone())
@@ -906,36 +961,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             .map(|(_, ports)| ports.len() as u32)
             .collect();
         let mut directory = Directory::new(&attached, &ports, self.multipath);
-        let mut drafts: Vec<_> = (0..count).map(|_| Draft::new(count)).collect();
-        let mut leaves = Leaves {
-            links: (ports.iter())
-                .map(|ports| vec![Span::default(); *ports as usize])
-                .collect(),
-            hosts: vec![Span::default(); count],
-        };
-        let mut to_hosts = vec![Span::default(); count];
-        for address in attached.iter().flatten() {
-            to_hosts[address.switch as usize].join(Span(address.port, address.port + 1));
-        }
-        for to in (0..count).filter(|to| to_hosts[*to].1 > 0) {
-            let (next_hops, paths) = self.toward(&circuits, to);
-            directory.set_paths(to as u32, &paths);
-            let span = |hops: &Vec<(u32, u32)>| match hops[..] {
-                [] => Span::default(),
-                [(first, _), ..] => Span(first, hops[hops.len() - 1].0 + 1),
-            };
-            let mut spans: Vec<Span> = next_hops.iter().map(span).collect();
-            spans[to] = to_hosts[to];
-            for (switch, hops) in next_hops.iter().enumerate() {
-                drafts[switch].set(to as u32, self.weighed(hops, &paths));
-                leaves.hosts[switch].join(spans[switch]);
-                for (port, next) in hops {
-                    leaves.links[switch][*port as usize].join(spans[*next as usize]);
-                }
-            }
-        }
+        let has_hosts: BTreeSet<u32> = attached.iter().flatten().map(|at| at.switch).collect();
+        let found = |to, paths: &[u32]| directory.set_paths(to, paths);
+        let drafts = self.drafts(&circuits, has_hosts, found);
         let routes = self.finish(drafts, &mut BTreeSet::new());
-        (routes, directory, leaves)
+        (routes, directory)
     }
 
     /// `ocs` goes through matchings in turn. before `RotorSchedule::first` it has the first of them
@@ -1061,15 +1091,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     circuits.fill(None);
                 }
             }
-            let mut drafts: Vec<_> = (self.switches.iter())
-                .map(|_| Draft::new(self.switches.len()))
-                .collect();
-            for to in &edges {
-                let (next_hops, paths) = self.toward(&circuits, *to);
-                for (draft, hops) in drafts.iter_mut().zip(&next_hops) {
-                    draft.set(*to as u32, self.weighed(hops, &paths));
-                }
-            }
+            let drafts = self.drafts(&circuits, edges.iter().map(|to| *to as u32), |_, _| ());
             routes.push(self.finish(drafts, &mut tables));
         }
         Ok(RoutingSchedule {
@@ -1126,19 +1148,17 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
-    /// by number. a switch is one node, or one for each of its ports where they share
-    /// nothing
+    /// by number
     pub fn build(self) -> Result<(NetworkInputs<T, A, S>, NodeMap), NetworkError>
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
-        let split = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
         self.check_planes()?;
-        let (routes, directory, leaves) = self.routes();
+        let (routes, directory) = self.routes();
         if T::SYMMETRIC_ROUTING {
             self.check_symmetry(&routes, &directory)?;
         }
@@ -1153,26 +1173,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             ));
         }
         let directory = Arc::new(directory);
-        let mut nodes = 0;
-        let mut take = |count: usize| {
-            nodes += count as u32;
-            nodes - count as u32
-        };
-        let first: Vec<u32> = (self.switches.iter())
-            .map(|(_, ports)| take(if split { ports.len() } else { 1 }))
-            .collect();
-        let switches: Vec<Vec<NodeId>> = (first.iter().zip(&self.switches))
-            .map(|(first, (_, ports))| {
-                let node = |port| NodeId(first + if split { port } else { 0 });
-                (0..ports.len() as u32).map(node).collect()
-            })
-            .collect();
-        let hosts = take(self.hosts.len());
-        let circuits = take(self.optical.len());
-        let node = |end: End, port: u32| match end {
-            End::Switch(switch) => switches[switch as usize][port as usize],
-            End::Host(host) => NodeId(hosts + host as u32),
-            End::Ocs(ocs, _) => NodeId(circuits + ocs),
+        let (hosts, circuits) = (self.switches.len(), self.switches.len() + self.hosts.len());
+        let node = |end: End| match end {
+            End::Switch(switch) => NodeId(switch),
+            End::Host(host) => NodeId((hosts + host) as u32),
+            End::Ocs(ocs, _) => NodeId(circuits as u32 + ocs),
         };
 
         // by switch: what a byte takes at its fastest port
@@ -1184,14 +1189,17 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             }
         }
 
-        // per switch and then per host: its ports, each with what it leads to
-        let mut ports: Vec<Vec<(PortIn<T, S>, Far)>> = Vec::new();
+        // by switch: what `Multipath::RoundRobin` begins with for the packets of each link
+        let mut turns: Vec<Vec<u16>> = vec![Vec::new(); self.switches.len()];
+        // per switch and then per host
+        let mut ports: Vec<Vec<Port>> = Vec::new();
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
-        let mut edges: Vec<(NodeId, Nodes, Duration)> = Vec::new();
+        // both ways of a cable next to each other
+        let mut edges: Vec<(End, Way)> = Vec::new();
         // as `ports`, with credits: the delay of a control ordered set. their edges come last
         let mut sets: Vec<Vec<Duration>> = vec![Vec::new(); ports.len()];
-        let mut set_edges: Vec<(NodeId, Nodes, Duration)> = Vec::new();
+        let mut set_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
         let mut dark = Vec::new();
         for cable in &self.cables {
             // what one way has on top is time its end takes
@@ -1205,6 +1213,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     End::Switch(switch) => switch as usize,
                     End::Host(host) => self.switches.len() + host,
                     End::Ocs(ocs, port) => {
+                        if let End::Switch(far) = far {
+                            turns[far as usize].push(0);
+                        }
                         // the light that comes in is that of the switch
                         let sent = cable.links[0];
                         let path = &self.optical[ocs as usize].ports[port as usize];
@@ -1217,7 +1228,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                             loss: link.loss,
                             management: path.management,
                         });
-                        edges.push((node(near, port), node(far, 0).into(), link.delay));
+                        let (from, minimum) = ((None, 0), link.delay);
+                        edges.push((near, Way { from, minimum }));
                         continue;
                     }
                 };
@@ -1225,7 +1237,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 if cbfc.is_some() {
                     let delay = link.speed.time(SET.into()) + propagation;
                     sets[unit].push(delay);
-                    set_edges.push((node(near, number), node(far, 0).into(), delay));
+                    set_edges.push((node(near), node(far), delay));
                 }
                 if let End::Ocs(ocs, port) = far
                     && let optical = &self.optical[ocs as usize]
@@ -1233,28 +1245,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     && let (Some(packets), None, false) =
                         (optical.loss_of_signal, path.peer, path.management)
                 {
-                    dark.push((node(near, number), number, packets));
+                    dark.push((node(near), number, packets));
                 }
-                let (beyond, to) = match far {
-                    End::Switch(switch) if split => {
-                        let span = match near {
-                            End::Switch(near) => leaves.links[near as usize][number as usize],
-                            _ => leaves.hosts[switch as usize],
-                        };
-                        let (first, count) = span.ports();
-                        let mut routes = routes[switch as usize].clone();
-                        let turn = Random::new(self.seed, unit as u32, number ^ TURN).next();
-                        routes.begin(turn as u16);
-                        let to = Nodes(node(far, first), count);
-                        let beyond = Far::Ports {
-                            routes,
-                            first,
-                            count,
-                        };
-                        (beyond, to)
-                    }
-                    _ => (Far::Node, node(far, 0).into()),
-                };
+                if let End::Switch(far) = far {
+                    let turn = Random::new(self.seed, unit as u32, number ^ TURN).next();
+                    turns[far as usize].push(turn as u16);
+                }
                 let head = match far {
                     End::Switch(far) if link.speed.byte() <= fastest[far as usize] => self.head,
                     _ => None,
@@ -1263,63 +1259,89 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     0 => Duration::ZERO,
                     bytes => link.speed.time((link.preamble + bytes).into()),
                 };
-                edges.push((node(near, number), to, link.delay + least));
+                let switch = match near {
+                    End::Switch(switch) => Some(switch),
+                    _ => None,
+                };
+                let (from, minimum) = ((switch, number), link.delay + least);
+                edges.push((near, Way { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
-                let alone = split && matches!(near, End::Switch(_));
-                let port = Port::new(if alone { 0 } else { number }, link, queues, random);
+                let port = Port::new(number, link, queues, random);
                 let port = match (far, head) {
                     (_, Some(bytes)) => port.cut_through(bytes),
                     (End::Host(_), _) => port.facing_host(),
                     _ => port,
                 };
-                ports[unit].push((port, beyond));
+                ports[unit].push(port);
+            }
+        }
+
+        let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
+        // ports that share nothing, and links that nothing but packets cross
+        let is_plain = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
+        let up = match is_plain {
+            true => {
+                let ways = edges.as_chunks::<2>().0.iter();
+                let ways = ways.map(|[there, back]| [there.1, back.1]);
+                uplinks(&ways.collect::<Vec<_>>(), &routes, &counts)
+            }
+            false => vec![None; hosts],
+        };
+        // a switch in two parts sends by its uplinks from the first, and what comes in over
+        // those is for the second
+        let part = |end: End, port: u32, sends: bool| {
+            let up = match end {
+                End::Switch(switch) => up[switch as usize].as_ref(),
+                _ => None,
+            };
+            let number = up.map_or(0, |up| u32::from(has(up, port) != sends));
+            let node = node(end);
+            Part { node, number }
+        };
+        let mut ends: Vec<(Part, Part, Duration)> = Vec::new();
+        for [a, b] in edges.as_chunks::<2>().0 {
+            for [(near, there), (far, back)] in [[*a, *b], [*b, *a]] {
+                let from = part(near, there.from.1, true);
+                ends.push((from, part(far, back.from.1, false), there.minimum));
             }
         }
 
         let mut inputs = Inputs::new();
+        let mut switches = Vec::new();
         let mut sets = sets.into_iter();
-        let mut credits = |ports: &[PortIn<T, S>]| {
+        let mut credits = |ports: &[Port]| {
             let delays = sets.next().unwrap_or_default();
             cbfc.map(|cbfc| Box::new(Credits::new(cbfc, delays, ports)))
         };
         let mut ports = ports.into_iter();
-        for (number, routes) in (0..).zip(&routes) {
+        for (number, ((routes, turns), up)) in (0..).zip(routes.into_iter().zip(turns).zip(up)) {
             let ports = ports.next().unwrap_or_default();
-            if split {
-                for (at, (port, far)) in (0..).zip(ports) {
-                    inputs.node(Device::SwitchPort(SwitchPort::new(
-                        &self.program,
-                        (number, at),
-                        port,
-                        far,
-                    )))?;
-                }
-                continue;
-            }
-            let ports: Vec<_> = ports.into_iter().map(|(port, _)| port).collect();
             let made = Made {
                 number,
-                routes: routes.clone(),
+                routes,
                 buffer: self
                     .buffer
                     .map(|buffer| Box::new(Shared::new(buffer, &ports))),
                 credits: credits(&ports),
                 random: Random::new(self.seed, number, PROGRAM),
+                turns: turns.into_iter().chain([0]).collect(),
                 ports,
+                up,
             };
+            let parts = made.up.as_ref().map_or(1, |_| 2);
             let switch = Switch::new(self.program.clone(), made);
-            inputs.node(Device::Switch(switch))?;
+            let node = inputs.node(Device::Switch(Box::new(switch)))?;
+            inputs.divide(node, parts)?;
+            switches.push(node);
         }
         let mut hosts = Vec::new();
         for (id, ((addresses, transport, app), ports)) in
             (0..).zip(self.hosts.into_iter().zip(ports))
         {
-            let (ports, fars): (Vec<_>, Vec<_>) = ports.into_iter().unzip();
             let credits = credits(&ports);
-            let ports = addresses.into_iter().zip(ports).zip(fars);
-            let ports = ports.map(|((address, port), far)| (address, port, far));
+            let ports = addresses.into_iter().zip(ports).collect();
             let (layers, directory) = ((transport, app), directory.clone());
-            let host = HostNode::new(HostId(id), ports.collect(), credits, layers, directory);
+            let host = HostNode::new(HostId(id), ports, credits, layers, directory);
             hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
@@ -1335,10 +1357,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             let made = made
                 .rotating(optical.rotation.clone())
                 .detected(optical.loss_of_signal);
-            ocs.push(inputs.node(Device::Ocs(made))?);
+            ocs.push(inputs.node(Device::Ocs(Box::new(made)))?);
         }
         // an edge each way per link, in the order the ports were numbered
-        for (from, to, delay) in edges.into_iter().chain(set_edges) {
+        for (from, to, delay) in ends {
+            inputs.edge(from, to, delay)?;
+        }
+        for (from, to, delay) in set_edges {
             inputs.edge(from, to, delay)?;
         }
         for (at, port, packets) in dark {
@@ -1359,10 +1384,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             )?;
         }
         for (time, end, port, outage) in self.downs {
-            inputs.event(time, node(end, port), Input::LinkDown { port, outage })?;
+            inputs.event(time, node(end), Input::LinkDown { port, outage })?;
         }
         for (time, switch, input) in self.told {
-            inputs.event(time, NodeId(first[switch as usize]), Input::Program(input))?;
+            inputs.event(time, NodeId(switch), Input::Program(input))?;
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {
@@ -1378,38 +1403,54 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 }
 
-/// the ports from the first up to the second, which is not one of them
-#[derive(Clone, Copy, Default)]
-struct Span(u32, u32);
-
-impl Span {
-    fn join(&mut self, other: Span) {
-        *self = match (*self, other) {
-            (Span(_, 0), some) | (some, Span(_, 0)) => some,
-            (a, b) => Span(a.0.min(b.0), a.1.max(b.1)),
-        };
-    }
-
-    /// the first and how many. no route leads through a link into an empty span, but an
-    /// edge has to lead somewhere
-    fn ports(self) -> (u32, u32) {
-        (self.0, (self.1 - self.0).max(1))
-    }
-}
-
-/// the ports of a switch that packets leave at which came in from one link. what comes
-/// down in a tree goes on down, so the ports up are not among them and no cycle goes
-/// through switches alone
-struct Leaves {
-    /// from port `p` of switch `s`, at the switch that leads to: `links[s][p]`
-    links: Vec<Vec<Span>>,
-    /// from the hosts of a switch
-    hosts: Vec<Span>,
-}
-
 fn gcd(a: u64, b: u64) -> u64 {
     match b {
         0 => a,
         b => gcd(b, a % b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{OpenLoop, cable};
+
+    /// `drafts` searches once for all switches with the same beside them. as a search for each
+    #[test]
+    fn switches_that_could_change_places_have_the_routes_of_a_search_for_each() {
+        let mut random = Random::new(1, 0, 0);
+        let link = Link::new(Speed::gbps(100), cable(1));
+        let mut shared = 0;
+        for case in 0..400 {
+            let mut network: Network<OpenLoop> = Network::new(case);
+            if case % 2 == 0 {
+                network.multipath(Multipath::SourceRouting);
+            }
+            let count = 2 + random.below(8) as u32;
+            let switches = |network: &mut Network<OpenLoop>| network.switch(Duration::ZERO);
+            let all: Vec<_> = (0..count).map(|_| switches(&mut network)).collect();
+            // some are joined twice, or to themselves, and some to none
+            for _ in 0..random.below(16) {
+                let [a, b] = [0; 2].map(|_| all[random.below(count.into()) as usize]);
+                network.link(a, b, link, &[Queue::new(1)]).unwrap();
+            }
+            let circuits = network.circuits();
+            let mut found = 0;
+            let drafts = network.drafts(&circuits, 0..count, |to, paths| {
+                assert_eq!(paths, network.toward(&circuits, to).paths, "case {case}");
+                found += 1;
+            });
+            assert_eq!(found, count);
+            let beside: BTreeSet<_> = (0..count).map(|to| network.beside(&circuits, to)).collect();
+            shared += count as usize - beside.len();
+            for (switch, routes) in (0..).zip(network.finish(drafts, &mut BTreeSet::new())) {
+                for to in (0..count).filter(|to| *to != switch) {
+                    let own = network.next_hops(&circuits, switch, &network.toward(&circuits, to));
+                    let ports: Vec<_> = own.iter().map(|(port, _)| *port).collect();
+                    assert_eq!(routes.next_hops(to), ports, "case {case}: {switch} to {to}");
+                }
+            }
+        }
+        assert!(shared > 100, "{shared} searches saved");
     }
 }

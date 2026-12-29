@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Buffer, Flow, Link, Multipath, Network, NetworkError, OpenLoop, Queue, QueueDiscipline, Random,
-    Record, open_loop,
+    Buffer, Flow, HostId, Link, Loss, Multipath, Network, NetworkError, OpenLoop, Queue,
+    QueueDiscipline, Random, Record, SwitchId, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -68,8 +68,8 @@ fn one_way(switches: u32, links: &[(u32, u32)], entropy: u32, back: bool) -> (Ve
     let mut run = Both::with_checksum(inputs);
     run.run(Time::MAX, &mut ()).unwrap();
     let carried = |switch: &u32| {
-        let mut ports = (0..).zip(&nodes.switches[*switch as usize]);
-        ports.any(|(port, node)| run.node(*node).port(port).counters().packets > 0)
+        let mut ports = run.node(nodes.switches[*switch as usize]).ports();
+        ports.any(|port| port.counters().packets > 0)
     };
     // links lead from lower switches to higher ones
     ((0..switches).filter(carried).collect(), paths)
@@ -276,11 +276,106 @@ fn packets_take_the_next_hops_in_turn() {
         let (inputs, nodes) = network.build().unwrap();
         let mut run = Both::new(inputs);
         run.run(Time::MAX, &mut ()).unwrap();
-        let carried = |port: u32| {
-            let nodes = &nodes.switches[0];
-            let node = nodes[(port as usize).min(nodes.len() - 1)];
-            run.node(node).port(port).counters().packets
-        };
+        let switch = run.node(nodes.switches[0]);
+        let carried = |port: u32| switch.port(port).counters().packets;
         assert_eq!([0, 1, 2, 3].map(carried), [100; 4], "shared: {shared}");
     }
+}
+
+/// a flow of 20 packets between two hosts. returns at which switch how many ended that had no
+/// TTL left, and how many arrived
+fn expired(mut network: Network<OpenLoop>, [src, dst]: [HostId; 2]) -> (Vec<u64>, u64) {
+    let flow = Flow {
+        dst,
+        id: 7,
+        size: 20 * (1_000 - 64),
+    };
+    network.start(Time::ZERO, src, flow).unwrap();
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let ends = nodes.switches.iter().map(|switch| {
+        let expired = |(_, node, record): &&(_, _, _)| {
+            node == switch && matches!(record, Record::Loss(Loss::TtlExceeded { .. }))
+        };
+        trace.iter().filter(expired).count() as u64
+    });
+    let host = run.node(nodes.hosts[1]).host().unwrap();
+    (ends.collect(), host.transport().received(src, 7).packets)
+}
+
+/// a row of switches with a host at each end. in the middle is one more, which makes the kernel
+/// take those of the row in two parts, and packets go from the first to the second there
+#[test]
+fn a_ttl_lasts_for_63_switches() {
+    let far = ethernet(800, Duration::from_ns(400));
+    let kinds = [
+        Multipath::Ecmp,
+        Multipath::SourceRouting,
+        Multipath::RoundRobin,
+    ];
+    let kinds = kinds
+        .iter()
+        .flat_map(|kind| [(*kind, false), (*kind, true)]);
+    for ((multipath, shared), count) in kinds.flat_map(|kind| [63, 64, 127].map(|n| (kind, n))) {
+        let mut network = Network::new(1);
+        network.multipath(multipath);
+        if shared {
+            network.buffer(Buffer::new(1 << 30));
+        }
+        let row: Vec<SwitchId> = (0..=count)
+            .map(|_| network.switch(Duration::ZERO))
+            .collect();
+        for pair in row[..count].windows(2) {
+            network.link(pair[0], pair[1], LINK, &ROOMY).unwrap();
+        }
+        let middle = row[(count - 1) / 2];
+        network.link(middle, row[count], LINK, &ROOMY).unwrap();
+        let hosts = [row[0], row[count - 1]].map(|switch| {
+            let transport = OpenLoop::new(1_000, 64, 0, false);
+            let host = network.host(switch, far, (&ROOMY, &ROOMY), transport, ());
+            host.unwrap()
+        });
+        let (ends, received) = expired(network, hosts);
+        let at_63 = if count > 63 { 20 } else { 0 };
+        let mut want = vec![0; count + 1];
+        want[63] = at_63;
+        assert_eq!(
+            (ends, received),
+            (want, 20 - at_63),
+            "{count} switches, {multipath:?}"
+        );
+    }
+}
+
+/// switch 0 has a circuit to switch 1 and a cable to switch 2, and gets one to switch 2. what
+/// it sends toward switch 1 then comes back over the cable
+#[test]
+fn a_loop_of_circuits_ends() {
+    let mut network = Network::new(1);
+    let switches = [(); 3].map(|()| network.switch(Duration::from_ns(100)));
+    let ocs = network.ocs(Duration::ZERO);
+    for switch in switches {
+        network
+            .fiber(switch, ocs, LINK, &ROOMY, Duration::ZERO)
+            .unwrap();
+    }
+    network.connect(ocs, 0, 1).unwrap();
+    network
+        .link(switches[0], switches[2], LINK, &ROOMY)
+        .unwrap();
+    let hosts = [switches[0], switches[1]].map(|switch| {
+        let transport = OpenLoop::new(1_000, 64, 0, false);
+        network
+            .host(switch, LINK, (&ROOMY, &ROOMY), transport, ())
+            .unwrap()
+    });
+    network
+        .reconfigure(Time::from_ps(150_000), ocs, 0, Some(2))
+        .unwrap();
+    let (ends, received) = expired(network, hosts);
+    assert!(received > 0 && ends[0] + ends[2] > 0, "{received} {ends:?}");
+    // the circuit changes under one
+    assert_eq!(received + ends.iter().sum::<u64>(), 19);
 }

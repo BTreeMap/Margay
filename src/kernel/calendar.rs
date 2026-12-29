@@ -1,4 +1,4 @@
-//! which nodes each pass visits (see `plan`)
+//! which parts each pass visits (see `plan`)
 
 use super::bounds::{Bounds, NEAR, Visit};
 use super::wheel::Wheel;
@@ -7,55 +7,76 @@ use super::wheel::Wheel;
 pub(super) struct Calendar {
     pub(super) bounds: Bounds,
     /// per place
-    nodes: Vec<Visit>,
+    parts: Vec<Visit>,
     /// the pass in progress, or the last
     pass: u64,
+    /// no later one has been in progress
+    pub(super) front: u64,
+    /// a run ends in the middle of some passes, and the next goes back to the first of these: so
+    /// many before the last, at most. 0: they are too many
+    pub(super) back: u64,
     phases: usize,
-    /// for passes `pass..pass + NEAR`, by `pass % NEAR` and phase: how many nodes, and a bit
-    /// for each place in `words` words
+    /// for `NEAR` passes from `front - back` on, by `pass % NEAR` and phase: how many parts, and
+    /// a bit for each place in `words` words
     near: Vec<(u32, Box<[u64]>)>,
+    /// bit `pass % NEAR`, of passes from `pass` on: that pass has a visit, or had one
+    filled: u64,
     /// places, for later passes
     far: Wheel<u32>,
 }
 
+const BACK: u64 = 8;
+
 impl Calendar {
-    /// `nodes`: by place
-    pub(super) fn new(step: u64, phases: usize, nodes: Vec<Visit>) -> Calendar {
-        let words = nodes.len().div_ceil(64);
+    /// `parts`: by place. `last`: the greatest lag of any, on this thread or not
+    pub(super) fn new((step, last): (u64, u64), phases: usize, parts: Vec<Visit>) -> Calendar {
+        let words = parts.len().div_ceil(64);
         let none = || (0, vec![0; words].into_boxed_slice());
-        let bounds = Bounds {
-            base: 0,
-            step,
-            farthest: nodes.iter().map(|visit| visit.reach).max().unwrap_or(0),
-        };
+        // the parts that run furthest are so many ahead of the others, and a thread may have
+        // turned to one more
+        let back = last / step + 2;
         Calendar {
-            bounds,
-            nodes,
+            bounds: Bounds::new(step, last),
+            parts,
             pass: 0,
+            front: 0,
+            back: if back <= BACK { back } else { 0 },
             phases,
             near: (0..NEAR as usize * phases).map(|_| none()).collect(),
+            filled: 0,
             far: Wheel::default(),
         }
     }
 
-    /// passes start anew. nothing is to come before `base`
-    pub(super) fn restart(&mut self, base: u64) {
-        (self.bounds.base, self.pass) = (base, 0);
+    /// no visits any more. `pass`: nothing will be before it
+    pub(super) fn clear(&mut self, pass: u64) {
+        (self.pass, self.front, self.filled) = (pass, pass, 0);
         for (count, places) in &mut self.near {
             *count = 0;
             places.fill(0);
         }
-        self.far.clear();
+        self.far = Wheel::default();
     }
 
-    /// the last time that `pass` covers at `place`, which it visits
-    pub(super) fn limit(&self, place: u32, pass: u64) -> u64 {
-        self.bounds.limit(self.nodes[place as usize], pass)
+    /// at the end of a run: goes back to the passes that it ended in
+    pub(super) fn reopen(&mut self) {
+        self.pass = self.front.saturating_sub(self.back);
+        for pass in self.pass..=self.front {
+            let first = self.slot(pass, 0);
+            let mut phases = self.near[first..first + self.phases].iter();
+            let has_visit = u64::from(phases.any(|(count, _)| *count > 0));
+            self.filled &= !(1 << (pass % NEAR));
+            self.filled |= has_visit << (pass % NEAR);
+        }
     }
 
-    /// the first pass that covers `time` at `place`, and the first time that it covers there
-    pub(super) fn pass_of(&self, place: u32, time: u64) -> (u64, u64) {
-        self.bounds.pass_of(self.nodes[place as usize], time)
+    pub(super) fn pass(&self) -> u64 {
+        self.pass
+    }
+
+    /// by place
+    pub(super) fn visits(&self) -> &[Visit] {
+        &self.parts
     }
 
     fn slot(&self, pass: u64, phase: u32) -> usize {
@@ -64,31 +85,65 @@ impl Calendar {
 
     #[inline(always)]
     pub(super) fn add(&mut self, place: u32, pass: u64) {
-        if pass >= self.pass + NEAR {
+        if !self.is_near(pass) {
             return self.far.put(pass, place);
         }
-        let slot = self.slot(pass, self.nodes[place as usize].phase);
+        let slot = self.slot(pass, self.parts[place as usize].phase);
         let (count, places) = &mut self.near[slot];
         let (word, bit) = (&mut places[place as usize / 64], 1 << (place % 64));
-        // it is set for a node that was put off to this pass, came sooner, and comes again
+        // it is set for a part that was put off to this pass, came sooner, and comes again
         *count += u32::from(*word & bit == 0);
         *word |= bit;
+        self.filled |= 1 << (pass % NEAR);
     }
 
-    /// the first pass from `pass` on that visits a node
+    /// whether it was added for `pass` and that is still to come. so too if that is far
+    pub(super) fn has(&self, place: u32, pass: u64) -> bool {
+        let slot = self.slot(pass, self.parts[place as usize].phase);
+        !self.is_near(pass) || self.near[slot].1[place as usize / 64] >> (place % 64) & 1 != 0
+    }
+
+    /// the first pass from `pass` on that has a visit. `pass`: that in progress, or later
     pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
-        let visits = |pass: &u64| {
-            let first = self.slot(*pass, 0);
-            (self.near[first..first + self.phases].iter()).any(|(count, _)| *count > 0)
-        };
-        let near = (pass..self.pass + NEAR).find(visits);
-        near.or_else(|| self.far.soonest())
+        // those behind the one in progress are of passes ahead
+        let behind = self.filled.rotate_right((pass % NEAR) as u32);
+        let ahead = behind & u64::MAX.checked_shr((pass - self.pass) as u32).unwrap_or(0);
+        match ahead {
+            0 => self.far.soonest(),
+            ahead => Some(pass + u64::from(ahead.trailing_zeros())),
+        }
+    }
+
+    /// the places that a pass visits, of which there is room for in `near`
+    pub(super) fn places(&self, pass: u64) -> impl Iterator<Item = u32> {
+        let first = self.slot(pass, 0);
+        let phases = self.near[first..first + self.phases].iter();
+        phases
+            .filter(|(count, _)| *count > 0)
+            .flat_map(|(_, places)| {
+                (0..).zip(places).flat_map(|(word, bits)| {
+                    let mut rest = *bits;
+                    std::iter::from_fn(move || {
+                        let bit = rest.trailing_zeros();
+                        rest &= rest.wrapping_sub(1);
+                        (bit < u64::BITS).then_some(word * u64::BITS + bit)
+                    })
+                })
+            })
+    }
+
+    /// whether `places` knows all visits of a pass
+    pub(super) fn is_near(&self, pass: u64) -> bool {
+        pass < self.front + NEAR - self.back
     }
 
     /// goes on to `pass`. there is nothing to visit in the passes before it
     pub(super) fn turn(&mut self, pass: u64) {
-        self.pass = pass;
-        let last = pass + NEAR - 1;
+        if pass > self.pass {
+            self.filled &= !(1 << (self.pass % NEAR));
+        }
+        (self.pass, self.front) = (pass, pass.max(self.front));
+        let last = self.front + NEAR - self.back - 1;
         if !self.far.skips(last) {
             let mut far = std::mem::take(&mut self.far);
             far.take(last, |pass, place| self.add(place, pass));

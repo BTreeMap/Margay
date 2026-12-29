@@ -1,10 +1,7 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
-use super::cbfc::CreditUpdate;
-use super::packet::{Address, Frame, Packet};
-use super::{Loss, Record, Timer, Wire};
-use crate::kernel::{Duration, OutEdge, Outbox};
+use super::packet::{Address, Packet};
 use crate::rapid;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,8 +21,7 @@ pub enum Multipath {
     /// to, so that in a Clos wired alike everywhere a number is one path in both directions
     SourceRouting,
     /// a packet takes the next hop after that of the packet before it, whatever its flow.
-    /// counted per link into a switch, and per switch where its ports share a buffer or
-    /// run a program
+    /// counted per link into a switch
     RoundRobin,
 }
 
@@ -34,8 +30,6 @@ pub enum Multipath {
 pub(super) struct Routes {
     number: u32,
     multipath: Multipath,
-    /// the last pick under `Multipath::RoundRobin`
-    turn: u16,
     salt: u64,
     /// one for all switches it is the same for, as for all spines of a Clos: read for each
     /// packet, it stays in the cache
@@ -93,6 +87,13 @@ impl Draft {
         };
     }
 
+    /// the next hops to each of `others` are those to `to`
+    pub(super) fn same(&mut self, to: u32, others: &[u32]) {
+        let next_hops = &mut self.table.next_hops;
+        let set = next_hops[to as usize];
+        (others.iter()).for_each(|other| next_hops[*other as usize] = set);
+    }
+
     /// of switch `number`. what it says of the way to `number` itself, which nothing reads,
     /// is made the same as for a neighbour, so that switches alike get tables alike
     pub(super) fn done(mut self, number: u32) -> Table {
@@ -110,7 +111,6 @@ impl Routes {
         Routes {
             number,
             multipath,
-            turn: 0,
             salt,
             table,
         }
@@ -126,24 +126,13 @@ impl Routes {
         &ports[first as usize..][..count as usize]
     }
 
-    /// the port `packet` leaves at. none if there is no route
-    #[inline(always)]
-    pub(super) fn toward<C>(&mut self, packet: &mut Packet<C>) -> Option<u32> {
-        let mut turn = self.turn;
-        let port = self.after(packet, &mut turn);
-        // most networks have no turns, and then nothing is written here
-        if turn != self.turn {
-            self.turn = turn;
-        }
-        port
+    /// asked twice for a packet, it says the same
+    pub(super) fn is_by_hash(&self) -> bool {
+        self.multipath == Multipath::Ecmp
     }
 
-    /// starts `Multipath::RoundRobin` somewhere else
-    pub(super) fn begin(&mut self, turn: u16) {
-        self.turn = turn;
-    }
-
-    /// `toward`, with the turn kept by the caller
+    /// the port `packet` leaves at. none if there is no route. `turn`: the last pick under
+    /// `Multipath::RoundRobin`
     #[inline(always)]
     pub(super) fn after<C>(&self, packet: &mut Packet<C>, turn: &mut u16) -> Option<u32> {
         if packet.dst.switch == self.number {
@@ -201,66 +190,5 @@ impl Routes {
         let pick = through.partition_point(|through| *through <= path);
         let before = pick.checked_sub(1).map_or(0, |before| through[before]);
         (pick, path - before)
-    }
-}
-
-/// what a link leads to, for the port that sends on it
-#[derive(Clone)]
-pub(super) enum Far {
-    Node,
-    /// a switch whose ports run each on its own: a packet goes to one of its ports
-    /// `first..first + count`, and the sender finds out which
-    Ports {
-        routes: Routes,
-        first: u32,
-        count: u32,
-    },
-}
-
-/// the outbox of a node, for a port that sends to `far`
-pub(super) struct Onward<'a, O> {
-    pub(super) far: &'a mut Far,
-    pub(super) out: &'a mut O,
-}
-
-impl<P, T, A, S, R, B, Q> Wire<P>
-    for Onward<'_, Outbox<Frame<P>, Timer<T, A, S>, Record<R, B, Q>>>
-{
-    #[inline(always)]
-    fn send(&mut self, edge: OutEdge, delay: Duration, mut frame: Frame<P>) {
-        let Far::Ports {
-            routes,
-            first,
-            count,
-        } = &mut *self.far
-        else {
-            return self.out.send(edge, delay, frame);
-        };
-        let Frame::Packet(packet) = &mut frame else {
-            unreachable!("ports that run on their own share no buffer, so none is paused");
-        };
-        let port = routes.toward(packet);
-        let member = port.and_then(|port| port.checked_sub(*first));
-        match member.filter(|member| member < count) {
-            Some(member) => self.out.send_to(edge, member, delay, frame),
-            None => {
-                let dst = packet.dst;
-                self.out.lost(|| Loss::Unroutable { dst });
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn tx_done(&mut self, delay: Duration, port: u32) {
-        self.out.tx_done(delay, port);
-    }
-
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.out.credit_update(delay, port, update);
-    }
-
-    #[inline(always)]
-    fn lost(&mut self, loss: impl Fn() -> Loss) {
-        self.out.lost(loss);
     }
 }

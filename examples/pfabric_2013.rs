@@ -224,7 +224,7 @@ where
                 }
             }
             Record::Loss(Loss::Dropped { dst, bytes, .. }) => {
-                let last = nodes.switches[dst.switch as usize][dst.port as usize];
+                let last = nodes.switches[dst.switch as usize];
                 let place = match run.node(node).host() {
                     Some(_) => 0,
                     None => 1 + usize::from(node == last),

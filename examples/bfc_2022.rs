@@ -181,7 +181,7 @@ impl Scenario {
                 _ => {}
             }
         }
-        let peak = |ports: &Vec<NodeId>| run.node(ports[0]).switch()?.buffer_peak();
+        let peak = |switch: &NodeId| run.node(*switch).switch()?.buffer_peak();
         Ok(Seen {
             fcts,
             acknowledged,

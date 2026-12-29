@@ -7,6 +7,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - Host latency is constant and part of the delay of the link to the host. CPU, PCIe and NIC queues that grow with load are not modeled.
 - No real application, operating system or driver runs in a simulation.
 - An application cannot cancel a flow.
+- `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
 - Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
 
 ## Switches
@@ -36,7 +37,7 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Transports
 
-- Ultra Ethernet: RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
+- Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
 - MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
@@ -48,6 +49,6 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Scale
 
-- The largest network we have run is a leaf-spine fabric with 100,000 hosts and 1,100 switches, with open-loop traffic. No other transport has run with more than 1,024 hosts.
+- The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
 - Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
-- If switches share a buffer, use PFC or run a program that forwards, the lookahead is the delay of one link, and a run is slower and gains less from threads.
+- If switches share a buffer, use PFC or run a program that forwards, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

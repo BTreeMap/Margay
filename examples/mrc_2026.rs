@@ -12,10 +12,10 @@
 //! prints the payload throughput of each flow in Gb/s for every 0.1 ms, where the paper has
 //! seconds.
 //!
-//!   cargo run --release --features mimalloc --example mrc_2026 -- ring [megabytes=64] [permille=0] [seed=1]
+//!   cargo run --release --features mimalloc --example mrc_2026 -- ring [megabytes=64] [permille=0] [window=1] [seed=1]
 //!
 //! an all-reduce over a ring of 64 hosts whose NICs drop `permille` in a thousand of the
-//! packets that come in (Figure 16)
+//! packets that come in (Figure 16). `window`: of `RingAllReduce`
 
 mod options;
 
@@ -131,7 +131,7 @@ const USAGE: &str =
 fn main() -> Result<(), Box<dyn Error>> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let (what, rest) = words.split_first().ok_or(USAGE)?;
-    let options = Options::new(rest, "seed steps megabytes permille")?;
+    let options = Options::new(rest, "seed steps megabytes permille window")?;
     let seed = options.number("seed", 1)?;
     match what.as_str() {
         "ports" => {
@@ -200,15 +200,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             let config = mrc_2026::mrc(4, PORT, base_rtt(PORT));
             let (leaves, spines, per_leaf) = (4, 64, 16);
             let members = leaves * per_leaf;
-            let steps = 2 * (members - 1);
+            let (steps, window) = (2 * (members - 1), options.number("window", 1)?);
             // the next member is under the next T0, so every chunk crosses a T1
             let next = |host: u32| match host + per_leaf {
                 next if next < members => next,
                 last => (last - members + 1) % per_leaf,
             };
             let ring = |host| {
+                let prev = (0..members).find(|prev| next(*prev) == host);
+                let ends = [prev.expect("a ring"), next(host)].map(HostId);
                 let chunk = bytes / u64::from(members);
-                RingAllReduce::new(HostId(next(host)), chunk, steps, Duration::ZERO)
+                RingAllReduce::new(ends, chunk, steps, Duration::ZERO).window(window as u32)
             };
             let shape = (leaves, spines, per_leaf);
             let (mut network, fabric) = fabric((4, PORT, shape), config, seed, ring)?;

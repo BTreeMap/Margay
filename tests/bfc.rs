@@ -62,7 +62,7 @@ fn build_on(
     let (inputs, nodes) = network.build().unwrap();
     Ran {
         run: Both::with_checksum(inputs),
-        switch: nodes.switches[0][0],
+        switch: nodes.switches[0],
         hosts: nodes.hosts,
         trace: Vec::new(),
     }

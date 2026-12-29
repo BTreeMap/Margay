@@ -94,7 +94,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
     while now < Time::ZERO + to {
         now = now + BYTE * PACKET;
         run.run(now, &mut trace)?;
-        let port = run.node(nodes.switches[0][0]).port(0);
+        let port = run.node(nodes.switches[0]).port(0);
         samples.push(port.queue_length() / PACKET);
     }
     samples.sort_unstable();
@@ -103,7 +103,7 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
         matches!(record, Record::Transport(tcp::Record::CwndReduced { cause: c, .. }) if *c == cause)
     };
     let cuts = trace.iter().filter(|record| cut(record)).count() as u64;
-    let counters = run.node(nodes.switches[0][0]).port(0).counters();
+    let counters = run.node(nodes.switches[0]).port(0).counters();
     Ok(Seen {
         most: samples[samples.len() - 1],
         low: samples[samples.len() / 100],
@@ -126,7 +126,7 @@ fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     run.run(Time::ZERO + Duration::from_ms(1_000 * seconds), &mut ())?;
     let wall = start.elapsed();
-    let counters = run.node(nodes.switches[0][0]).port(0).counters();
+    let counters = run.node(nodes.switches[0]).port(0).counters();
     println!(
         "flows {flows} simulated_s {seconds} wall_s {:.3} events {} packets {} dropped {}",
         wall.as_secs_f64(),

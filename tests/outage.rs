@@ -154,7 +154,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             });
             let alone = (LATENCY + CABLE * 2) + WIRE * 2 + SLOT * 99;
             assert_eq!(last, Some((hosts[1], 1, alone)), "cut at {cut:?}");
-            let device: &Device<OpenLoop> = run.node(nodes.switches[0][0]);
+            let device: &Device<OpenLoop> = run.node(nodes.switches[0]);
             assert_eq!(device.port(0).queue_length(), 0);
         }
     }

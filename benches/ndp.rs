@@ -1,4 +1,4 @@
-//! cost per event of a transport: NDP on a fat tree of 432 hosts, htsim's network
+//! cost per packet-hop of a transport: NDP on a fat tree of 432 hosts, htsim's network
 //! (100 Gb/s, 1 us a link, no switch latency). every host sends 10 MB to the
 //! host half the network away. the sequential executor, then in partitions on one
 //! thread and on two
@@ -52,7 +52,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     network.build().unwrap().0
 }
 
-/// nanoseconds, partitions, events, last time. `threads` of none: the sequential executor
+/// nanoseconds, partitions, packet-hops, last time. `threads` of none: the sequential executor
 fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
     let inputs = inputs(bytes);
     let took = |start: Instant| start.elapsed().as_nanos() as f64;
@@ -62,26 +62,27 @@ fn once(bytes: u64, threads: Option<usize>) -> (f64, usize, u64, Time) {
             let start = Instant::now();
             run.run(Time::MAX, &mut ()).unwrap();
             let took = took(start);
-            all_ended(run.nodes());
-            (took, 1, run.events(), run.now())
+            (took, 1, hops(run.nodes()), run.now())
         }
         Some(threads) => {
             let mut run = Parallel::new(inputs, threads);
             let start = Instant::now();
             run.run(Time::MAX, &mut ()).unwrap();
             let took = took(start);
-            all_ended(run.nodes());
-            (took, run.threads(), run.events(), run.now())
+            (took, run.threads(), hops(run.nodes()), run.now())
         }
     }
 }
 
-/// a run whose flows did not all end did less work than it says
-fn all_ended<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) {
-    let unfinished = nodes
-        .filter_map(Device::host)
-        .map(|host| host.unfinished_flows());
-    assert_eq!(unfinished.sum::<usize>(), 0, "flows left unfinished");
+/// packets that all ports sent. a run whose flows did not all end did less work than it says
+fn hops<'a>(nodes: impl Iterator<Item = &'a Device<Ndp>>) -> u64 {
+    let mut hops = 0;
+    for node in nodes {
+        hops += (node.ports().map(|port| port.counters().packets)).sum::<u64>();
+        let unfinished = node.host().map_or(0, |host| host.unfinished_flows());
+        assert_eq!(unfinished, 0, "flows left unfinished");
+    }
+    hops
 }
 
 fn refuse() -> ! {
@@ -107,31 +108,31 @@ fn main() {
         && threads.len() < 2
     {
         let threads = threads.first().map(|threads| *threads as usize);
-        let (took, _, events, _) = once(bytes, threads);
-        let each = took / events as f64;
-        return println!("{events} events, {each:.1} ns per event");
+        let (took, _, hops, _) = once(bytes, threads);
+        let each = took / hops as f64;
+        return println!("{hops} packet-hops, {each:.1} ns per packet-hop");
     }
     if !sizes.is_empty() {
         refuse();
     }
     println!(
-        "{:>6} {:>6} {:>7} {:>10} {:>8} {:>7} {:>12}",
-        "hosts", "parts", "threads", "events", "ns/event", "ms", "us simulated"
+        "{:>6} {:>6} {:>7} {:>11} {:>7} {:>7} {:>12}",
+        "hosts", "parts", "threads", "packet-hops", "ns/hop", "ms", "us simulated"
     );
     let mut same = None;
     for threads in [None, Some(1), Some(2)] {
         // the fastest of three runs: the machine is shared
         let runs = [(); 3].map(|()| once(BYTES, threads));
-        let (took, parts, events, end) = runs
+        let (took, parts, hops, end) = runs
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .expect("three runs");
-        assert_eq!(*same.get_or_insert((events, end)), (events, end));
+        assert_eq!(*same.get_or_insert((hops, end)), (hops, end));
         let threads = threads.map_or("-".to_string(), |threads| threads.to_string());
         println!(
-            "{:>6} {parts:>6} {threads:>7} {events:>10} {:>8.1} {:>7.0} {:>12.0}",
+            "{:>6} {parts:>6} {threads:>7} {hops:>11} {:>7.1} {:>7.0} {:>12.0}",
             K * K * K / 4,
-            took / events as f64,
+            took / hops as f64,
             took / 1e6,
             end.as_ps() as f64 / 1e6,
         );

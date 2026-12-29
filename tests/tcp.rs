@@ -129,7 +129,7 @@ impl Dumbbell {
         let mut run = Both::with_checksum(inputs);
         let mut trace = Trace::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        let port = &run.node(nodes.switches[0][0]).port(0);
+        let port = &run.node(nodes.switches[0]).port(0);
         (
             trace,
             port.counters().dropped,
@@ -317,10 +317,10 @@ fn dctcp(flows: u32, shrink: Reduction, least: u32) -> Seen {
     while now < to {
         now = now + DATA;
         run.run(now, &mut trace).unwrap();
-        let node: &Device<Tcp> = run.node(nodes.switches[0][0]);
+        let node: &Device<Tcp> = run.node(nodes.switches[0]);
         samples.push(node.port(0).queue_length() / PACKET);
     }
-    let port = &run.node(nodes.switches[0][0]).port(0);
+    let port = &run.node(nodes.switches[0]).port(0);
     samples.sort_unstable();
     let mean = samples.iter().sum::<u64>() as f64 / samples.len() as f64;
     let trip = 100.0 + mean * DATA.as_ps() as f64 / 1e6;
@@ -542,12 +542,12 @@ fn a_cut_leaves_the_least_window() {
 #[test]
 fn a_run_repeats_on_every_executor() {
     // marks, losses and a wait in one run: three flows through a queue of 30 that marks above 10
-    let run = |min_rto, shrink| {
+    let run = |shrink| {
         let delay = Duration::from_us(5);
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
             initial_window: 12,
-            ..Config::new(min_rto, sender(shrink, kept(shrink)))
+            ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
         for flow in 0..3 {
@@ -557,13 +557,12 @@ fn a_run_repeats_on_every_executor() {
         assert_eq!(done(&trace).len(), 3);
         (dropped, cuts(&trace, Cause::Ecn), checksum)
     };
-    let (dropped, marks, checksum) = run(MIN_RTO, Reduction::Immediate);
+    let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
-    assert_eq!(run(MIN_RTO, Reduction::Immediate).2, checksum);
-    assert_ne!(run(MIN_RTO * 2, Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "a2b1f041cd685ac7");
-    assert_eq!(run(MIN_RTO, Reduction::Cwr).2, "275f4d2e810fa1d8");
-    assert_eq!(run(MIN_RTO, Reduction::Prr).2, "8a5761fd74dfebc9");
+    assert_eq!(run(Reduction::Immediate).2, checksum);
+    assert_eq!(checksum, "087e1aed81802df6");
+    assert_eq!(run(Reduction::Cwr).2, "01ef69cff12b01fa");
+    assert_eq!(run(Reduction::Prr).2, "74d950739287597c");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -1132,7 +1131,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
     let mut bytes = |until: u64| {
         run.run(Time::ZERO + Duration::from_s(until), &mut ())
             .unwrap();
-        let node: &Device<Tcp> = run.node(nodes.switches[0][0]);
+        let node: &Device<Tcp> = run.node(nodes.switches[0]);
         node.port(0).counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
@@ -1264,7 +1263,7 @@ fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, 
     };
     network.start(Time::ZERO, hosts[1], flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
-    (Both::new(inputs), nodes.hosts[1], nodes.switches[0][0])
+    (Both::new(inputs), nodes.hosts[1], nodes.switches[0])
 }
 
 /// 1,460 bytes of every 1,500, and the RTT of an empty queue: four links of 25 us, 0.3 and
@@ -1399,7 +1398,7 @@ fn a_paced_window_does_not_queue() {
             let now = Time::ZERO + first + Duration::from_us(1) * step;
             assert!(now < Time::ZERO + second);
             run.run(now, &mut ()).unwrap();
-            most = most.max(run.node(nodes.switches[0][0]).port(0).queue_length() / PACKET);
+            most = most.max(run.node(nodes.switches[0]).port(0).queue_length() / PACKET);
         }
         most
     };

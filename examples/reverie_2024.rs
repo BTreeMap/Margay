@@ -244,7 +244,7 @@ fn simulate(
         }
         if until < Time::MAX {
             for leaf in &fabric.leaves {
-                let leaf = nodes.switches[leaf.0 as usize][0];
+                let leaf = nodes.switches[leaf.0 as usize];
                 let mmu = run.node(leaf).switch().expect("a leaf").program();
                 held[0].push(mmu.used().0 - mmu.lossy());
                 held[1].push(mmu.lossy());
@@ -254,7 +254,7 @@ fn simulate(
     let switches = nodes.switches.iter();
     let pauses: u64 = switches
         .map(|switch| {
-            run.node(switch[0])
+            run.node(*switch)
                 .switch()
                 .expect("a switch")
                 .program()

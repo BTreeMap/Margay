@@ -4,7 +4,7 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it the architecture is reviewed for performance, from the memory layout to the parallel executor, and the benchmarks are measured again. Then every public trait, type and name is reviewed.
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
 1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [40 are done](../reproductions/README.md).
 
@@ -22,9 +22,10 @@ Items are in order of work, without dates.
 
 ## Performance
 
-1. A port with a single FIFO queue that needs no timer for a packet that waits. We estimate that this saves 33% of the time at such a port.
-2. The target is 3x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is about 5x.
-3. The candidates in [acceleration.md](acceleration.md#open-questions).
+1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is 2.3x to 2.8x.
+2. A port with a single FIFO queue that computes when a packet leaves as the packet arrives, and does not queue it. We estimate that this saves 15% of the instructions of a packet-hop.
+3. Runs on more than 2 cores, which we have not measured.
+4. The candidates in [acceleration.md](acceleration.md#open-questions).
 
 ## Proofs
 

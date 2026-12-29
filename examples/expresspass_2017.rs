@@ -130,10 +130,7 @@ fn steady(row: Row, options: &Options) -> Result<(), Fail> {
     let (inputs, nodes) = row.network.build()?;
     let mut run = Parallel::new(inputs, 1);
     // the port of each switch toward the next
-    let port = |link: usize| {
-        let number = u32::from(link > 0);
-        (nodes.switches[link][number as usize], number)
-    };
+    let port = |link: usize| (nodes.switches[link], u32::from(link > 0));
     let (mut before, mut sent, mut longest) = (Vec::new(), vec![0; links], 0);
     for us in us / 2..=us {
         run.run(Time::ZERO + Duration::from_us(us), &mut ())?;
@@ -312,9 +309,6 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
         network.start(at, src, Flow { dst, id, size })?;
     }
     let (inputs, nodes) = network.build()?;
-    let ports: Vec<_> = (nodes.switches.iter())
-        .flat_map(|ports| (0..).zip(ports.iter().copied()))
-        .collect();
     let mut trace = Vec::new();
     let mut run = Parallel::new(inputs, 1);
     let (mut now, mut samples, mut queued, mut longest) = (Time::ZERO, 0, 0, 0);
@@ -328,12 +322,11 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
         let transport =
             |record: &&(_, _, Record<_, _, _>)| matches!(record.2, Record::Transport(_));
         done += trace[seen..].iter().filter(transport).count();
-        for (number, node) in &ports {
-            let queue = run.node(*node).port(*number).queue_length();
-            queued += queue;
-            longest = longest.max(queue);
+        for port in (nodes.switches.iter()).flat_map(|switch| run.node(*switch).ports()) {
+            queued += port.queue_length();
+            longest = longest.max(port.queue_length());
+            samples += 1;
         }
-        samples += ports.len();
     }
     run.run(Time::MAX, &mut trace)?;
     let (mut lost, mut arrived) = (0, 0);

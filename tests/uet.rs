@@ -113,6 +113,31 @@ fn a_short_flow_takes_its_packets_and_one_round_trip() {
     assert_eq!((port(0).packets, port(0).bytes), (3, 3 * ACK));
 }
 
+/// messages are not interleaved on a PDC (UE 1.1, 3.5.8.1): a flow of 1 packet leaves behind the
+/// 8 packets of one that started before it
+#[test]
+fn flows_to_one_host_go_one_after_the_other() {
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let host = |network: &mut Network<Uet>, host| {
+        network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config(true), host), ())
+    };
+    let receiver = host(&mut network, 0).unwrap();
+    let sender = host(&mut network, 1).unwrap();
+    for (id, packets) in [(0, 8), (1, 1)] {
+        let flow = Flow {
+            dst: receiver,
+            id,
+            size: packets * MSS,
+        };
+        network.start(Time::ZERO, sender, flow).unwrap();
+    }
+    let (_, _, trace) = run(network);
+    let done = done(&trace).into_iter().map(|(at, done)| (done.flow, at));
+    let after = |slots| slots * SLOT + 2 * ACROSS + 2 * ACK_ACROSS;
+    assert_eq!(done.collect::<Vec<_>>(), [(0, after(7)), (1, after(8))]);
+}
+
 /// a last packet shorter than the rest, and a flow of one byte
 #[test]
 fn the_last_packet_is_as_long_as_what_is_left() {
@@ -191,7 +216,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "793af4ae554c600d");
+    assert_eq!(checksum(), "c5e73fb2dfc62b4f");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO

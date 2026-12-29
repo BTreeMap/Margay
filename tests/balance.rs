@@ -54,7 +54,7 @@ where
     }
     let (inputs, nodes) = network.build().unwrap();
     // spines come first
-    let leaves = nodes.switches[2..].iter().map(|ports| ports[0]);
+    let leaves = nodes.switches[2..].iter().copied();
     Fabric {
         leaves: leaves.collect(),
         run: Both::with_checksum(inputs),

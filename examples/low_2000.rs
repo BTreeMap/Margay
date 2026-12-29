@@ -61,11 +61,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             began = done;
         }
         // the first port of the first router, without the packet on the wire
-        let port = &run
-            .node(nodes.switches[0][0])
-            .ports()
-            .next()
-            .ok_or("a port")?;
+        let port = &run.node(nodes.switches[0]).ports().next().ok_or("a port")?;
         queued += port.queue_length();
     }
     let samples = (until - from + 1) as f64;

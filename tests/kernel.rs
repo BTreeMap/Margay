@@ -4,8 +4,8 @@ mod common;
 
 use common::{Both, Source, chatter};
 use margay::kernel::{
-    Checksum, Duration, InEdge, InputError, Inputs, Node, NodeId, OutEdge, Outbox, Rule, Sink,
-    Time, Violation,
+    Checksum, Delivery, Duration, EffectsOf, Events, Handler, InEdge, InputError, Inputs, NodeId,
+    OutEdge, Rule, Sink, Time, Violation,
 };
 
 const NS: Duration = Duration::from_ns(1);
@@ -24,58 +24,55 @@ enum Told {
     Tag(u32),
 }
 
-type Out = Outbox<Told, Told, (Source, u32)>;
+type Out<'a> = EffectsOf<'a, Scripted>;
 
-impl Node for Scripted {
-    type Message = Told;
-    type Timer = Told;
+impl Handler for Scripted {
+    type Message = u32;
+    type Body = ();
+    type Timer = u32;
     type Input = Told;
     type Record = (Source, u32);
 
-    fn message(&mut self, _: Time, from: InEdge, told: Told, out: &mut Out) {
-        self.told(Source::Edge(from), told, out)
+    fn message(&mut self, delivery: &Delivery<u32>, out: &mut Out) {
+        out.record(|| (Source::Edge(delivery.from), delivery.message))
     }
 
-    fn timer(&mut self, _: Time, told: Told, out: &mut Out) {
-        self.told(Source::Timer, told, out)
+    fn timer(&mut self, _: Time, tag: u32, out: &mut Out) {
+        out.record(|| (Source::Timer, tag))
     }
 
     fn input(&mut self, _: Time, told: Told, out: &mut Out) {
-        self.told(Source::Input, told, out)
-    }
-}
-
-impl Scripted {
-    fn told(&mut self, from: Source, told: Told, out: &mut Out) {
         match told {
             Told::Do(steps) => {
                 for (edge, delay, tag) in steps {
                     match edge {
-                        Some(edge) => out.send(edge, delay, Told::Tag(tag)),
-                        None => out.timer(delay, Told::Tag(tag)),
+                        Some(edge) => out.send(edge, delay, tag, None),
+                        None => out.timer(delay, tag),
                     }
                 }
             }
-            Told::Tag(tag) => out.record(|| (from, tag)),
+            Told::Tag(tag) => out.record(|| (Source::Input, tag)),
         }
     }
 }
 
 type Trace = Vec<(Time, NodeId, (Source, u32))>;
 
-fn scripted(nodes: u32) -> (Inputs<Scripted>, Vec<NodeId>) {
+fn scripted(nodes: u32) -> (Inputs<Events<Scripted>>, Vec<NodeId>) {
     let mut inputs = Inputs::new();
-    let ids = (0..nodes).map(|_| inputs.node(Scripted).unwrap()).collect();
+    let ids = (0..nodes)
+        .map(|_| inputs.node(Events::new(Scripted)).unwrap())
+        .collect();
     (inputs, ids)
 }
 
-fn finish(inputs: Inputs<Scripted>) -> Result<Trace, Violation> {
+fn finish(inputs: Inputs<Events<Scripted>>) -> Result<Trace, Violation> {
     let mut trace = Trace::new();
     Both::new(inputs).run(Time::MAX, &mut trace)?;
     Ok(trace)
 }
 
-fn broken(inputs: Inputs<Scripted>) -> Rule {
+fn broken(inputs: Inputs<Events<Scripted>>) -> Rule {
     finish(inputs).unwrap_err().rule
 }
 
@@ -214,19 +211,20 @@ fn a_run_stops_at_its_limit_and_goes_on() {
 fn no_trace_no_records() {
     #[derive(Clone)]
     struct Loud;
-    impl Node for Loud {
+    impl Handler for Loud {
         type Message = ();
+        type Body = ();
         type Timer = ();
         type Input = ();
         type Record = ();
-        fn message(&mut self, _: Time, _: InEdge, _: (), _: &mut Outbox<(), (), ()>) {}
-        fn timer(&mut self, _: Time, _: (), _: &mut Outbox<(), (), ()>) {}
-        fn input(&mut self, _: Time, _: (), out: &mut Outbox<(), (), ()>) {
+        fn message(&mut self, _: &Delivery<()>, _: &mut EffectsOf<Loud>) {}
+        fn timer(&mut self, _: Time, _: (), _: &mut EffectsOf<Loud>) {}
+        fn input(&mut self, _: Time, _: (), out: &mut EffectsOf<Loud>) {
             out.record(|| panic!("built a record nobody keeps"));
         }
     }
     let mut inputs = Inputs::new();
-    let node = inputs.node(Loud).unwrap();
+    let node = inputs.node(Events::new(Loud)).unwrap();
     inputs.event(at(0), node, ()).unwrap();
     Both::new(inputs).run(Time::MAX, &mut ()).unwrap();
 }
@@ -270,7 +268,10 @@ fn input_is_checked() {
     );
 }
 
-fn one_step(delay_of_edge: Duration, step: (Option<OutEdge>, Duration, u32)) -> Inputs<Scripted> {
+fn one_step(
+    delay_of_edge: Duration,
+    step: (Option<OutEdge>, Duration, u32),
+) -> Inputs<Events<Scripted>> {
     let (mut inputs, n) = scripted(2);
     inputs.edge(n[0], n[1], delay_of_edge).unwrap();
     inputs.event(at(1), n[0], Told::Do(vec![step])).unwrap();
@@ -385,7 +386,7 @@ fn chattered(seed: u64) -> (Checksum, u64) {
         records: 0,
     };
     run.run(Time::MAX, &mut sink).unwrap();
-    let sent: u64 = run.nodes().map(|node| node.sent).sum();
+    let sent: u64 = run.nodes().map(|node| node.handler.sent).sum();
     assert_eq!(run.events(), u64::from(nodes) + sent, "every event once");
     assert_eq!(sink.records, run.events());
     (run.checksum().unwrap(), run.events())
@@ -408,5 +409,5 @@ fn the_same_inputs_give_the_same_checksum() {
 /// the same on every machine CI has. a change of the model above changes it
 #[test]
 fn the_checksum_does_not_depend_on_the_machine() {
-    assert_eq!(chattered(1).0.to_string(), "41a37666d39b2995");
+    assert_eq!(chattered(1).0.to_string(), "1a9d1066be5c3c79");
 }

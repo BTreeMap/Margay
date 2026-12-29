@@ -71,11 +71,13 @@ let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 let transport = Both::new(roce, tcp, |flow| flow.id < 1_000_000);
 ```
 
-A flow that depends on earlier ones needs an `Application`. `RingAllReduce` is one: a member starts a step when the previous one has completed. An application sees its `Host`, which starts flows and sets timers, and hears when a flow it sent is acknowledged and when a flow for it has arrived.
+A flow that depends on earlier ones needs an `Application`. An application sees its `Host`, which starts flows and sets timers. It hears when a flow for it has arrived, and when a flow it sent is acknowledged, which is one way later. csg-htsim and the ns-3 frontend of ASTRA-sim know only the second time, and start what depends on a flow then.
+
+`RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and `window` limits how many of its chunks are on their way at once. With a window of 1 it waits for the ACK of each chunk, and every step of the ring takes one way longer.
 
 ## Running
 
-`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
+`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
 - `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops and pauses.
@@ -136,6 +138,7 @@ Simulators differ in what they count. margay uses these definitions.
 | Queue size | bytes, including the packet on the wire until its last bit has left |
 | ECN marking | never up to Kmin, always above Kmax, and in between with a probability that rises to Pmax. By the queue at enqueue as in DCTCP, or at dequeue as in Ultra Ethernet |
 | Entropy value (EV) | the packet field that ECMP hashes together with the addresses. With source routing it is the number of a path |
+| TTL | 64 at the sending host. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
 | Plane | one of several parallel fabrics that share only the hosts |
 
 ## Compatibility

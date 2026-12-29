@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Duration, InEdge, InputError, Inputs, Node, NodeId, OutEdge, Outbox, Parallel,
-    Sequential, Sink, Time, Violation,
+    Checksum, Delivery, Duration, EffectsOf, Events, Handler, InEdge, InputError, Inputs, Node,
+    NodeId, OutEdge, Parallel, Sequential, Sink, Time, Violation,
 };
 use std::fmt::Debug;
 
@@ -19,18 +19,20 @@ pub enum Source {
 pub struct Both<N: Node> {
     one: Sequential<N>,
     many: Vec<Parallel<N>>,
+    /// calls of `run`
+    runs: u32,
 }
 
 impl<N: Node + Clone> Clone for Both<N>
 where
-    N::Message: Clone,
-    N::Timer: Clone,
+    N::Body: Clone,
     N::Input: Clone,
 {
     fn clone(&self) -> Both<N> {
         Both {
             one: self.one.clone(),
             many: self.many.clone(),
+            runs: self.runs,
         }
     }
 }
@@ -38,8 +40,8 @@ where
 impl<N> Both<N>
 where
     N: Node + Clone + Send,
-    N::Message: Clone + Send,
-    N::Timer: Clone + Send,
+    N::Message: Send,
+    N::Body: Clone + Send,
     N::Input: Clone + Send,
     N::Record: Clone + Send + PartialEq + Debug,
 {
@@ -53,6 +55,7 @@ where
                 .map(|threads| Parallel::with_checksum(inputs.clone(), threads))
                 .into(),
             one: Sequential::with_checksum(inputs),
+            runs: 0,
         }
     }
 
@@ -62,10 +65,12 @@ where
         Both {
             many: threads.iter().map(parallel).collect(),
             one: Sequential::with_checksum(inputs),
+            runs: 0,
         }
     }
 
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
+        self.runs += 1;
         let keeps = sink.keeps();
         let mut trace = Vec::new();
         let outcome = match keeps {
@@ -94,8 +99,10 @@ where
                     "on {threads} threads"
                 );
             }
-            // from here on the copy runs
-            *other = other.clone();
+            // from every second stop on the copy runs
+            if self.runs.is_multiple_of(2) {
+                *other = other.clone();
+            }
         }
         for (time, node, record) in trace {
             sink.record(time, node, record);
@@ -135,6 +142,16 @@ where
         self.one.nodes()
     }
 
+    /// what `of` says of each node, by every executor the same
+    pub fn each<T: PartialEq + Debug>(&self, of: impl Fn(&N) -> T) -> Vec<T> {
+        let each: Vec<T> = self.one.nodes().map(&of).collect();
+        for other in &self.many {
+            let same: Vec<T> = other.nodes().map(&of).collect();
+            assert_eq!(same, each, "on {} threads", other.threads());
+        }
+        each
+    }
+
     /// phases of a pass of `Parallel`, and how far it goes
     pub fn pass(&self) -> (usize, Duration) {
         (self.many[0].phases(), self.many[0].lookahead())
@@ -164,7 +181,7 @@ pub enum Break {
     TimeOverflow,
 }
 
-#[derive(Clone, Hash)]
+#[derive(Clone, Copy, Hash)]
 pub struct Word {
     sent: Time,
     delay: Duration,
@@ -194,7 +211,7 @@ impl Chatty {
         (x ^ (x >> 31)) % below
     }
 
-    fn misbehave(&mut self, now: Time, rule: Break, out: &mut Outbox<Word, Word, Source>) {
+    fn misbehave(&mut self, now: Time, rule: Break, out: &mut EffectsOf<Chatty>) {
         let word = |delay| Word {
             sent: now,
             delay,
@@ -205,11 +222,14 @@ impl Chatty {
         let late = (now + minimum + Duration::from_ps(700)).max(last) - now;
         let ps = Duration::from_ps;
         match rule {
-            Break::NoSuchEdge => out.send(OutEdge(self.out.len() as u32), minimum, word(minimum)),
-            Break::ShortDelay => out.send(OutEdge(0), minimum - ps(1), word(minimum)),
+            Break::NoSuchEdge => {
+                let edge = OutEdge(self.out.len() as u32);
+                out.send(edge, minimum, word(minimum), None);
+            }
+            Break::ShortDelay => out.send(OutEdge(0), minimum - ps(1), word(minimum), None),
             Break::OutOfOrder => {
-                out.send(OutEdge(0), late, word(late));
-                out.send(OutEdge(0), late - ps(1), word(late));
+                out.send(OutEdge(0), late, word(late), None);
+                out.send(OutEdge(0), late - ps(1), word(late), None);
             }
             Break::ZeroTimer => out.timer(Duration::ZERO, word(minimum)),
             Break::TimeOverflow => out.timer(ps(u64::MAX), word(minimum)),
@@ -217,34 +237,50 @@ impl Chatty {
     }
 }
 
-impl Node for Chatty {
+impl Handler for Chatty {
     type Message = Word;
+    /// of every second message, how many there were before it
+    type Body = u64;
     type Timer = Word;
     type Input = Word;
     type Record = Source;
 
-    fn message(&mut self, now: Time, from: InEdge, word: Word, out: &mut Out) {
-        self.heard(now, Source::Edge(from), word, out)
+    fn message(&mut self, delivery: &Delivery<Word>, out: &mut EffectsOf<Chatty>) {
+        let body = delivery.body.map(|slot| out.bodies().take(slot));
+        let count = delivery.message.count;
+        assert_eq!(
+            body,
+            count.is_multiple_of(2).then_some(count),
+            "its own body"
+        );
+        self.heard(
+            delivery.time,
+            Source::Edge(delivery.from),
+            delivery.message,
+            out,
+        )
     }
 
-    fn timer(&mut self, now: Time, word: Word, out: &mut Out) {
+    fn timer(&mut self, now: Time, word: Word, out: &mut EffectsOf<Chatty>) {
         self.heard(now, Source::Timer, word, out)
     }
 
-    fn input(&mut self, now: Time, word: Word, out: &mut Out) {
+    fn input(&mut self, now: Time, word: Word, out: &mut EffectsOf<Chatty>) {
         self.heard(now, Source::Input, word, out)
     }
 }
 
-type Out = Outbox<Word, Word, Source>;
-
 impl Chatty {
-    fn heard(&mut self, now: Time, from: Source, word: Word, out: &mut Out) {
+    fn heard(&mut self, now: Time, from: Source, word: Word, out: &mut EffectsOf<Chatty>) {
         assert_eq!(now, word.sent + word.delay, "arrived when promised");
         if let Source::Edge(edge) = from {
             let seen = &mut self.seen[edge.0 as usize];
             *seen += 1;
-            assert_eq!(word.count, *seen, "once each, in the order sent");
+            assert_eq!(
+                word.count, *seen,
+                "once each, in the order sent: edge {} at {now}, sent {}",
+                edge.0, word.sent
+            );
         }
         out.record(|| from);
         if let Some((_, rule)) = self.breaks.filter(|(after, _)| self.sent >= *after) {
@@ -275,22 +311,20 @@ impl Chatty {
             let arrival = (now + *minimum + jitter).max(*last);
             (*last, *count) = (arrival, *count + 1);
             let (delay, count) = (arrival - now, *count);
-            out.send(
-                OutEdge(choice as u32),
+            let word = Word {
+                sent: now,
                 delay,
-                Word {
-                    sent: now,
-                    delay,
-                    count,
-                    hops_left,
-                },
-            );
+                count,
+                hops_left,
+            };
+            let body = (count % 2 == 0).then(|| out.bodies().put(count));
+            out.send(OutEdge(choice as u32), delay, word, body);
         }
     }
 }
 
 /// a random graph of `nodes` nodes, each with `degree` outgoing edges and one input event
-pub fn chatter(seed: u64, nodes: u32, degree: u32) -> Inputs<Chatty> {
+pub fn chatter(seed: u64, nodes: u32, degree: u32) -> Inputs<Events<Chatty>> {
     let delay = |_, _, drawn| Duration::from_ps(1 + drawn);
     chatter_with(seed, nodes, degree, delay, |_| None)
 }
@@ -303,7 +337,7 @@ pub fn chatter_with(
     degree: u32,
     delay: impl Fn(u32, u32, u64) -> Duration,
     breaks: impl Fn(u32) -> Option<(u64, Break)>,
-) -> Inputs<Chatty> {
+) -> Inputs<Events<Chatty>> {
     let mut dice = Chatty {
         random: seed,
         out: vec![],
@@ -338,7 +372,7 @@ pub fn chatter_with(
             sent: 0,
             breaks: breaks(node as u32),
         };
-        inputs.node(chatty).unwrap();
+        inputs.node(Events::new(chatty)).unwrap();
     }
     for (from, edges) in (0..).zip(&edges) {
         for (to, minimum) in edges {

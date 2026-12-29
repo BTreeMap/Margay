@@ -72,7 +72,7 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
         panic!("{trace:?}");
     };
     let host = run.node(nodes.hosts[0]).host().unwrap();
-    let switch = run.node(nodes.switches[0][0]).switch().unwrap();
+    let switch = run.node(nodes.switches[0]).switch().unwrap();
     Ran {
         done,
         pauses: host.port(0).counters().pauses,

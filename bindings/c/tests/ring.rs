@@ -28,6 +28,9 @@ struct Member {
     margay: *mut Margay,
     host: u32,
     compute: u64,
+    /// a step waits for the ACK of its own chunk too
+    waits: bool,
+    computing: bool,
     step: u32,
     sent: u32,
     arrived: u32,
@@ -46,7 +49,8 @@ impl Member {
     }
 
     fn advance(&mut self) {
-        if self.sent <= self.step || self.arrived <= self.step {
+        let is_over = self.computing || self.step == STEPS;
+        if is_over || self.arrived <= self.step || self.waits && self.sent <= self.step {
             return;
         }
         self.step += 1;
@@ -54,6 +58,7 @@ impl Member {
             self.ended = unsafe { margay_now(self.margay) };
             return;
         }
+        self.computing = true;
         let context = (&raw mut *self).cast();
         let done = unsafe { margay_schedule(self.margay, self.host, self.compute, go_on, context) };
         assert_eq!(done, 0);
@@ -67,7 +72,10 @@ extern "C" fn sent(member: *mut c_void) {
 }
 
 extern "C" fn go_on(member: *mut c_void) {
-    unsafe { &mut *member.cast::<Member>() }.send();
+    let member = unsafe { &mut *member.cast::<Member>() };
+    member.computing = false;
+    member.send();
+    member.advance();
 }
 
 extern "C" fn received(members: *mut c_void, host: u32, from: u32, flow: u32) {
@@ -78,7 +86,7 @@ extern "C" fn received(members: *mut c_void, host: u32, from: u32, flow: u32) {
     member.advance();
 }
 
-fn driven(transport: &str, compute: u64) -> Vec<u64> {
+fn driven(transport: &str, compute: u64, waits: bool) -> Vec<u64> {
     let (topology, transport) = (CString::new(star()), CString::new(transport));
     let (topology, transport) = (topology.unwrap(), transport.unwrap());
     let margay = unsafe { margay_new(topology.as_ptr(), transport.as_ptr(), 1) };
@@ -88,6 +96,8 @@ fn driven(transport: &str, compute: u64) -> Vec<u64> {
         margay,
         host,
         compute,
+        waits,
+        computing: false,
         step: 0,
         sent: 0,
         arrived: 0,
@@ -102,7 +112,7 @@ fn driven(transport: &str, compute: u64) -> Vec<u64> {
 }
 
 /// the same network and transport, with the application of margay
-fn native(compute: u64) -> Vec<u64> {
+fn native(compute: u64, waits: bool) -> Vec<u64> {
     let mut network = Network::with_program(1, Telemetry);
     network.buffer(preset::buffer(400));
     let line = Rate::gbps(400);
@@ -120,8 +130,10 @@ fn native(compute: u64) -> Vec<u64> {
             (link, queues.clone(), queues)
         },
         |node| {
-            let next = HostId(place((node + 1) % MEMBERS).unwrap() as u32);
-            let ring = RingAllReduce::new(next, CHUNK, STEPS, Duration::from_ps(compute));
+            let beside = [node + MEMBERS - 1, node + 1];
+            let beside = beside.map(|node| HostId(place(node % MEMBERS).unwrap() as u32));
+            let ring = RingAllReduce::new(beside, CHUNK, STEPS, Duration::from_ps(compute));
+            let ring = ring.window(if waits { 1 } else { u32::MAX });
             let config = preset::roce(HEADER, ACK, false, true);
             (Roce::new(config, FixedRate(line)), ring)
         },
@@ -144,8 +156,11 @@ fn native(compute: u64) -> Vec<u64> {
 
 #[test]
 fn a_ring_driven_from_outside_is_the_ring_of_margay() {
-    for compute in [0, 1, 40_000_000] {
-        assert_eq!(driven("rocev2", compute), native(compute), "{compute}");
+    for waits in [false, true] {
+        for compute in [0, 1, 40_000_000] {
+            let took = driven("rocev2", compute, waits);
+            assert_eq!(took, native(compute, waits), "{compute}");
+        }
     }
 }
 
@@ -154,7 +169,7 @@ fn a_ring_driven_from_outside_is_the_ring_of_margay() {
 fn every_transport_finishes_the_ring() {
     let least = u64::from(STEPS) * CHUNK * 20;
     for transport in ["ue-1.1", "rocev2", "dcqcn", "hpcc", "timely", "dctcp"] {
-        for ended in driven(transport, 0) {
+        for ended in driven(transport, 0, true) {
             assert!(
                 (least..least * 5 / 2).contains(&ended),
                 "{transport} {ended}"

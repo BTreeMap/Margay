@@ -207,11 +207,9 @@ fn short(options: &Options) -> Result<(), Fail> {
         variance.sqrt()
     );
     // every port of a core switch leads down to a pod
-    let down = tree.cores.iter().flat_map(|core| {
-        let nodes = &nodes.switches[core.0 as usize];
-        (0..).zip(nodes).map(|(port, node)| (*node, port))
-    });
-    let bytes = down.map(|(node, port)| run.node(node).port(port).counters().bytes);
+    let down =
+        (tree.cores.iter()).flat_map(|core| run.node(nodes.switches[core.0 as usize]).ports());
+    let bytes = down.map(|port| port.counters().bytes);
     let seconds = (until - Time::ZERO).as_ps() as f64 / 1e12;
     let capacity = options.number("mbps", 100)? as f64 * 1e6 / 8.0 * f64::from(K * K * K / 4);
     let used = bytes.sum::<u64>() as f64 / seconds / capacity;

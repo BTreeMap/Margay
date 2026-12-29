@@ -14,7 +14,7 @@ pub mod timely;
 
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
-use super::packet::{Address, Ecn, Packet, Trim};
+use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::Hop;
 use super::program::telemetry::TelemetryHeader;
@@ -73,7 +73,7 @@ pub struct Irn {
 pub struct Roce<C: RateControl> {
     config: Config,
     control: C,
-    sending: BTreeMap<u32, Sending<C>>,
+    sending: BTreeMap<u32, Box<Sending<C>>>,
     ports: Vec<Serving>,
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// flows that have arrived, by their size: a packet that comes again is acknowledged
@@ -313,29 +313,25 @@ impl<C: RateControl> Roce<C> {
         let at = sending.ready.expect("it may send");
         let flow = sending.flow;
         let payload = (flow.size - at).min(mss.into()) as u32;
+        let data = Header {
+            src: nic.host(),
+            flow: id,
+            kind: Kind::Data {
+                at,
+                payload,
+                size: flow.size,
+            },
+            left: nic.now(),
+            telemetry: sending.control.stamp(Progress {
+                at,
+                size: flow.size,
+            }),
+        };
         let packet = Packet {
-            dst: sending.dst,
-            src: nic.address(port),
-            bytes: header + payload,
             entropy: id,
-            rank: 0,
             class: sending.class,
             ecn: Ecn::Ect,
-            trim: Trim::Never,
-            header: Header {
-                src: nic.host(),
-                flow: id,
-                kind: Kind::Data {
-                    at,
-                    payload,
-                    size: flow.size,
-                },
-                left: nic.now(),
-                telemetry: sending.control.stamp(Progress {
-                    at,
-                    size: flow.size,
-                }),
-            },
+            ..Packet::new(sending.dst, nic.address(port), header + payload, data)
         };
         sending.sent += 1;
         if at == sending.next {
@@ -450,8 +446,8 @@ impl<C: RateControl> Roce<C> {
             sending.progress = now;
         }
         if sending.unacknowledged == sending.flow.size {
-            let Sending { flow, began, .. } = *sending;
-            let Sending { sent, timeouts, .. } = *sending;
+            let Sending { flow, began, .. } = **sending;
+            let Sending { sent, timeouts, .. } = **sending;
             self.sending.remove(&id);
             let serving = &mut self.ports[port as usize];
             if let Ok(place) = serving.find(id) {
@@ -608,7 +604,7 @@ impl<C: RateControl> Transport for Roce<C> {
             sending.wake = began + rto;
             nic.timer(rto, Timer::Rto(flow.id));
         }
-        self.sending.insert(flow.id, sending);
+        self.sending.insert(flow.id, Box::new(sending));
         self.schedule(flow.id, port, began);
         self.serve(port, nic);
     }

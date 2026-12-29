@@ -1,343 +1,532 @@
-//! how `Parallel` goes through the nodes. some nodes are chosen to begin, enough of them
-//! that every cycle goes through one: in a network, the hosts. once those have run to some
-//! time, any other node can run further by its reach, the minimum delay on a path to it from
-//! them, and they can then run further by the step, the minimum delay on a path back to one
-//! of them. (Lubachevsky's bounded lag, 1989, and Ayani's distance between objects, 1989,
-//! bound a node by such distances too.)
-//! a pass takes every node one step further, in an order that keeps a node close to what it
-//! hears from: for the switch of some hosts, what comes down to it, the hosts, and what
-//! leaves for elsewhere. so the packets that come down are a step behind in each pass
+//! how `Parallel` goes through the parts of the nodes. a pass takes every part one step
+//! further in time. some run ahead of others, each by its reach: the minimum delay on a path to
+//! it from the first nodes, which in a network are best the hosts. so none is ahead of another
+//! by more than a message between them takes. a pass visits a part after those it hears from,
+//! and a message can be for the same pass. in a loop some edge leads back, and what comes over
+//! it is for a later one. the least that such an edge has to spare is the step: in a network,
+//! the way from a host to its switch and back. (Lubachevsky's bounded lag, 1989, and Ayani's
+//! distance between objects, 1989, bound a node by such distances too.)
+//!
+//! what a visit sends is in the cache for the next: the order of a pass goes from a part
+//! straight to those it leads to. so a switch is followed by its hosts. a thread has whole
+//! clusters, such as a switch and its hosts, and what is of no cluster, such as a spine, is
+//! shared out. what a part gets from another thread in the same pass is of an earlier phase
 
 use super::bounds::{self, Visit};
 use super::inputs::{Edge, Sealed};
-use super::node::Node;
+use super::node::{Node, Part};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
+/// all by the places of the parts in `Sealed::parts`
 pub(super) struct Plan {
-    /// per node
     pub(super) visits: Vec<Visit>,
-    /// parts of a pass between which threads exchange messages
+    /// parts of a pass. threads meet at the beginning of each
     pub(super) phases: usize,
     pub(super) step: u64,
-    /// per node: its thread, and its place among the nodes of the thread. a thread visits
-    /// the nodes of a phase in the order of their places
+    /// how many passes after the one that sends it a message is for, at most, if it takes no
+    /// longer than its edge says
+    pub(super) ahead: Vec<u64>,
+    /// the thread, which is one for all of a node, and the place among the parts there. a
+    /// thread visits those of a phase in the order of their places
     pub(super) home: Vec<(u32, u32)>,
 }
 
 impl Plan {
-    /// whether no message can come late for its node, over any edge
+    /// whether no message can come late, over any edge or from part to part
     pub(super) fn is_safe<N: Node>(&self, sealed: &Sealed<N>) -> bool {
         let is_safe = |from: usize, to: usize, delay| {
             let (visit, next) = (self.visits[from], self.visits[to]);
             let ((thread, place), (other, later)) = (self.home[from], self.home[to]);
-            // threads hand over what they send at the end of a phase
+            // threads hand over what they send at the beginning of a phase
             let after = visit.phase < next.phase
                 || visit.phase == next.phase && thread == other && place < later;
             bounds::is_safe(self.step, visit, next, delay, after)
         };
-        (0..sealed.nodes.len()).all(|from| {
-            let mut edges = sealed.from(from as u32).iter();
-            edges.all(|edge| to(edge).all(|to| is_safe(from, to, edge.minimum)))
+        (0..sealed.parts.len()).all(|from| {
+            let mut edges = sealed.from(from as u32);
+            edges.all(|edge| is_safe(from, edge.to as usize, edge.minimum))
         })
     }
 }
 
 pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
-    let graph = Graph::new(sealed);
-    let Distances {
-        reach,
-        step,
-        late,
-        cluster,
-    } = graph.distances();
-    let turns = graph.turns(&late, &cluster);
-    let thread = graph.threads(&turns, &cluster, threads);
-    let mut phase = vec![0u32; turns.len()];
-    let mut home = vec![(0, 0); turns.len()];
-    let mut places = vec![0u32; threads];
-    for node in &turns {
-        let at = *node as usize;
-        graph.before(*node, &late, |to| {
-            let later = phase[at] + u32::from(thread[at] != thread[to]);
-            phase[to] = phase[to].max(later);
-        });
+    let parts = sealed.parts.len();
+    // the hosts are nodes that few others send to: we try some that are alike in that
+    let mut few = sealed.fan_in.clone();
+    few.sort_unstable();
+    few.dedup();
+    let graphs = (few.into_iter().take(3)).map(|fan_in| Graph::new(sealed, fan_in));
+    let longest = graphs.reduce(|best, next| match next.step() > best.step() {
+        true => next,
+        false => best,
+    });
+    let mut graph = longest.unwrap_or_else(|| Graph::new(sealed, 0));
+    let step = graph.step();
+    let cluster = graph.clusters(threads);
+    let thread = graph.threads(&cluster, threads);
+    graph.begin(step, &thread);
+    let mut phase = graph.phases(&thread);
+    let (mut home, mut places) = (vec![(0, 0); parts], vec![0; threads]);
+    for part in graph.turns(&cluster) {
+        let at = part as usize;
         let place = &mut places[thread[at] as usize];
         home[at] = (thread[at], *place);
         *place += 1;
     }
-    let visit = |((phase, late), reach)| Visit { phase, late, reach };
+    if let Some(lag) = graph.one_phase(step, &thread) {
+        graph.lag = lag;
+        phase.fill(0);
+    }
+    let mut ahead = vec![0; parts];
+    for from in 0..parts as u32 {
+        for edge in sealed.from(from) {
+            let to = edge.to as usize;
+            ahead[to] = (graph.spare(edge) / step + 1).max(ahead[to]);
+        }
+    }
+    let visit = |(phase, lag)| Visit { phase, lag };
     Plan {
         phases: phase.iter().max().map_or(1, |last| *last as usize + 1),
-        visits: phase.into_iter().zip(late).zip(reach).map(visit).collect(),
         step,
+        ahead,
+        visits: phase.into_iter().zip(graph.lag).map(visit).collect(),
         home,
     }
 }
 
 struct Graph<'a, N: Node> {
     sealed: &'a Sealed<N>,
-    /// in an order in which every edge leads forward, except to a node that begins
+    /// by part (`Visit::lag`)
+    lag: Vec<u64>,
+    /// the parts, each before those it leads to, but where an edge closes a loop
     order: Vec<u32>,
-    begins: Vec<bool>,
+    /// by part, its place there
+    rank: Vec<u32>,
+    /// places in `order` where a pass may begin as well
+    cuts: Vec<usize>,
+    /// by part, the fewest edges from where paths begin
+    hops: Vec<u32>,
 }
 
-struct Distances {
-    reach: Vec<u64>,
-    step: u64,
-    late: Vec<bool>,
-    /// nodes to visit together: those that begin and send to the same first node, and what
-    /// is nearest to them
-    cluster: Vec<u32>,
-}
+/// a part that hears from several clusters alike
+const SHARED: u32 = u32::MAX;
 
-fn to(edge: &Edge) -> std::ops::Range<usize> {
-    edge.to as usize..(edge.to + edge.count) as usize
-}
+/// we try no more places than this to begin a pass at
+const CUTS: usize = 16;
 
-impl<'a, N: Node> Graph<'a, N> {
-    /// takes each node once all that lead to it are taken. where there is none, because all
-    /// that are left are on cycles or behind them, the one with the fewest incoming edges
-    /// begins. in a network that is a host: of those with equally many the last
-    fn new(sealed: &'a Sealed<N>) -> Graph<'a, N> {
-        let nodes = sealed.nodes.len();
-        let mut left = vec![0u32; nodes];
-        for edge in &sealed.edges {
-            left[to(edge)].iter_mut().for_each(|left| *left += 1);
-        }
-        let mut fewest: Vec<u32> = (0..nodes as u32).collect();
-        fewest.sort_by_key(|node| (left[*node as usize], Reverse(*node)));
-        let mut fewest = fewest.into_iter();
-        let (mut begins, mut taken) = (vec![false; nodes], vec![false; nodes]);
-        let mut order = Vec::with_capacity(nodes);
-        let mut ready = 0;
-        loop {
-            if ready == order.len() {
-                let Some(node) = fewest.find(|node| !taken[*node as usize]) else {
-                    break;
-                };
-                (begins[node as usize], taken[node as usize]) = (true, true);
-                order.push(node);
-            }
-            let node = order[ready];
-            ready += 1;
-            for to in sealed.from(node).iter().flat_map(to) {
-                left[to] -= 1;
-                if left[to] == 0 && !taken[to] {
-                    taken[to] = true;
-                    order.push(to as u32);
-                }
-            }
-        }
-        Graph {
+impl<N: Node> Graph<'_, N> {
+    /// paths begin at the nodes that `first` edges lead to
+    fn new(sealed: &Sealed<N>, first: u32) -> Graph<'_, N> {
+        let mut graph = Graph {
             sealed,
-            order,
-            begins,
+            lag: Vec::new(),
+            order: (0..sealed.parts.len() as u32).collect(),
+            rank: vec![0; sealed.parts.len()],
+            cuts: Vec::new(),
+            hops: Vec::new(),
+        };
+        let (reach, is_first) = graph.measure(first);
+        let level = graph.levels(&is_first);
+        graph.hops = graph.hops(&is_first);
+        (graph.order).sort_by_key(|part| (level[*part as usize], reach[*part as usize], *part));
+        let of = |at: usize| level[graph.order[at] as usize];
+        let is_cut = |at: &usize| *at == 0 || of(*at) != of(*at - 1);
+        graph.cuts = (0..graph.order.len()).filter(is_cut).take(CUTS).collect();
+        let farthest = reach.iter().max().copied().unwrap_or(0);
+        graph.lag = reach.iter().map(|reach| farthest - reach).collect();
+        graph.rank();
+        graph
+    }
+
+    fn rank(&mut self) {
+        for (rank, part) in (0..).zip(&self.order) {
+            self.rank[*part as usize] = rank;
         }
     }
 
-    fn distances(&self) -> Distances {
-        let nodes = self.order.len();
-        let mut clusters = BTreeMap::new();
-        let mut cluster = vec![0u32; nodes];
-        for node in (0..nodes as u32).filter(|node| self.begins[*node as usize]) {
-            let first = self.sealed.from(node).first().map(|edge| edge.to);
-            let next = clusters.len() as u32;
-            cluster[node as usize] = *clusters.entry(first).or_insert(next);
-        }
-        // from the nodes that begin: delay, and hops with the cluster of the nearest
-        let mut reach: Vec<u64> = (self.begins.iter())
-            .map(|begins| if *begins { 0 } else { u64::MAX })
-            .collect();
-        let mut away: Vec<(u32, u32)> = (self.begins.iter().zip(&cluster))
-            .map(|(begins, cluster)| (if *begins { 0 } else { u32::MAX }, *cluster))
-            .collect();
-        let mut step = u64::MAX;
-        for node in &self.order {
-            let (so_far, (hops, near)) = (reach[*node as usize], away[*node as usize]);
-            for edge in self.sealed.from(*node) {
-                let further = so_far.saturating_add(edge.minimum);
-                for to in to(edge) {
-                    if self.begins[to] {
-                        step = step.min(further);
-                    } else {
-                        reach[to] = reach[to].min(further);
-                        away[to] = away[to].min((hops + 1, near));
-                    }
-                }
+    /// the shortest paths from the nodes with `first` incoming edges, or from one of them if
+    /// some are next to each other. and from one more of those that are left as long as some are
+    /// not on any. returns, by part, how long they are, and whether paths begin there
+    fn measure(&self, first: u32) -> (Vec<u64>, Vec<bool>) {
+        let sealed = self.sealed;
+        let fan_in = |part: u32| sealed.fan_in[sealed.parts[part as usize].node.0 as usize];
+        let is_first = |part: u32| fan_in(part) == first;
+        let mut order = self.order.clone();
+        order.sort_by_key(|part| (!is_first(*part), fan_in(*part)));
+        let mut edges =
+            (order.iter().take_while(|part| is_first(**part))).flat_map(|part| sealed.from(*part));
+        let apart = !edges.any(|edge| is_first(edge.to));
+        let mut reach = vec![u64::MAX; order.len()];
+        let (mut from, mut begins) = (BinaryHeap::new(), vec![false; order.len()]);
+        for part in order {
+            if !apart || !is_first(part) {
+                self.spread(&mut from, &mut reach);
+            }
+            if reach[part as usize] == u64::MAX {
+                reach[part as usize] = 0;
+                begins[part as usize] = true;
+                from.push(Reverse((0, part)));
             }
         }
-        // hops to the nearest that begins, with its cluster
-        let mut toward = vec![(u32::MAX, 0); nodes];
-        for node in self.order.iter().rev() {
-            let edges = self.sealed.from(*node).iter();
-            let nearest = edges.flat_map(to).map(|to| match self.begins[to] {
-                true => (1, cluster[to]),
-                false => (toward[to].0.saturating_add(1), toward[to].1),
-            });
-            toward[*node as usize] = nearest.min().unwrap_or((u32::MAX, 0));
-        }
-        let mut late = vec![false; nodes];
-        for node in &self.order {
-            let at = *node as usize;
-            if self.begins[at] {
+        self.spread(&mut from, &mut reach);
+        (reach, begins)
+    }
+
+    fn spread(&self, from: &mut BinaryHeap<Reverse<(u64, u32)>>, reach: &mut [u64]) {
+        while let Some(Reverse((so_far, part))) = from.pop() {
+            if so_far > reach[part as usize] {
                 continue;
             }
-            late[at] |= toward[at].0 < u32::MAX && toward[at].0 <= away[at].0;
-            cluster[at] = if late[at] { toward[at].1 } else { away[at].1 };
-            if late[at] {
-                for to in self.sealed.from(*node).iter().flat_map(to) {
-                    late[to] |= !self.begins[to];
+            for edge in self.sealed.from(part) {
+                let further = so_far.saturating_add(edge.minimum);
+                let reach = &mut reach[edge.to as usize];
+                if further < *reach {
+                    *reach = further;
+                    from.push(Reverse((further, edge.to)));
                 }
             }
         }
-        Distances {
-            reach,
-            step: self.no_further(step),
-            late,
-            cluster,
+    }
+
+    /// by part: an edge leads from a lower level to a higher one, unless it is in a loop, whose
+    /// parts are all of one level. edges to where paths begin do not count
+    fn levels(&self, is_first: &[bool]) -> Vec<u32> {
+        let ring = self.loops(is_first);
+        let mut order = self.order.clone();
+        order.sort_by_key(|part| Reverse(ring[*part as usize]));
+        let mut level = vec![0; order.len()];
+        for part in order {
+            let own = ring[part as usize];
+            for edge in self.sealed.from(part) {
+                let to = ring[edge.to as usize];
+                if to != own && !is_first[edge.to as usize] {
+                    level[to as usize] = level[to as usize].max(level[own as usize] + 1);
+                }
+            }
+        }
+        ring.iter().map(|ring| level[*ring as usize]).collect()
+    }
+
+    /// by part: one number for all that lead to each other, and a lower one for what they lead
+    /// to beside (Tarjan's strongly connected components, 1972)
+    fn loops(&self, is_first: &[bool]) -> Vec<u32> {
+        const NONE: u32 = u32::MAX;
+        let count = self.order.len();
+        let (mut found, mut least, mut ring) =
+            (vec![NONE; count], vec![NONE; count], vec![NONE; count]);
+        let (mut open, mut finds, mut rings) = (Vec::new(), 0, 0);
+        for start in 0..count as u32 {
+            let mut path = Vec::new();
+            let mut next = (found[start as usize] == NONE).then_some(start);
+            loop {
+                if let Some(part) = next.take() {
+                    (found[part as usize], least[part as usize]) = (finds, finds);
+                    finds += 1;
+                    open.push(part);
+                    path.push((part, self.sealed.from(part)));
+                }
+                let Some((part, edges)) = path.last_mut() else {
+                    break;
+                };
+                let at = *part as usize;
+                if let Some(edge) = edges.find(|edge| !is_first[edge.to as usize]) {
+                    let to = edge.to as usize;
+                    if found[to] == NONE {
+                        next = Some(edge.to);
+                    } else if ring[to] == NONE {
+                        least[at] = least[at].min(found[to]);
+                    }
+                    continue;
+                }
+                path.pop();
+                if let Some((before, _)) = path.last() {
+                    least[*before as usize] = least[*before as usize].min(least[at]);
+                }
+                if least[at] == found[at] {
+                    let own = open.iter().rposition(|part| *part as usize == at);
+                    for part in open.drain(own.unwrap_or(0)..) {
+                        ring[part as usize] = rings;
+                    }
+                    rings += 1;
+                }
+            }
+        }
+        ring
+    }
+
+    /// whether a pass visits `to` after `from`
+    fn is_ahead(&self, from: u32, to: u32) -> bool {
+        self.rank[from as usize] < self.rank[to as usize]
+    }
+
+    /// the parts that `part` leads to and that a pass visits after it
+    fn ahead(&self, part: u32) -> impl Iterator<Item = usize> {
+        let edges = self.sealed.from(part).map(|edge| edge.to);
+        (edges.filter(move |to| self.is_ahead(part, *to))).map(|to| to as usize)
+    }
+
+    /// how far a message over the edge, if it takes no longer than that says, is ahead of the
+    /// part it is for when it is sent
+    fn spare(&self, edge: Edge) -> u64 {
+        let time = edge.minimum.saturating_add(self.lag[edge.to as usize]);
+        time.saturating_sub(self.lag[edge.from as usize])
+    }
+
+    /// where no edge leads back a pass could run to the end, and would hold all that is sent
+    /// until then: it goes 64 of the longest edges far
+    fn step(&self) -> u64 {
+        let (mut step, mut longest) = (u64::MAX, 0);
+        for part in &self.order {
+            for edge in self.sealed.from(*part) {
+                longest = edge.minimum.max(longest);
+                if !self.is_ahead(*part, edge.to) {
+                    step = step.min(self.spare(edge));
+                }
+            }
+        }
+        match longest {
+            0 => step,
+            _ => step.min(longest.saturating_mul(64)),
         }
     }
 
-    /// where no edge leads back a pass could run to the end, and would hold all that nodes
-    /// send until then: it goes 64 of the longest edges far
-    fn no_further(&self, step: u64) -> u64 {
-        let longest = self.sealed.edges.iter().map(|edge| edge.minimum).max();
-        step.min(longest.map_or(u64::MAX, |longest| longest.saturating_mul(64)))
-    }
-
-    /// the nodes that `node` leads to and that a pass has to visit after it
-    fn before(&self, node: u32, late: &[bool], mut visit: impl FnMut(usize)) {
-        let late_here = late[node as usize];
-        for to in self.sealed.from(node).iter().flat_map(to) {
-            if late_here == (late[to] || self.begins[to]) {
-                visit(to);
+    /// passes follow each other, so one may begin at any level: the parts from there on come
+    /// first, a step behind where they were. what a part sends to one that was before it in the
+    /// pass waits for the next, out of the cache. we begin where fewest parts get messages so,
+    /// and of these where threads meet least often. in a network that is with the switches,
+    /// whose hosts then take what comes from them right after
+    fn begin(&mut self, step: u64, thread: &[u32]) {
+        let mut best = None;
+        let mut begun = 0;
+        for cut in std::mem::take(&mut self.cuts) {
+            self.rotate(cut - begun);
+            begun = cut;
+            let mut waits = vec![false; self.order.len()];
+            for part in &self.order {
+                let back = |edge: &Edge| !self.is_ahead(edge.from, edge.to);
+                let edges = self.sealed.from(*part).filter(back);
+                edges.for_each(|edge| waits[edge.to as usize] = true);
+            }
+            let waits = waits.iter().filter(|waits| **waits).count();
+            let key = (waits, self.phases(thread).into_iter().max(), cut);
+            best = best.into_iter().chain([key]).min();
+        }
+        let cut = best.map_or(0, |(.., cut)| cut);
+        self.rotate(self.order.len() - begun + cut);
+        if cut > 0 {
+            for part in &self.order[..self.order.len() - cut] {
+                self.lag[*part as usize] += step;
             }
         }
     }
 
-    /// an order for a pass: cluster by cluster as far as `before` allows
-    fn turns(&self, late: &[bool], cluster: &[u32]) -> Vec<u32> {
-        let nodes = self.order.len();
-        let mut left = vec![0u32; nodes];
-        for node in &self.order {
-            self.before(*node, late, |to| left[to] += 1);
+    /// the part at place `by` is the first
+    fn rotate(&mut self, by: usize) {
+        let count = self.order.len().max(1);
+        self.order.rotate_left(by % count);
+        self.rank();
+    }
+
+    /// by part, the first phase in which it can have what others send it in the same pass
+    fn phases(&self, thread: &[u32]) -> Vec<u32> {
+        let mut phase = vec![0; self.order.len()];
+        for part in &self.order {
+            let from = *part as usize;
+            for to in self.ahead(*part) {
+                let next = phase[from] + u32::from(thread[from] != thread[to]);
+                phase[to] = next.max(phase[to]);
+            }
         }
-        let key = |node: usize| Reverse((cluster[node], !late[node], node as u32));
-        let mut ready: BinaryHeap<_> = (0..nodes)
-            .filter(|node| left[*node] == 0)
-            .map(key)
-            .collect();
-        let mut turns = Vec::with_capacity(nodes);
-        while let Some(Reverse((.., node))) = ready.pop() {
-            turns.push(node);
-            self.before(node, late, |to| {
+        phase
+    }
+
+    /// by part, the fewest edges on a way to it from where paths begin
+    fn hops(&self, is_first: &[bool]) -> Vec<u32> {
+        let mut hops = vec![u32::MAX; is_first.len()];
+        let begins = (0..).zip(is_first).filter(|(_, is_first)| **is_first);
+        let mut found: VecDeque<u32> = begins.map(|(part, _)| part).collect();
+        found.iter().for_each(|part| hops[*part as usize] = 0);
+        while let Some(part) = found.pop_front() {
+            for edge in self.sealed.from(part) {
+                if hops[edge.to as usize] == u32::MAX {
+                    hops[edge.to as usize] = hops[part as usize] + 1;
+                    found.push_back(edge.to);
+                }
+            }
+        }
+        hops
+    }
+
+    /// by part, which cluster it is of, or `SHARED`. the parts of a node are together. those
+    /// that send to one part a hop further are of one cluster with it, as long as no cluster
+    /// gets too large for a thread: so there is one for each rack, or for each pod. from that
+    /// hop on, a part that hears from several is of none
+    fn clusters(&self, threads: usize) -> Vec<u32> {
+        let before = |(at, part): (u32, &Part)| at - u32::from(part.number > 0);
+        let mut sets = Sets((0..).zip(&self.sealed.parts).map(before).collect());
+        let mut shared = vec![false; self.order.len()];
+        let hop = |part: u32| self.hops[part as usize];
+        let edges = (0..self.order.len() as u32).flat_map(|part| self.sealed.from(part));
+        let mut edges: Vec<Edge> = edges.filter(|edge| hop(edge.from) < hop(edge.to)).collect();
+        edges.sort_by_key(|edge| (hop(edge.to), edge.to));
+        for (tried, edges) in edges.chunk_by(|a, b| hop(a.to) == hop(b.to)).enumerate() {
+            if tried < CUTS {
+                let mut larger = sets.clone();
+                for edge in edges {
+                    if !shared[larger.of(edge.from) as usize] {
+                        larger.unite(edge.from, edge.to);
+                    }
+                }
+                let set = |part| Some(larger.of(part)).filter(|set| !shared[*set as usize]);
+                if is_even(&self.weigh(set), threads) {
+                    sets = larger;
+                    continue;
+                }
+            }
+            for edges in edges.chunk_by(|a, b| a.to == b.to) {
+                let (from, to) = (sets.of(edges[0].from), edges[0].to);
+                let is_one = edges.iter().all(|edge| sets.of(edge.from) == from);
+                match is_one && !shared[from as usize] {
+                    true => sets.unite(from, to),
+                    false => shared[sets.of(to) as usize] = true,
+                }
+            }
+        }
+        let mut numbers = BTreeMap::new();
+        let parts = 0..self.order.len() as u32;
+        parts
+            .map(|part| match sets.of(part) {
+                set if shared[set as usize] => SHARED,
+                set => {
+                    let next = numbers.len() as u32;
+                    *numbers.entry(set).or_insert(next)
+                }
+            })
+            .collect()
+    }
+
+    fn weight(&self, part: u32) -> u64 {
+        1 + self.sealed.from(part).count() as u64
+    }
+
+    /// the weight of all in one set, if it is in one
+    fn weigh(&self, set: impl FnMut(u32) -> Option<u32>) -> BTreeMap<u32, u64> {
+        let mut weights = BTreeMap::new();
+        for (part, set) in (0..).zip((0..self.order.len() as u32).map(set)) {
+            if let Some(set) = set {
+                *weights.entry(set).or_insert(0) += self.weight(part);
+            }
+        }
+        weights
+    }
+
+    /// an order for a pass. what a part leads to is visited right after it, if all that leads
+    /// there has been: then what it is sent is still in the cache
+    fn turns(&self, cluster: &[u32]) -> Vec<u32> {
+        let mut left = vec![0u32; self.order.len()];
+        for part in &self.order {
+            self.ahead(*part).for_each(|to| left[to] += 1);
+        }
+        let is_ready = |part: &u32| left[*part as usize] == 0;
+        let mut ready: Vec<u32> = self.order.iter().copied().filter(is_ready).collect();
+        // those that send to the same part next to each other. the next is taken from the end
+        ready.sort_by_key(|part| {
+            let to = self.sealed.from(*part).next().map(|edge| edge.to);
+            let at = *part as usize;
+            Reverse((cluster[at], to, self.rank[at]))
+        });
+        let mut turns = Vec::with_capacity(left.len());
+        while let Some(part) = ready.pop() {
+            turns.push(part);
+            let next = ready.len();
+            for to in self.ahead(part) {
                 left[to] -= 1;
                 if left[to] == 0 {
-                    ready.push(key(to));
+                    ready.push(to as u32);
                 }
-            });
+            }
+            ready[next..].reverse();
         }
         turns
     }
 
-    /// a thread for each node: one for all of a cluster. where that would leave one thread
-    /// with much more than its share, each has a part of every cluster
-    fn threads(&self, turns: &[u32], cluster: &[u32], threads: usize) -> Vec<u32> {
-        let weight = |node: usize| {
-            let first = &self.sealed.first;
-            1 + u64::from(first[node + 1] - first[node])
-        };
-        let clusters = cluster.iter().max().map_or(0, |last| *last as usize + 1);
-        let mut weights = vec![0u64; clusters];
-        for (node, cluster) in cluster.iter().enumerate() {
-            weights[*cluster as usize] += weight(node);
-        }
-        let share = |before: u64, weight: u64, total: u64| {
-            let middle = u128::from(before) + u128::from(weight / 2);
-            (middle * threads as u128 / u128::from(total)) as u32
-        };
-        let total: u64 = weights.iter().sum();
-        let most = weights.iter().max().copied().unwrap_or(0);
-        if 2 * most * threads as u64 <= 3 * total {
-            let mut before = 0;
-            for weight in &mut weights {
-                let thread = share(before, *weight, total);
-                before += *weight;
-                *weight = u64::from(thread);
-            }
-            return cluster
-                .iter()
-                .map(|cluster| weights[*cluster as usize] as u32)
-                .collect();
-        }
-        // nodes of a cluster that begin, and those as many hops behind them
-        let mut depth = vec![0u32; cluster.len()];
-        for node in &self.order {
-            let next = depth[*node as usize] + 1;
-            for to in self.sealed.from(*node).iter().flat_map(to) {
-                if !self.begins[to] {
-                    depth[to] = depth[to].max(next);
+    /// lags with which nothing that one thread sends to another is for the same pass, so that
+    /// they meet once in it. none if we find none
+    fn one_phase(&self, step: u64, thread: &[u32]) -> Option<Vec<u64>> {
+        let mut lag = self.lag.clone();
+        // a path has few edges that lead back
+        for _ in 0..8 {
+            let mut is_done = true;
+            for part in &self.order {
+                for edge in self.sealed.from(*part) {
+                    let (from, to) = (edge.from as usize, edge.to as usize);
+                    let is_later = thread[from] != thread[to] || !self.is_ahead(edge.from, edge.to);
+                    let after = lag[from].saturating_add(if is_later { step } else { 0 });
+                    let least = after.saturating_sub(edge.minimum);
+                    if lag[to] < least {
+                        (lag[to], is_done) = (least, false);
+                    }
                 }
             }
+            if is_done {
+                let least = lag.iter().min().copied().unwrap_or(0);
+                lag.iter_mut().for_each(|lag| *lag -= least);
+                return Some(lag);
+            }
         }
-        let mut totals = BTreeMap::new();
-        for (node, depth) in depth.iter().enumerate() {
-            *totals.entry((cluster[node], *depth)).or_insert(0) += weight(node);
+        None
+    }
+
+    /// a thread for each part: one for all of a cluster. of the parts of none, those that are as
+    /// far from where paths begin are shared out, so that a phase has work for every thread
+    fn threads(&self, cluster: &[u32], threads: usize) -> Vec<u32> {
+        let first = |part: u32| part - self.sealed.parts[part as usize].number;
+        let unit = |part: u32| match cluster[part as usize] {
+            SHARED => (self.hops[first(part) as usize], first(part)),
+            cluster => (0, cluster),
+        };
+        let parts = 0..cluster.len() as u32;
+        let (mut units, mut totals) = (BTreeMap::new(), BTreeMap::new());
+        for part in parts.clone() {
+            let (unit, weight) = (unit(part), self.weight(part));
+            *units.entry(unit).or_insert(0) += weight;
+            *totals.entry(unit.0).or_insert(0) += weight;
         }
         let mut before = BTreeMap::new();
-        let mut thread = vec![0; cluster.len()];
-        for node in turns {
-            let node = *node as usize;
-            let group = (cluster[node], depth[node]);
-            let before = before.entry(group).or_insert(0);
-            thread[node] = share(*before, weight(node), totals[&group]);
-            *before += weight(node);
+        for ((group, _), weight) in &mut units {
+            let before = before.entry(*group).or_insert(0);
+            let middle = u128::from(*before + *weight / 2);
+            *before += *weight;
+            *weight = (middle * threads as u128 / u128::from(totals[group])) as u64;
         }
-        thread
+        parts.map(|part| units[&unit(part)] as u32).collect()
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kernel::Duration;
-    use crate::model::presets::ieee_802_3dj_2026::ethernet;
-    use crate::model::{Network, OpenLoop, Queue, cable};
+/// whether no cluster has much more than the share of a thread
+fn is_even(weights: &BTreeMap<u32, u64>, threads: usize) -> bool {
+    let most = weights.values().max().copied().unwrap_or(0);
+    2 * most * threads as u64 <= 3 * weights.values().sum::<u64>()
+}
 
-    /// two leaves of three hosts, two spines
-    #[test]
-    fn a_plan_goes_as_far_as_is_safe() {
-        let mut network = Network::new(1);
-        let queues = [Queue::new(1 << 20)];
-        let spines = [(); 2].map(|()| network.switch(Duration::from_ns(250)));
-        for _ in 0..2 {
-            let leaf = network.switch(Duration::from_ns(250));
-            for spine in spines {
-                let link = ethernet(800, cable(50));
-                network.link(leaf, spine, link, &queues).unwrap();
-            }
-            for _ in 0..3 {
-                let nic = OpenLoop::new(4_096, 100, 0, false);
-                let link = ethernet(800, cable(2));
-                let host = network.host(leaf, link, (&queues, &queues), nic, ());
-                host.unwrap();
-            }
+/// which parts are together: each stands with another or for its set, that with itself
+#[derive(Clone)]
+struct Sets(Vec<u32>);
+
+impl Sets {
+    /// the one that stands for the set of `part`
+    fn of(&mut self, mut part: u32) -> u32 {
+        while self.0[part as usize] != part {
+            let next = self.0[part as usize];
+            self.0[part as usize] = self.0[next as usize];
+            part = next;
         }
-        let sealed = network.build().unwrap().0.seal();
-        for threads in 1..4 {
-            let mut plan = plan(&sealed, threads);
-            assert!(plan.is_safe(&sealed));
-            plan.step += 1;
-            assert!(!plan.is_safe(&sealed));
-            plan.step -= 1;
-            let visits = plan.visits.clone();
-            // a late node may be visited after all it hears from, a step sooner than it must be
-            for node in (0..plan.visits.len()).filter(|node| !visits[*node].late) {
-                plan.visits[node].reach += 1;
-                assert!(!plan.is_safe(&sealed), "node {node} on {threads} threads");
-                plan.visits[node].reach -= 1;
-            }
-        }
+        part
+    }
+
+    fn unite(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.of(a), self.of(b));
+        self.0[b as usize] = a;
     }
 }

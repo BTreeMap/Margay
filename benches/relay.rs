@@ -6,7 +6,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use margay::kernel::{
-    Duration, InEdge, Inputs, Node, NodeId, OutEdge, Outbox, Parallel, Sequential, Time,
+    Delivery, Duration, EffectsOf, Events, Handler, Inputs, NodeId, OutEdge, Parallel, Sequential,
+    Time,
 };
 use std::convert::Infallible;
 use std::time::Instant;
@@ -18,7 +19,7 @@ struct Relay {
 }
 
 /// the size of a packet's description, not its bytes
-#[derive(Hash)]
+#[derive(Clone, Copy, Hash)]
 struct Token([u64; 4]);
 
 fn random(state: &mut u64, below: u64) -> u64 {
@@ -29,32 +30,31 @@ fn random(state: &mut u64, below: u64) -> u64 {
     (x ^ (x >> 31)) % below
 }
 
-type Out = Outbox<Token, Infallible, ()>;
-
-impl Node for Relay {
+impl Handler for Relay {
     type Message = Token;
+    type Body = Infallible;
     type Timer = Infallible;
     type Input = Token;
     type Record = ();
 
-    fn message(&mut self, _: Time, _: InEdge, token: Token, out: &mut Out) {
-        let edge = random(&mut self.random, self.out.len() as u64) as usize;
-        out.send(OutEdge(edge as u32), self.out[edge], token);
+    fn message(&mut self, delivery: &Delivery<Token>, out: &mut EffectsOf<Relay>) {
+        self.input(delivery.time, delivery.message, out)
     }
 
-    fn timer(&mut self, _: Time, timer: Infallible, _: &mut Out) {
+    fn timer(&mut self, _: Time, timer: Infallible, _: &mut EffectsOf<Relay>) {
         match timer {}
     }
 
-    fn input(&mut self, now: Time, token: Token, out: &mut Out) {
-        self.message(now, InEdge(0), token, out)
+    fn input(&mut self, _: Time, token: Token, out: &mut EffectsOf<Relay>) {
+        let edge = random(&mut self.random, self.out.len() as u64) as usize;
+        out.send(OutEdge(edge as u32), self.out[edge], token, None);
     }
 }
 
 const DEGREE: u32 = 8;
 
 /// delays from 5 ns to 500 ns: 1 m to 100 m of cable
-fn relays(nodes: u32, tokens_each: u64) -> Inputs<Relay> {
+fn relays(nodes: u32, tokens_each: u64) -> Inputs<Events<Relay>> {
     let mut dice = 1;
     let mut inputs = Inputs::new();
     let delays: Vec<Vec<Duration>> = (0..nodes)
@@ -66,12 +66,11 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<Relay> {
         .collect();
     for out in &delays {
         let random = random(&mut dice, u64::MAX);
-        inputs
-            .node(Relay {
-                random,
-                out: out.clone(),
-            })
-            .unwrap();
+        let relay = Relay {
+            random,
+            out: out.clone(),
+        };
+        inputs.node(Events::new(relay)).unwrap();
     }
     for (from, out) in (0..).zip(&delays) {
         for delay in out {

@@ -59,7 +59,7 @@ fn run(network: Network<OpenLoop>) -> Ran {
 
 impl Ran {
     fn port(&self, switch: SwitchId, port: u32) -> PortCounters {
-        let node = self.nodes.switches[switch.0 as usize][port as usize];
+        let node = self.nodes.switches[switch.0 as usize];
         self.run.node(node).port(port).counters()
     }
 
@@ -289,7 +289,8 @@ fn a_short_frame_waits_behind_a_long_one() {
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
     assert_eq!(ran.received()[0].1.fct, took);
-    assert_eq!(ran.run.events(), 1 + 1 + 2 * 2 + 1);
+    // the flow, a timer of the host, and each packet at the switch and at its host
+    assert_eq!(ran.run.events(), 1 + 1 + 2 * 2);
 }
 
 /// two senders at full rate into one port. each slot two packets come and one leaves
@@ -686,7 +687,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "1fb0d6b5375efdb9");
+    assert_eq!(checksum(5).to_string(), "51d93680a5592526");
 }
 
 #[test]
@@ -722,7 +723,10 @@ fn a_frame_for_nowhere_is_recorded() {
         .collect();
     assert_eq!(
         lost,
-        [(ran.nodes.hosts[0], Record::Loss(Loss::Unroutable { dst }))]
+        [(
+            ran.nodes.switches[0],
+            Record::Loss(Loss::Unroutable { dst })
+        )]
     );
 }
 

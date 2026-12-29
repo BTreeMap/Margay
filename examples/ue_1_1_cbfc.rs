@@ -42,7 +42,7 @@ fn run(buffer: Buffer, metres: u64, senders: u32) -> Result<(f64, usize), Box<dy
     let mut trace = Vec::new();
     let mut sent = |until, run: &mut Parallel<Device<OpenLoop>>| -> Result<u64, Box<dyn Error>> {
         run.run(Time::ZERO + until, &mut trace)?;
-        Ok(run.node(nodes.switches[0][0]).port(0).counters().packets)
+        Ok(run.node(nodes.switches[0]).port(0).counters().packets)
     };
     let half = Duration::from_ps(TIME.as_ps() / 2);
     let (before, after) = (sent(half, &mut run)?, sent(TIME, &mut run)?);

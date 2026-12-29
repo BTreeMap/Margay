@@ -6,9 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::tcp::{Ack, Cause, Config, CongestionControl, Tcp, Window};
-use margay::model::{
-    Ecn, Flow, HostId, Link, Network, Nic, Packet, Queue, Signal, Speed, Transport, Trim,
-};
+use margay::model::{Flow, HostId, Link, Network, Nic, Packet, Queue, Signal, Speed, Transport};
 use std::convert::Infallible;
 
 /// 10 Gb/s: 125,000 bytes in 100 us
@@ -31,20 +29,12 @@ enum Header {
 }
 
 fn packet(nic: &impl Nic<Paced>, to: HostId, header: Header) -> Packet<Header> {
-    Packet {
-        dst: nic.directory().address(to, 0).unwrap(),
-        src: nic.address(0),
-        bytes: match header {
-            Header::Question => 1_000,
-            Header::Answer => 64,
-        },
-        entropy: 0,
-        rank: 0,
-        class: 0,
-        ecn: Ecn::NotEct,
-        trim: Trim::Never,
-        header,
-    }
+    let dst = nic.directory().address(to, 0).unwrap();
+    let bytes = match header {
+        Header::Question => 1_000,
+        Header::Answer => 64,
+    };
+    Packet::new(dst, nic.address(0), bytes, header)
 }
 
 impl Transport for Paced {
