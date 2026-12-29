@@ -149,6 +149,8 @@ pub struct NodeMap {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum NetworkError {
+    /// so many switches, or so many ports of one: an address in a packet has room for 65,536
+    TooMany(usize),
     NoSuchSwitch(SwitchId),
     NoSuchHost(HostId),
     NoSuchOcs(OcsId),
@@ -194,6 +196,12 @@ impl From<InputError> for NetworkError {
 impl std::fmt::Display for NetworkError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
+            NetworkError::TooMany(count) => {
+                write!(
+                    f,
+                    "{count} switches, or ports of one, and not 65,536 at most"
+                )
+            }
             NetworkError::NoSuchSwitch(switch) => write!(f, "no switch {}", switch.0),
             NetworkError::NoSuchHost(host) => write!(f, "no host {}", host.0),
             NetworkError::NoSuchOcs(ocs) => write!(f, "no optical circuit switch {}", ocs.0),
@@ -926,6 +934,15 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         Ok(())
     }
 
+    fn check_size(&self) -> Result<(), NetworkError> {
+        let ports = self.switches.iter().map(|(_, ports)| ports.len());
+        let most = ports.fold(self.switches.len(), usize::max);
+        match most <= 1 << u16::BITS {
+            true => Ok(()),
+            false => Err(NetworkError::TooMany(most)),
+        }
+    }
+
     /// pFabric's queue tells flows apart by entropy values, which source routing uses up
     fn check_pfabric(&self) -> Result<(), NetworkError> {
         let mut queues = self
@@ -1154,6 +1171,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
+        self.check_size()?;
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;

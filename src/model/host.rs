@@ -3,7 +3,7 @@
 use super::app::{Application, Host};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::directory::{Directory, HostId};
-use super::packet::{Address, Frame, Headers, Packet};
+use super::packet::{Address, Control, Frame, Headers, Packet};
 use super::port::{Admission, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, PortTimer, Record, RecordOf, Wire};
@@ -422,13 +422,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         };
         let headers = out.bodies().take(headers);
         let (_, mut calls) = self.parts(now, out);
-        calls.below.arrives(port, packet.class, packet.bytes);
+        calls.below.arrives(port, packet.class(), packet.bytes());
         match headers {
             Headers::Message(message) => {
                 calls.transport.message(port, message, &mut calls.below);
             }
-            _ if calls.below.link.ports[port].address != packet.dst => {
-                let dst = packet.dst;
+            _ if calls.below.link.ports[port].address != packet.dst() => {
+                let dst = packet.dst();
                 return calls.below.out.lost(now, || Loss::Unroutable { dst });
             }
             Headers::Transport { header, shim } => {
@@ -447,7 +447,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         let (now, port) = (delivery.time, delivery.from.0);
         let (_, mut calls) = self.parts(now, out);
         match delivery.message {
-            Frame::Pause { class, paused } => {
+            Frame::Control(Control::Pause { class, paused }) => {
                 let at = &mut calls.below.link.ports[port];
                 at.port.pause(now, class, paused, calls.below.out);
                 if at.notify != Notify::Never {
@@ -455,11 +455,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
                 }
                 (calls.transport).pause_changed(port, class, &mut calls.below);
             }
-            Frame::Credits(update, counts) => {
+            Frame::Control(Control::Credits(update, counts)) => {
                 calls.below.credits(port, update, counts, calls.transport);
             }
             // no host has a fiber to an optical circuit switch
-            Frame::Packet(_) | Frame::Connect(_) | Frame::LossOfSignal { .. } => {}
+            Frame::Control(Control::Connect(_) | Control::LossOfSignal { .. })
+            | Frame::Packet(_) => {}
         }
         if let Some(headers) = delivery.body {
             out.free(headers);
@@ -529,7 +530,7 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
 
     #[inline(always)]
     fn enqueue(&mut self, port: u32, packet: Packet<HeadersOf<T::Header, S>>) -> Admission {
-        let (packet, headers) = packet.take();
+        let (packet, headers) = packet.split();
         let headers = self.out.bodies().put(headers);
         let packet = (&packet, headers);
         let LinkLayer { ports, credits, .. } = &mut *self.link;

@@ -1,7 +1,7 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
-use super::packet::{Address, Packet};
+use super::packet::Address;
 use crate::rapid;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -134,11 +134,16 @@ impl Routes {
     /// the port `packet` leaves at. none if there is no route. `turn`: the last pick under
     /// `Multipath::RoundRobin`
     #[inline(always)]
-    pub(super) fn after<C>(&self, packet: &mut Packet<C>, turn: &mut u16) -> Option<u32> {
-        if packet.dst.switch == self.number {
-            return Some(packet.dst.port);
+    pub(super) fn after(
+        &self,
+        (src, dst): (Address, Address),
+        entropy: &mut u32,
+        turn: &mut u16,
+    ) -> Option<u32> {
+        if dst.switch == self.number {
+            return Some(dst.port);
         }
-        let ports = self.next_hops(packet.dst.switch);
+        let ports = self.next_hops(dst.switch);
         if ports.len() < 2 {
             return ports.first().copied();
         }
@@ -146,17 +151,13 @@ impl Routes {
         let pick = match self.multipath {
             Multipath::Ecmp => {
                 let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
-                let flow = [
-                    address(packet.src),
-                    address(packet.dst),
-                    packet.entropy.into(),
-                ];
+                let flow = [address(src), address(dst), (*entropy).into()];
                 let hash = rapid::hash(&flow, self.salt);
                 ((u128::from(hash) * u128::from(count)) >> 64) as usize
             }
             Multipath::SourceRouting => {
-                let (pick, path) = self.follow(packet.dst.switch, packet.entropy);
-                packet.entropy = path;
+                let (pick, path) = self.follow(dst.switch, *entropy);
+                *entropy = path;
                 pick
             }
             Multipath::RoundRobin => {

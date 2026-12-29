@@ -29,7 +29,7 @@ For example, hosts A and B each connect to switch S with 2 m of cable, and both 
 
 ### Messages
 
-A message has 2 parts. What a switch needs of a packet (addresses, size, class, ECN) is 32 bytes and moves from node to node by copying. The headers of the transport and of the switches' program stay in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric. Only when a packet goes to a node of another thread are its headers copied, together with those of all packets for that node.
+A message has 2 parts. What a switch needs of a packet (addresses, size, class, ECN) is 20 bytes. With its time and its edge that is 32 bytes, half a cache line, and it moves from node to node by copying. The headers of the transport and of the switches' program stay in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric. Only when a packet goes to a node of another thread are its headers copied, together with those of all packets for that node.
 
 ### A run is a value
 

@@ -771,6 +771,26 @@ fn a_description_is_checked() {
     assert!(matches!(network.build(), Err(NetworkError::Input(error)) if error == zero));
 }
 
+/// an address in a packet has 16 bits for the switch, and 16 for its port
+#[test]
+fn addresses_have_room_for_65536_switches_and_ports() {
+    let refused = |switches, hosts| {
+        let mut network = Network::new(1);
+        let first = network.switch(LATENCY);
+        for _ in 1..switches {
+            network.switch(LATENCY);
+        }
+        for _ in 0..hosts {
+            let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
+            network.host(first, LINK, queues, burst(false), ()).unwrap();
+        }
+        network.build().err()
+    };
+    let too_many = Some(NetworkError::TooMany(65_537));
+    assert_eq!(refused(65_537, 1), too_many);
+    assert_eq!(refused(1, 65_537), too_many);
+}
+
 /// what cannot work is refused where it is set up, and not found later as odd results
 #[test]
 fn a_fat_tree_has_switches_of_an_even_number_of_ports() {

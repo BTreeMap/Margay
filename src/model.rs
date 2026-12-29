@@ -54,7 +54,7 @@ pub use ndp::Ndp;
 pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
 pub use ocs::{Circuit, CircuitSchedule, Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
+pub use packet::{Address, Control, Descriptor, Ecn, Frame, Halves, Headers, Packet, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
@@ -153,7 +153,7 @@ trait Wire {
     fn free(&mut self, headers: Slot);
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce(&Packet<()>) -> Hop, _: &Packet<()>, _headers: Slot) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
 }
 
 /// a timer of a node that has ports

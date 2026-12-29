@@ -2,7 +2,7 @@ use super::super::packet::Address;
 use super::*;
 use crate::kernel::Store;
 use crate::model::presets::ieee_802_3dj_2026::ethernet;
-use crate::model::{CreditUpdate, Rate};
+use crate::model::{CreditUpdate, Packet, Rate};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -42,7 +42,7 @@ impl Wire for Log {
 }
 
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
-    let (packet, number) = packet.take();
+    let (packet, number) = packet.split();
     let headers = log.numbers.put(number);
     port.admit(now, (&packet, headers), |_, _| u64::MAX, log)
 }
@@ -115,7 +115,7 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     let us = |us| Time::ZERO + Duration::from_us(us);
     enqueue(&mut port, us(0), packet(0, 0, 0), &mut log);
     enqueue(&mut port, us(0), packet(0, 0, 1), &mut log);
-    let pause = Frame::Pause {
+    let pause = Control::Pause {
         class: 0,
         paused: true,
     };
@@ -266,12 +266,12 @@ impl Wire for Far {
         let (Frame::Packet(packet), Some(number)) = (frame, number) else {
             return;
         };
-        let trimmed = match packet.trim {
+        let trimmed = match packet.trim() {
             Trim::Never | Trim::Trimmable => 0,
             Trim::Trimmed => TRIMMED,
             Trim::TrimmedLastHop => TRIMMED_LAST_HOP,
         };
-        let marked = if packet.ecn == Ecn::Ce { MARKED } else { 0 };
+        let marked = if packet.ecn() == Ecn::Ce { MARKED } else { 0 };
         let number = self.numbers.take(number) + trimmed + marked;
         self.arrived.push((arrival.as_ps(), number));
     }
@@ -306,7 +306,7 @@ impl Port {
     fn is_told(&mut self, now: Time, told: Told, far: &mut Far) {
         match told {
             Told::Send(packet) => {
-                let (packet, number) = packet.take();
+                let (packet, number) = packet.split();
                 let headers = far.numbers.put(number);
                 self.admit(now, (&packet, headers), |_, _| u64::MAX, far);
             }

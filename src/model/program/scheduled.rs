@@ -46,7 +46,11 @@ impl RoutingSchedule {
     /// turn under `Multipath::RoundRobin` its entropy value counts
     pub fn port<C>(&self, slice: u32, switch: u32, packet: &mut Packet<C>) -> Option<u32> {
         let mut turn = packet.entropy as u16;
-        self.routes[slice as usize][switch as usize].after(packet, &mut turn)
+        self.routes[slice as usize][switch as usize].after(
+            (packet.src, packet.dst),
+            &mut packet.entropy,
+            &mut turn,
+        )
     }
 }
 
