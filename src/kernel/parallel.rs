@@ -10,8 +10,8 @@ use super::cells::{Cells, Mail, NEVER, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
-use super::inbox::{Inbox, Items, Order as InOrder};
-use super::inputs::{Inputs, instant, own_parts};
+use super::inbox::{Inbox, Order as InOrder};
+use super::inputs::{Inputs, instant, meant, own_parts};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
@@ -253,20 +253,20 @@ impl<N: Node> Parallel<N> {
     /// ```
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.home.len(), node)?;
-        let number = self.node(node).part(&input);
-        let part = parts.clone().nth(number as usize);
-        let part = part.ok_or(InputError::NoSuchPart(Part { node, number }))?;
-        let (thread, place) = self.home[part];
+        let parts = meant(parts, node, self.node(node).part(&input))?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
         let time = instant(time)?;
-        if self.crews[thread as usize].out.cells.is_early(place, time) {
-            self.rearrange(time);
+        for part in parts {
+            let (thread, place) = self.home[part];
+            if self.crews[thread as usize].out.cells.is_early(place, time) {
+                self.rearrange(time);
+            }
+            let crew = &mut self.crews[thread as usize];
+            crew.seats[place as usize].expect(time, input.clone());
+            crew.out.cells.expect(place, time);
         }
-        let crew = &mut self.crews[thread as usize];
-        crew.seats[place as usize].expect(time, input);
-        crew.out.cells.expect(place, time);
         self.begun = self.begun.min(time);
         Ok(())
     }
@@ -547,10 +547,10 @@ impl<N: Node> Crew<N> {
         };
         let Visit {
             times: (from, limit),
+            base,
             mut items,
-            mut others,
         } = visit;
-        let given = (Items::new(&mut items, &mut others), seat.fan_in);
+        let given = (base, &mut items, seat.fan_in);
         let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
@@ -571,7 +571,7 @@ impl<N: Node> Crew<N> {
         if seat.input <= limit {
             seat.input = seat.inputs.front().map_or(NEVER, |(time, _)| *time);
         }
-        (out.cells).close(place, next.min(seat.input), items, others);
+        out.cells.close(place, next.min(seat.input), items);
     }
 
     /// adds what this thread found in the passes before `pass`, and the first that it has

@@ -11,10 +11,6 @@ set -eu
 
 release=0.2026.12.20.7c69201
 sha256=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
-# functions and lemmas. fewer means that something is no longer checked
-expected=36
-# in the theorem
-claim='due >= had(pass, after),'
 
 die() {
     echo "$0: $*" >&2
@@ -22,7 +18,6 @@ die() {
 }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-bounds=$root/src/kernel/bounds.rs
 place=$root/target/verus/$release
 mkdir -p "$root/target/verus"
 made=$(mktemp -d "$root/target/verus/XXXXXX")
@@ -37,25 +32,41 @@ if [ -z "${VERUS:-}" ] && [ ! -d "$place" ]; then
     mv "$made/verus-x86-linux" "$place"
 fi
 
-# verify FILE: what Verus says of a crate
+# verify: what Verus says of `part.rs`, as a crate of its own
 verify() {
-    "${VERUS:-$place/verus}" --crate-type lib "$1" 2>&1
+    echo 'mod part;' >"$made/lib.rs"
+    "${VERUS:-$place/verus}" --crate-type lib "$made/lib.rs" 2>&1
 }
 
-output=$(verify "$root/proofs/lib.rs") || die "$output"
-verified=$(printf '%s\n' "$output" |
-    sed -n 's/^verification results:: \([0-9]*\) verified, 0 errors$/\1/p')
-[ -n "$verified" ] || die "verus gave no result: $output"
-[ "$verified" -ge "$expected" ] || die "$verified verified, want $expected"
+total=0
+# prove FILE COUNT: Verus proves so many functions and lemmas of a file as it is. fewer means that
+# something is no longer checked
+prove() {
+    file=$root/$1
+    cp "$file" "$made/part.rs"
+    output=$(verify) || die "$1: $output"
+    verified=$(printf '%s\n' "$output" |
+        sed -n 's/^verification results:: \([0-9]*\) verified, 0 errors$/\1/p')
+    [ -n "$verified" ] || die "$1: verus gave no result: $output"
+    [ "$verified" -ge "$2" ] || die "$1: $verified verified, want $2"
+    total=$((total + verified))
+}
 
-# the theorem must fail with `false` as its claim. it would pass if its premises, or what
-# Verus takes for true, contradicted each other
-[ "$(grep -cF "$claim" "$bounds")" = 1 ] || die "the theorem does not say '$claim' once"
-echo 'mod bounds;' >"$made/lib.rs"
-awk -v claim="$claim" 'index($0, claim) { print "false,"; next } { print }' \
-    "$bounds" >"$made/bounds.rs"
-output=$(verify "$made/lib.rs") && die "the theorem holds for 'false' too"
-printf '%s\n' "$output" | grep -q "results:: $((verified - 1)) verified, 1 errors" ||
-    die "with 'false' as the claim, want one error: $output"
+# refuse CLAIM FALSE: the theorem of the same file must fail with a false claim. it would pass if
+# its premises, or what Verus takes for true, contradicted each other
+refuse() {
+    [ "$(grep -cF "$1" "$file")" = 1 ] || die "the theorem does not say '$1' once"
+    claim=$1 false=$2 awk 'index($0, ENVIRON["claim"]) { print ENVIRON["false"]; next } 1' \
+        "$file" >"$made/part.rs"
+    output=$(verify) && die "the theorem holds for '$2' too"
+    printf '%s\n' "$output" | grep -q "results:: $((verified - 1)) verified, 1 errors" ||
+        die "with '$2' as the claim, want one error: $output"
+}
 
-echo "$verified verified, 0 errors"
+prove src/kernel/bounds.rs 36
+refuse 'due >= had(pass, after),' 'false,'
+prove src/model/port/short.rs 9
+refuse 'sum(packets, first, at) + 2 * most <= limit,' '#[trigger] sum(packets, first, at) < 0,'
+refuse 'sum(packets, at + 1, last + 1) + most <= limit,' '#[trigger] sum(packets, at + 1, last) < 0,'
+
+echo "$total verified, 0 errors"

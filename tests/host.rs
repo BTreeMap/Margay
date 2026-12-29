@@ -142,8 +142,8 @@ fn the_directory_knows_each_plane() {
         // 4 spines and 2 leaves a plane, spines first: the leaves are switches 4 and 5,
         // 10 and 11, 16 and 17. a leaf's ports 0 to 3 go up
         let leaves = (6 * port + 4, 6 * port + 5);
-        assert_eq!((at(0, port).switch, at(3, port).switch), leaves);
-        assert_eq!((at(0, port).port, at(1, port).port), (4, 5));
+        assert_eq!((at(0, port).switch(), at(3, port).switch()), leaves);
+        assert_eq!((at(0, port).port(), at(1, port).port()), (4, 5));
         assert_eq!(directory.host(at(3, port)), Some(fabric.hosts[3]));
         assert_eq!(directory.paths(at(0, port), at(1, port)), 1);
         assert_eq!(directory.paths(at(0, port), at(2, port)), 4);
@@ -243,7 +243,7 @@ fn a_description_of_hosts_is_checked() {
         NetworkError::NoSuchSwitch(nowhere)
     );
     let second = network.attach(host, switch, LINK, queues).unwrap();
-    assert_eq!((second.switch, second.port), (0, 1));
+    assert_eq!((second.switch(), second.port()), (0, 1));
     assert_eq!(network.address(host, 1), Some(second));
     assert_eq!(
         (network.address(host, 2), network.address(nobody, 0)),
@@ -561,7 +561,7 @@ fn a_ring_waits_for_each_chunk_before_the_next_step() {
 
 /// two members, a chunk of one segment, no compute. a chunk is sent on when it has arrived, over
 /// two links and a switch. TCP is done with it when its ACK is back, by the same way, and with
-/// a window of 1 a step lasts until then
+/// a window of 1 a step lasts until then, but for the last
 #[test]
 fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
     let config = tcp::Config::new(Duration::from_ms(10), None);
@@ -569,7 +569,8 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
     let way = |bytes| BYTE * (2 * bytes) + CABLE * 2 + LATENCY;
     // the ACK of a chunk leaves just before the next chunk
     let one_way = way(data) * 3 + BYTE * (2 * (ack + ifg));
-    for (window, took) in [(1, (way(data) + way(ack)) * 3), (2, one_way), (3, one_way)] {
+    let waits = way(data) * 3 + way(ack) * 2;
+    for (window, took) in [(1, waits), (2, one_way), (3, one_way)] {
         let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO, window), |_| {
             Tcp::new(config, Algorithm::RENO)
         });
@@ -695,7 +696,7 @@ fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
     }
-    let to_1 = network.address(HostId(1), 0).unwrap().port;
+    let to_1 = network.address(HostId(1), 0).unwrap().port();
     let step = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
     (network.link_down(
         Time::ZERO,

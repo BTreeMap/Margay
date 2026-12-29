@@ -5,9 +5,9 @@ use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::inbox::{Delivery, Inbox, Items, Order};
-use super::inputs::{Inputs, instant, own_parts};
-use super::node::{At, Node, NodeId, Outbox, OutboxOf, Part};
+use super::inbox::{Inbox, Item, Order};
+use super::inputs::{Inputs, instant, meant, own_parts};
+use super::node::{At, Node, NodeId, Outbox, OutboxOf};
 use super::time::Time;
 use super::trace::Sink;
 use std::collections::VecDeque;
@@ -26,7 +26,7 @@ pub struct Sequential<N: Node> {
     next: Vec<u64>,
     checksums: Option<Checksums>,
     /// of a visit, for their memory
-    items: Vec<Delivery<N::Message>>,
+    items: Vec<Item<N::Message>>,
     order: Order,
     stopped: Option<Violation>,
 }
@@ -125,7 +125,8 @@ impl<N: Node> Sequential<N> {
         if let Some(queue) = &mut out.queue {
             queue.take(time, part, items);
         }
-        let given = (Items::new(items, &mut []), u32::MAX);
+        // in order, as from one edge
+        let given = (time, items, 1);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
         let (this, times) = (parts[at], (time, time));
@@ -155,18 +156,18 @@ impl<N: Node> Sequential<N> {
     /// one more input, later than all that has happened. the same as if it had been given at
     /// the start, after the others of its node at that time
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
-        let mut parts = own_parts(&self.first, self.parts.len(), node)?;
-        let number = self.nodes[node.0 as usize].part(&input);
-        let part = parts.nth(number as usize);
-        let part = part.ok_or(InputError::NoSuchPart(Part { node, number }))?;
+        let parts = own_parts(&self.first, self.parts.len(), node)?;
+        let parts = meant(parts, node, self.nodes[node.0 as usize].part(&input))?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
         let time = instant(time)?;
-        let inputs = &mut self.inputs[part];
-        let at = inputs.partition_point(|(other, _)| *other <= time);
-        inputs.insert(at, (time, input));
-        self.wake(part as u32, time.min(self.next[part]));
+        for part in parts {
+            let inputs = &mut self.inputs[part];
+            let at = inputs.partition_point(|(other, _)| *other <= time);
+            inputs.insert(at, (time, input.clone()));
+            self.wake(part as u32, time.min(self.next[part]));
+        }
         Ok(())
     }
 

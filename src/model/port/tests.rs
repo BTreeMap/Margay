@@ -2,7 +2,7 @@ use super::super::packet::Address;
 use super::*;
 use crate::kernel::Store;
 use crate::model::presets::ieee_802_3dj_2026::ethernet;
-use crate::model::{CreditUpdate, Rate};
+use crate::model::{CreditUpdate, Packet, Rate};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -42,19 +42,27 @@ impl Wire for Log {
 }
 
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
-    let (packet, number) = packet.take();
+    let (packet, number) = packet.split();
     let headers = log.numbers.put(number);
     port.admit(now, (&packet, headers), |_, _| u64::MAX, log)
 }
 
 /// packet `number` of the flow `entropy`
 fn packet(entropy: u32, rank: u32, number: u32) -> Packet<u32> {
-    let here = Address { switch: 0, port: 0 };
+    let here = Address::new(0, 0);
     Packet {
         entropy,
         rank,
         ..Packet::new(here, here, 1_000, number)
     }
+}
+
+fn made(link: Link, queues: &[Queue]) -> Port {
+    Port::new(
+        0,
+        Arc::new(Profile::new(link, queues)),
+        Random::new(0, 0, 0),
+    )
 }
 
 /// 1 ns a byte, no preamble, no gap
@@ -64,7 +72,7 @@ fn port(size: u64) -> Port {
         discipline: QueueDiscipline::Pfabric,
         ..Queue::new(size)
     };
-    Port::new(0, link, &[queue], Random::new(0, 0, 0))
+    made(link, &[queue])
 }
 
 /// flow 1 has 5 packets left and flow 2 has 3: the queue serves flow 2 first. a flow whose
@@ -115,7 +123,7 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     let us = |us| Time::ZERO + Duration::from_us(us);
     enqueue(&mut port, us(0), packet(0, 0, 0), &mut log);
     enqueue(&mut port, us(0), packet(0, 0, 1), &mut log);
-    let pause = Frame::Pause {
+    let pause = Control::Pause {
         class: 0,
         paused: true,
     };
@@ -138,7 +146,7 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
 #[test]
 fn a_class_goes_on_after_the_packet_of_another() {
     let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
-    let mut port = Port::new(0, link, &[Queue::new(1 << 20); 2], Random::new(0, 0, 0));
+    let mut port = made(link, &[Queue::new(1 << 20); 2]);
     let mut log = Log::default();
     let ns = |ns| Time::ZERO + Duration::from_ns(ns);
     let data = Packet {
@@ -172,7 +180,7 @@ fn a_shaper_holds_a_class_back_and_nothing_else() {
             ..Queue::new(1 << 20)
         };
         let queues = [shaped, Queue::new(1 << 20)];
-        let mut port = Port::new(0, link, &queues, Random::new(0, 0, 0));
+        let mut port = made(link, &queues);
         let mut log = Log::default();
         let mut timers: Vec<u64> = Vec::new();
         // what has come and not left, by class: bytes. and tokens, in twentieths
@@ -266,12 +274,12 @@ impl Wire for Far {
         let (Frame::Packet(packet), Some(number)) = (frame, number) else {
             return;
         };
-        let trimmed = match packet.trim {
+        let trimmed = match packet.trim() {
             Trim::Never | Trim::Trimmable => 0,
             Trim::Trimmed => TRIMMED,
             Trim::TrimmedLastHop => TRIMMED_LAST_HOP,
         };
-        let marked = if packet.ecn == Ecn::Ce { MARKED } else { 0 };
+        let marked = if packet.ecn() == Ecn::Ce { MARKED } else { 0 };
         let number = self.numbers.take(number) + trimmed + marked;
         self.arrived.push((arrival.as_ps(), number));
     }
@@ -286,7 +294,7 @@ impl Wire for Far {
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
         if let Loss::Dropped { src, .. } = loss() {
-            self.dropped.push((now.as_ps(), src.port));
+            self.dropped.push((now.as_ps(), src.port()));
         }
     }
 
@@ -306,7 +314,7 @@ impl Port {
     fn is_told(&mut self, now: Time, told: Told, far: &mut Far) {
         match told {
             Told::Send(packet) => {
-                let (packet, number) = packet.take();
+                let (packet, number) = packet.split();
                 let headers = far.numbers.put(number);
                 self.admit(now, (&packet, headers), |_, _| u64::MAX, far);
             }
@@ -356,10 +364,7 @@ impl Port {
 
 /// packet `number`, which says so in its source too
 fn numbered(number: u32, class: u8, bytes: u32) -> Packet<u32> {
-    let from = Address {
-        switch: 0,
-        port: number,
-    };
+    let from = Address::new(0, number);
     Packet {
         src: from,
         bytes,
@@ -487,7 +492,7 @@ fn run(given: &[Given], words: &[Word]) -> Seen {
     // packets come at even times and words at odd ones
     let mut told: Vec<_> = packets.chain(words).collect();
     told.sort_by_key(|(at, _)| *at);
-    let port = Port::new(0, LINK, &[ROOM], Random::new(0, 0, 0));
+    let port = made(LINK, &[ROOM]);
     let Far {
         arrived, dropped, ..
     } = alone(port, &told);
@@ -518,9 +523,10 @@ fn a_port_whose_link_stays_up_sends_when_its_wire_is_free() {
 
 /// two packets of 1,000 bytes at once into a queue of class 1. what the far end reads in
 /// each
-fn two_at_once(port: impl Fn(Port) -> Port, data: Queue) -> Vec<u32> {
-    let made = port(Port::new(0, LINK, &[ROOM, data], Random::new(0, 0, 0)));
-    all_at_once(made, &[(1, 1_000); 2])
+fn two_at_once(profile: impl Fn(Profile) -> Profile, data: Queue) -> Vec<u32> {
+    let profile = Arc::new(profile(Profile::new(LINK, &[ROOM, data])));
+    let port = Port::new(0, profile, Random::new(0, 0, 0));
+    all_at_once(port, &[(1, 1_000); 2])
 }
 
 /// what the far end reads in packets of these classes and sizes, given at once
@@ -542,7 +548,7 @@ fn classes_with_a_quantum_take_turns() {
         ..ROOM
     };
     let queues = [ROOM, quantum(3_000), quantum(1_000), ROOM];
-    let port = Port::new(0, LINK, &queues, Random::new(0, 0, 0));
+    let port = made(LINK, &queues);
     let given: Vec<_> = (0..40).flat_map(|_| [3, 2, 1, 0]).collect();
     let packets: Vec<_> = given.iter().map(|class| (*class, 1_000)).collect();
     let sent = all_at_once(port, &packets);
@@ -566,9 +572,9 @@ fn a_trim_at_the_last_hop_is_told_apart() {
         }),
         ..Queue::new(1_000)
     };
-    let to_host = two_at_once(Port::facing_host, trimming(true));
+    let to_host = two_at_once(Profile::facing_host, trimming(true));
     assert_eq!(to_host, [0, 1 + TRIMMED_LAST_HOP]);
-    let untold = two_at_once(Port::facing_host, trimming(false));
+    let untold = two_at_once(Profile::facing_host, trimming(false));
     assert_eq!(untold, [0, 1 + TRIMMED]);
     assert_eq!(two_at_once(|port| port, trimming(true)), [0, 1 + TRIMMED]);
 }
@@ -588,7 +594,7 @@ fn marks_can_stop_before_the_last_hop() {
         ..ROOM
     };
     assert_eq!(two_at_once(|port| port, marking(false)), [0, 1 + MARKED]);
-    let to_host = |last_hop| two_at_once(Port::facing_host, marking(last_hop));
+    let to_host = |last_hop| two_at_once(Profile::facing_host, marking(last_hop));
     assert_eq!(to_host(true), [0, 1 + MARKED]);
     assert_eq!(to_host(false), [0, 1]);
 }
@@ -608,7 +614,7 @@ fn marks_can_count_all_classes_of_a_port() {
             }),
             ..ROOM
         };
-        let port = Port::new(0, LINK, &[queue; 2], Random::new(0, 0, 0));
+        let port = made(LINK, &[queue; 2]);
         all_at_once(port, &[(1, 1_000), (1, 1_000), (1, 1_000), (0, 1_000)])
     };
     assert_eq!(sent(MarkAt::Enqueue), [0, 3, 1, 2]);

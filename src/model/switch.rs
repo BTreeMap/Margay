@@ -4,15 +4,17 @@
 
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
-use super::packet::{Address, Connections, Frame, Headers, Packet};
-use super::port::{Admission, Outage, Port};
+use super::cuts::Cuts;
+use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet};
+use super::port::{Admission, NO_PACKET, Outage, Port, Room, note};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
 use super::uplinks::{Ports, has};
 use super::{Input, Loss, NO_PORT, Record, Wire};
 use crate::kernel::{
-    Delivery, Duration, Effects, Inbox, OutEdge, Outbox, Slot, Store, Time, Timers,
+    Delivery, Duration, Effects, Group, InEdge, Inbox, Onward, OutEdge, Outbox, Slot, Sort, Store,
+    Time, Timers,
 };
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -34,6 +36,8 @@ struct Side {
     dues: Dues,
     /// the ports that are not of this part. none: all are
     beyond: Option<Ports>,
+    /// of the cables whose packets it hears: those of the other's ports, if there is another part
+    cuts: Cuts,
 }
 
 /// `S`: of the program
@@ -46,8 +50,10 @@ enum Timer<S> {
 /// when ports next send
 #[derive(Clone)]
 struct Dues {
-    /// a bit for each port that may have something to send
+    /// a bit for each port that may have something to send. and in a visit port by port, for each
+    /// of those that is still to be served
     waiting: Box<[u64]>,
+    others: Box<[u64]>,
     /// of a visit in order of time: the ports that are due in it, the first on top. time, and
     /// port in the last 32 bits
     due: BinaryHeap<Reverse<u128>>,
@@ -72,6 +78,9 @@ struct Chassis<H, S: Program<H>> {
     turns: Box<[u16]>,
     /// ports of this switch by number, for a packet whose destination attaches here
     here: Vec<u32>,
+    /// kept for their memory
+    room: Room,
+    onward: Vec<Onward>,
     buffer: Option<Box<Shared>>,
     credits: Option<Box<Credits>>,
     /// per port: the program asked for `port_idle`
@@ -157,12 +166,12 @@ impl<H, S: Program<H>, R, A> Wire for Bus<'_, H, S, R, A> {
     }
 }
 
-/// why a packet goes no further
+/// why a packet goes no further, which has its TTL as it came
 #[cold]
-fn astray<H>(packet: &Packet<H>) -> Loss {
-    let Packet { dst, src, ttl, .. } = *packet;
-    match ttl {
-        0 => Loss::TtlExceeded { dst, src },
+fn astray(packet: &Descriptor) -> Loss {
+    let (dst, src) = (packet.dst(), packet.src());
+    match packet.ttl() {
+        1 => Loss::TtlExceeded { dst, src },
         _ => Loss::Unroutable { dst },
     }
 }
@@ -224,10 +233,12 @@ impl<H, S: Program<H>> Switch<H, S> {
         let side = |beyond| Side {
             dues: Dues {
                 waiting: vec![0; ports.len().div_ceil(64)].into(),
+                others: vec![0; ports.len().div_ceil(64)].into(),
                 due: BinaryHeap::new(),
                 until: Time::ZERO,
             },
             beyond,
+            cuts: Cuts::default(),
         };
         let down = up
             .as_ref()
@@ -237,6 +248,8 @@ impl<H, S: Program<H>> Switch<H, S> {
             number,
             egress,
             here: (0..ports.len() as u32).collect(),
+            room: Room::default(),
+            onward: Vec::new(),
             notify: vec![false; ports.len()],
             departed: Vec::new(),
             paused: Vec::new(),
@@ -298,8 +311,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
-        let ports = self.pipeline.chassis.ports.len() as u32;
-        if !S::PORT_BY_PORT || !inbox.can_divide(ports + 1) {
+        let cuts = &self.sides[inbox.part() as usize].cuts;
+        if !S::PORT_BY_PORT || !inbox.can_divide() || cuts.matter(inbox.from()) {
             return self.in_order(inbox, out);
         }
         // ports that share nothing need no common order of events
@@ -311,14 +324,14 @@ impl<H, S: Program<H>> Switch<H, S> {
         for delivery in inbox.messages() {
             match &delivery.message {
                 Frame::Packet(packet) => {
-                    bytes += u64::from(packet.bytes);
-                    shared.longest = shared.longest.max(packet.bytes);
+                    bytes += u64::from(packet.bytes());
+                    shared.longest = shared.longest.max(packet.bytes());
                 }
-                Frame::Pause { .. } => {}
+                Frame::Control(Control::Pause { .. }) => {}
                 // a port that drops all it has queued gives that back in `in_order` alone
-                Frame::LossOfSignal { .. } | Frame::Credits(..) | Frame::Connect(_) => {
-                    is_plain = false;
-                }
+                Frame::Control(
+                    Control::LossOfSignal { .. } | Control::Credits(..) | Control::Connect(_),
+                ) => is_plain = false,
             }
         }
         match is_plain && shared.leaves_ports_apart(bytes) {
@@ -336,66 +349,61 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let until = inbox.until();
-        let Side { dues, beyond } = &mut self.sides[inbox.part() as usize];
-        let (chassis, waiting) = (&mut self.pipeline.chassis, &mut dues.waiting);
+        let Side { dues, beyond, .. } = &mut self.sides[inbox.part() as usize];
+        let chassis = &mut self.pipeline.chassis;
         let ports = chassis.ports.len() as u32;
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
         // a packet that goes no further is of no port, and what is no packet is about the port
         // it comes in at
         inbox.divide(ports + 1, |from, frame| {
             let Frame::Packet(packet) = frame else {
-                return from.0;
+                let (group, note) = (from.0, NO_PACKET);
+                return Sort { group, note };
             };
-            if packet.expires() {
-                return ports;
+            let mut group = ports;
+            if packet.goes_on() {
+                let ends = (packet.src(), packet.dst());
+                match routes.after(ends, packet.entropy(), &mut turns[from.0 as usize]) {
+                    Some(port) if port < ports => group = port,
+                    _ => packet.stays(),
+                }
             }
-            let port = routes.after(packet, &mut turns[from.0 as usize]);
-            port.map_or(ports, |port| port.min(ports))
+            let note = note(packet);
+            Sort { group, note }
         });
-        let mut next = Time::MAX;
-        for word in 0..waiting.len() {
-            let mut left = waiting[word] | inbox.busy(word);
-            if word as u32 == ports / u64::BITS {
-                // what is of no port comes last
-                left &= !(1 << (ports % u64::BITS));
-            }
-            while left != 0 {
-                let port = word as u32 * u64::BITS + left.trailing_zeros();
-                let bit = left & left.wrapping_neg();
-                left ^= bit;
-                if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
-                    for delivery in inbox.group(port) {
-                        let mut delivery = *delivery;
-                        if let Frame::Packet(packet) = &mut delivery.message {
-                            // the next part takes it off
-                            packet.ttl = packet.ttl.wrapping_add(1);
-                        }
-                        out.pass_on(&delivery);
-                    }
-                    continue;
-                }
-                let state = &mut chassis.egress[port as usize];
-                let at = &mut chassis.ports[port as usize];
-                let alone = Alone::<SHARED, H, S, R, A> {
-                    most: at.queue_length(),
-                    at,
-                    shared: chassis.buffer.as_deref_mut().filter(|_| SHARED),
-                    wire: Lane { port, state, out },
-                };
-                let due = alone.visit(inbox.group(port), until);
-                match due < Time::MAX {
-                    true => waiting[word] |= bit,
-                    false => waiting[word] &= !bit,
-                }
-                next = next.min(due);
-            }
+        dues.others.copy_from_slice(&dues.waiting);
+        if inbox.count() >= chassis.ports.len() {
+            chassis.touch();
         }
-        for delivery in inbox.group(ports) {
-            if let Some(headers) = delivery.body {
-                out.bodies.take(headers);
+        let mut next = Time::MAX;
+        while let Some((port, mut arrivals)) = inbox.next_group() {
+            if port == ports {
+                chassis.drop_astray(&mut arrivals, out);
+                continue;
             }
-            if let Frame::Packet(packet) = &delivery.message {
-                out.record(delivery.time, 0, || Record::Loss(astray(packet)));
+            let (word, bit) = (port as usize / 64, 1 << (port % 64));
+            if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
+                for mut delivery in arrivals.iter() {
+                    if let Frame::Packet(packet) = &mut delivery.message {
+                        packet.stays();
+                    }
+                    out.pass_on(&delivery);
+                }
+                continue;
+            }
+            dues.others[word] &= !bit;
+            let due = chassis.serve::<SHARED, _, _>(port, &mut arrivals, until, out);
+            dues.waits(port, due);
+            next = next.min(due);
+        }
+        for word in 0..dues.others.len() {
+            let mut left = dues.others[word];
+            while left != 0 {
+                let port = word as u32 * 64 + left.trailing_zeros();
+                left &= left - 1;
+                let due = chassis.serve::<SHARED, _, _>(port, &mut inbox.no_group(), until, out);
+                dues.waits(port, due);
+                next = next.min(due);
             }
         }
         if SHARED && let Some(shared) = &mut chassis.buffer {
@@ -414,7 +422,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             timers,
             sides,
         } = self;
-        let Side { dues, beyond } = &mut sides[inbox.part() as usize];
+        let Side { dues, beyond, cuts } = &mut sides[inbox.part() as usize];
         let until = inbox.until();
         inbox.sort();
         dues.begin(until, &pipeline.chassis.ports);
@@ -433,7 +441,18 @@ impl<H, S: Program<H>> Switch<H, S> {
                 match inbox.input() {
                     Some((_, Input::Program(input))) => pipeline.input(now, input, bus),
                     Some((_, Input::LinkDown { port, outage })) => {
-                        pipeline.link_down(now, port, outage, bus);
+                        let Some(at) = pipeline.chassis.ports.get(port as usize) else {
+                            continue;
+                        };
+                        let sends = beyond.as_ref().is_none_or(|beyond| !has(beyond, port));
+                        // in a switch of two parts the other hears what comes in there
+                        let hears = beyond.is_none() || !sends;
+                        if let (Outage::CableCut { until }, true) = (outage, hears) {
+                            cuts.begin(now, at, port, until);
+                        }
+                        if sends {
+                            pipeline.link_down(now, port, outage, bus);
+                        }
                     }
                     _ => {}
                 }
@@ -459,17 +478,28 @@ impl<H, S: Program<H>> Switch<H, S> {
                     None => {}
                 }
             } else if let Some(delivery) = inbox.message() {
-                if let Some(beyond) = beyond
-                    && pipeline.chassis.leaves_by(delivery, beyond)
+                if cuts.matter(now)
+                    && let (Frame::Packet(packet), Some(headers)) =
+                        (&delivery.message, delivery.body)
+                    && let port = delivery.from.0
+                    && let Some(at) = pipeline.chassis.ports.get(port as usize)
+                    && cuts.hit(now, at, port, packet.bytes())
                 {
-                    out.pass_on(delivery);
+                    out.bodies.take(headers);
+                    out.record(now, 0, || Record::Loss(Loss::corrupted(packet)));
+                    continue;
+                }
+                if let Some(beyond) = beyond
+                    && pipeline.chassis.leaves_by(&delivery, beyond)
+                {
+                    out.pass_on(&delivery);
                     continue;
                 }
                 let bus = &mut Bus {
                     effects: Effects::new(now, timers, out),
                     dues,
                 };
-                pipeline.receive(delivery, bus);
+                pipeline.receive(&delivery, bus);
             }
         }
         dues.end(&pipeline.chassis.ports).min(timers.next())
@@ -477,6 +507,13 @@ impl<H, S: Program<H>> Switch<H, S> {
 }
 
 impl Dues {
+    /// `port` is next due at this time
+    #[inline(always)]
+    fn waits(&mut self, port: u32, due: Time) {
+        let (word, bit) = (port as usize / 64, port % 64);
+        self.waiting[word] = self.waiting[word] & !(1 << bit) | u64::from(due < Time::MAX) << bit;
+    }
+
     /// a visit in order of time begins
     fn begin(&mut self, until: Time, ports: &[Port]) {
         self.until = until;
@@ -546,32 +583,50 @@ impl Dues {
     }
 }
 
+/// for fewer packets `Port::sweep` takes longer than one call for each
+const MANY: usize = 4;
+
 /// a port that is served on its own. `SHARED`: it counts what it holds in a buffer
 struct Alone<'a, const SHARED: bool, H, S: Program<H>, R, A> {
     at: &'a mut Port,
-    /// bytes its queues held in this visit
-    most: u64,
-    shared: Option<&'a mut Shared>,
-    wire: Lane<'a, H, S, R, A>,
+    onward: &'a mut Vec<Onward>,
+    lane: Lane<'a, SHARED, H, S, R, A>,
 }
 
 impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
-    /// all that the port does in a visit. returns when it is due after that. a function for
-    /// itself: its loop needs all registers
+    /// all that the port does in a visit. returns when it is due after that
     #[inline(never)]
-    fn visit<'a>(
-        mut self,
-        deliveries: impl Iterator<Item = &'a Delivery<Frame>>,
-        until: Time,
-    ) -> Time {
-        let before = self.most;
-        for delivery in deliveries {
-            self.catch_up(delivery.time);
-            self.receive(delivery);
+    fn visit(mut self, arrivals: &mut Group<Frame>, until: Time, room: &mut Room) -> Time {
+        let are_many = arrivals.len() >= MANY && self.at.is_plain();
+        if are_many && !SHARED && !S::DEPARTS && self.at.calm(arrivals, until, self.onward) {
+            let edge = OutEdge(self.lane.port);
+            self.lane.out.send_on(edge, arrivals, self.onward);
+            return self.at.due();
+        }
+        let before = self.lane.most;
+        let mut next = 0;
+        loop {
+            if are_many {
+                next = (self.at).sweep(arrivals, next, until, room, &mut self.lane);
+            }
+            let Some((time, place)) = arrivals.get(next) else {
+                break;
+            };
+            let from = arrivals.from(place);
+            let (message, body) = arrivals.message(place);
+            let message = *message;
+            self.catch_up(time);
+            self.receive(&Delivery {
+                time,
+                from,
+                body,
+                message,
+            });
+            next += 1;
         }
         self.catch_up(until);
-        if SHARED && let Some(shared) = &mut self.shared {
-            shared.rose(self.most - before);
+        if SHARED && let Some(shared) = &mut self.lane.shared {
+            shared.rose(self.lane.most - before);
         }
         self.at.due()
     }
@@ -585,7 +640,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
                 return;
             }
             let before = self.at.queue_length();
-            self.at.tx_done(due, &mut self.wire);
+            self.at.tx_done(due, &mut self.lane);
             self.sent((due, 0), before);
         }
     }
@@ -593,29 +648,30 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
     #[inline(always)]
     fn receive(&mut self, delivery: &Delivery<Frame>) {
         let (now, from) = (delivery.time, delivery.from.0);
-        let (at, wire) = (&mut *self.at, &mut self.wire);
+        let (at, lane) = (&mut *self.at, &mut self.lane);
         let before = at.queue_length();
         match (&delivery.message, delivery.body) {
             (Frame::Packet(packet), Some(headers)) => {
-                let admission = at.admit(now, (packet, headers), |_, _| u64::MAX, wire);
-                if SHARED && let Some(shared) = &mut self.shared {
-                    let Packet { class, bytes, .. } = *packet;
+                let admission = at.admit(now, (packet, headers), |_, _| u64::MAX, lane);
+                if SHARED && let Some(shared) = &mut lane.shared {
+                    let (class, bytes) = (packet.class(), packet.bytes());
                     let after = at.queue_length();
                     shared.count((now, 1 + from), before, after);
-                    self.most = self.most.max(after);
+                    lane.most = lane.most.max(after);
                     if admission == Admission::Accepted && after > before {
-                        shared.stored((from, class), (wire.port, class), bytes);
+                        shared.stored((from, class), (lane.port, class), bytes);
                     }
                 }
             }
-            (&Frame::Pause { class, paused }, _) => {
-                at.pause(now, class, paused, wire);
+            (&Frame::Control(Control::Pause { class, paused }), _) => {
+                at.pause(now, class, paused, lane);
                 self.sent((now, 1 + from), before);
             }
-            (&Frame::LossOfSignal { until, packets }, _) => {
-                at.link_down(now, Outage::Disabled { until, packets }, wire);
+            (&Frame::Control(Control::LossOfSignal { until, packets }), _) => {
+                let until = until.into();
+                at.link_down(now, Outage::Disabled { until, packets }, lane);
             }
-            (_, Some(headers)) => wire.free(headers),
+            (_, Some(headers)) => lane.free(headers),
             (_, None) => {}
         }
     }
@@ -626,24 +682,29 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
         let after = self.at.queue_length();
         if SHARED
             && after < before
-            && let Some(shared) = &mut self.shared
+            && let Some(shared) = &mut self.lane.shared
         {
             let (class, _) = self.at.last_sent();
             shared.count(when, before, after);
-            shared.released(self.wire.port, class);
+            shared.released(self.lane.port, class);
         }
     }
 }
 
 /// what a port needs that is served on its own
-struct Lane<'a, H, S: Program<H>, R, A> {
+struct Lane<'a, const SHARED: bool, H, S: Program<H>, R, A> {
     port: u32,
     state: &'a mut S::Egress,
+    shared: Option<&'a mut Shared>,
+    /// bytes that the queues of the port held in this visit
+    most: u64,
     out: &'a mut OutboxOf<H, S, R, A>,
 }
 
-impl<H, S: Program<H>, R, A> Wire for Lane<'_, H, S, R, A> {
+impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for Lane<'_, SHARED, H, S, R, A> {
     const TIMERS: bool = false;
+    const DEPARTS: bool = S::DEPARTS;
+    const SHARES: bool = SHARED;
 
     #[inline(always)]
     fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
@@ -669,10 +730,28 @@ impl<H, S: Program<H>, R, A> Wire for Lane<'_, H, S, R, A> {
     }
 
     #[inline(always)]
+    fn waits(&mut self, (now, from): (Time, InEdge), class: u8, (before, after): (u64, u64)) {
+        if SHARED && let Some(shared) = &mut self.shared {
+            shared.count((now, 1 + from.0), before, after);
+            self.most = self.most.max(after);
+            let bytes = (after - before) as u32;
+            shared.stored((from.0, class), (self.port, class), bytes);
+        }
+    }
+
+    #[inline(always)]
+    fn leaves(&mut self, now: Time, class: u8, (before, after): (u64, u64)) {
+        if SHARED && let Some(shared) = &mut self.shared {
+            shared.count((now, 0), before, after);
+            shared.released(self.port, class);
+        }
+    }
+
+    #[inline(always)]
     fn departs(
         &mut self,
-        hop: impl FnOnce(&Packet<()>) -> Hop,
-        packet: &Packet<()>,
+        hop: impl FnOnce(&Descriptor) -> Hop,
+        packet: &Descriptor,
         headers: Slot,
     ) {
         if S::DEPARTS {
@@ -709,11 +788,11 @@ impl<H, S: Program<H>> Pipeline<H, S> {
         };
         let credits = self.chassis.credits.is_some();
         if credits {
-            self.chassis.arrives(from, (packet.class, packet.bytes));
+            self.chassis.arrives(from, (packet.class(), packet.bytes()));
         }
-        let way = (from, packet.class);
+        let way = (from, packet.class());
         let mut packet = *packet;
-        if packet.expires() {
+        if !packet.goes_on() {
             out.free(headers);
             out.lost(now, || astray(&packet));
         } else if S::PORT_BY_PORT {
@@ -741,15 +820,18 @@ impl<H, S: Program<H>> Pipeline<H, S> {
     fn receive_control(&mut self, delivery: &Delivery<Frame>, out: &mut impl Out<H, S>) {
         let (now, from) = (delivery.time, delivery.from.0);
         match delivery.message {
-            Frame::Pause { class, paused } => {
+            Frame::Control(Control::Pause { class, paused }) => {
                 self.chassis.pause(now, from, (class, paused), out);
                 self.departed(now, out);
             }
-            Frame::LossOfSignal { until, packets } => {
+            Frame::Control(Control::LossOfSignal { until, packets }) => {
+                let until = until.into();
                 self.link_down(now, from, Outage::Disabled { until, packets }, out);
             }
-            Frame::Credits(update, counts) => self.credits(now, from, (update, counts), out),
-            Frame::Packet(_) | Frame::Connect(_) => {}
+            Frame::Control(Control::Credits(update, counts)) => {
+                self.credits(now, from, (update, counts), out);
+            }
+            Frame::Packet(_) | Frame::Control(Control::Connect(_)) => {}
         }
         if let Some(headers) = delivery.body {
             out.free(headers);
@@ -794,9 +876,6 @@ impl<H, S: Program<H>> Pipeline<H, S> {
     }
 
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut impl Out<H, S>) {
-        if port as usize >= self.chassis.ports.len() {
-            return;
-        }
         let freed = self.chassis.link_down(now, port, outage, out);
         self.freed(now, port, freed || outage.drops(now), out);
         let (program, mut asic) = self.parts(now, NOWHERE, out);
@@ -826,7 +905,7 @@ impl<H, S: Program<H>> Pipeline<H, S> {
             return;
         }
         // the last packet may have started just now
-        if !self.chassis.ports[at].arm(now, out) {
+        if !self.chassis.ports[at].call_back(now, out) {
             self.chassis.notify[at] = false;
             let (program, mut asic) = self.parts(now, NOWHERE, out);
             program.port_idle(port, &mut asic);
@@ -837,22 +916,73 @@ impl<H, S: Program<H>> Pipeline<H, S> {
 const NOWHERE: (u32, u8) = (NO_PORT, 0);
 
 impl<H, S: Program<H>> Chassis<H, S> {
+    /// all that a port does in a visit port by port, with what comes in for it. returns when it is
+    /// due after that. `SHARED`: the ports have a buffer in common, which only counts
+    #[inline(always)]
+    fn serve<const SHARED: bool, R, A>(
+        &mut self,
+        port: u32,
+        arrivals: &mut Group<Frame>,
+        until: Time,
+        out: &mut OutboxOf<H, S, R, A>,
+    ) -> Time {
+        let at = &mut self.ports[port as usize];
+        if arrivals.is_empty() && at.due() > until {
+            return at.due();
+        }
+        let alone = Alone::<SHARED, H, S, R, A> {
+            lane: Lane {
+                port,
+                state: &mut self.egress[port as usize],
+                most: at.queue_length(),
+                shared: self.buffer.as_deref_mut().filter(|_| SHARED),
+                out,
+            },
+            at,
+            onward: &mut self.onward,
+        };
+        alone.visit(arrivals, until, &mut self.room)
+    }
+
+    /// reads something of all that the ports are going to need. in a large network that is out of
+    /// the cache, and comes from memory all at once if a visit asks for all before it needs the
+    /// first
+    #[inline(never)]
+    fn touch(&self) {
+        let queued: u64 = self.ports.iter().map(Port::queue_length).sum();
+        let waits = self.ports.iter().filter(|port| port.queue_length() > 0);
+        std::hint::black_box((queued, waits.map(Port::touch).sum::<u64>()));
+    }
+
+    /// packets that no port gets: without a route, or with a TTL that is used up
+    fn drop_astray<R, A>(&mut self, arrivals: &mut Group<Frame>, out: &mut OutboxOf<H, S, R, A>) {
+        for delivery in arrivals.iter() {
+            if let Some(headers) = delivery.body {
+                out.bodies.take(headers);
+            }
+            if let Frame::Packet(packet) = &delivery.message {
+                out.record(delivery.time, 0, || Record::Loss(astray(packet)));
+            }
+        }
+    }
+
     /// sends `packet` on as a switch without a program does
     #[inline(always)]
     fn forward(
         &mut self,
         now: Time,
         from: (u32, u8),
-        (mut packet, headers): (Packet<()>, Slot),
+        (mut packet, headers): (Descriptor, Slot),
         out: &mut impl Out<H, S>,
     ) {
-        match self.route(from.0, &mut packet) {
+        let ends = (packet.src(), packet.dst());
+        match self.route(from.0, ends, packet.entropy()) {
             Some(port) => {
                 self.enqueue(now, (from, port, u64::MAX), (&packet, headers), out);
             }
             None => {
                 out.free(headers);
-                out.lost(now, || astray(&packet));
+                out.lost(now, || Loss::Unroutable { dst: ends.1 });
             }
         }
     }
@@ -862,20 +992,21 @@ impl<H, S: Program<H>> Chassis<H, S> {
         let Frame::Packet(mut packet) = delivery.message else {
             return false;
         };
-        if packet.expires() {
+        if !packet.goes_on() {
             return false;
         }
         let mut turn = self.turns[delivery.from.0 as usize];
-        let toward = self.routes.after(&mut packet, &mut turn);
+        let ends = (packet.src(), packet.dst());
+        let toward = self.routes.after(ends, packet.entropy(), &mut turn);
         toward.is_some_and(|port| (port as usize) < self.ports.len() && has(ports, port))
     }
 
     /// the port a packet that came in at port `from` leaves at
     #[inline(always)]
-    fn route<C>(&mut self, from: u32, packet: &mut Packet<C>) -> Option<u32> {
+    fn route(&mut self, from: u32, ends: (Address, Address), entropy: &mut u32) -> Option<u32> {
         let own = self.turns.len() - 1;
         let turn = &mut self.turns[(from as usize).min(own)];
-        let toward = self.routes.after(packet, turn);
+        let toward = self.routes.after(ends, entropy, turn);
         toward.filter(|port| (*port as usize) < self.ports.len())
     }
 
@@ -886,7 +1017,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         &mut self,
         now: Time,
         (from, to, threshold): ((u32, u8), u32, u64),
-        (packet, headers): (&Packet<()>, Slot),
+        (packet, headers): (&Descriptor, Slot),
         out: &mut impl Out<H, S>,
     ) -> Admission {
         let port = &mut self.ports[to as usize];
@@ -896,7 +1027,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
             departed: &mut self.departed,
             out,
         };
-        let Packet { class, bytes, .. } = *packet;
+        let (class, bytes) = (packet.class(), packet.bytes());
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
         let Some(shared) = &mut self.buffer else {
@@ -932,7 +1063,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
     ) {
         let programs = self.paused.get(port as usize).copied().unwrap_or(0);
         if programs >> class & 1 == 0 {
-            let pause = Frame::Pause { class, paused };
+            let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
     }
@@ -951,7 +1082,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
         *programs = *programs & !(1 << class) | u32::from(paused) << class;
         let shared = self.buffer.as_ref();
         if !shared.is_some_and(|shared| shared.pauses(port, class)) {
-            let pause = Frame::Pause { class, paused };
+            let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
     }
@@ -972,7 +1103,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
             port.pause(now, class, paused, wire)
         });
         if self.notify[port as usize] {
-            self.ports[port as usize].arm(now, out);
+            self.ports[port as usize].call_back(now, out);
         }
     }
 
@@ -1141,8 +1272,8 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
     #[inline(always)]
     fn departs(
         &mut self,
-        hop: impl FnOnce(&Packet<()>) -> Hop,
-        packet: &Packet<()>,
+        hop: impl FnOnce(&Descriptor) -> Hop,
+        packet: &Descriptor,
         headers: Slot,
     ) {
         if !S::DEPARTURES && !S::DEPARTS {
@@ -1162,7 +1293,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
 impl<H, S: Program<H>, O: Out<H, S>> Below<'_, H, S, O> {
     #[inline(always)]
     fn enqueue(&mut self, way: ((u32, u8), u32, u64), packet: PacketOf<H, S>) -> Admission {
-        let (packet, headers) = packet.take();
+        let (packet, headers) = packet.split();
         let headers = self.out.headers().put(headers);
         (self.chassis).enqueue(self.now, way, (&packet, headers), self.out)
     }
@@ -1179,10 +1310,10 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     fn next_hops(&self, dst: Address) -> &[u32] {
         let chassis = &self.chassis;
-        if dst.switch != chassis.number {
-            return chassis.routes.next_hops(dst.switch);
+        if dst.switch() != chassis.number {
+            return chassis.routes.next_hops(dst.switch());
         }
-        let port = dst.port as usize;
+        let port = dst.port() as usize;
         chassis.here.get(port..=port).unwrap_or(&[])
     }
 
@@ -1206,11 +1337,12 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
 
     #[inline(always)]
     fn route(&mut self, packet: &mut PacketOf<H, S>) -> Option<u32> {
-        self.chassis.route(self.from.0, packet)
+        let ends = (packet.src, packet.dst);
+        (self.chassis).route(self.from.0, ends, &mut packet.entropy)
     }
 
     fn unroutable(&mut self, packet: PacketOf<H, S>) {
-        self.out.lost(self.now, || astray(&packet));
+        (self.out).lost(self.now, || Loss::Unroutable { dst: packet.dst });
     }
 
     fn drop(&mut self, packet: PacketOf<H, S>) {
@@ -1250,10 +1382,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     }
 
     fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
-        let here = Address {
-            switch: self.chassis.number,
-            port,
-        };
+        let here = Address::new(self.chassis.number, port);
         let packet = Packet {
             class,
             ..Packet::new(here, here, bytes, Headers::Message(message))
@@ -1264,7 +1393,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     fn connect(&mut self, port: u32, connections: Connections) {
         let port = &mut self.chassis.ports[port as usize];
         if port.is_up(self.now) {
-            let command = Frame::Connect(connections.len() as u32);
+            let command = Control::Connect(connections.len() as u32);
             let connections = self.out.headers().put(Headers::Connect(connections));
             port.control(self.now, command, Some(connections), self.out);
         }
@@ -1273,7 +1402,7 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
     fn notify_idle(&mut self, port: u32) {
         let chassis = &mut self.chassis;
         chassis.notify[port as usize] = true;
-        chassis.ports[port as usize].arm(self.now, self.out);
+        chassis.ports[port as usize].call_back(self.now, self.out);
     }
 
     fn timer(&mut self, delay: Duration, timer: S::Timer) {

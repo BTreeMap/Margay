@@ -1,6 +1,6 @@
-//! hash of the events each node receives, in order. equal checksums: equal sequences,
-//! unless 64 bits collide by chance. not for security: who chooses the events can make
-//! two runs agree
+//! hash of the inputs and messages that each node gets, in order. timers and records are not in it.
+//! equal checksums: equal sequences, unless 64 bits collide by chance. not for security: who
+//! chooses the messages can make two runs agree
 
 use super::inbox::Delivery;
 use super::store::Store;

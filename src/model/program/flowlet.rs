@@ -41,7 +41,7 @@ impl FlowletTable {
         if self.table.is_empty() {
             self.table = vec![None; self.size];
         }
-        let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
+        let address = |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
         let (src, dst) = (address(packet.src), address(packet.dst));
         let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
         let entry = &mut self.table[hash as usize & (self.size - 1)];

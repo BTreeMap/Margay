@@ -4,6 +4,7 @@ pub mod app;
 mod both;
 mod buffer;
 mod cbfc;
+mod cuts;
 pub mod dcpim;
 mod directory;
 pub mod expresspass;
@@ -18,6 +19,7 @@ mod network;
 mod ocs;
 pub mod open_loop;
 mod packet;
+mod peers;
 pub mod phost;
 mod port;
 pub mod presets;
@@ -54,7 +56,7 @@ pub use ndp::Ndp;
 pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
 pub use ocs::{Circuit, CircuitSchedule, Fiber, Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Frame, Headers, Packet, Trim};
+pub use packet::{Address, Control, Descriptor, Ecn, Frame, Halves, Headers, Packet, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
@@ -72,7 +74,7 @@ pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
-use crate::kernel::{Effects, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
+use crate::kernel::{Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
 use program::HeadersOf;
 use std::convert::Infallible;
 
@@ -107,7 +109,7 @@ pub enum Loss {
     },
     /// queue full: forwarded without its payload
     Trimmed { dst: Address, src: Address },
-    /// on a link, as its `LossModel` says
+    /// on a link, as its `LossModel` says, or because its cable was cut meanwhile
     Corrupted {
         dst: Address,
         src: Address,
@@ -123,6 +125,16 @@ pub enum Loss {
     Unroutable { dst: Address },
     /// at a switch, as `Packet::ttl` says
     TtlExceeded { dst: Address, src: Address },
+}
+
+impl Loss {
+    fn corrupted(packet: &packet::Descriptor) -> Loss {
+        Loss::Corrupted {
+            dst: packet.dst(),
+            src: packet.src(),
+            bytes: packet.bytes(),
+        }
+    }
 }
 
 /// `R` and `A`: the records of the transport and of the application at a host. `S`: of the
@@ -151,9 +163,18 @@ trait Wire {
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
     fn free(&mut self, headers: Slot);
+    /// `departs`, or `waits` and `leaves`, do something
+    const DEPARTS: bool = false;
+    const SHARES: bool = false;
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce(&Packet<()>) -> Hop, _: &Packet<()>, _headers: Slot) {}
+    fn departs(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
+    /// in `Port::sweep`, a packet of `class` that came in over an edge waits now, and one leaves
+    /// a queue: bytes in all queues of the port before and after
+    #[inline(always)]
+    fn waits(&mut self, _: (Time, InEdge), _class: u8, _queued: (u64, u64)) {}
+    #[inline(always)]
+    fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }
 
 /// a timer of a node that has ports
@@ -267,10 +288,13 @@ where
         }
     }
 
-    fn part(&self, input: &Self::Input) -> u32 {
+    fn part(&self, input: &Self::Input) -> Option<u32> {
+        let cut = |outage: &Outage| matches!(outage, Outage::CableCut { .. });
         match (self, input) {
-            (Device::Switch(switch), Input::LinkDown { port, .. }) => switch.part(*port),
-            _ => 0,
+            // one part sends over the cable and another hears what comes in
+            (Device::Switch(_), Input::LinkDown { outage, .. }) if cut(outage) => None,
+            (Device::Switch(switch), Input::LinkDown { port, .. }) => Some(switch.part(*port)),
+            _ => Some(0),
         }
     }
 }

@@ -146,8 +146,8 @@ impl Conga {
     /// sends a packet from a host here to another leaf
     fn depart<H, X: Asic<H, Conga>>(&mut self, mut packet: PacketOf<H, Conga>, asic: &mut X) {
         let (now, dst) = (asic.now(), packet.dst);
-        let feedback = self.feedback(dst.switch, now);
-        let (age, to) = (self.config.age, self.to.get(&dst.switch));
+        let feedback = self.feedback(dst.switch(), now);
+        let (age, to) = (self.config.age, self.to.get(&dst.switch()));
         let port = self.flowlets.port(&packet, asic, |asic, before| {
             let load = |port: u32| {
                 let speed = asic.ports()[port as usize].speed();
@@ -199,7 +199,7 @@ impl<H> Program<H> for Conga {
     }
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let (src, dst) = (packet.src.switch, packet.dst.switch);
+        let (src, dst) = (packet.src.switch(), packet.dst.switch());
         let header = packet.header.transport().and_then(|(_, shim)| *shim);
         match header {
             None if dst != asic.switch() && !asic.next_hops(packet.dst).is_empty() => {

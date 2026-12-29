@@ -13,8 +13,11 @@ use std::collections::VecDeque;
 const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
 
 // picoseconds. a packet's first bit to its last, then to where the next may start
-const SENT: u64 = HOST.speed.byte().as_ps() * (HOST.preamble + PAYLOAD + HEADER) as u64;
-const SLOT: u64 = SENT + HOST.speed.byte().as_ps() * HOST.ifg as u64;
+const SENT: u64 = HOST
+    .speed
+    .time((HOST.preamble + PAYLOAD + HEADER) as u64)
+    .as_ps();
+const SLOT: u64 = SENT + HOST.speed.time(HOST.ifg as u64).as_ps();
 // last bit sent to queued at the far end
 const TO_HOST: u64 = fabric::TO_HOST.delay.as_ps();
 const FROM_HOST: u64 = HOST.delay.as_ps() + LATENCY.as_ps();

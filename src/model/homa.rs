@@ -539,7 +539,7 @@ mod tests {
         for _ in 0..500 {
             let size = 1 + dice.below(60);
             let mut message = Receiving {
-                from: Address { switch: 0, port: 0 },
+                from: Address::new(0, 0),
                 size,
                 until: 0,
                 beyond: BTreeMap::new(),

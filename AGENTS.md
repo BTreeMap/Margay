@@ -33,14 +33,14 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 - Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
-- `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
+- `src/kernel/bounds.rs` and `src/model/port/short.rs` are proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
 
 ## 3. No slower
 
 - Shared machine lies. Two builds: in turn, median (`benches/turns.sh`), or instructions (`benches/count.sh`).
 - Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
 - Kernel hands a node all that is due up to some time. Use it: one port after the other, state in cache once for all its packets. Skip what cannot matter in this visit, and prove by a bound that it cannot.
-- Frame is 32 bytes and copied, headers stay where they are. Hop reads no header unless a program asks.
+- Frame is 20 bytes and copied, message with time and edge 32, headers stay where they are. Hop reads no header unless a program asks.
 
 ## 4. Words
 

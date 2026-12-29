@@ -3,7 +3,7 @@
 //! simplified: every packet has the same preamble and IFG, where real ports align packets to
 //! 8 bytes and let the IFG vary around 12
 
-use super::packet::{Ecn, Frame, Packet, Trim};
+use super::packet::{Control, Descriptor, Ecn, Frame, Trim};
 use super::program::Hop;
 use super::random::Random;
 use super::scheduler::{Scheduler, Shaper};
@@ -11,11 +11,19 @@ use super::{Loss, Wire};
 use crate::kernel::{Duration, OutEdge, Slot, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
+use std::sync::Arc;
+
+mod calm;
+mod short;
+mod sweep;
+
+use sweep::Serialization;
+pub(super) use sweep::{NO_PACKET, Room, note};
 
 /// a packet at a switch or in a queue, and where its headers are in the store of the run
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Queued {
-    pub(super) packet: Packet<()>,
+    pub(super) packet: Descriptor,
     pub(super) headers: Slot,
 }
 
@@ -24,48 +32,61 @@ pub const fn cable(metres: u64) -> Duration {
     Duration::from_ns(5).times(metres)
 }
 
-/// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
+/// link speed. kept as the time of 8 bytes, which is a whole number of picoseconds at 3.2 Tb/s
+/// too, where one byte takes 2.5
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Speed(Duration);
 
 impl Speed {
-    /// panics unless a byte takes whole picoseconds: `gbps` must divide 8,000
+    /// panics unless 8 bytes take whole picoseconds: `gbps` must divide 64,000
     pub const fn gbps(gbps: u64) -> Speed {
-        assert!(
-            gbps > 0 && 8_000 % gbps == 0,
-            "a byte must take whole picoseconds"
-        );
-        Speed(Duration::from_ps(8_000 / gbps))
+        Speed::of(64_000, gbps)
     }
 
-    /// panics unless a byte takes whole picoseconds: `mbps` must divide 8,000,000
+    /// panics unless 8 bytes take whole picoseconds: `mbps` must divide 64,000,000
     pub const fn mbps(mbps: u64) -> Speed {
-        assert!(
-            mbps > 0 && 8_000_000 % mbps == 0,
-            "a byte must take whole picoseconds"
-        );
-        Speed(Duration::from_ps(8_000_000 / mbps))
+        Speed::of(64_000_000, mbps)
     }
 
-    /// for a speed that is no whole number of Mb/s, or at which a byte takes no whole
-    /// number of picoseconds: the caller rounds
+    const fn of(slowest: u64, times: u64) -> Speed {
+        assert!(
+            times > 0 && slowest.is_multiple_of(times),
+            "8 bytes must take whole picoseconds"
+        );
+        Speed(Duration::from_ps(slowest / times))
+    }
+
+    /// for a speed that is no whole number of Mb/s, or at which 8 bytes take no whole number of
+    /// picoseconds: the caller rounds
     pub const fn per_byte(time: Duration) -> Speed {
+        Speed(time.times(8))
+    }
+
+    pub(super) const fn per_8_bytes(time: Duration) -> Speed {
         Speed(time)
     }
 
-    /// serialization delay of one byte
-    pub const fn byte(self) -> Duration {
-        self.0
+    /// of `links` like this together. panics as `gbps` does
+    pub const fn times(self, links: u64) -> Speed {
+        Speed::of(self.0.as_ps(), links)
     }
 
-    /// serialization delay of `bytes`
+    /// serialization delay of `bytes`, down to a whole picosecond
+    #[inline(always)]
     pub const fn time(self, bytes: u64) -> Duration {
-        self.0.times(bytes)
+        let ps = self.0.as_ps() as u128 * bytes as u128 / 8;
+        assert!(ps <= u64::MAX as u128, "a time below 2^64 ps");
+        Duration::from_ps(ps as u64)
+    }
+
+    /// whole bytes sent in `time`. of a round-trip time, the bandwidth-delay product
+    pub const fn bytes(self, time: Duration) -> u64 {
+        (time.as_ps() as u128 * 8 / self.0.as_ps() as u128) as u64
     }
 }
 
 /// one direction of a link
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Link {
     pub speed: Speed,
     /// bytes before each packet: 8 in Ethernet
@@ -88,6 +109,11 @@ impl Link {
             delay,
             loss: LossModel::None,
         }
+    }
+
+    /// what a packet of `bytes` takes from its first bit to its last
+    fn wire(&self, bytes: u32) -> Duration {
+        self.speed.time((self.preamble + bytes).into())
     }
 }
 
@@ -129,7 +155,7 @@ impl From<Link> for [Link; 2] {
 }
 
 /// queue of one traffic class at a port
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Queue {
     /// buffer size in bytes. the packet on the wire counts until its last bit has left
     pub size: u64,
@@ -182,7 +208,7 @@ pub enum QueueDiscipline {
 
 /// ECN marking by queue length in bytes: no packet at `kmin` or below, every packet above
 /// `kmax`, and between them with a probability that rises from 0 to `pmax`
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Marking {
     pub kmin: u64,
     pub kmax: u64,
@@ -212,7 +238,7 @@ pub enum MarkAt {
 }
 
 /// packet trimming: a packet that does not fit is cut to its header
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Trimming {
     /// bytes left
     pub bytes: u32,
@@ -252,7 +278,8 @@ pub struct PortCounters {
     pub marked: u64,
     pub trimmed: u64,
     pub dropped: u64,
-    /// packets the link corrupted. with link layer retry they went again
+    /// packets the link corrupted, which link layer retry sends again, and those on it as it was
+    /// cut
     pub corrupted: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -262,7 +289,8 @@ pub struct PortCounters {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Outage {
-    /// a fault: packets are lost. where several overlap, the link is down until all have ended
+    /// a fault: the packet on the cable is lost, and all that waits or comes. where several
+    /// overlap, the link is down until all have ended
     CableCut { until: Time },
     /// a command, or loss of signal. each takes the place of the one before, and one that
     /// ends no later than now ends that. a cable that is cut stays so
@@ -306,23 +334,42 @@ struct Rare {
     scheduler: Option<Scheduler>,
     /// none if the link was never down
     down: Option<Down>,
+    /// packets that were on the cable as it was cut, and the last bit of the latest
+    cut: (u64, Time),
 }
 
-/// one traffic class
-#[derive(Clone)]
-struct Class {
-    packets: VecDeque<Queued>,
-    /// their bytes
-    bytes: u64,
+/// what the ports have in common that are set up alike. read for every packet, it stays in the
+/// cache
+#[derive(PartialEq, Eq, Debug)]
+pub(super) struct Profile {
+    link: Link,
+    /// bytes of a packet the far end waits for before it acts on the packet
+    head: u32,
+    /// what the ifg takes
+    gap: Duration,
+    /// the far end is a host
+    faces_host: bool,
+    classes: Box<[Limits]>,
+    /// each class has one order, and no packet needs a random number to be sent
+    is_plain: bool,
+    wire: Serialization,
+}
+
+/// what a queue does with a packet that finds or leaves so much in it
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Limits {
     /// no packet is marked that finds fewer bytes than this as it is queued, and none that
     /// leaves fewer behind
     unmarked: (u64, u64),
+    /// what a port sends in so many ps, if all of it waits here, marks none and has room
+    calm: u64,
     config: Queue,
 }
 
-impl Class {
-    fn new(config: &Queue) -> Class {
+impl Limits {
+    fn new(config: &Queue, speed: Speed) -> Limits {
         let never = u64::MAX;
+        let calm = (config.marking).map_or(config.size, |marking| marking.kmin.min(config.size));
         let unmarked = config.marking.map_or((never, never), |marking| {
             let above = marking.kmin.saturating_add(1);
             match marking.at {
@@ -332,137 +379,16 @@ impl Class {
                 MarkAt::Port => (0, never),
             }
         });
-        Class {
-            packets: VecDeque::new(),
-            bytes: 0,
+        Limits {
             unmarked,
+            calm: calm.saturating_mul(speed.time(8).as_ps()) / 8,
             config: *config,
         }
     }
 }
 
-/// puts packets on the wire, one at a time. in the order of the fields: what every packet
-/// needs is next to each other
-#[repr(C)]
-#[derive(Clone)]
-struct Transmitter {
-    /// when it may next send: the packet on the wire has left, ifg included, and the
-    /// link is up
-    free_at: Time,
-    /// when the last bit of the packet on the wire leaves, its bytes and its class. it holds
-    /// its place in the class until then
-    until: Time,
-    on_wire: u32,
-    class: u8,
-    /// the far end is a host
-    faces_host: bool,
-    /// of the port
-    number: u32,
-    /// bytes of a packet the far end waits for before it acts on the packet
-    head: u32,
-    /// what the ifg takes
-    gap: Duration,
-    counters: PortCounters,
-    link: Link,
-    random: Random,
-}
-
-#[repr(C)]
-#[derive(Clone)]
-pub struct Port {
-    tx: Transmitter,
-    /// `tx_done` is to be called when `tx` may next send
-    armed: bool,
-    /// bit `c`: class `c` has packets queued
-    waiting: u32,
-    /// bit `c`: class `c` may not send, since the far end has paused it. always set for a
-    /// class with a shaper, of which `scheduler` knows more
-    held: u32,
-    /// bytes queued in all classes
-    queued: u64,
-    queues: Box<[Class]>,
-    rare: Option<Box<Rare>>,
-}
-
-impl Transmitter {
-    /// `behind`: bytes that stay queued
-    #[inline(always)]
-    fn transmit(
-        &mut self,
-        now: Time,
-        (packet, headers): (&Packet<()>, Slot),
-        behind: u64,
-        out: &mut impl Wire,
-    ) {
-        let hop = |packet: &Packet<()>| Hop {
-            now,
-            port: self.number,
-            speed: self.link.speed,
-            class: packet.class,
-            bytes: packet.bytes,
-            trimmed: !matches!(packet.trim, Trim::Never | Trim::Trimmable),
-            queue_length: behind,
-            tx_bytes: self.counters.bytes,
-        };
-        out.departs(hop, packet, headers);
-        let bytes = u64::from(packet.bytes);
-        let (speed, preamble) = (self.link.speed, u64::from(self.link.preamble));
-        let sent = speed.time(preamble + bytes);
-        self.counters.packets += 1;
-        self.counters.bytes += bytes;
-        let (begins, whole) = match self.link.loss {
-            LossModel::None => (now, true),
-            _ => self.is_lossy(now, sent),
-        };
-        self.until = begins + sent;
-        self.free_at = self.until + self.gap;
-        (self.on_wire, self.class) = (packet.bytes, packet.class);
-        // a corrupted packet takes its time on the wire all the same
-        if !whole {
-            out.free(headers);
-            return out.lost(now, || Loss::Corrupted {
-                dst: packet.dst,
-                src: packet.src,
-                bytes: packet.bytes,
-            });
-        }
-        let heard = match packet.bytes > self.head {
-            true => begins + speed.time(preamble + u64::from(self.head)),
-            false => self.until,
-        };
-        let (frame, headers) = (Frame::Packet(*packet), Some(headers));
-        let times = (now, heard + self.link.delay);
-        out.send(times, OutEdge(self.number), &frame, headers);
-    }
-
-    /// on a link that corrupts packets: when this one begins, which takes `sent`, after those
-    /// that a retry repeats. and whether it gets through
-    #[inline(never)]
-    fn is_lossy(&mut self, now: Time, sent: Duration) -> (Time, bool) {
-        let (loss, mut begins) = (self.link.loss, now);
-        if let LossModel::LinkLayerRetry { chance, turnaround } = loss {
-            while self.random.below(1 << 32) < u64::from(chance) {
-                begins = begins + sent + turnaround;
-                self.counters.corrupted += 1;
-            }
-        }
-        let corrupt = loss.corrupts(self.counters.packets, &mut self.random);
-        self.counters.corrupted += u64::from(corrupt);
-        (begins, !corrupt)
-    }
-}
-
-/// of a port at most: `held` has a bit for each
-pub(super) const CLASSES: usize = u32::BITS as usize;
-
-/// bytes of the first packet of a class
-fn first(queues: &[Class]) -> impl Fn(usize) -> Option<u32> {
-    |class| (queues[class].packets.front()).map(|queued| queued.packet.bytes)
-}
-
-impl Port {
-    /// port `number` of its node, sending on the outgoing edge of that number
-    pub fn new(number: u32, link: Link, queues: &[Queue], random: Random) -> Port {
+impl Profile {
+    pub(super) fn new(link: Link, queues: &[Queue]) -> Profile {
         let mut trims = queues.iter().filter_map(|queue| queue.trimming);
         assert!(
             trims.all(|trimming| usize::from(trimming.class) < queues.len()),
@@ -480,62 +406,336 @@ impl Port {
             (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
             "a class with a shaper does not trim"
         );
-        let scheduler = Scheduler::new(queues);
-        let tx = Transmitter {
-            free_at: Time::ZERO,
-            until: Time::ZERO,
-            on_wire: 0,
-            class: 0,
-            faces_host: false,
-            number,
+        Profile {
+            link,
             head: u32::MAX,
             gap: link.speed.time(link.ifg.into()),
-            counters: PortCounters::default(),
-            link,
-            random,
-        };
-        Port {
-            tx,
-            armed: false,
-            waiting: 0,
-            held: scheduler.as_ref().map_or(0, Scheduler::shaped),
-            queued: 0,
-            queues: queues.iter().map(Class::new).collect(),
-            rare: scheduler.map(|scheduler| {
-                Box::new(Rare {
-                    scheduler: Some(scheduler),
-                    down: None,
-                })
-            }),
+            faces_host: false,
+            classes: (queues.iter())
+                .map(|queue| Limits::new(queue, link.speed))
+                .collect(),
+            is_plain: sweep::is_plain(queues, link.loss),
+            wire: Serialization::new(&link, u32::MAX),
         }
+    }
+
+    /// to an end that acts on a packet once `bytes` of it have arrived, as a switch that cuts
+    /// through does. the end must send no faster than it receives
+    pub(super) fn cut_through(self, bytes: u32) -> Profile {
+        Profile {
+            head: bytes,
+            wire: Serialization::new(&self.link, bytes),
+            ..self
+        }
+    }
+
+    /// with a host at the far end
+    pub(super) fn facing_host(self) -> Profile {
+        Profile {
+            faces_host: true,
+            ..self
+        }
+    }
+}
+
+/// those of the ports made last, so that ports alike have one
+#[derive(Default)]
+pub(super) struct Profiles(VecDeque<Arc<Profile>>);
+
+impl Profiles {
+    /// a network has few, unless each link is made up by itself
+    const MOST: usize = 16;
+
+    pub(super) fn of(&mut self, profile: Profile) -> Arc<Profile> {
+        if let Some(same) = self.0.iter().find(|known| ***known == profile) {
+            return same.clone();
+        }
+        let profile = Arc::new(profile);
+        self.0.truncate(Self::MOST - 1);
+        self.0.push_front(profile.clone());
+        profile
+    }
+}
+
+/// the packets of one traffic class that wait
+#[derive(Clone, Default)]
+struct Class {
+    packets: VecDeque<Queued>,
+    bytes: u64,
+}
+
+/// puts packets on the wire, one at a time
+#[repr(C)]
+#[derive(Clone)]
+struct Transmitter {
+    /// when it may next send: the packet on the wire has left, ifg included, and the
+    /// link is up
+    free_at: Time,
+    /// when the last bit of the packet on the wire leaves, its bytes and its class. it holds
+    /// its place in the class until then
+    until: Time,
+    on_wire: u16,
+    class: u8,
+    /// `Port::tx_done` is to be called when it may next send: a packet waits that may go then, or
+    /// `call_back` was asked for
+    armed: bool,
+    /// of the port
+    number: u16,
+    /// what follows `profile` says more, but for the counters
+    is_rare: bool,
+    /// packets put on the wire, and their bytes
+    packets: u64,
+    bytes: u64,
+    profile: Arc<Profile>,
+    /// bytes that go before each packet beside the preamble
+    late: i32,
+    is_wanted: bool,
+    random: Random,
+    marked: u64,
+    trimmed: u64,
+    dropped: u64,
+    corrupted: u64,
+    pauses: u64,
+}
+
+/// what every visit needs of a port is in one line of the cache: up to `Transmitter::profile`
+#[repr(C, align(64))]
+#[derive(Clone)]
+pub struct Port {
+    /// bit `c`: class `c` has packets queued
+    waiting: u32,
+    /// bit `c`: class `c` may not send, since the far end has paused it. always set for a
+    /// class with a shaper, of which `scheduler` knows more
+    held: u32,
+    /// bytes queued in all classes
+    queued: u64,
+    tx: Transmitter,
+    queues: Box<[Class]>,
+    rare: Option<Box<Rare>>,
+    /// of the port at the far end. none for an optical circuit switch, which sees to its fibers
+    /// itself
+    inbound: Option<Arc<Profile>>,
+}
+
+impl Transmitter {
+    /// `behind`: bytes that stay queued
+    #[inline(always)]
+    fn transmit(
+        &mut self,
+        now: Time,
+        (packet, headers): (&Descriptor, Slot),
+        behind: u64,
+        out: &mut impl Wire,
+    ) {
+        let Profile {
+            link, head, gap, ..
+        } = *self.profile;
+        let hop = |packet: &Descriptor| Hop {
+            now,
+            port: self.number.into(),
+            speed: link.speed,
+            class: packet.class(),
+            bytes: packet.bytes(),
+            trimmed: packet.trim().trimmed(),
+            queue_length: behind,
+            tx_bytes: self.bytes,
+        };
+        out.departs(hop, packet, headers);
+        let bytes = u64::from(packet.bytes());
+        let preamble = u64::from(self.preamble());
+        let sent = link.speed.time(preamble + bytes);
+        self.packets += 1;
+        self.bytes += bytes;
+        let (begins, whole) = match link.loss {
+            LossModel::None => (now, true),
+            _ => self.is_lossy(now, sent),
+        };
+        self.until = begins + sent;
+        self.free_at = self.until + gap;
+        (self.on_wire, self.class) = (packet.bytes() as u16, packet.class());
+        // a corrupted packet takes its time on the wire all the same
+        if !whole {
+            out.free(headers);
+            return out.lost(now, || Loss::corrupted(packet));
+        }
+        let heard = match packet.bytes() > head {
+            true => begins + link.speed.time(preamble + u64::from(head)),
+            false => self.until,
+        };
+        let (frame, headers) = (Frame::Packet(*packet), Some(headers));
+        let times = (now, heard + link.delay);
+        out.send(times, OutEdge(self.number.into()), &frame, headers);
+    }
+
+    /// bytes before the next packet
+    #[inline(always)]
+    fn preamble(&self) -> u32 {
+        let preamble = self.profile.link.preamble;
+        match self.is_rare {
+            true => preamble.wrapping_add_signed(self.late),
+            false => preamble,
+        }
+    }
+
+    /// on a link that corrupts packets: when this one begins, which takes `sent`, after those
+    /// that a retry repeats. and whether it gets through
+    #[inline(never)]
+    fn is_lossy(&mut self, now: Time, sent: Duration) -> (Time, bool) {
+        let (loss, mut begins) = (self.profile.link.loss, now);
+        if let LossModel::LinkLayerRetry { chance, turnaround } = loss {
+            while self.random.below(1 << 32) < u64::from(chance) {
+                begins = begins + sent + turnaround;
+                self.corrupted += 1;
+            }
+        }
+        let corrupt = loss.corrupts(self.packets, &mut self.random);
+        self.corrupted += u64::from(corrupt);
+        (begins, !corrupt)
+    }
+}
+
+impl Marking {
+    /// `packet` finds or leaves so many bytes, and is marked if they are enough. whether it is
+    #[inline(never)]
+    fn mark(
+        &self,
+        bytes: u64,
+        packet: &mut Descriptor,
+        profile: &Profile,
+        random: &mut Random,
+    ) -> bool {
+        let here = self.last_hop || !profile.faces_host;
+        let is_marked = here && packet.ecn() == Ecn::Ect && self.marks(bytes, random);
+        if is_marked {
+            packet.mark();
+        }
+        is_marked
+    }
+
+    fn marks(&self, bytes: u64, random: &mut Random) -> bool {
+        let Marking {
+            kmin, kmax, pmax, ..
+        } = *self;
+        // the second number is drawn only below `ALWAYS`: a profile without `pmax` draws
+        // what it drew before there was one
+        let mut ramp = || {
+            random.below(kmax - kmin) < bytes - kmin
+                && (pmax >= Marking::ALWAYS
+                    || random.below(Marking::ALWAYS.into()) < u64::from(pmax))
+        };
+        bytes > kmin && (bytes > kmax || ramp())
+    }
+}
+
+/// of a port at most: `held` has a bit for each
+pub(super) const CLASSES: usize = u32::BITS as usize;
+
+/// bytes of the first packet of a class
+fn first(queues: &[Class]) -> impl Fn(usize) -> Option<u32> {
+    |class| (queues[class].packets.front()).map(|queued| queued.packet.bytes())
+}
+
+impl Port {
+    /// port `number` of its node, sending on the outgoing edge of that number
+    pub(super) fn new(number: u32, profile: Arc<Profile>, random: Random) -> Port {
+        let queues: Vec<_> = profile.classes.iter().map(|class| class.config).collect();
+        let scheduler = Scheduler::new(&queues);
+        let held = scheduler.as_ref().map_or(0, Scheduler::shaped);
+        let rare = scheduler.map(|scheduler| {
+            Box::new(Rare {
+                scheduler: Some(scheduler),
+                down: None,
+                cut: Default::default(),
+            })
+        });
+        Port {
+            waiting: 0,
+            held,
+            queued: 0,
+            tx: Transmitter {
+                free_at: Time::ZERO,
+                until: Time::ZERO,
+                on_wire: 0,
+                class: 0,
+                armed: false,
+                number: u16::try_from(number).expect("65,536 ports of a node at most"),
+                is_rare: rare.is_some(),
+                packets: 0,
+                bytes: 0,
+                profile,
+                late: 0,
+                is_wanted: false,
+                random,
+                marked: 0,
+                trimmed: 0,
+                dropped: 0,
+                corrupted: 0,
+                pauses: 0,
+            },
+            queues: vec![Class::default(); queues.len()].into(),
+            rare,
+            inbound: None,
+        }
+    }
+
+    pub(super) fn profile(&self) -> &Arc<Profile> {
+        &self.tx.profile
+    }
+
+    /// the port at the far end sends as this says
+    pub(super) fn hear(&mut self, inbound: Arc<Profile>) {
+        self.inbound = Some(inbound);
+    }
+
+    /// a packet of `bytes` comes in at `arrival`. when the far end sent its first bit, and its last
+    pub(super) fn sent_to_it(&self, arrival: Time, bytes: u32) -> Option<(Time, Time)> {
+        let Profile { link, head, .. } = self.inbound.as_deref()?;
+        let (heard, whole) = (link.wire(bytes.min(*head)), link.wire(bytes));
+        let last = arrival + (whole - heard);
+        let before = |time: Time, span: Duration| time.as_ps().saturating_sub(span.as_ps());
+        let last = Time::from_ps(before(last, link.delay));
+        Some((Time::from_ps(before(last, whole)), last))
+    }
+
+    /// the cable is cut from `now` to `until`. when a packet that was on it comes in at the latest
+    pub(super) fn heard_by(&self, now: Time, until: Time) -> Option<Time> {
+        let Profile { link, head, .. } = self.inbound.as_deref()?;
+        // one that is sent again on the link may begin at any time before `until`
+        let begins = match link.loss {
+            LossModel::LinkLayerRetry { .. } => until,
+            _ => now,
+        };
+        let takes = link.wire(u32::from(u16::MAX).min(*head)) + link.delay;
+        Some(begins.checked_add(takes).unwrap_or(Time::MAX))
     }
 
     /// whether `ports`, all of one node, have the numbers of their places
     pub(super) fn are_numbered<'a>(mut ports: impl Iterator<Item = &'a Port>) -> bool {
         (0..)
             .zip(&mut ports)
-            .all(|(place, port)| port.tx.number == place)
-    }
-
-    /// the same port to an end that acts on a packet once `bytes` of it have arrived, as a
-    /// switch that cuts through does. the end must send no faster than it receives
-    pub fn cut_through(mut self, bytes: u32) -> Port {
-        self.tx.head = bytes;
-        self
-    }
-
-    /// the same port with a host at the far end
-    pub fn facing_host(mut self) -> Port {
-        self.tx.faces_host = true;
-        self
+            .all(|(place, port)| u32::from(port.tx.number) == place)
     }
 
     fn scheduler(&mut self) -> Option<&mut Scheduler> {
         self.rare.as_mut()?.scheduler.as_mut()
     }
 
+    #[inline(always)]
+    fn rare(&self) -> Option<&Rare> {
+        match self.tx.is_rare {
+            true => self.rare.as_deref(),
+            false => None,
+        }
+    }
+
+    #[inline(always)]
     fn down(&self) -> Option<&Down> {
-        self.rare.as_ref()?.down.as_ref()
+        self.rare()?.down.as_ref()
+    }
+
+    #[inline(always)]
+    fn limits(&self, class: u8) -> &Limits {
+        &self.tx.profile.classes[usize::from(class)]
     }
 
     /// transmits a packet now if the port is idle, else queues, trims or drops it. `limit`:
@@ -544,19 +744,19 @@ impl Port {
     pub(super) fn admit(
         &mut self,
         now: Time,
-        (packet, headers): (&Packet<()>, Slot),
+        (packet, headers): (&Descriptor, Slot),
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let Packet { class, bytes, .. } = *packet;
+        let (class, bytes) = (packet.class(), packet.bytes());
         // checked while the port is idle too: a class it lacks is a mistake in the set-up,
         // and would otherwise show as drops under load
         assert!(
-            usize::from(class) < self.queues.len(),
+            usize::from(class) < self.tx.profile.classes.len(),
             "a packet of a class the port has no queue for"
         );
         if now >= self.tx.free_at
-            && !self.armed
+            && !self.tx.armed
             && (!self.is_held(class) || self.passes(now, usize::from(class), bytes))
         {
             (self.tx).transmit(now, (packet, headers), self.queued, out);
@@ -565,10 +765,10 @@ impl Port {
         if self.down().is_some_and(|down| down.drops(now)) {
             return self.lose(now, (packet, headers), out);
         }
-        let queue = &self.queues[usize::from(class)];
-        let size = queue.config.size.min(limit(class, queue.bytes));
+        let limits = self.limits(class);
+        let size = (limits.config.size).min(limit(class, self.queues[usize::from(class)].bytes));
         let found = self.found(now, class);
-        if found < queue.unmarked.0 && found + u64::from(bytes) <= size {
+        if found < limits.unmarked.0 && found + u64::from(bytes) <= size {
             self.push(now, (packet, headers), out);
             return Admission::Accepted;
         }
@@ -584,7 +784,7 @@ impl Port {
         limit: &impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let Packet { class, bytes, .. } = arrival.packet;
+        let (class, bytes) = (arrival.packet.class(), arrival.packet.bytes());
         let mut admission = Admission::Accepted;
         if !self.fits(now, (class, bytes), limit) {
             admission = self.make_room(now, &mut arrival, limit, out);
@@ -592,23 +792,32 @@ impl Port {
                 return self.lose(now, (&arrival.packet, arrival.headers), out);
             }
         }
-        let found = self.found(now, arrival.packet.class);
+        let found = self.found(now, arrival.packet.class());
         self.mark(now, MarkAt::Enqueue, found, &mut arrival.packet);
         self.push(now, (&arrival.packet, arrival.headers), out);
         admission
     }
 
     #[inline(always)]
-    fn push(&mut self, now: Time, (packet, headers): (&Packet<()>, Slot), out: &mut impl Wire) {
-        let Packet { class, bytes, .. } = *packet;
+    fn push(&mut self, now: Time, (packet, headers): (&Descriptor, Slot), out: &mut impl Wire) {
+        let (class, bytes) = (packet.class(), packet.bytes());
         let queue = &mut self.queues[usize::from(class)];
         let packet = *packet;
         queue.packets.push_back(Queued { packet, headers });
         queue.bytes += u64::from(bytes);
         self.queued += u64::from(bytes);
         self.waiting |= 1 << class;
-        if !self.arm(now, out) {
+        if self.has_next() && !self.arm(now, out) {
             self.wait(now, out);
+        }
+    }
+
+    /// a packet waits that may go when the wire is free, or that may have to wait for its shaper
+    #[inline(always)]
+    fn has_next(&self) -> bool {
+        match self.rare() {
+            Some(rare) if rare.scheduler.is_some() => self.queued > 0,
+            _ => self.waiting & !self.held != 0,
         }
     }
 
@@ -622,14 +831,13 @@ impl Port {
         limit: &impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let Packet {
-            class, bytes, rank, ..
-        } = arrival.packet;
-        let queue = &self.queues[usize::from(class)];
-        if queue.config.discipline == QueueDiscipline::Pfabric {
+        let (class, bytes) = (arrival.packet.class(), arrival.packet.bytes());
+        let rank = arrival.packet.rank();
+        let config = self.limits(class).config;
+        if config.discipline == QueueDiscipline::Pfabric {
             loop {
                 let queue = &self.queues[usize::from(class)].packets;
-                let ranks = queue.iter().map(|queued| queued.packet.rank).enumerate();
+                let ranks = queue.iter().map(|queued| queued.packet.rank()).enumerate();
                 match ranks.max_by_key(|(_, rank)| *rank) {
                     Some((last, greatest)) if greatest > rank => {
                         let evicted = self.remove(class, last);
@@ -642,45 +850,40 @@ impl Port {
                 }
             }
         }
-        let Some(trimming) = queue.config.trimming else {
+        let Some(trimming) = config.trimming else {
             return Admission::Dropped;
         };
-        if arrival.packet.trim != Trim::Trimmable {
+        if arrival.packet.trim() != Trim::Trimmable {
             return Admission::Dropped;
         }
         let mut admission = Admission::Trimmed;
-        let fits_in_place =
-            |newest: &Queued| newest.packet.trim == Trim::Trimmable && newest.packet.bytes >= bytes;
+        let fits_in_place = |newest: &Queued| {
+            newest.packet.trim() == Trim::Trimmable && newest.packet.bytes() >= bytes
+        };
         if trimming.newest
             && self.tx.random.below(2) == 0
             && let queue = &mut self.queues[usize::from(class)]
             && let Some(newest) = queue.packets.back_mut()
             && fits_in_place(newest)
         {
-            let shorter = u64::from(newest.packet.bytes - bytes);
+            let shorter = u64::from(newest.packet.bytes() - bytes);
             queue.bytes -= shorter;
             self.queued -= shorter;
             std::mem::swap(arrival, newest);
             admission = Admission::Accepted;
         }
-        let packet = &mut arrival.packet;
-        packet.bytes = packet.bytes.min(trimming.bytes);
-        packet.class = trimming.class;
-        packet.trim = match trimming.last_hop && self.tx.faces_host {
+        let trim = match trimming.last_hop && self.tx.profile.faces_host {
             true => Trim::TrimmedLastHop,
             false => Trim::Trimmed,
         };
-        let Packet {
-            class,
-            bytes,
-            dst,
-            src,
-            ..
-        } = arrival.packet;
+        let packet = &mut arrival.packet;
+        packet.cut(trimming.bytes, trimming.class, trim);
+        let (class, bytes) = (packet.class(), packet.bytes());
+        let (dst, src) = (packet.dst(), packet.src());
         if !self.fits(now, (class, bytes), limit) {
             return Admission::Dropped;
         }
-        self.tx.counters.trimmed += 1;
+        self.tx.trimmed += 1;
         out.lost(now, || Loss::Trimmed { dst, src });
         admission
     }
@@ -694,7 +897,7 @@ impl Port {
             at => queue.packets.remove(at),
         };
         let queued = queued.expect("a packet that was found");
-        let bytes = u64::from(queued.packet.bytes);
+        let bytes = u64::from(queued.packet.bytes());
         queue.bytes -= bytes;
         self.queued -= bytes;
         self.waiting &= !(u32::from(queue.packets.is_empty()) << class);
@@ -706,12 +909,15 @@ impl Port {
     #[inline(always)]
     pub(super) fn tx_done(&mut self, now: Time, out: &mut impl Wire) -> bool {
         if now < self.tx.free_at {
-            if self.queue_length() > 0 {
+            if self.has_next() {
                 self.arm(now, out);
             }
             return false;
         }
-        self.armed = false;
+        self.tx.armed = false;
+        if self.tx.is_rare {
+            self.tx.is_wanted = false;
+        }
         self.serve(now, out);
         true
     }
@@ -721,7 +927,7 @@ impl Port {
     #[inline(always)]
     fn serve(&mut self, now: Time, out: &mut impl Wire) {
         let ready = self.waiting & !self.held;
-        let class = match self.rare {
+        let class = match self.rare() {
             None if ready == 0 => return,
             None => ready.trailing_zeros() as u8,
             Some(_) => match self.pick(now) {
@@ -729,11 +935,12 @@ impl Port {
                 None => return self.wait(now, out),
             },
         };
+        let limits = &self.tx.profile.classes[usize::from(class)];
         let queue = &mut self.queues[usize::from(class)];
-        if queue.config.discipline == QueueDiscipline::Fifo
+        if limits.config.discipline == QueueDiscipline::Fifo
             && let Some(first) = queue.packets.front()
-            && let bytes = u64::from(first.packet.bytes)
-            && queue.bytes - bytes < queue.unmarked.1
+            && let bytes = u64::from(first.packet.bytes())
+            && queue.bytes - bytes < limits.unmarked.1
         {
             // where it is: a copy that is looked at is made field by field
             queue.bytes -= bytes;
@@ -748,7 +955,7 @@ impl Port {
         } else {
             self.serve_with_care(now, class, out);
         }
-        if self.queued > 0 {
+        if self.has_next() {
             self.arm(now, out);
         }
     }
@@ -756,7 +963,7 @@ impl Port {
     /// where a queue may mark, or is by rank
     fn serve_with_care(&mut self, now: Time, class: u8, out: &mut impl Wire) {
         let queue = &self.queues[usize::from(class)];
-        let next = match queue.config.discipline {
+        let next = match self.limits(class).config.discipline {
             QueueDiscipline::Fifo => 0,
             QueueDiscipline::Pfabric => first_of_least_rank(&queue.packets),
         };
@@ -791,11 +998,12 @@ impl Port {
     /// one. the port is idle
     #[inline(always)]
     fn wait<W: Wire>(&mut self, now: Time, out: &mut W) {
-        if let Some(rare) = &mut self.rare
+        if self.tx.is_rare
+            && let Some(rare) = &mut self.rare
             && let Some(scheduler) = &mut rare.scheduler
             && let Some(at) = scheduler.wait(now, W::TIMERS, first(&self.queues))
         {
-            out.wake((now, at), self.tx.number);
+            out.wake((now, at), self.tx.number.into());
         }
     }
 
@@ -803,8 +1011,8 @@ impl Port {
     /// may be paused meanwhile. `Time::MAX`: nothing is queued, or the link is down for good
     #[inline(always)]
     pub(super) fn due(&self) -> Time {
-        match &self.rare {
-            _ if self.armed => self.tx.free_at,
+        match self.rare() {
+            _ if self.tx.armed => self.tx.free_at,
             None => Time::MAX,
             Some(rare) => (rare.scheduler.as_ref())
                 .and_then(|scheduler| scheduler.next(first(&self.queues)))
@@ -813,13 +1021,20 @@ impl Port {
     }
 
     /// the far end pauses `class`, or lets it go on. the packet on the wire goes on
-    pub(super) fn pause(&mut self, now: Time, class: u8, paused: bool, out: &mut impl Wire) {
+    pub(super) fn pause<W: Wire>(&mut self, now: Time, class: u8, paused: bool, out: &mut W) {
         self.hold(class, paused);
         if paused {
-            self.tx.counters.pauses += 1;
+            self.tx.pauses += 1;
+            self.disarm::<W>();
         } else {
             self.resume(now, out);
         }
+    }
+
+    /// `due` is not to say that there is something to do where nothing is left that may go. a
+    /// timer that is set goes off all the same
+    fn disarm<W: Wire>(&mut self) {
+        self.tx.armed &= W::TIMERS || self.tx.is_wanted || self.has_next();
     }
 
     /// keeps `class` from sending, or no longer. `resume` follows
@@ -833,11 +1048,10 @@ impl Port {
 
     /// an idle port sends its next packet, if one may leave. whether it was idle
     pub(super) fn resume(&mut self, now: Time, out: &mut impl Wire) -> bool {
-        let idle = now >= self.tx.free_at && !self.armed;
+        let idle = now >= self.tx.free_at && !self.tx.armed;
         if idle {
             self.serve(now, out);
-        } else if self.queue_length() > 0 {
-            // no timer is set if the packet on the wire left only paused classes behind
+        } else if self.has_next() {
             self.arm(now, out);
         }
         idle
@@ -845,49 +1059,48 @@ impl Port {
 
     /// when the first `bytes` of the packet on the wire have left, or now
     pub(super) fn past_head(&self, now: Time, bytes: u32) -> Time {
-        let behind = self.tx.on_wire - self.tx.on_wire.min(bytes);
-        let rest = self.tx.link.speed.time(behind.into());
+        let behind = u32::from(self.tx.on_wire).saturating_sub(bytes);
+        let rest = self.speed().time(behind.into());
         now.max(Time::from_ps(self.tx.until.as_ps() - rest.as_ps()))
     }
 
     /// a control ordered set of `bytes` takes its time on the wire. whether the packet after
     /// the one on the wire is what waits for it, by `delay_next`
     pub(super) fn takes(&mut self, now: Time, bytes: u32) -> bool {
-        let busy = now < self.tx.free_at || self.armed;
+        let busy = now < self.tx.free_at || self.tx.armed;
         if busy {
             self.delay_next(bytes as i32);
         } else {
-            self.tx.free_at = now + self.tx.link.speed.time(bytes.into());
+            self.tx.free_at = now + self.speed().time(bytes.into());
         }
         busy
     }
 
     /// the next packet begins `bytes` later
     pub(super) fn delay_next(&mut self, bytes: i32) {
-        self.tx.link.preamble = self.tx.link.preamble.wrapping_add_signed(bytes);
+        self.tx.late += bytes;
+        self.tx.is_rare = true;
     }
 
     fn is_held(&self, class: u8) -> bool {
         self.held >> class & 1 != 0
     }
 
-    /// sends `frame` ahead of every packet queued, once the packet on the wire has left.
+    /// sends `control` ahead of every packet queued, once the packet on the wire has left.
     /// simplified: gets through a link that is down. in hardware a pause expires and is sent
     /// again, so none that ends meanwhile holds the far end for good
     pub(super) fn control(
         &mut self,
         now: Time,
-        frame: Frame,
+        control: Control,
         headers: Option<Slot>,
         out: &mut impl Wire,
     ) {
+        let frame = Frame::Control(control);
         let Link {
-            speed,
-            preamble,
-            ifg,
-            delay,
-            ..
-        } = self.tx.link;
+            speed, ifg, delay, ..
+        } = self.tx.profile.link;
+        let preamble = self.tx.preamble();
         let down = self.rare.as_mut().and_then(|rare| rare.down.as_mut());
         let down = down.filter(|down| now < down.until());
         let wire = down.as_ref().map_or(self.tx.free_at, |down| down.wire);
@@ -898,40 +1111,63 @@ impl Port {
         }
         if wire > self.tx.free_at {
             self.tx.free_at = wire;
-            if self.armed {
+            if self.tx.armed {
                 // `tx_done` ignores the timer that is set, which now comes too early
                 self.wake(now, out);
             }
         }
         out.send(
             (now, sent + delay),
-            OutEdge(self.tx.number),
+            OutEdge(self.tx.number.into()),
             &frame,
             headers,
         );
     }
 
     /// asks for `Timer::TxDone` when the port may next send. false if it may now
-    pub(super) fn arm(&mut self, now: Time, out: &mut impl Wire) -> bool {
-        if !self.armed && self.tx.free_at > now {
-            self.armed = true;
+    #[inline(always)]
+    fn arm(&mut self, now: Time, out: &mut impl Wire) -> bool {
+        if !self.tx.armed && self.tx.free_at > now {
+            self.tx.armed = true;
             self.wake(now, out);
         }
-        self.armed
+        self.tx.armed
+    }
+
+    /// the same though nothing waits
+    pub(super) fn call_back(&mut self, now: Time, out: &mut impl Wire) -> bool {
+        self.tx.is_rare = true;
+        self.tx.is_wanted = self.arm(now, out);
+        self.tx.is_wanted
     }
 
     /// a link that is down for good says when it comes up again, if it does
     fn wake(&self, now: Time, out: &mut impl Wire) {
         if self.tx.free_at < Time::MAX {
-            out.wake((now, self.tx.free_at), self.tx.number);
+            out.wake((now, self.tx.free_at), self.tx.number.into());
         }
     }
 
-    /// the packet on the wire goes on. true if the port sends from now, as on
-    /// `Timer::TxDone`
-    pub(super) fn link_down(&mut self, now: Time, outage: Outage, out: &mut impl Wire) -> bool {
+    /// the packet on the wire goes on, but for a cable that is cut (`Cuts`). true if the port
+    /// sends from now, as on `Timer::TxDone`
+    pub(super) fn link_down<W: Wire>(&mut self, now: Time, outage: Outage, out: &mut W) -> bool {
         let wire = self.tx.free_at;
+        self.tx.is_rare = true;
         let rare = self.rare.get_or_insert_default();
+        // an optical circuit switch counts what it loses
+        if let (Outage::CableCut { until }, Some(_)) = (outage, &self.inbound)
+            && outage.drops(now)
+        {
+            let (count, latest) = &mut rare.cut;
+            let last = self.tx.until;
+            let takes = self.tx.profile.link.wire(self.tx.on_wire.into());
+            let begins = Time::from_ps(last.as_ps().saturating_sub(takes.as_ps()));
+            // several cuts lose it once
+            if now < last && begins < until && *latest < last {
+                (*count, *latest) = (*count + 1, last);
+                self.tx.corrupted += 1;
+            }
+        }
         let down = rare.down.get_or_insert(Down {
             wire,
             cut: Time::ZERO,
@@ -954,8 +1190,9 @@ impl Port {
                     self.lose(now, (&queued.packet, queued.headers), out);
                 }
             }
+            self.disarm::<W>();
         }
-        if !self.armed || self.tx.free_at == was {
+        if !self.tx.armed || self.tx.free_at == was {
             return false;
         }
         if self.tx.free_at > now {
@@ -971,12 +1208,12 @@ impl Port {
     }
 
     pub fn speed(&self) -> Speed {
-        self.tx.link.speed
+        self.tx.profile.link.speed
     }
 
     /// whether a host is at the far end
     pub fn faces_host(&self) -> bool {
-        self.tx.faces_host
+        self.tx.profile.faces_host
     }
 
     pub(super) fn classes(&self) -> usize {
@@ -987,12 +1224,12 @@ impl Port {
     /// as it came
     pub(super) fn is_fifo(&self, classes: u32) -> bool {
         let among = |class: u8| classes >> class & 1 != 0;
-        (0..).zip(&self.queues).all(|(class, queue)| {
+        (0..).zip(&self.tx.profile.classes).all(|(class, limits)| {
             let Queue {
                 trimming,
                 discipline,
                 ..
-            } = queue.config;
+            } = limits.config;
             let trims = trimming.is_some_and(|to| among(class) || among(to.class));
             !trims && (!among(class) || discipline == QueueDiscipline::Fifo)
         })
@@ -1000,21 +1237,35 @@ impl Port {
 
     /// class and bytes of the packet sent last
     pub(super) fn last_sent(&self) -> (u8, u32) {
-        (self.tx.class, self.tx.on_wire)
+        (self.tx.class, self.tx.on_wire.into())
     }
 
     /// bytes of the packet that `class` sends next, if it is a FIFO
     pub(super) fn next_bytes(&self, class: u8) -> Option<u32> {
         let queue = self.queues.get(usize::from(class))?;
-        queue.packets.front().map(|queued| queued.packet.bytes)
+        queue.packets.front().map(|queued| queued.packet.bytes())
     }
 
     /// packets sent and corrupted on the link, unless it sent them again
     pub(super) fn corrupted_for_good(&self) -> u64 {
-        match self.tx.link.loss {
-            LossModel::LinkLayerRetry { .. } => 0,
-            _ => self.tx.counters.corrupted,
+        match self.tx.profile.link.loss {
+            LossModel::LinkLayerRetry { .. } => self.rare.as_ref().map_or(0, |rare| rare.cut.0),
+            _ => self.tx.corrupted,
         }
+    }
+
+    /// reads something of all that `sweep` needs of the packets that wait
+    pub(super) fn touch(&self) -> u64 {
+        let first = |class: &Class| {
+            class
+                .packets
+                .front()
+                .map_or(0, |first| first.packet.bytes())
+        };
+        self.queues
+            .iter()
+            .map(|class| u64::from(first(class)))
+            .sum()
     }
 
     /// bytes queued, the packet on the wire not counted
@@ -1036,7 +1287,7 @@ impl Port {
 
     /// a packet would go on the wire at once
     pub fn is_idle(&self, now: Time) -> bool {
-        now >= self.tx.free_at && !self.armed
+        now >= self.tx.free_at && !self.tx.armed
     }
 
     /// the far end has paused `class`, or has no credits for it
@@ -1050,7 +1301,25 @@ impl Port {
     }
 
     pub fn counters(&self) -> PortCounters {
-        self.tx.counters
+        let Transmitter {
+            packets,
+            bytes,
+            marked,
+            trimmed,
+            dropped,
+            corrupted,
+            pauses,
+            ..
+        } = self.tx;
+        PortCounters {
+            packets,
+            bytes,
+            marked,
+            trimmed,
+            dropped,
+            corrupted,
+            pauses,
+        }
     }
 
     /// not given the packet: one whose address goes to a call stays in memory, and is
@@ -1058,7 +1327,7 @@ impl Port {
     #[inline(always)]
     fn fits(&self, now: Time, (class, bytes): (u8, u32), limit: &impl Fn(u8, u64) -> u64) -> bool {
         (self.queues.get(usize::from(class))).is_some_and(|queue| {
-            let size = queue.config.size.min(limit(class, queue.bytes));
+            let size = (self.limits(class).config.size).min(limit(class, queue.bytes));
             self.found(now, class) + u64::from(bytes) <= size
         })
     }
@@ -1080,8 +1349,8 @@ impl Port {
     /// marks `packet` if its class marks at this moment and `bytes`, those of its class, or
     /// those of the port are enough
     #[inline(always)]
-    fn mark(&mut self, now: Time, at: MarkAt, bytes: u64, packet: &mut Packet<()>) {
-        let Some(marking) = self.queues[usize::from(packet.class)].config.marking else {
+    fn mark(&mut self, now: Time, at: MarkAt, bytes: u64, packet: &mut Descriptor) {
+        let Some(marking) = self.limits(packet.class()).config.marking else {
             return;
         };
         let bytes = if marking.at == at {
@@ -1096,39 +1365,27 @@ impl Port {
         } else {
             return;
         };
-        let here = marking.last_hop || !self.tx.faces_host;
-        if here && packet.ecn == Ecn::Ect && self.marks(marking, bytes) {
-            packet.ecn = Ecn::Ce;
-            self.tx.counters.marked += 1;
-        }
-    }
-
-    fn marks(&mut self, marking: Marking, bytes: u64) -> bool {
-        let Marking {
-            kmin, kmax, pmax, ..
-        } = marking;
-        // the second number is drawn only below `ALWAYS`: a profile without `pmax` draws
-        // what it drew before there was one
-        let mut ramp = || {
-            self.tx.random.below(kmax - kmin) < bytes - kmin
-                && (pmax >= Marking::ALWAYS
-                    || self.tx.random.below(Marking::ALWAYS.into()) < u64::from(pmax))
-        };
-        bytes > kmin && (bytes > kmax || ramp())
+        let Transmitter {
+            profile,
+            random,
+            marked,
+            ..
+        } = &mut self.tx;
+        *marked += u64::from(marking.mark(bytes, packet, profile, random));
     }
 
     fn lose(
         &mut self,
         now: Time,
-        (packet, headers): (&Packet<()>, Slot),
+        (packet, headers): (&Descriptor, Slot),
         out: &mut impl Wire,
     ) -> Admission {
-        self.tx.counters.dropped += 1;
+        self.tx.dropped += 1;
         out.free(headers);
         out.lost(now, || Loss::Dropped {
-            dst: packet.dst,
-            src: packet.src,
-            bytes: packet.bytes,
+            dst: packet.dst(),
+            src: packet.src(),
+            bytes: packet.bytes(),
         });
         Admission::Dropped
     }
@@ -1136,19 +1393,16 @@ impl Port {
 
 /// place of the first packet of the flow whose packet has the least rank
 fn first_of_least_rank(queue: &VecDeque<Queued>) -> usize {
-    let flow = |queued: &Queued| {
-        let Packet {
-            src, dst, entropy, ..
-        } = queued.packet;
-        (src, dst, entropy)
-    };
+    let flow = |queued: &Queued| queued.packet.flow();
     let least = queue
         .iter()
-        .min_by_key(|queued| queued.packet.rank)
+        .min_by_key(|queued| queued.packet.rank())
         .map(flow);
     let first = queue.iter().position(|queued| Some(flow(queued)) == least);
     first.unwrap_or(0)
 }
+
+const _: () = assert!(std::mem::offset_of!(Port, tx.profile) == 56, "one line");
 
 #[cfg(test)]
 mod tests;

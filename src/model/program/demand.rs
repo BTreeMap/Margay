@@ -270,7 +270,7 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
     }
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let to = packet.dst.switch;
+        let to = packet.dst.switch();
         match &mut self.role {
             Role::Tor(tor) if to != asic.switch() => match self.racks.get(to as usize) {
                 Some(Some(to)) => {

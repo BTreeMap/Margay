@@ -2,7 +2,7 @@
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
 use super::cbfc::CreditUpdate;
-use super::packet::{Frame, Headers};
+use super::packet::{Control, Frame, Headers};
 use super::port::{LossModel, Outage, Speed, WhileDown};
 use super::random::Random;
 use super::{Input, Loss, PortTimer, Wire};
@@ -231,7 +231,7 @@ impl Ocs {
     ) -> Time
     where
         Headers<H, G, M>: Hash,
-        Input<I, J>: Hash,
+        Input<I, J>: Hash + Clone,
         for<'a> Effects<'a, Frame, Headers<H, G, M>, Rotate, R>: Wire,
     {
         let mut circuits = In(&mut self.circuits, PhantomData);
@@ -247,7 +247,7 @@ type OutOf<'a, H, R> = Effects<'a, Frame, H, Rotate, R>;
 impl<H, G, M, I, J, R> Handler for In<'_, Headers<H, G, M>, Input<I, J>, R>
 where
     Headers<H, G, M>: Hash,
-    Input<I, J>: Hash,
+    Input<I, J>: Hash + Clone,
     for<'a> OutOf<'a, Headers<H, G, M>, R>: Wire,
 {
     type Message = Frame;
@@ -259,7 +259,7 @@ where
     fn message(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<Headers<H, G, M>, R>) {
         let (now, port) = (delivery.time, delivery.from.0);
         match (&delivery.message, delivery.body) {
-            (Frame::Connect(_), Some(body)) => {
+            (Frame::Control(Control::Connect(_)), Some(body)) => {
                 if let Headers::Connect(connections) = out.bodies().take(body) {
                     self.0.reconfigure(now, connections.iter().copied(), out);
                 }
@@ -364,7 +364,8 @@ impl Circuits {
                 lit.checked_add(delay - latency + lock)
             };
             let until = port.circuit.and_then(up).unwrap_or(Time::MAX);
-            let gone = Frame::LossOfSignal { until, packets };
+            let until = until.into();
+            let gone = Frame::Control(Control::LossOfSignal { until, packets });
             out.send((now, now + delay), OutEdge(number), &gone, None);
         }
     }
@@ -467,7 +468,7 @@ impl Circuits {
                 let Frame::Packet(packet) = frame else {
                     return;
                 };
-                let (dst, src, bytes) = (packet.dst, packet.src, packet.bytes);
+                let (dst, src, bytes) = (packet.dst(), packet.src(), packet.bytes());
                 self.counters.no_circuit += u64::from(!corrupted);
                 out.lost(now, || match corrupted {
                     true => Loss::Corrupted { dst, src, bytes },
@@ -512,9 +513,10 @@ mod tests {
             frame: &Frame,
             _: Option<Slot>,
         ) {
-            let Frame::LossOfSignal { until, .. } = *frame else {
+            let Frame::Control(Control::LossOfSignal { until, .. }) = *frame else {
                 panic!("{frame:?}");
             };
+            let until = Time::from(until);
             let delay = (arrival - now).as_ps() / 1_000;
             self.0.push((edge.0, delay, until.as_ps() / 1_000));
         }

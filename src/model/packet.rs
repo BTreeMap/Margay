@@ -3,14 +3,47 @@
 use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
 use crate::kernel::Time;
+use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
-/// a host, by the switch port it attaches to
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Address {
-    pub switch: u32,
-    pub port: u32,
+/// a host, by the switch port it attaches to. the switch in the upper half
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address(u32);
+
+impl Address {
+    /// panics for a switch or a port above 65,535. a `Network` has none
+    pub const fn new(switch: u32, port: u32) -> Address {
+        assert!(switch | port <= 0xffff, "65,536 of them at most");
+        Address(switch << 16 | port)
+    }
+
+    #[inline(always)]
+    pub const fn switch(self) -> u32 {
+        self.0 >> 16
+    }
+
+    #[inline(always)]
+    pub const fn port(self) -> u32 {
+        self.0 & 0xffff
+    }
+}
+
+impl Hash for Address {
+    fn hash<S: Hasher>(&self, state: &mut S) {
+        (self.switch(), self.port()).hash(state);
+    }
+}
+
+impl fmt::Debug for Address {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (switch, port) = (self.switch(), self.port());
+        f.debug_struct("Address")
+            .field("switch", &switch)
+            .field("port", &port)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -51,9 +84,162 @@ pub struct Packet<H> {
     pub class: u8,
     pub ecn: Ecn,
     pub trim: Trim,
-    /// each switch takes 1 off, and drops the packet if that leaves 0. 0 stands for 256
+    /// 127 at most. each switch takes 1 off, and drops the packet if that leaves 0
     pub ttl: u8,
     pub header: H,
+}
+
+/// a packet as links and queues have it: 20 bytes, beside a slot for its headers. that of a
+/// message with its time is then half a line of the cache
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Descriptor {
+    dst: Address,
+    src: Address,
+    entropy: u32,
+    rank: u32,
+    bytes: u16,
+    state: State,
+}
+
+/// from the lowest bit on: 5 for the class, 2 for ECN, 2 for trimming, and 7 for the TTL,
+/// which is not 0
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct State(NonZeroU16);
+
+const ECN: u32 = 5;
+const TRIM: u32 = 7;
+const TTL: u32 = 9;
+
+impl State {
+    /// none if something does not fit
+    fn new(class: u8, ecn: Ecn, trim: Trim, ttl: u8) -> Option<State> {
+        let state =
+            u16::from(class) | (ecn as u16) << ECN | (trim as u16) << TRIM | u16::from(ttl) << TTL;
+        let fits = class < 1 << ECN && ttl > 0 && ttl < 1 << (u16::BITS - TTL);
+        NonZeroU16::new(state).filter(|_| fits).map(State)
+    }
+
+    /// the bits that `mask` leaves out, and those of `bits`
+    fn with(self, mask: u16, bits: u16) -> State {
+        State(NonZeroU16::new(self.0.get() & !mask | bits).expect("a TTL"))
+    }
+
+    #[inline(always)]
+    fn with_ttl(self, more: i16) -> State {
+        let state = self.0.get().wrapping_add_signed(more << TTL);
+        State(NonZeroU16::new(state).expect("a TTL"))
+    }
+}
+
+impl Descriptor {
+    #[inline(always)]
+    pub fn dst(&self) -> Address {
+        self.dst
+    }
+
+    #[inline(always)]
+    pub fn src(&self) -> Address {
+        self.src
+    }
+
+    #[inline(always)]
+    pub fn bytes(&self) -> u32 {
+        self.bytes.into()
+    }
+
+    #[inline(always)]
+    pub fn class(&self) -> u8 {
+        (self.state.0.get() & 0x1f) as u8
+    }
+
+    #[inline(always)]
+    pub fn ecn(&self) -> Ecn {
+        match self.state.0.get() >> ECN & 3 {
+            0 => Ecn::NotEct,
+            1 => Ecn::Ect,
+            _ => Ecn::Ce,
+        }
+    }
+
+    #[inline(always)]
+    pub fn trim(&self) -> Trim {
+        match self.state.0.get() >> TRIM & 3 {
+            0 => Trim::Never,
+            1 => Trim::Trimmable,
+            2 => Trim::Trimmed,
+            _ => Trim::TrimmedLastHop,
+        }
+    }
+
+    #[inline(always)]
+    pub fn ttl(&self) -> u8 {
+        (self.state.0.get() >> TTL) as u8
+    }
+
+    #[inline(always)]
+    pub(super) fn rank(&self) -> u32 {
+        self.rank
+    }
+
+    #[inline(always)]
+    pub(super) fn entropy(&mut self) -> &mut u32 {
+        &mut self.entropy
+    }
+
+    /// what a queue by rank tells flows apart by
+    pub(super) fn flow(&self) -> impl PartialEq + use<> {
+        (self.src, self.dst, self.entropy)
+    }
+
+    pub(super) fn mark(&mut self) {
+        self.state = self.state.with(3 << ECN, (Ecn::Ce as u16) << ECN);
+    }
+
+    /// to `bytes` at most, in `class` from here on
+    pub(super) fn cut(&mut self, bytes: u32, class: u8, trim: Trim) {
+        self.bytes = self.bytes.min(u16::try_from(bytes).unwrap_or(u16::MAX));
+        let bits = u16::from(class) | (trim as u16) << TRIM;
+        self.state = self.state.with(0x1f | 3 << TRIM, bits);
+    }
+
+    /// a switch gets it, and takes 1 off its TTL, unless that is the last
+    #[inline(always)]
+    pub(super) fn goes_on(&mut self) -> bool {
+        let goes_on = self.state.0.get() >= 2 << TTL;
+        if goes_on {
+            self.state = self.state.with_ttl(-1);
+        }
+        goes_on
+    }
+
+    /// puts back what `goes_on` took off
+    pub(super) fn stays(&mut self) {
+        self.state = self.state.with_ttl(1);
+    }
+
+    /// the packet with its headers
+    #[inline(always)]
+    pub(super) fn with<H>(&self, header: H) -> Packet<H> {
+        Packet {
+            dst: self.dst(),
+            src: self.src(),
+            bytes: self.bytes(),
+            entropy: self.entropy,
+            rank: self.rank,
+            class: self.class(),
+            ecn: self.ecn(),
+            trim: self.trim(),
+            ttl: self.ttl(),
+            header,
+        }
+    }
+}
+
+/// that of the packet
+impl Hash for Descriptor {
+    fn hash<S: Hasher>(&self, state: &mut S) {
+        self.with(()).hash(state);
+    }
 }
 
 /// the headers of a packet on a link
@@ -97,13 +283,6 @@ impl<H> Packet<H> {
         }
     }
 
-    /// a switch gets it. whether its TTL ends there
-    #[inline(always)]
-    pub(super) fn expires(&mut self) -> bool {
-        self.ttl = self.ttl.wrapping_sub(1);
-        self.ttl == 0
-    }
-
     /// the same packet with another header
     pub(super) fn with<I>(&self, header: I) -> Packet<I> {
         Packet {
@@ -120,9 +299,19 @@ impl<H> Packet<H> {
         }
     }
 
-    /// the packet without its header, and that
-    pub(super) fn take(self) -> (Packet<()>, H) {
-        (self.with(()), self.header)
+    /// what links and queues have of it, and its header
+    #[inline(always)]
+    pub(super) fn split(self) -> (Descriptor, H) {
+        let state = State::new(self.class, self.ecn, self.trim, self.ttl);
+        let descriptor = Descriptor {
+            dst: self.dst,
+            src: self.src,
+            entropy: self.entropy,
+            rank: self.rank,
+            bytes: u16::try_from(self.bytes).expect("a packet has 65,535 bytes at most"),
+            state: state.expect("a class below 32 and a TTL from 1 to 127"),
+        };
+        (descriptor, self.header)
     }
 
     /// the packet as switches see it, before any has
@@ -161,27 +350,49 @@ impl<H> Packet<H> {
     }
 }
 
-/// what a link carries. what is in brackets is in the store of the run meanwhile
+/// what a link carries
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Frame {
+    /// its `Headers` are in the store of the run
+    Packet(Descriptor),
+    Control(Control),
+}
+
+/// between two neighbors
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Frame {
-    /// (its `Headers`)
-    Packet(Packet<()>),
+pub enum Control {
     /// priority flow control, IEEE 802.1Qbb: the far end stops sending `class`, or goes on.
     /// simplified: a pause lasts until it is lifted, where the standard gives it a time
     Pause { class: u8, paused: bool },
-    /// a command to an optical circuit switch, at any port of it: how many connections
-    /// (`Headers::Connect`)
+    /// a command to an optical circuit switch, at any port of it: how many connections.
+    /// `Headers::Connect` is in the store of the run
     Connect(u32),
     /// credit-based flow control, between the two ends of a link
     Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    LossOfSignal { until: Time, packets: WhileDown },
+    LossOfSignal { until: Halves, packets: WhileDown },
 }
 
-// with its time, its slot and its edge three of four lines of the cache
-const _: () = assert!(size_of::<Frame>() == 32);
+/// a time in 2 words of 4 bytes, for a frame without gaps
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Halves(u32, u32);
+
+impl From<Time> for Halves {
+    fn from(time: Time) -> Halves {
+        Halves((time.as_ps() >> u32::BITS) as u32, time.as_ps() as u32)
+    }
+}
+
+impl From<Halves> for Time {
+    fn from(Halves(high, low): Halves) -> Time {
+        Time::from_ps(u64::from(high) << u32::BITS | u64::from(low))
+    }
+}
+
+// with its time, its slot and its edge half a line of the cache
+const _: () = assert!(size_of::<Frame>() == 20);
 
 /// ports of an optical circuit switch, each with the one to connect it to, or nothing. all
 /// at once
@@ -193,10 +404,10 @@ pub(super) const CONTROL: u32 = 64;
 impl Frame {
     pub fn bytes(&self) -> u32 {
         match self {
-            Frame::Packet(packet) => packet.bytes,
-            Frame::Pause { .. } | Frame::Credits(..) => CONTROL,
-            Frame::Connect(connections) => CONTROL + 8 * connections,
-            Frame::LossOfSignal { .. } => 0,
+            Frame::Packet(packet) => packet.bytes(),
+            Frame::Control(Control::Pause { .. } | Control::Credits(..)) => CONTROL,
+            Frame::Control(Control::Connect(connections)) => CONTROL + 8 * connections,
+            Frame::Control(Control::LossOfSignal { .. }) => 0,
         }
     }
 }
@@ -208,5 +419,69 @@ impl<H: Hash, G: Hash, M: Hash> Hash for Headers<H, G, M> {
             Headers::Message(message) => (u64::MAX, message).hash(state),
             Headers::Connect(connections) => (u64::MAX - 1, connections).hash(state),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_descriptor_has_all_of_a_packet() {
+        let (dst, src) = ((65_535, 65_535), (0, 1));
+        let [dst, src] = [dst, src].map(|(switch, port)| Address::new(switch, port));
+        for class in [0, 1, 31] {
+            for ecn in [Ecn::NotEct, Ecn::Ect, Ecn::Ce] {
+                for trim in [
+                    Trim::Never,
+                    Trim::Trimmable,
+                    Trim::Trimmed,
+                    Trim::TrimmedLastHop,
+                ] {
+                    for ttl in [1, 2, 127] {
+                        let packet = Packet {
+                            entropy: u32::MAX,
+                            rank: 7,
+                            class,
+                            ecn,
+                            trim,
+                            ttl,
+                            ..Packet::new(dst, src, 65_535, ())
+                        };
+                        let (mut descriptor, ()) = packet.split();
+                        assert_eq!(descriptor.with(()), packet);
+                        descriptor.mark();
+                        descriptor.cut(64, 3, Trim::Trimmed);
+                        let cut = Packet {
+                            bytes: 64,
+                            class: 3,
+                            ecn: Ecn::Ce,
+                            trim: Trim::Trimmed,
+                            ..packet
+                        };
+                        assert_eq!(descriptor.with(()), cut);
+                        assert_eq!(descriptor.goes_on(), ttl > 1);
+                        if ttl > 1 {
+                            assert_eq!(
+                                descriptor.with(()),
+                                Packet {
+                                    ttl: ttl - 1,
+                                    ..cut
+                                }
+                            );
+                            descriptor.stays();
+                        }
+                        assert_eq!(descriptor.with(()), cut);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_has_no_room_is_refused() {
+        let has_room = |class, ttl| State::new(class, Ecn::Ce, Trim::TrimmedLastHop, ttl).is_some();
+        assert!(has_room(31, 127) && has_room(0, 1));
+        assert!(!has_room(32, 64) && !has_room(0, 0) && !has_room(0, 128));
     }
 }

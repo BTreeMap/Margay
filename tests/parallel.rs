@@ -315,12 +315,12 @@ impl Handler for Alone {
     }
 }
 
-/// one pass where no node hears of another, and 2^63 of them around a cycle of 1 ps. in one
-/// call, and with a stop
+/// passes as long as they can be where no node hears of another, and 2^63 of them around a cycle
+/// of 1 ps. in one call, and with a stop
 #[test]
 fn a_run_goes_to_the_end_of_time() {
     let ps = Duration::from_ps;
-    let ways = [(None, ps(u64::MAX)), (Some(ps(1)), ps(1))];
+    let ways = [(None, ps(u32::MAX.into())), (Some(ps(1)), ps(1))];
     for ((cycle, step), stop) in ways
         .into_iter()
         .flat_map(|way| [(way, None), (way, Some(40))])

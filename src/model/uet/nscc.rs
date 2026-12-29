@@ -242,7 +242,7 @@ impl Nscc {
     fn update_base_rtt(&mut self, config: &Config, rtt: Duration) {
         if self.base_rtt > rtt {
             self.base_rtt = rtt;
-            let max_wnd = rtt.as_ps() * 3 / (2 * config.speed.byte().as_ps());
+            let max_wnd = config.speed.bytes(rtt * 3) / 2;
             // the standard has no floor here, and a window below a packet sends nothing
             self.max_wnd = max_wnd.max(config.mtu);
         }

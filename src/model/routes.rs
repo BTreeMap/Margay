@@ -1,8 +1,8 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
-use super::packet::{Address, Packet};
-use crate::rapid;
+use super::packet::Address;
+use crate::rapid::{Seed, hash};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ pub enum Multipath {
 pub(super) struct Routes {
     number: u32,
     multipath: Multipath,
-    salt: u64,
+    seed: Seed,
     /// one for all switches it is the same for, as for all spines of a Clos: read for each
     /// packet, it stays in the cache
     table: Arc<Table>,
@@ -38,7 +38,10 @@ pub(super) struct Routes {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(super) struct Table {
-    /// per switch a packet may be for, its next hops: `ports[first..first + count]`
+    /// of `next_hops`, and compared first: tables are long, and those of a Clos differ late
+    hash: u64,
+    /// per switch a packet may be for, its next hops: `ports[first..first + count]`. or
+    /// `(port, 1)`
     next_hops: Vec<(u32, u32)>,
     ports: Vec<u32>,
     /// beside each port, the shortest paths by way of it and of those before it in its set.
@@ -70,9 +73,10 @@ impl Draft {
     /// paths from the switch it leads to
     pub(super) fn set(&mut self, to: u32, ports: Vec<(u32, u32)>) {
         let table = &mut self.table;
-        table.next_hops[to as usize] = match self.sets.get(&ports) {
-            Some(set) => *set,
-            None => {
+        table.next_hops[to as usize] = match (&ports[..], self.sets.get(&ports)) {
+            ([(port, _)], _) => (*port, 1),
+            (_, Some(set)) => *set,
+            (_, None) => {
                 let set = (table.ports.len() as u32, ports.len() as u32);
                 table.ports.extend(ports.iter().map(|(port, _)| port));
                 let alike = ports.windows(2).all(|pair| pair[0].1 == pair[1].1);
@@ -102,6 +106,9 @@ impl Draft {
         if let Some(beside) = next_hops.get(beside as usize).copied() {
             next_hops[number as usize] = beside;
         }
+        let word = |(first, count): &(u32, u32)| u64::from(*first) << 32 | u64::from(*count);
+        let words: Vec<u64> = self.table.next_hops.iter().map(word).collect();
+        self.table.hash = hash(&words, 0);
         self.table
     }
 }
@@ -111,7 +118,7 @@ impl Routes {
         Routes {
             number,
             multipath,
-            salt,
+            seed: Seed::new(salt),
             table,
         }
     }
@@ -122,8 +129,11 @@ impl Routes {
         let Table {
             next_hops, ports, ..
         } = &*self.table;
-        let (first, count) = next_hops.get(to as usize).copied().unwrap_or((0, 0));
-        &ports[first as usize..][..count as usize]
+        match next_hops.get(to as usize) {
+            Some((port, 1)) => std::slice::from_ref(port),
+            Some((first, count)) => &ports[*first as usize..][..*count as usize],
+            None => &[],
+        }
     }
 
     /// asked twice for a packet, it says the same
@@ -134,37 +144,38 @@ impl Routes {
     /// the port `packet` leaves at. none if there is no route. `turn`: the last pick under
     /// `Multipath::RoundRobin`
     #[inline(always)]
-    pub(super) fn after<C>(&self, packet: &mut Packet<C>, turn: &mut u16) -> Option<u32> {
-        if packet.dst.switch == self.number {
-            return Some(packet.dst.port);
+    pub(super) fn after(
+        &self,
+        (src, dst): (Address, Address),
+        entropy: &mut u32,
+        turn: &mut u16,
+    ) -> Option<u32> {
+        if dst.switch() == self.number {
+            return Some(dst.port());
         }
-        let ports = self.next_hops(packet.dst.switch);
-        if ports.len() < 2 {
-            return ports.first().copied();
+        let (first, count) = *self.table.next_hops.get(dst.switch() as usize)?;
+        if count < 2 {
+            return (count == 1).then_some(first);
         }
-        let count = ports.len() as u32;
         let pick = match self.multipath {
             Multipath::Ecmp => {
-                let address = |host: Address| u64::from(host.switch) << 32 | u64::from(host.port);
-                let flow = [
-                    address(packet.src),
-                    address(packet.dst),
-                    packet.entropy.into(),
-                ];
-                let hash = rapid::hash(&flow, self.salt);
-                ((u128::from(hash) * u128::from(count)) >> 64) as usize
+                let address =
+                    |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
+                let flow = [address(src), address(dst), (*entropy).into()];
+                let hash = self.seed.hash(&flow);
+                ((u128::from(hash) * u128::from(count)) >> 64) as u32
             }
             Multipath::SourceRouting => {
-                let (pick, path) = self.follow(packet.dst.switch, packet.entropy);
-                packet.entropy = path;
-                pick
+                let (pick, path) = self.follow(dst.switch(), *entropy);
+                *entropy = path;
+                pick as u32
             }
             Multipath::RoundRobin => {
                 *turn = (u32::from(*turn) + 1).checked_rem(count).unwrap_or(0) as u16;
-                usize::from(*turn)
+                (*turn).into()
             }
         };
-        ports.get(pick).copied()
+        self.table.ports.get((first + pick) as usize).copied()
     }
 
     /// the port that path `path` to switch `to` leaves at under source routing, and its

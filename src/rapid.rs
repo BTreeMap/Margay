@@ -28,38 +28,53 @@ fn fold(a: u64, b: u64) -> u64 {
 /// RapidhashNano of the bytes of `words`, least byte of each first, with `seed`
 #[inline]
 pub(crate) fn hash(words: &[u64], seed: u64) -> u64 {
-    let mut seed = seed ^ fold(seed ^ SECRET[2], SECRET[1]);
-    let (a, b, left) = match words {
-        [] => (0, 0, 0),
-        [word] => (*word, *word, 8),
-        [a, b] => (*a, *b, 16),
-        [.., a, b] => {
-            let mut rest = words;
-            if rest.len() > 6 {
-                let (mut second, mut third) = (seed, seed);
-                while rest.len() > 6 {
-                    seed = fold(rest[0] ^ SECRET[0], rest[1] ^ seed);
-                    second = fold(rest[2] ^ SECRET[1], rest[3] ^ second);
-                    third = fold(rest[4] ^ SECRET[2], rest[5] ^ third);
-                    rest = &rest[6..];
-                }
-                seed ^= second ^ third;
-            }
-            if rest.len() > 2 {
-                seed = fold(rest[0] ^ SECRET[2], rest[1] ^ seed);
-            }
-            if rest.len() > 4 {
-                seed = fold(rest[2] ^ SECRET[2], rest[3] ^ seed);
-            }
-            let left = 8 * rest.len() as u64;
-            (*a ^ left, *b, left)
-        }
-    };
-    if (1..=2).contains(&words.len()) {
-        seed ^= left;
+    Seed::new(seed).hash(words)
+}
+
+/// a seed, with the step that every hash begins with done
+#[derive(Clone, Copy)]
+pub(crate) struct Seed(u64);
+
+impl Seed {
+    pub(crate) fn new(seed: u64) -> Seed {
+        Seed(seed ^ fold(seed ^ SECRET[2], SECRET[1]))
     }
-    let (low, high) = product(a ^ SECRET[1], b ^ seed);
-    fold(low ^ SECRET[7], high ^ SECRET[1] ^ left)
+
+    #[inline]
+    pub(crate) fn hash(self, words: &[u64]) -> u64 {
+        let mut seed = self.0;
+        let (a, b, left) = match words {
+            [] => (0, 0, 0),
+            [word] => (*word, *word, 8),
+            [a, b] => (*a, *b, 16),
+            [.., a, b] => {
+                let mut rest = words;
+                if rest.len() > 6 {
+                    let (mut second, mut third) = (seed, seed);
+                    while rest.len() > 6 {
+                        seed = fold(rest[0] ^ SECRET[0], rest[1] ^ seed);
+                        second = fold(rest[2] ^ SECRET[1], rest[3] ^ second);
+                        third = fold(rest[4] ^ SECRET[2], rest[5] ^ third);
+                        rest = &rest[6..];
+                    }
+                    seed ^= second ^ third;
+                }
+                if rest.len() > 2 {
+                    seed = fold(rest[0] ^ SECRET[2], rest[1] ^ seed);
+                }
+                if rest.len() > 4 {
+                    seed = fold(rest[2] ^ SECRET[2], rest[3] ^ seed);
+                }
+                let left = 8 * rest.len() as u64;
+                (*a ^ left, *b, left)
+            }
+        };
+        if (1..=2).contains(&words.len()) {
+            seed ^= left;
+        }
+        let (low, high) = product(a ^ SECRET[1], b ^ seed);
+        fold(low ^ SECRET[7], high ^ SECRET[1] ^ left)
+    }
 }
 
 #[cfg(test)]

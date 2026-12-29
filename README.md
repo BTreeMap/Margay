@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 32x faster than htsim and 33x to 209x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.5x to 33x faster than htsim and 37x to 190x faster than ns-3.
 
 ## Features
 
@@ -11,7 +11,7 @@ margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circ
 - A run can be copied at any time. Warm up a network once, then fail a link, add a flow or reconfigure a circuit in each copy.
 - Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state and message its neighbors.
 - Presets hold the parameters of papers, standards, kernels and other simulators, with a note that says where each value was read.
-- [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
+- [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run, and that a port misses no mark and no drop where it does not look at its queue. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
 
 The table lists what margay models.
 
@@ -35,12 +35,12 @@ The first compares margay with the simulators that the papers used or their auth
 
 | Mechanism | Scenario | Simulator | Agreement | Speedup |
 | --- | --- | --- | --- | --- |
-| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 3.5x to 32x |
-| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 42x to 70x |
-| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.3x to 11x |
-| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 91x to 164x |
-| State in switches | ConWeave beside ECMP and LetFlow, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 33x to 63x |
-| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.5x to 14x |
+| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 3.4x to 33x |
+| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 38x to 49x |
+| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
+| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 134x |
+| State in switches | ConWeave beside ECMP and LetFlow, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 37x to 81x |
+| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.6x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
 
@@ -55,7 +55,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 35 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 65 ns with 100,000 hosts. On 2 cores it takes 19 and 47 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.32 s on 1 core and 0.17 s on 2, and 9.1 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 14 s on 1 core and 9 s on 2. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On 1 core of a 2.3 GHz Xeon a packet takes 32 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 49 ns with 100,000 hosts. On 2 cores it takes 17 and 35 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.31 s on 1 core and 0.16 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 11 s on 1 core and 7 s on 2. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 
@@ -70,7 +70,7 @@ lto = "fat"
 codegen-units = 1
 ```
 
-In our benchmarks runs take up to 21% longer without mimalloc and 24% to 62% longer without the profile. Leave mimalloc out if your program sets its own allocator.
+In our benchmarks runs take up to 27% longer without mimalloc and 3% to 15% longer without the profile. Leave mimalloc out if your program sets its own allocator.
 
 ## Example
 

@@ -47,7 +47,7 @@ pub const QA_GATE: u32 = 3;
 /// bytes a link of `speed` carries in `base_rtt`. Plane_BDP, with the speed of one port
 /// and the base RTT of the fabric
 pub const fn bdp(speed: Speed, base_rtt: Duration) -> u64 {
-    base_rtt.as_ps() / speed.byte().as_ps()
+    speed.bytes(base_rtt)
 }
 
 /// NSCC's defaults (Table 3-97) on a network whose slower end has links of `speed`,

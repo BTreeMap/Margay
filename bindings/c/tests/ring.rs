@@ -28,7 +28,7 @@ struct Member {
     margay: *mut Margay,
     host: u32,
     compute: u64,
-    /// a step waits for the ACK of its own chunk too
+    /// a step waits for the ACK of its own chunk too, if another follows
     waits: bool,
     computing: bool,
     step: u32,
@@ -50,7 +50,8 @@ impl Member {
 
     fn advance(&mut self) {
         let is_over = self.computing || self.step == STEPS;
-        if is_over || self.arrived <= self.step || self.waits && self.sent <= self.step {
+        let waits = self.waits && self.step + 1 < STEPS && self.sent <= self.step;
+        if is_over || self.arrived <= self.step || waits {
             return;
         }
         self.step += 1;

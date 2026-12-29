@@ -7,7 +7,7 @@
 //! a packet that a program holds back takes no room
 
 use super::Wire;
-use super::packet::{Frame, Packet};
+use super::packet::{Control, Descriptor, Frame};
 use super::port::{Admission, Port};
 use crate::kernel::{Duration, OutEdge, Slot, Time};
 use std::collections::VecDeque;
@@ -81,9 +81,26 @@ pub enum CreditUpdate {
     Consumed,
 }
 
-/// class and credits, for the two classes that one CF_Update has room for. the same one twice
-/// where there is one
-pub type CreditCounts = [(u8, u32); 2];
+/// credits of the two classes that one CF_Update has room for. the same one twice where there
+/// is one
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CreditCounts {
+    pub classes: [u8; 2],
+    pub credits: [u32; 2],
+}
+
+impl CreditCounts {
+    fn new(classes: [u8; 2], credits: impl FnMut(u8) -> u32) -> CreditCounts {
+        CreditCounts {
+            classes,
+            credits: classes.map(credits),
+        }
+    }
+
+    fn by_class(self) -> impl Iterator<Item = (u8, u32)> {
+        self.classes.into_iter().zip(self.credits)
+    }
+}
 
 /// bytes of a control ordered set
 pub(super) const SET: u32 = 8;
@@ -194,11 +211,11 @@ impl Credits {
         now: Time,
         to: u32,
         port: &mut Port,
-        (packet, headers): (&Packet<()>, Slot),
+        (packet, headers): (&Descriptor, Slot),
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire,
     ) -> Admission {
-        let Packet { class, bytes, .. } = *packet;
+        let (class, bytes) = (packet.class(), packet.bytes());
         let lossless = self.cbfc.is_lossless(class);
         assert!(
             !lossless || self.cbfc.credits(bytes) <= self.cbfc.limit.credits(),
@@ -317,16 +334,16 @@ impl Credits {
             link.pending[CreditUpdate::Freed as usize] = true;
             return out.credit_update((now, leaves), at, CreditUpdate::Freed);
         }
-        let counts = [one, other].map(|class| {
+        let counts = CreditCounts::new([one, other], |class| {
             let vc = &mut link.vcs[usize::from(class)];
             vc.reported = vc.freed;
-            (class, vc.freed)
+            vc.freed
         });
         link.last = Some(now);
         if port.takes(now, SET) {
             link.owed += SET;
         }
-        let frame = Frame::Credits(CreditUpdate::Freed, counts);
+        let frame = Frame::Control(Control::Credits(CreditUpdate::Freed, counts));
         out.send((now, now + link.delay), edge, &frame, None);
         // more than two classes had news
         self.report(now, at, port, out);
@@ -351,16 +368,16 @@ impl Credits {
         let link = &self.links[at as usize];
         let classes: Vec<u8> = self.lossless().collect();
         for two in classes.chunks(2) {
-            let counts = [two[0], two[two.len() - 1]];
-            let counts = counts.map(|class| (class, link.vcs[usize::from(class)].consumed));
-            let update = Frame::Credits(CreditUpdate::Consumed, counts);
+            let two = [two[0], two[two.len() - 1]];
+            let counts = CreditCounts::new(two, |class| link.vcs[usize::from(class)].consumed);
+            let update = Control::Credits(CreditUpdate::Consumed, counts);
             port.control(now, update, None, out);
         }
     }
 
     /// a CF_Update has come to port `at`. `Port::resume` follows
     pub(super) fn returned(&mut self, at: u32, port: &mut Port, counts: CreditCounts) {
-        for (class, freed) in counts {
+        for (class, freed) in counts.by_class() {
             self.links[at as usize].vcs[usize::from(class)].returned = freed;
         }
         self.review(at, port);
@@ -376,7 +393,7 @@ impl Credits {
         counts: CreditCounts,
         out: &mut impl Wire,
     ) {
-        for (class, consumed) in counts {
+        for (class, consumed) in counts.by_class() {
             let vc = &mut self.links[from as usize].vcs[usize::from(class)];
             let lost = consumed.wrapping_sub(vc.received);
             vc.received = consumed;

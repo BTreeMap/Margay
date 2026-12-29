@@ -234,7 +234,7 @@ where
     S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
 {
     for case in (0..12).map(Case::draw) {
-        let line = Rate(8_000_000_000_000 / case.link.speed.byte().as_ps());
+        let line = Rate::of(case.link.speed);
         for ack_every in [1, 4_000] {
             let config = roce::Config {
                 rto: Some(case.base_rtt * 4 + Duration::from_us(20)),
@@ -318,7 +318,7 @@ fn both_end_every_flow_in_one_buffer() {
     use margay::model::presets::reverie_2024::{reverie, sonic};
     use margay::model::{Both as Transports, RoundRobin};
     for case in (0..16).map(Case::draw) {
-        let ps = case.link.delay.as_ps() / case.link.speed.byte().as_ps();
+        let ps = case.link.speed.bytes(case.link.delay);
         let headroom = 2 * ps + 5_000;
         for sharing in [reverie::<()>().sharing, sonic::<()>().sharing] {
             let switch = program::mmu::Config {

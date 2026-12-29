@@ -14,7 +14,7 @@ pub trait Handler {
     type Body: Hash;
     /// what it sets for itself
     type Timer;
-    type Input: Hash;
+    type Input: Hash + Clone;
     type Record;
 
     fn message(&mut self, delivery: &Delivery<Self::Message>, out: &mut EffectsOf<Self>);
@@ -139,7 +139,7 @@ pub fn handle<H: Handler>(
                 handler.timer(now, timer, &mut Effects { now, timers, out });
             }
         } else if let Some(delivery) = inbox.message() {
-            handler.message(delivery, &mut Effects { now, timers, out });
+            handler.message(&delivery, &mut Effects { now, timers, out });
         }
     }
     timers.next()

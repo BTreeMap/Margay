@@ -6,8 +6,8 @@ mod common;
 
 use common::Both;
 use margay::kernel::{
-    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, OutEdge, OutboxOf, Parallel,
-    Part, Rule, Time, Violation,
+    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, Onward, OutEdge, OutboxOf,
+    Parallel, Part, Rule, Sort, Time, Violation,
 };
 use std::convert::Infallible;
 
@@ -47,33 +47,28 @@ impl Groups {
         level(group).min(self.parts - 1)
     }
 
-    fn hear(&mut self, now: Time, from: u32, token: Token, out: &mut OutboxOf<Groups>) {
-        let group = token.group;
-        let number = &mut self.numbers[group as usize];
+    /// what the group of a token makes of it: its number, and the token that it sends on
+    fn mixes(&mut self, now: Time, from: u32, token: Token) -> (u64, Option<Token>) {
+        let number = &mut self.numbers[token.group as usize];
         *number = mix(*number, token.number ^ now.as_ps() ^ u64::from(from));
-        let number = *number;
-        // in the lane of the group: the groups do not take turns in time
-        out.record(now, group, || (group, number));
-        let lowest = 2 * level(group);
-        if let Some(hops) = token.hops.checked_sub(1) {
-            let group = lowest + (number >> 40) as u32 % (GROUPS - lowest);
-            let next = Token {
-                group,
-                hops,
-                number,
-            };
-            // the delay is that of the edge, so that nothing overtakes
-            out.send((now, now + LEAST), OutEdge(token.group), &next, None);
-        }
+        let (number, lowest) = (*number, 2 * level(token.group));
+        let next = token.hops.checked_sub(1).map(|hops| Token {
+            group: lowest + (number >> 40) as u32 % (GROUPS - lowest),
+            hops,
+            number,
+        });
+        (number, next)
     }
 
-    fn take(&mut self, part: u32, delivery: &Delivery<Token>, out: &mut OutboxOf<Groups>) {
-        let token = delivery.message;
-        if self.part_of(token.group) > part {
-            return out.pass_on(delivery);
+    fn hear(&mut self, now: Time, from: u32, token: Token, out: &mut OutboxOf<Groups>) {
+        let group = token.group;
+        let (number, next) = self.mixes(now, from, token);
+        // in the lane of the group: the groups do not take turns in time
+        out.record(now, group, || (group, number));
+        if let Some(next) = next {
+            // the delay is that of the edge, so that nothing overtakes
+            out.send((now, now + LEAST), OutEdge(group), &next, None);
         }
-        assert_eq!(self.part_of(token.group), part);
-        self.hear(delivery.time, delivery.from.0, token, out);
     }
 }
 
@@ -85,12 +80,25 @@ impl Node for Groups {
 
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         let part = inbox.part();
-        if self.divides && inbox.can_divide(GROUPS) {
-            inbox.divide(GROUPS, |_, token| token.group);
-            for group in 0..GROUPS {
-                for delivery in inbox.group(group) {
-                    assert_eq!(delivery.message.group, group);
-                    self.take(part, delivery, out);
+        if self.divides && inbox.can_divide() {
+            inbox.divide(GROUPS, |_, token| Sort {
+                group: token.group,
+                note: token.hops,
+            });
+            while let Some((group, tokens)) = inbox.next_group() {
+                if self.part_of(group) > part {
+                    tokens.iter().for_each(|delivery| out.pass_on(&delivery));
+                    continue;
+                }
+                for Delivery {
+                    time,
+                    from,
+                    message,
+                    ..
+                } in tokens.iter()
+                {
+                    assert_eq!((message.group, self.part_of(group)), (group, part));
+                    self.hear(time, from.0, message, out);
                 }
             }
             return Time::MAX;
@@ -103,13 +111,17 @@ impl Node for Groups {
                 };
                 self.hear(now, u32::MAX, token, out);
             } else if let Some(delivery) = inbox.message() {
-                self.take(part, delivery, out);
+                let token = delivery.message;
+                match self.part_of(token.group) > part {
+                    true => out.pass_on(&delivery),
+                    false => self.hear(delivery.time, delivery.from.0, token, out),
+                }
             }
         }
     }
 
-    fn part(&self, token: &Token) -> u32 {
-        self.part_of(token.group)
+    fn part(&self, token: &Token) -> Option<u32> {
+        Some(self.part_of(token.group))
     }
 }
 
@@ -223,6 +235,158 @@ fn a_part_has_its_own_edges() {
     let time = Time::ZERO;
     let node = leaf;
     assert_eq!(broken, Err(Violation { time, node, rule }));
+}
+
+/// each part writes down when it is given something
+#[derive(Clone)]
+struct Parts;
+
+impl Node for Parts {
+    type Message = ();
+    type Body = Infallible;
+    /// the part it is for, or none
+    type Input = Option<u32>;
+    type Record = u32;
+
+    fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
+        let part = inbox.part();
+        while let Some((now, _)) = inbox.input() {
+            out.record(now, part, || part);
+        }
+        Time::MAX
+    }
+
+    fn part(&self, part: &Option<u32>) -> Option<u32> {
+        *part
+    }
+}
+
+#[test]
+fn an_input_is_for_one_part_or_for_all() {
+    let at = |ps| Time::ZERO + Duration::from_ps(ps);
+    let mut inputs = Inputs::new();
+    let node = inputs.node(Parts).unwrap();
+    inputs.divide(node, 3).unwrap();
+    inputs.event(at(1), node, Some(1)).unwrap();
+    inputs.event(at(2), node, None).unwrap();
+    let part = Part { node, number: 3 };
+    let refused = Err(InputError::NoSuchPart(part));
+    assert_eq!(inputs.event(at(2), node, Some(3)), refused);
+    let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+    run.run(at(2), &mut trace).unwrap();
+    assert_eq!(run.event(at(4), node, Some(3)), refused);
+    run.event(at(3), node, None).unwrap();
+    run.event(at(4), node, Some(2)).unwrap();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let heard: Vec<_> = trace
+        .iter()
+        .map(|(time, _, part)| (time.as_ps(), *part))
+        .collect();
+    let all = [
+        (1, 1),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (3, 0),
+        (3, 1),
+        (3, 2),
+        (4, 2),
+    ];
+    assert_eq!((heard, run.events()), (all.to_vec(), 8));
+}
+
+/// sends what it gets on over its only edge, all of a visit at once where it can. the last of
+/// them writes it down
+#[derive(Clone)]
+struct Line {
+    is_last: bool,
+}
+
+impl Node for Line {
+    /// its number, and how long the next node is to let it take
+    type Message = (u64, Duration);
+    type Body = Infallible;
+    /// how long each message takes, and how long from the next node on
+    type Input = Vec<[Duration; 2]>;
+    type Record = u64;
+
+    fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
+        let edge = OutEdge(0);
+        while let Some((now, messages)) = inbox.input() {
+            for (nth, [here, there]) in (0..).zip(messages) {
+                out.send((now, now + here), edge, &(nth, there), None);
+            }
+        }
+        if !self.is_last && inbox.can_divide() {
+            inbox.divide(1, |_, (_, takes)| Sort {
+                group: 0,
+                note: takes.as_ps() as u32,
+            });
+            if let Some((_, messages)) = inbox.next_group() {
+                let onward = (0..).map_while(|nth| messages.get(nth));
+                let onward = onward.map(|(now, place)| Onward {
+                    now,
+                    arrival: now + Duration::from_ps(messages.note(place).into()),
+                    place,
+                });
+                let onward: Vec<_> = onward.collect();
+                out.send_on(edge, &messages, &onward);
+            }
+            return Time::MAX;
+        }
+        inbox.sort();
+        while let Some(Delivery {
+            time,
+            message: (nth, takes),
+            ..
+        }) = inbox.message()
+        {
+            if self.is_last {
+                out.record(time, 0, || nth);
+            } else {
+                out.send((time, time + takes), edge, &(nth, takes), None);
+            }
+        }
+        Time::MAX
+    }
+}
+
+/// over one pass and many, and where one of them breaks a rule
+#[test]
+fn messages_sent_on_at_once_are_the_same_as_one_by_one() {
+    let mut broken = 0;
+    for seed in 0..400 {
+        let mut inputs = Inputs::new();
+        let [a, b, c] = [false, false, true].map(|is_last| inputs.node(Line { is_last }).unwrap());
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            inputs.edge(from, to, LEAST).unwrap();
+        }
+        let (mut random, mut now) = (seed, 0);
+        // arrival of the last message at the next node, and at the last
+        let (mut there, mut end) = (0u64, 0u64);
+        let mut below = |most: u64| {
+            random = mix(random, 1);
+            (random >> 20) % most
+        };
+        for _ in 0..12 {
+            now += below(400_000);
+            let messages = (0..below(60)).map(|_| {
+                there = there.max(now + LEAST.as_ps()) + below(20_000);
+                let (least, most) = (there + LEAST.as_ps(), if below(50) == 0 { 90 } else { 0 });
+                end = match below(900) {
+                    0 => least - 1,
+                    1 => end.max(least + 1) - 1,
+                    _ => end.max(least) + below(20_000) + most * 1_000_000,
+                };
+                [there - now, end - there].map(Duration::from_ps)
+            });
+            let messages = messages.collect();
+            inputs.event(Time::from_ps(now), a, messages).unwrap();
+        }
+        let mut run = Both::with_checksum(inputs);
+        broken += u32::from(run.run(Time::MAX, &mut Vec::new()).is_err());
+    }
+    assert!((50..350).contains(&broken), "{broken} broke a rule");
 }
 
 /// has a deadline, which all that comes puts off, as an ACK does an RTO

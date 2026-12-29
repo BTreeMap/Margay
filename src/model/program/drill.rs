@@ -41,7 +41,7 @@ impl<H> Program<H> for Drill {
         if count < 2 {
             return asic.forward(packet);
         }
-        let ports = self.kept.entry(packet.dst.switch).or_default();
+        let ports = self.kept.entry(packet.dst.switch()).or_default();
         let known = ports.len();
         // with nothing kept in mind yet, one more
         let samples = self.samples.max(u32::from(known == 0)).min(count as u32);

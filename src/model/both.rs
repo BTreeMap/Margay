@@ -160,6 +160,11 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
 
     const SYMMETRIC_ROUTING: bool = A::SYMMETRIC_ROUTING || B::SYMMETRIC_ROUTING;
 
+    fn share(&mut self, other: &Self) {
+        self.first.transport.share(&other.first.transport);
+        self.second.transport.share(&other.second.transport);
+    }
+
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
         if (self.is_first)(&flow) {
             let (transport, mut below) = self.first.parts(Self::FIRST, nic);
@@ -172,15 +177,15 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     }
 
     fn receive<N: Nic<Self>>(&mut self, port: u32, packet: Packet<Self::Header>, nic: &mut N) {
-        let (packet, header) = packet.take();
-        match header {
+        let bare = packet.with(());
+        match packet.header {
             Either::First(header) => {
                 let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-                transport.receive(port, packet.with(header), &mut below);
+                transport.receive(port, bare.with(header), &mut below);
             }
             Either::Second(header) => {
                 let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-                transport.receive(port, packet.with(header), &mut below);
+                transport.receive(port, bare.with(header), &mut below);
             }
         }
         self.ask(nic);

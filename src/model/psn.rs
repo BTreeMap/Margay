@@ -6,8 +6,10 @@ use std::collections::VecDeque;
 #[derive(Clone, Default, Debug)]
 pub struct PsnSet {
     next: u32,
-    /// bit `b` of `words[w]`: PSN `64 * (next / 64 + w) + b`. the last word is not zero
-    words: VecDeque<u64>,
+    /// bit `b`: PSN `64 * (next / 64) + b`. the others go to the heap, and a set seldom has any
+    first: u64,
+    /// the words after it. the last is not zero
+    others: VecDeque<u64>,
 }
 
 impl PsnSet {
@@ -20,7 +22,8 @@ impl PsnSet {
     pub fn word(&self, at: u32) -> u64 {
         match at.checked_sub(self.next / 64) {
             None => u64::MAX,
-            Some(above) => self.words.get(above as usize).copied().unwrap_or(0),
+            Some(0) => self.first,
+            Some(above) => (self.others.get(above as usize - 1)).map_or(0, |word| *word),
         }
     }
 
@@ -34,17 +37,20 @@ impl PsnSet {
             return false;
         }
         let above = (psn / 64 - self.next / 64) as usize;
-        if self.words.len() <= above {
-            self.words.resize(above + 1, 0);
+        if above == 0 {
+            self.first |= 1 << (psn % 64);
+        } else {
+            if self.others.len() < above {
+                self.others.resize(above, 0);
+            }
+            self.others[above - 1] |= 1 << (psn % 64);
         }
-        self.words[above] |= 1 << (psn % 64);
         if psn == self.next {
-            while self.words.front() == Some(&u64::MAX) {
-                self.words.pop_front();
+            while self.first == u64::MAX {
+                self.first = self.others.pop_front().unwrap_or(0);
                 self.next = (self.next / 64 + 1) * 64;
             }
-            let ones = (self.words.front()).map_or(0, |word| word.trailing_ones());
-            self.next = self.next / 64 * 64 + ones;
+            self.next = self.next / 64 * 64 + self.first.trailing_ones();
         }
         true
     }
@@ -58,23 +64,18 @@ impl PsnSet {
 
     /// one past the highest PSN in the set
     pub fn end(&self) -> u32 {
-        match self.words.back() {
-            Some(word) => self.last_word() * 64 + word.ilog2() + 1,
-            None => self.next,
-        }
+        let last = self.others.back().unwrap_or(&self.first);
+        self.last_word() * 64 + u64::BITS - last.leading_zeros()
     }
 
     /// the word with the highest PSN in the set
     pub fn last_word(&self) -> u32 {
-        self.next / 64 + (self.words.len() as u32).saturating_sub(1)
+        self.next / 64 + self.others.len() as u32
     }
 
     /// a PSN is missing below the highest
     pub fn has_gaps(&self) -> bool {
-        match self.words.front() {
-            Some(word) => self.words.len() > 1 || word & (word + 1) != 0,
-            None => false,
-        }
+        !self.others.is_empty() || self.first & (self.first + 1) != 0
     }
 }
 

@@ -4,7 +4,7 @@ use super::bounds::END;
 use super::cells::{Cells, Queue};
 use super::edges::Edges;
 use super::error::Rule;
-use super::inbox::{Delivery, Inbox};
+use super::inbox::{Delivery, Inbox, Item};
 use super::store::{Slot, Store};
 use super::time::Time;
 use std::hash::Hash;
@@ -46,7 +46,7 @@ pub trait Node {
     /// the part of a message that stays in one place while it moves from node to node
     type Body: Hash;
     /// what a run is given before it starts, or between two calls of `run`
-    type Input: Hash;
+    type Input: Hash + Clone;
     /// entry of the trace
     type Record;
 
@@ -55,9 +55,9 @@ pub trait Node {
     /// `Time::MAX` for never
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time;
 
-    /// the part that an input is for
-    fn part(&self, _input: &Self::Input) -> u32 {
-        0
+    /// the part that an input is for. with none each part gets a copy, which is an event
+    fn part(&self, _input: &Self::Input) -> Option<u32> {
+        Some(0)
     }
 }
 
@@ -69,7 +69,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Body, <N as Nod
 pub struct Outbox<M, B, R> {
     pub bodies: Store<B>,
     /// no message that leaves before this is one of the visit. `u64::MAX` once a rule is broken
-    from: u64,
+    pub(super) from: u64,
     pub(super) edges: Edges,
     /// what is to come, of `Parallel`, and of `Sequential`
     pub(super) cells: Cells<M, B>,
@@ -81,7 +81,7 @@ pub struct Outbox<M, B, R> {
     pub(super) last: u64,
     pub(super) events: u64,
     /// what is being visited, and the first time that it has not run to before
-    at: At,
+    pub(super) at: At,
     began: u64,
 }
 
@@ -142,25 +142,32 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         body: Option<Slot>,
     ) {
         let times = (now.as_ps(), arrival.as_ps());
-        if times.0 >= self.from
+        if self.allows(times.0)
             && let Some(edge) = self.edges.again(&self.at, edge, times)
             && let Some(list) = self.cells.list(edge.slot)
         {
             // made where it stays, and not copied there
-            list.push(Delivery {
+            let delivery = Delivery {
                 time: arrival,
                 from: InEdge(edge.to.rank),
                 body,
                 message: *message,
-            });
+            };
+            list.push(Item::new(edge.base, &delivery));
             return;
         }
         self.send_first((now, arrival), edge, message, body);
     }
 
+    /// whether what the node does at `now` counts
+    #[inline(always)]
+    pub(super) fn allows(&self, now: u64) -> bool {
+        now >= self.from
+    }
+
     /// a message that does not go where the last one over its edge went, or not at all
     #[inline(never)]
-    fn send_first(
+    pub(super) fn send_first(
         &mut self,
         (now, arrival): (Time, Time),
         edge: OutEdge,
@@ -168,7 +175,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         body: Option<Slot>,
     ) {
         let times = (now.as_ps(), arrival.as_ps());
-        if times.0 < self.from {
+        if !self.allows(times.0) {
             return self.refuse(times, edge);
         }
         let edge = match self.edges.send(&self.at, edge, times) {
@@ -186,9 +193,10 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             return queue.push(to.place, item);
         }
         match self.cells.near(to.place, times.1) {
-            Some((pass, slot, until)) => {
-                (edge.slot, edge.until) = (slot, until);
-                self.cells.room(to.place, pass, slot).push(item);
+            Some(near) => {
+                (edge.slot, edge.base, edge.until) = (near.slot, near.base, near.until);
+                let list = self.cells.room(to.place, near.pass, near.slot);
+                list.push(Item::new(near.base, &item));
             }
             None => self.cells.put_off(to.place, item),
         }

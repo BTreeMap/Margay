@@ -232,7 +232,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
 fn a_byte_takes_whole_picoseconds_at_every_standard_speed() {
     for gbps in SPEEDS {
         let link = ethernet(gbps, cable(1));
-        assert_eq!(link.speed.byte().as_ps() * gbps, 8_000, "{gbps} Gb/s");
+        assert_eq!(link.speed.time(1).as_ps() * gbps, 8_000, "{gbps} Gb/s");
         assert_eq!(
             (link.preamble, link.ifg, link.delay),
             (8, 12, Duration::from_ns(5))
@@ -335,7 +335,7 @@ fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
     let took = ACROSS + SLOT * 23;
     assert_eq!(ran.received(), [(first.latest, flow(hosts[0], took))]);
     // the second sender, by where it attaches
-    let from = Address { switch: 0, port: 1 };
+    let from = Address::new(0, 1);
     let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
     assert_eq!(dropped.count(), 16);
 }
@@ -771,6 +771,27 @@ fn a_description_is_checked() {
     assert!(matches!(network.build(), Err(NetworkError::Input(error)) if error == zero));
 }
 
+/// an address in a packet has 16 bits for the switch, and 16 for its port
+#[test]
+fn addresses_have_room_for_65536_switches_and_ports() {
+    let refused = |switches, hosts| {
+        let mut network = Network::new(1);
+        let first = network.switch(LATENCY);
+        for _ in 1..switches {
+            network.switch(LATENCY);
+        }
+        let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
+        let mut hosts = (0..hosts).map(|_| network.host(first, LINK, queues, burst(false), ()));
+        match hosts.find_map(Result::err) {
+            Some(error) => Some(error),
+            None => network.build().err(),
+        }
+    };
+    let too_many = Some(NetworkError::TooMany(65_537));
+    assert_eq!(refused(65_537, 1), too_many);
+    assert_eq!(refused(1, 65_537), too_many);
+}
+
 /// what cannot work is refused where it is set up, and not found later as odd results
 #[test]
 fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
@@ -783,7 +804,6 @@ fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
     }
 }
 
-/// at the first packet, while the port is idle
 /// said as the flow starts, and not after 2^32 - 1 packets
 #[test]
 #[should_panic(expected = "takes 4294967296 packets, and 2^32 - 1 can be counted")]
@@ -827,17 +847,26 @@ fn a_trimmed_packet_needs_a_queue() {
     let _ = network.build();
 }
 
+#[test]
+fn a_byte_takes_no_whole_picoseconds_at_3200_gbps() {
+    let speed = Speed::gbps(3_200);
+    assert_eq!(speed, Speed::gbps(800).times(4));
+    let times = [1, 2, 3, 1_000].map(|bytes| speed.time(bytes).as_ps());
+    assert_eq!(times, [2, 5, 7, 2_500]);
+    assert_eq!(speed.bytes(Duration::from_ps(2_499)), 999);
+}
+
 /// in a release build too: a time past 2^64 ps does not start again at zero
 #[test]
 fn times_that_do_not_fit_are_refused() {
     let panics = |compute: fn() -> Duration| std::panic::catch_unwind(compute).is_err();
     assert!(panics(
-        || Speed::per_byte(Duration::from_ps(1 << 63)).time(2)
+        || Speed::per_byte(Duration::from_ps(1 << 60)).time(16)
     ));
-    assert!(panics(|| Speed::gbps((1 << 61) + 1).byte()));
+    assert!(panics(|| Speed::gbps((1 << 61) + 1).time(1)));
     assert!(panics(|| cable(u64::MAX)));
     assert_eq!(
-        Speed::per_byte(Duration::from_ps(1 << 62)).time(3),
-        Duration::from_ps(3 << 62)
+        Speed::per_byte(Duration::from_ps(1 << 60)).time(15),
+        Duration::from_ps(15 << 60)
     );
 }

@@ -133,7 +133,9 @@ where
         // what comes in at the NIC, so a packet meets it once, and its ACK once
         for port in 0..planes {
             let leaf = network.address(*host, port).ok_or("no such port")?;
-            network.link_from((SwitchId(leaf.switch), leaf.port))?.loss = loss;
+            network
+                .link_from((SwitchId(leaf.switch()), leaf.port()))?
+                .loss = loss;
         }
         network.start(Time::ZERO, *host, ())?;
     }

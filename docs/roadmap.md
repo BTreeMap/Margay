@@ -16,14 +16,15 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-2. CSIG's delay signal, and a sender that reacts to CSIG.
-3. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. ECN of RFC 3168 for Reno and CUBIC, before 0.1.0.
+2. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+3. CSIG's delay signal, and a sender that reacts to CSIG.
+4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 
-1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is 2.3x to 2.8x.
-2. A port with a single FIFO queue that computes when a packet leaves as the packet arrives, and does not queue it. We estimate that this saves 15% of the instructions of a packet-hop.
+1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is 2.1x to 2.7x.
+2. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.6x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
 3. Runs on more than 2 cores, which we have not measured.
 4. The candidates in [acceleration.md](acceleration.md#open-questions).
 

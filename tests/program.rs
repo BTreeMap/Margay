@@ -70,18 +70,12 @@ impl Program<open_loop::Segment> for Watch {
         mut packet: PacketOf<open_loop::Segment, Watch>,
         asic: &mut X,
     ) {
-        if packet.dst.switch == asic.switch() {
+        if packet.dst.switch() == asic.switch() {
             let (_, &mut trail) = packet.header.transport().unwrap();
             asic.record(|| Seen::Trail(trail));
         }
         // the first packet of the host at port 3 waits here for 5 us
-        if packet.src
-            == (Address {
-                switch: asic.switch(),
-                port: 3,
-            })
-            && self.held.is_none()
-        {
+        if packet.src == Address::new(asic.switch(), 3) && self.held.is_none() {
             self.held = Some(packet);
             return asic.timer(Duration::from_us(5), ());
         }

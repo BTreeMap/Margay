@@ -268,7 +268,7 @@ impl RotorLb {
 
     /// there is something to send: every uplink is told of its next circuit
     fn arm(&mut self, nic: &mut impl Nic<RotorLb>) {
-        let (rack, now) = (nic.address(0).switch, nic.now());
+        let (rack, now) = (nic.address(0).switch(), nic.now());
         if self.uplinks.is_empty() {
             let closed = Uplink {
                 peer: None,
@@ -296,7 +296,7 @@ impl RotorLb {
 
     /// a circuit is there: how much goes to which host, and what is offered
     fn open(&mut self, number: u32, nic: &mut impl Nic<RotorLb>) {
-        let (rack, now) = (nic.address(0).switch, nic.now());
+        let (rack, now) = (nic.address(0).switch(), nic.now());
         let circuit = self.circuits.circuit(rack, number, now);
         let uplink = &mut self.uplinks[number as usize];
         (uplink.armed, uplink.peer) = (false, circuit.peer);
@@ -344,7 +344,7 @@ impl RotorLb {
         room -= gets.iter().sum::<u32>();
         let mut offers = Vec::new();
         if room > 0 {
-            let racks = |host: &HostId| nic.directory().address(*host, 0).map(|at| at.switch);
+            let racks = |host: &HostId| nic.directory().address(*host, 0).map(|at| at.switch());
             let others = self
                 .own
                 .iter()
@@ -417,7 +417,7 @@ impl RotorLb {
 
     /// the uplink that has a circuit to `rack`
     fn uplink_to(&self, rack: u32, nic: &impl Nic<RotorLb>) -> Option<u32> {
-        let (here, now) = (nic.address(0).switch, nic.now());
+        let (here, now) = (nic.address(0).switch(), nic.now());
         (0..self.circuits.uplinks(here)).find(|uplink| {
             let circuit = self.circuits.circuit(here, *uplink, now);
             circuit.peer == Some(rack) && circuit.from <= now
@@ -430,7 +430,7 @@ impl RotorLb {
         let Some(uplink) = self.uplink_to(rack, nic) else {
             return;
         };
-        let (here, now) = (nic.address(0).switch, nic.now());
+        let (here, now) = (nic.address(0).switch(), nic.now());
         let circuit = self.circuits.circuit(here, uplink, now);
         let hosts = nic.directory().hosts_at(rack).count() as u32;
         let mates = nic.directory().hosts_at(here).count() as u32;
@@ -506,12 +506,12 @@ impl RotorLb {
         (more, others): (u32, &[(HostId, u32)]),
         nic: &mut impl Nic<RotorLb>,
     ) {
-        let (uplink, host) = (self.uplink_to(src.switch, nic), nic.directory().host(src));
+        let (uplink, host) = (self.uplink_to(src.switch(), nic), nic.directory().host(src));
         let Some((uplink, host)) = uplink.zip(host) else {
             return;
         };
         let uplink = &mut self.uplinks[uplink as usize];
-        if uplink.peer != Some(src.switch) {
+        if uplink.peer != Some(src.switch()) {
             return;
         }
         let Some(grant) = uplink.grants.iter_mut().find(|grant| grant.host == host) else {
@@ -660,7 +660,7 @@ impl Transport for RotorLb {
         let dst = (nic.directory().address(flow.dst, 0))
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
         let packets = flow.packets(self.config.mss);
-        if dst.switch == nic.address(0).switch {
+        if dst.switch() == nic.address(0).switch() {
             self.near.add(flow, packets);
             return self.serve(nic);
         }
@@ -678,7 +678,7 @@ impl Transport for RotorLb {
                 room,
                 others,
             } => {
-                let offers = self.offers.entry(from.switch).or_default();
+                let offers = self.offers.entry(from.switch()).or_default();
                 offers.push(Offer {
                     from,
                     sends,
@@ -687,7 +687,7 @@ impl Transport for RotorLb {
                     others,
                 });
                 if offers.len() == 1 {
-                    nic.timer(self.config.patience, Timer::Decide(from.switch));
+                    nic.timer(self.config.patience, Timer::Decide(from.switch()));
                 }
             }
             Segment::Accept { more, others } => self.accepted(from, (more, &others), nic),
@@ -725,8 +725,8 @@ impl<H> Program<H> for Direct {
 
     fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, dst) = (asic.switch(), packet.dst);
-        let port = match dst.switch == here {
-            true => dst.port,
+        let port = match dst.switch() == here {
+            true => dst.port(),
             false => self.0.circuit(here, packet.entropy, asic.now()).port,
         };
         asic.send(port, packet);
