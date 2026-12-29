@@ -1,6 +1,6 @@
 //! where the bodies of messages are while the messages move
 
-use super::inbox::Delivery;
+use super::inbox::{Inbox, Item};
 use std::num::NonZeroU32;
 
 /// a body in the store of the thread that has its message
@@ -80,18 +80,17 @@ impl<B> Store<B> {
         body.expect("a body is there until it is taken")
     }
 
-    /// looks at the bodies of `items`, which a node is to take one by one. in a large network
-    /// they are out of the cache by then, and come from memory all at once so
+    /// looks at the bodies of all messages of a visit, which a node is to take one by one. in a
+    /// large network they are out of the cache by then, and come from memory all at once so
     #[inline(always)]
-    pub fn fetch<'a, M: 'a>(&self, items: impl Iterator<Item = &'a Delivery<M>>) {
-        let slots = items.filter_map(|item| item.body);
-        let is_there = |slot| self.bodies[Store::<B>::at(slot)].0.is_some();
-        std::hint::black_box(slots.filter(|slot| is_there(*slot)).count());
+    pub fn fetch<M: Copy, I>(&self, inbox: &Inbox<M, I>) {
+        let is_there = |slot: &Slot| self.bodies[Store::<B>::at(*slot)].0.is_some();
+        std::hint::black_box(inbox.bodies().filter(is_there).count());
     }
 
     /// takes out the bodies of messages for another thread, in their order. each message still
     /// says that it has one
-    pub(super) fn pack<M>(&mut self, items: &[Delivery<M>], bodies: &mut Vec<B>) {
+    pub(super) fn pack<M>(&mut self, items: &[Item<M>], bodies: &mut Vec<B>) {
         let slots = items.iter().filter_map(|item| item.body);
         bodies.extend(slots.map(|slot| self.take(slot)));
     }
@@ -99,7 +98,7 @@ impl<B> Store<B> {
     /// puts those of messages from another thread here
     pub(super) fn unpack<'a, M: 'a>(
         &mut self,
-        items: impl Iterator<Item = &'a mut Delivery<M>>,
+        items: impl Iterator<Item = &'a mut Item<M>>,
         bodies: &mut Vec<B>,
     ) {
         let slots = items.filter_map(|item| item.body.as_mut());

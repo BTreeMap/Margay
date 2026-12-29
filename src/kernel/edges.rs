@@ -17,8 +17,10 @@ pub(super) struct EdgeState {
     minimum: u64,
     /// arrival of the last message
     last: u64,
-    /// where the next message goes if it arrives before `until`: to where the last one went
+    /// where the next message goes if it arrives before `until`: to where the last one went, with
+    /// the same base
     pub(super) until: u64,
+    pub(super) base: u64,
     pub(super) slot: u32,
     pub(super) to: To,
     /// place of the part it is from
@@ -41,6 +43,7 @@ impl Edges {
             minimum: edge.minimum,
             last: 0,
             until: 0,
+            base: 0,
             slot: 0,
             to: To {
                 place: place(edge.to),

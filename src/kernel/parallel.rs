@@ -547,10 +547,11 @@ impl<N: Node> Crew<N> {
         };
         let Visit {
             times: (from, limit),
+            base,
             mut items,
             mut others,
         } = visit;
-        let given = (Items::new(&mut items, &mut others), seat.fan_in);
+        let given = (Items::new(base, &mut items, &mut others), seat.fan_in);
         let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);

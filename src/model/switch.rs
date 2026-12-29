@@ -364,8 +364,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 let bit = left & left.wrapping_neg();
                 left ^= bit;
                 if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
-                    for delivery in inbox.group(port) {
-                        let mut delivery = *delivery;
+                    for mut delivery in inbox.group(port) {
                         if let Frame::Packet(packet) = &mut delivery.message {
                             // the next part takes it off
                             packet.ttl = packet.ttl.wrapping_add(1);
@@ -460,16 +459,16 @@ impl<H, S: Program<H>> Switch<H, S> {
                 }
             } else if let Some(delivery) = inbox.message() {
                 if let Some(beyond) = beyond
-                    && pipeline.chassis.leaves_by(delivery, beyond)
+                    && pipeline.chassis.leaves_by(&delivery, beyond)
                 {
-                    out.pass_on(delivery);
+                    out.pass_on(&delivery);
                     continue;
                 }
                 let bus = &mut Bus {
                     effects: Effects::new(now, timers, out),
                     dues,
                 };
-                pipeline.receive(delivery, bus);
+                pipeline.receive(&delivery, bus);
             }
         }
         dues.end(&pipeline.chassis.ports).min(timers.next())
@@ -559,15 +558,11 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
     /// all that the port does in a visit. returns when it is due after that. a function for
     /// itself: its loop needs all registers
     #[inline(never)]
-    fn visit<'a>(
-        mut self,
-        deliveries: impl Iterator<Item = &'a Delivery<Frame>>,
-        until: Time,
-    ) -> Time {
+    fn visit(mut self, deliveries: impl Iterator<Item = Delivery<Frame>>, until: Time) -> Time {
         let before = self.most;
         for delivery in deliveries {
             self.catch_up(delivery.time);
-            self.receive(delivery);
+            self.receive(&delivery);
         }
         self.catch_up(until);
         if SHARED && let Some(shared) = &mut self.shared {

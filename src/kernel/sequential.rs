@@ -5,7 +5,7 @@ use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::inbox::{Delivery, Inbox, Items, Order};
+use super::inbox::{Inbox, Item, Items, Order};
 use super::inputs::{Inputs, instant, own_parts};
 use super::node::{At, Node, NodeId, Outbox, OutboxOf, Part};
 use super::time::Time;
@@ -26,7 +26,7 @@ pub struct Sequential<N: Node> {
     next: Vec<u64>,
     checksums: Option<Checksums>,
     /// of a visit, for their memory
-    items: Vec<Delivery<N::Message>>,
+    items: Vec<Item<N::Message>>,
     order: Order,
     stopped: Option<Violation>,
 }
@@ -125,7 +125,7 @@ impl<N: Node> Sequential<N> {
         if let Some(queue) = &mut out.queue {
             queue.take(time, part, items);
         }
-        let given = (Items::new(items, &mut []), u32::MAX);
+        let given = (Items::new(time, items, &mut []), u32::MAX);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
         let (this, times) = (parts[at], (time, time));

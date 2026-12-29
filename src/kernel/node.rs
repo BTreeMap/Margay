@@ -4,7 +4,7 @@ use super::bounds::END;
 use super::cells::{Cells, Queue};
 use super::edges::Edges;
 use super::error::Rule;
-use super::inbox::{Delivery, Inbox};
+use super::inbox::{Delivery, Inbox, Item};
 use super::store::{Slot, Store};
 use super::time::Time;
 use std::hash::Hash;
@@ -147,12 +147,13 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             && let Some(list) = self.cells.list(edge.slot)
         {
             // made where it stays, and not copied there
-            list.push(Delivery {
+            let delivery = Delivery {
                 time: arrival,
                 from: InEdge(edge.to.rank),
                 body,
                 message: *message,
-            });
+            };
+            list.push(Item::new(edge.base, &delivery));
             return;
         }
         self.send_first((now, arrival), edge, message, body);
@@ -186,9 +187,10 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             return queue.push(to.place, item);
         }
         match self.cells.near(to.place, times.1) {
-            Some((pass, slot, until)) => {
-                (edge.slot, edge.until) = (slot, until);
-                self.cells.room(to.place, pass, slot).push(item);
+            Some(near) => {
+                (edge.slot, edge.base, edge.until) = (near.slot, near.base, near.until);
+                let list = self.cells.room(to.place, near.pass, near.slot);
+                list.push(Item::new(near.base, &item));
             }
             None => self.cells.put_off(to.place, item),
         }

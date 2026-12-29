@@ -274,7 +274,8 @@ impl<N: Node> Graph<'_, N> {
     }
 
     /// where no edge leads back a pass could run to the end, and would hold all that is sent
-    /// until then: it goes 64 of the longest edges far
+    /// until then: it goes 64 of the longest edges far. and a message that waits has 32 bits for
+    /// its time in the pass
     fn step(&self) -> u64 {
         let (mut step, mut longest) = (u64::MAX, 0);
         for part in &self.order {
@@ -285,10 +286,11 @@ impl<N: Node> Graph<'_, N> {
                 }
             }
         }
-        match longest {
+        let step = match longest {
             0 => step,
             _ => step.min(longest.saturating_mul(64)),
-        }
+        };
+        step.min(u32::MAX.into())
     }
 
     /// passes follow each other, so one may begin at any level: the parts from there on come

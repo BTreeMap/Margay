@@ -90,7 +90,7 @@ impl Node for Groups {
             for group in 0..GROUPS {
                 for delivery in inbox.group(group) {
                     assert_eq!(delivery.message.group, group);
-                    self.take(part, delivery, out);
+                    self.take(part, &delivery, out);
                 }
             }
             return Time::MAX;
@@ -103,7 +103,7 @@ impl Node for Groups {
                 };
                 self.hear(now, u32::MAX, token, out);
             } else if let Some(delivery) = inbox.message() {
-                self.take(part, delivery, out);
+                self.take(part, &delivery, out);
             }
         }
     }
