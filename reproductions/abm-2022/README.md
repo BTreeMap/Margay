@@ -17,21 +17,21 @@ The authors' scripts have 64 hosts in 2 racks. The table shows FCT slowdowns for
 | Load | Buffer | Simulator | Incast flows, 99% | Flows up to 100 kB, 99% | Flows from 1 MB, median |
 | --- | --- | --- | --- | --- | --- |
 | 40% | DT | ns-3 | 115.8 | 9.6 | 1.62 |
-| | | margay | 105.5 to 122.3 | 9.0 to 12.5 | 1.46 to 1.62 |
+| | | margay | 105.3 to 122.2 | 9.0 to 11.9 | 1.46 to 1.62 |
 | | FAB | ns-3 | 117.7 | 9.7 | 1.62 |
-| | | margay | 106.3 to 115.9 | 9.0 to 11.6 | 1.46 to 1.64 |
+| | | margay | 104.8 to 115.5 | 9.0 to 13.0 | 1.46 to 1.61 |
 | | CS | ns-3 | 98.8 | 12.7 | 1.62 |
-| | | margay | 98.5 to 141.1 | 12.4 to 20.9 | 1.43 to 1.62 |
+| | | margay | 98.4 to 141.7 | 12.6 to 20.6 | 1.44 to 1.67 |
 | | ABM | ns-3 | 10.3 | 5.7 | 1.68 |
-| | | margay | 10.3 to 10.8 | 4.7 to 5.6 | 1.48 to 1.69 |
+| | | margay | 10.1 to 10.8 | 4.6 to 5.4 | 1.50 to 1.67 |
 | 80% | DT | ns-3 | 213.5 | 21.2 | 4.33 |
-| | | margay | 205.9 to 219.2 | 18.2 to 97.9 | 3.53 to 3.88 |
+| | | margay | 206.2 to 215.7 | 23.1 to 110.0 | 3.57 to 3.93 |
 | | FAB | ns-3 | 140.1 | 19.6 | 4.52 |
-| | | margay | 117.1 to 119.5 | 18.8 to 25.0 | 3.60 to 3.90 |
+| | | margay | 116.8 to 119.2 | 17.7 to 107.7 | 3.50 to 4.02 |
 | | CS | ns-3 | 148.1 | 21.7 | 4.55 |
-| | | margay | 133.5 to 195.7 | 16.2 to 23.2 | 3.60 to 3.90 |
+| | | margay | 127.9 to 194.4 | 19.6 to 21.5 | 3.63 to 3.87 |
 | | ABM | ns-3 | 10.1 | 5.8 | 4.78 |
-| | | margay | 10.1 to 10.2 | 3.8 to 4.6 | 3.85 to 4.32 |
+| | | margay | 10.1 to 10.3 | 4.0 to 4.5 | 4.01 to 4.15 |
 
 An incast flow that loses the end of its window waits for the RTO, and 10 ms is a slowdown of about 90. Under DT, FAB and CS more than 1% of the incast flows do. ABM admits the first RTT of every flow with a larger α and keeps the queues of the others short, so the 99th percentile stays near 9.4, the slowdown of the last of 32 answers on an idle link. At 20% load with arrivals over 3 s, the 99th percentile of incast flows is 103.2 in ns-3 and 102.0 to 103.7 in margay under DT, and 9.7 and 9.8 to 9.9 under ABM.
 
@@ -41,11 +41,11 @@ The table shows the 99th percentile of the FCT slowdown with 256 hosts in 8 rack
 
 | Flows | Load | DT | FAB | CS | ABM | Reduction | Paper |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Incast | 20% | 100.0 | 100.6 | 12.9 | 10.4 | 85% | 12.6% |
-| Incast | 40% | 113.8 | 114.3 | 101.3 | 10.6 | 90% | 90.1% |
-| Incast | 80% | 214.8 | 130.9 | 149.7 | 10.8 | 93% | 94% |
-| Up to 100 kB | 20% | 9.5 | 9.4 | 11.4 | 7.0 | 31% | 32% |
-| Up to 100 kB | 80% | 91.3 | 87.5 | 33.8 | 6.2 | 91% | 76% |
+| Incast | 20% | 99.8 | 100.3 | 12.9 | 10.4 | 85% | 12.6% |
+| Incast | 40% | 112.8 | 114.6 | 103.0 | 10.5 | 90% | 90.1% |
+| Incast | 80% | 215.0 | 128.9 | 147.9 | 10.7 | 93% | 94% |
+| Up to 100 kB | 20% | 9.5 | 9.5 | 11.4 | 6.9 | 31% | 32% |
+| Up to 100 kB | 80% | 100.4 | 86.7 | 33.0 | 6.2 | 92% | 76% |
 
 At 20% load about 1% of the incast flows under DT and FAB have a timeout, so the 99th percentile ranges from 17 to 102 between seeds, and the first row says little. The same holds for short flows at 80% load, where it ranges from 39 to 104. For short flows at 20% load the paper gives 30.7% against DT and FAB, 38.5% against CS and 28.9% against IB. margay has 26%, 26% and 39%.
 

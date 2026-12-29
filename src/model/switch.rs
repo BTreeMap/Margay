@@ -655,7 +655,8 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
         let before = at.queue_length();
         match (&delivery.message, delivery.body) {
             (Frame::Packet(packet), Some(headers)) => {
-                let admission = at.admit(now, (packet, headers), |_, _| u64::MAX, lane);
+                let class = packet.class();
+                let admission = at.admit(now, class, (packet, headers), |_, _| u64::MAX, lane);
                 if SHARED && let Some(shared) = &mut lane.shared {
                     let (class, bytes) = (packet.class(), packet.bytes());
                     let after = at.queue_length();
@@ -1034,13 +1035,13 @@ impl<H, S: Program<H>> Chassis<H, S> {
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
         let Some(shared) = &mut self.buffer else {
-            return port.admit(now, (packet, headers), |class, _| within(class), wire);
+            return port.admit(now, class, (packet, headers), |of, _| within(of), wire);
         };
         let before = port.queue_length();
         shared.longest = shared.longest.max(bytes);
         let limit = |class, held| shared.limit(class, held).min(within(class));
         let admission = match &mut self.credits {
-            None => port.admit(now, (packet, headers), limit, wire),
+            None => port.admit(now, class, (packet, headers), limit, wire),
             Some(credits) => credits.admit(now, to, port, (packet, headers), limit, wire),
         };
         let after = port.queue_length();

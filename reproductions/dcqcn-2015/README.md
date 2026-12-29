@@ -12,10 +12,10 @@ One host in each rack, H1 to H4, sends to a receiver in the rack of H4. The tabl
 
 | Sender | PFC alone | With DCQCN |
 | --- | --- | --- |
-| H1 | 4.6, 6.2, 12.3 | 8.4, 9.4, 10.3 |
+| H1 | 4.6, 6.2, 12.3 | 8.3, 9.2, 10.2 |
 | H2 | 4.6, 6.2, 12.3 | 8.1, 9.3, 10.4 |
-| H3 | 6.2, 6.2, 12.3 | 8.2, 9.3, 9.9 |
-| H4 | 12.3, 12.3, 18.5 | 8.0, 9.2, 10.7 |
+| H3 | 6.2, 6.2, 12.3 | 8.2, 9.1, 9.9 |
+| H4 | 12.3, 12.3, 18.5 | 8.4, 9.2, 10.7 |
 
 The last switch pauses its ingress ports for equal shares of time. H4 has a port to itself, while H1 to H3 share the 2 uplinks. In the paper H4 also gets the most, up to 20 Gb/s when ECMP puts all others on one uplink, which is the case with 18.5 Gb/s here. The paper's minimum for H4 is above the maximum of the others. In margay H4 only ties with a sender that has an uplink to itself. With DCQCN the paper shows equal shares with little variance, as here.
 
@@ -25,9 +25,9 @@ In the first rack, 4 hosts send to a receiver in rack 4, and a fifth, the victim
 
 | Senders in rack 3 | PFC alone, paper | margay | With DCQCN, margay |
 | --- | --- | --- | --- |
-| 0 | 10 | 9.3 | 20.5 |
+| 0 | 10 | 9.3 | 20.7 |
 | 1 | only in a figure | 6.2 | 23.4 |
-| 2 | 4.5 | 4.7 | 24.9 |
+| 2 | 4.5 | 4.7 | 25.4 |
 
 Pauses spread from the last switch through the spines to the uplinks of rack 1, where the victim's packets wait behind those of the incast. With DCQCN the victim does not lose throughput when senders join, as in the paper's Figure 9. In margay it gains, because the 4 flows that share its uplinks then send less.
 

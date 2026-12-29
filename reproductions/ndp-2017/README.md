@@ -1,6 +1,6 @@
 # NDP
 
-[NDP](https://doi.org/10.1145/3098822.3098825) (Handley et al., SIGCOMM 2017) trims a packet to its header when a queue is full, sprays packets over all paths, and lets the receiver pace the sender with PULL packets. Its authors evaluated it in htsim. We run the same flows in margay and in htsim. The median, 99th percentile and maximum flow completion time (FCT) agree within 0.5%, and the number of retransmissions within 3%.
+[NDP](https://doi.org/10.1145/3098822.3098825) (Handley et al., SIGCOMM 2017) trims a packet to its header when a queue is full, sprays packets over all paths, and lets the receiver pace the sender with PULL packets. Its authors evaluated it in htsim. We run the same flows in margay and in htsim. The median, 99th percentile and maximum flow completion time (FCT) agree within 0.5%, and the number of retransmissions within 2%.
 
 ## Setup
 
@@ -15,13 +15,13 @@ FCT is in µs.
 | Flows | Simulator | Min | Median | 99th percentile | Max | Retransmissions |
 | --- | --- | --- | --- | --- | --- | --- |
 | Permutation, 432 of 2 MB | htsim | 167.2 to 167.5 | 304.1 to 304.4 | 308.0 to 308.7 | 309.3 to 310.1 | 0 |
-| | margay | 167.2 | 304.5 to 304.7 | 308.4 to 309.4 | 309.0 to 310.2 | 0 |
+| | margay | 167.2 to 167.3 | 303.9 to 304.2 | 307.7 to 308.6 | 308.0 to 311.1 | 0 |
 | Incast, 100 of 135 kB | htsim | 272.6 to 410.4 | 1,070.3 | 1,106.2 | 1,106.2 | 1,476 |
-| | margay | 231.3 to 240.0 | 1,070.3 to 1,071.8 | 1,107.7 to 1,109.9 | 1,107.7 to 1,109.9 | 1,478 |
+| | margay | 95.7 to 234.2 | 1,069.2 to 1,070.0 | 1,107.7 to 1,109.9 | 1,107.7 to 1,109.9 | 1,478 |
 | Incast, 431 of 135 kB | htsim | 2,531.8 to 3,057.7 | 4,611.1 to 4,611.7 | 4,766.2 | 4,769.2 | 6,477 |
-| | margay | 2,542.1 to 2,854.9 | 4,610.2 to 4,611.0 | 4,765.5 to 4,767.4 | 4,770.3 to 4,770.4 | 6,479 |
+| | margay | 2,852.7 to 3,172.0 | 4,610.2 to 4,611.0 | 4,767.4 to 4,767.7 | 4,770.3 to 4,770.6 | 6,479 |
 | Incast, 431 of 900 kB | htsim | 29,348.8 to 29,904.1 | 31,444.0 to 31,444.8 | 31,599.2 to 31,599.3 | 31,602.1 to 31,602.3 | 6,477 |
-| | margay | 29,375.2 to 29,688.0 | 31,443.3 to 31,444.0 | 31,598.5 to 31,600.5 | 31,603.4 to 31,603.5 | 6,479 |
+| | margay | 29,685.8 to 30,005.1 | 31,443.3 to 31,444.0 | 31,600.5 to 31,600.8 | 31,603.4 to 31,603.7 | 6,479 |
 
 The max FCT of an incast is 1.1 to 3.7 µs higher in margay. We think this comes mostly from its 2 additional retransmissions, since a packet takes 725 ns on a link. The min FCT depends on which packets of the first window survive, and 3 seeds are too few to compare it.
 
@@ -31,17 +31,17 @@ Section 6.1 of the paper gives 2 numbers for this network. In a permutation NDP 
 
 | Metric | Paper | htsim | margay |
 | --- | --- | --- | --- |
-| Permutation: mean throughput, Gb/s | 9.2 | 9.17 | 9.18 to 9.19 |
-| Permutation: slowest flow, Gb/s | 9 | 8.94 | 8.90 to 8.93 |
-| Permutation: retransmissions | not given | 58,848 to 59,054 | 57,441 to 57,623 |
-| Incast: max FCT above the optimum | 1% | 1.37% to 1.39% | 1.41% |
-| Incast: retransmissions | not given | 3,008 to 3,009 | 3,010 |
+| Permutation: mean throughput, Gb/s | 9.2 | 9.17 | 9.18 |
+| Permutation: slowest flow, Gb/s | 9 | 8.94 | 8.93 to 8.98 |
+| Permutation: retransmissions | not given | 58,848 to 59,054 | 58,192 to 58,377 |
+| Incast: max FCT above the optimum | 1% | 1.37% to 1.39% | 1.39% to 1.41% |
+| Incast: retransmissions | not given | 3,008 to 3,009 | 3,009 to 3,010 |
 
 The paper does not give the flow size of its permutation, and we chose 20 MB.
 
 ## Differences
 
-- In the permutation at 10 Gb/s margay has 2% to 3% fewer retransmissions. This is not traced. The simulators differ in 2 rules: htsim gives NACKs a lower priority than ACKs, where margay gives both the same, and htsim serves headers before data by weighted round robin (100,000:1), where margay uses strict priority.
+- In the permutation at 10 Gb/s htsim has 58,848 to 59,054 retransmissions, about 1% more than margay. This is not traced. The simulators differ in 2 rules: htsim gives NACKs a lower priority than ACKs, where margay gives both the same, and htsim serves headers before data by weighted round robin (100,000:1), where margay uses strict priority.
 - With 431 senders in the paper's setting no flow completes in either simulator. The first windows overflow the header queue, and a packet that loses its header is never retransmitted. The paper returns such headers to the sender. margay does not model this, and this version of htsim has its retransmission timer switched off.
 - A port in margay counts the packet on the wire against its queue limit, as htsim does. Without that rule margay trims 33% fewer packets with queues of 8 packets.
 

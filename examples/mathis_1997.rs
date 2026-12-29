@@ -5,9 +5,9 @@
 //! derives C for a loss every so many packets and for losses by chance, with every packet
 //! acknowledged and with every second (its Table 1). this prints the C margay measures.
 //! with arguments it prints one run:
-//!   cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30
+//!   cargo run --release --features mimalloc --example mathis_1997 -- chance 1000 2 1460 30 1
 //! is one packet in 1,000 lost by chance, where `period` is every 1,000th, every second packet
-//! acknowledged, segments of 1,460 bytes and 30 ms each way
+//! acknowledged, segments of 1,460 bytes, 30 ms each way and seed 1
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
@@ -38,6 +38,7 @@ struct Case {
     segment: u32,
     /// from sender to receiver
     one_way: Duration,
+    seed: u64,
 }
 
 /// what a run measured
@@ -65,7 +66,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         ..Config::new(MIN_RTO)
     };
     let growth = Algorithm::Reno(Reno::new(Increase::PerAck, case.abc));
-    let mut network = Network::new(1);
+    let mut network = Network::new(case.seed);
     let switch = network.switch(Duration::ZERO);
     let receiver = network.host(switch, link, (&ROOMY, &ROOMY), Tcp::new(config, growth), ())?;
     // the way from the sender to the switch loses
@@ -125,7 +126,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let [kind, one_in, answers, segment, one_way] = &arguments[..] {
+    if let [kind, one_in, answers, segment, one_way, seed] = &arguments[..] {
         let answers: u32 = answers.parse()?;
         let case = Case {
             chance: match kind.as_str() {
@@ -138,6 +139,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             abc: 1,
             segment: segment.parse()?,
             one_way: Duration::from_ms(one_way.parse()?),
+            seed: seed.parse()?,
         };
         let seen = run(case, 2_000)?;
         println!(
@@ -147,7 +149,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     if !arguments.is_empty() {
-        return Err("all of chance or period, one in, ACKs, segment and one way, or none".into());
+        return Err(
+            "all of chance or period, one in, ACKs, segment, one way and seed, or none".into(),
+        );
     }
     // acknowledgements: every packet, every second, and every second counted for two
     let ways = [(1, 1), (2, 1), (2, 2)];
@@ -166,6 +170,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     abc,
                     segment: 1_460,
                     one_way: Duration::from_ms(30),
+                    seed: 1,
                 };
                 let seen = run(case, cycles)?;
                 row += &format!(" {:>7.3} {:>4} |", seen.c, seen.waits);
@@ -184,6 +189,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 abc: 1,
                 segment,
                 one_way,
+                seed: 1,
             };
             let c = run(case, 400)?.c;
             (least, most) = (least.min(c), most.max(c));

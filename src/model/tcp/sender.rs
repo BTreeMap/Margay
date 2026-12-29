@@ -788,12 +788,22 @@ impl<C: CongestionControl> Sender<C> {
                     (State::NewReno { partial: false }, self.snd_max);
                 self.record(Cause::DupAcks, self.path.ssthresh, nic);
                 self.retransmit(config, nic);
-            } else if config.limited_transmit
-                && self.dupacks < 3
-                && let Some(seq) = self.next()
-            {
-                self.send(seq, config, nic);
+            } else if config.limited_transmit && self.dupacks < 3 {
+                self.send_beyond_cwnd(config, nic);
             }
+        }
+    }
+
+    /// RFC 3042: a new segment for a duplicate ACK, if the receiver has room. with room in cwnd
+    /// `fill` sends it
+    fn send_beyond_cwnd(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
+        let Some(seq) = self.next() else {
+            return;
+        };
+        let len = u64::from(config.mss).min(self.flow.size - seq);
+        let fits = seq + len - self.snd_una <= config.room();
+        if fits && self.room(seq, config) < len {
+            self.send(seq, config, nic);
         }
     }
 

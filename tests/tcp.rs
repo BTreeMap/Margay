@@ -85,13 +85,18 @@ struct Dumbbell {
     senders: Vec<HostId>,
 }
 
-fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -> Dumbbell {
+fn dumbbell(
+    config: Config,
+    fast: impl Into<[Link; 2]> + Copy,
+    bottleneck: &[Queue],
+    delay: Duration,
+) -> Dumbbell {
     dumbbell_of((config, growth(config)), fast, bottleneck, delay)
 }
 
 fn dumbbell_of(
     (config, algorithm): (Config, Algorithm),
-    fast: Link,
+    fast: impl Into<[Link; 2]> + Copy,
     bottleneck: &[Queue],
     delay: Duration,
 ) -> Dumbbell {
@@ -201,6 +206,52 @@ fn a_window_doubles_every_round_trip() {
     assert_eq!(done(&odd.finish().0), [(0, 0, trip + short)]);
 }
 
+/// a host with a queue for ACKs and one for data sends an ACK next. with one queue for both,
+/// or with ACKs in the class of the data, the ACK waits behind the data
+#[test]
+fn a_host_with_one_queue_sends_acks_in_turn() {
+    let delay = Duration::from_us(5);
+    let config = Config {
+        initial_window: 20,
+        class: 1,
+        ..Config::new(MIN_RTO)
+    };
+    let fct = |of_host: &[Queue], ack_class| {
+        let config = Config {
+            ack_class,
+            ..config
+        };
+        let mut network = Network::new(1);
+        let switch = network.switch(Duration::ZERO);
+        let two = [Queue::new(u64::MAX); 2];
+        let hosts = [(); 3].map(|()| {
+            let tcp = Tcp::new(config, growth(config));
+            let link = link(BYTE, delay);
+            (network.host(switch, link, (&two, of_host), tcp, ())).unwrap()
+        });
+        for (from, to, segments) in [(0, 1, 20), (2, 0, 1)] {
+            let flow = Flow {
+                dst: hosts[to],
+                id: 0,
+                size: segments * 1_460,
+            };
+            network.start(Time::ZERO, hosts[from], flow).unwrap();
+        }
+        let mut trace = Vec::new();
+        let mut run = Sequential::new(network.build().unwrap().0);
+        run.run(Time::MAX, &mut trace).unwrap();
+        let of_one = trace.iter().find_map(|(_, node, record)| match record {
+            Record::Transport(tcp::Record::Done { fct, .. }) if *node == NodeId(3) => Some(*fct),
+            _ => None,
+        });
+        of_one.unwrap()
+    };
+    // the segment comes in while the eleventh of twenty is sent
+    assert_eq!(fct(&[ROOMY[0]; 2], 0), DATA * 11 + ACK * 2 + delay * 2);
+    assert_eq!(fct(&ROOMY, 0), DATA * 20 + ACK * 2 + delay * 2);
+    assert_eq!(fct(&[ROOMY[0]; 2], 1), DATA * 20 + ACK * 2 + delay * 2);
+}
+
 /// a first window of ten segments, of which two leave at a time: what is in flight doubles
 /// from two on, as if the window did
 #[test]
@@ -215,6 +266,57 @@ fn a_burst_limit_holds_a_large_window_back() {
     let mut network = dumbbell(config, link(BYTE, delay), &ROOMY, delay);
     network.flow(0, Duration::ZERO, 14 * 1_460);
     assert_eq!(done(&network.finish().0), [(0, 0, trip * 3 + DATA * 7)]);
+}
+
+/// every third packet of the sender is lost. of the window of four with segment 3, segments 4
+/// and 5 arrive: two duplicate ACKs are too few to repair the loss. RFC 3042 has each let a new
+/// segment out
+#[test]
+fn limited_transmit_saves_a_timeout() {
+    let delay = Duration::from_us(5);
+    let first_cut = |limited_transmit, receive_window| {
+        let config = Config {
+            initial_window: 2,
+            limited_transmit,
+            receive_window,
+            ..Config::new(MIN_RTO)
+        };
+        let loss = LossModel::Every(NonZeroU64::new(3).unwrap());
+        let way = link(BYTE, delay);
+        let mut network = dumbbell(config, [way, Link { loss, ..way }], &ROOMY, delay);
+        network.flow(0, Duration::ZERO, 20 * 1_460);
+        let (trace, ..) = network.finish();
+        let cause = |record: &Record<_, _>| match record {
+            Record::Transport(tcp::Record::CwndReduced { cause, .. }) => Some(*cause),
+            _ => None,
+        };
+        trace.iter().find_map(|(.., record)| cause(record)).unwrap()
+    };
+    assert_eq!(first_cut(false, None), Cause::Timeout);
+    assert_eq!(first_cut(true, None), Cause::DupAcks);
+    // the receiver has room for no more than cwnd, and for one more
+    assert_eq!(first_cut(true, Some(4)), Cause::Timeout);
+    assert_eq!(first_cut(true, Some(5)), Cause::DupAcks);
+}
+
+/// what cwnd has room for is not beyond it: the same flow with limited transmit and without
+#[test]
+fn limited_transmit_is_for_a_full_window() {
+    let delay = Duration::from_us(5);
+    let run = |limited_transmit| {
+        let config = Config {
+            initial_window: 14,
+            max_burst: Some(2),
+            limited_transmit,
+            ..Config::new(MIN_RTO)
+        };
+        let loss = LossModel::Every(NonZeroU64::new(3).unwrap());
+        let way = link(BYTE, delay);
+        let mut network = dumbbell(config, [way, Link { loss, ..way }], &ROOMY, delay);
+        network.flow(0, Duration::ZERO, 14 * 1_460);
+        network.finish()
+    };
+    assert_eq!(run(true).0, run(false).0);
 }
 
 /// the third segment of ten is lost, and a queue marks from the fourth on. the first ACK with

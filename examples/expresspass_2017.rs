@@ -310,7 +310,7 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
     let (inputs, nodes) = network.build()?;
     let mut trace = Vec::new();
     let mut run = Parallel::new(inputs, 1);
-    let (mut now, mut samples, mut queued, mut longest) = (Time::ZERO, 0, 0, 0);
+    let (mut now, mut samples, mut queued, mut longest) = (Time::ZERO, 0u64, 0, 0);
     let sampled = options.number("queues", 0)? > 0;
     let mut done = 0;
     // while flows arrive and end

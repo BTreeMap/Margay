@@ -41,7 +41,12 @@ impl Options {
                 _ => Err(format!("{word}: not one of {}=", names.replace(' ', "=, "))),
             }
         };
-        let given = words.iter().map(option).collect::<Result<_, _>>()?;
+        let given = words.iter().map(option).collect::<Result<Vec<_>, _>>()?;
+        for (at, (name, _)) in given.iter().enumerate() {
+            if given[..at].iter().any(|(before, _)| before == name) {
+                return Err(format!("{name}= is given twice").into());
+            }
+        }
         Ok(Options { names, given })
     }
 

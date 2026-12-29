@@ -209,7 +209,7 @@ impl<M: Copy> Group<'_, M> {
 
     /// the place of message `nth` among all that the node gets at that time, in any group
     #[inline(always)]
-    pub fn rank(&self, nth: usize) -> u32 {
+    pub(crate) fn rank(&self, nth: usize) -> u32 {
         self.keys[nth] as u32
     }
 

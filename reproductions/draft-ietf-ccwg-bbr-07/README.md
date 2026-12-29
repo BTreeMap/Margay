@@ -27,13 +27,13 @@ A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multip
 
 | Buffer, BDPs | Beside CUBIC, paper | margay | Second BBRv3 flow after 15 s, paper | margay |
 | --- | --- | --- | --- | --- |
-| 0.25 | 0.620 | 0.594 to 0.601 | 0.978 | 0.998 to 0.999 |
-| 0.5 | 0.625 | 0.588 to 0.592 | 0.971 | 0.990 to 0.999 |
-| 1 | 0.618 | 0.582 to 0.591 | 0.974 | 0.974 to 0.991 |
-| 2 | 0.945 | 0.934 to 0.944 | 0.975 | 0.993 to 0.999 |
-| 4 | 0.923 | 0.947 to 0.958 | 0.963 | 0.993 to 0.999 |
-| 8 | 0.882 | 0.989 to 0.999 | 0.981 | 0.993 to 0.999 |
-| 16 | 0.829 | 0.941 to 0.944 | 0.922 | 0.993 to 0.999 |
+| 0.25 | 0.620 | 0.598 to 0.599 | 0.978 | 0.997 to 1.000 |
+| 0.5 | 0.625 | 0.588 | 0.971 | 0.998 |
+| 1 | 0.618 | 0.576 to 0.589 | 0.974 | 0.988 to 0.997 |
+| 2 | 0.945 | 0.927 to 0.954 | 0.975 | 0.993 to 0.999 |
+| 4 | 0.923 | 0.943 to 0.951 | 0.963 | 0.993 to 0.999 |
+| 8 | 0.882 | 0.989 to 1.000 | 0.981 | 0.993 to 0.999 |
+| 16 | 0.829 | 0.941 to 0.942 | 0.922 | 0.993 to 0.999 |
 
 With buffers up to 1 BDP BBR gets 86 to 88 Mb/s and CUBIC 7 to 9. At 2 BDPs BBR gets 1.6x to 1.7x the goodput of CUBIC, and at 16 BDPs CUBIC gets 1.7x that of BBR. When 2 BBR flows start together they have an index of 0.982 to 1.000, and 0.984 to 0.999 in the paper.
 
@@ -50,8 +50,8 @@ Goodput in Mb/s of 1 flow for 60 s at 100 Mb/s and 100 ms, with random loss on t
 | 0.01% | 94.8 | 91.3 to 92.1 | 21.5 to 34.2 |
 | 0.1% | 94.4 to 94.5 | 88.0 to 88.2 | 5.2 to 6.9 |
 | 1% | 92.0 to 92.5 | 83.7 to 84.5 | 1.3 to 1.7 |
-| 2% | 89.8 to 90.1 | 7.7 to 42.4 | 1.0 |
-| 5% | 84.0 to 84.5 | 1.8 to 3.5 | 0.5 to 0.6 |
+| 2% | 89.8 to 90.1 | 6.9 to 35.0 | 1.0 |
+| 5% | 84.0 to 84.3 | 2.1 to 3.8 | 0.5 to 0.6 |
 
 The draft wants version 3 to tolerate 1% loss and treats 2% as the sign that a probe went too high. This is where its goodput collapses.
 

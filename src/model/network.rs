@@ -374,8 +374,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
     }
 
     /// a host with its first port at the next port of `switch`. queues: of the switch's
-    /// port, then of the host's. two links where the directions differ: to the host, then
-    /// from it
+    /// port, then of the host's, whose last queue is for all classes from there on, so one
+    /// queue is a FIFO for all. two links where the directions differ: to the host, then from
+    /// it
     pub fn host(
         &mut self,
         switch: SwitchId,

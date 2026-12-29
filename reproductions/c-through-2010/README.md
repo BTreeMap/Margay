@@ -1,6 +1,6 @@
 # TCP over a circuit that comes and goes
 
-[c-Through](https://www.cs.princeton.edu/courses/archive/fall10/cos597B/papers/cthrough-sigcomm10.pdf) (Wang et al., SIGCOMM 2010) adds optical circuits between racks to a packet-switched network and reconfigures them by demand. Section 5.2.1 of the paper asks how TCP copes. On its testbed a flow fills a new circuit within 5 ms. When the circuit goes away the flow loses packets and recovers after a few tens of milliseconds. In margay the first takes 1 ms. The second takes 85 to 341 ms where the data in flight does not fit the queue.
+[c-Through](https://www.cs.princeton.edu/courses/archive/fall10/cos597B/papers/cthrough-sigcomm10.pdf) (Wang et al., SIGCOMM 2010) adds optical circuits between racks to a packet-switched network and reconfigures them by demand. Section 5.2.1 of the paper asks how TCP copes. On its testbed a flow fills a new circuit within 5 ms. When the circuit goes away the flow loses packets and recovers after a few tens of milliseconds. In margay the first takes 1 ms. The second takes 85 to 314 ms where the data in flight does not fit the queue.
 
 ## Setup
 
@@ -17,16 +17,16 @@ When the circuit goes away, the data in flight at 1 Gb/s arrives at a rack that 
 | Receive window | VOQ of 128 kB | 256 kB | 512 kB |
 | --- | --- | --- | --- |
 | 100 kB | no loss | no loss | no loss |
-| 250 kB | 283 ms | no loss | no loss |
-| 500 kB | 274 ms | 341 ms | 85 ms |
-| 1 MB | 274 ms | 341 ms | 118 ms |
+| 250 kB | 284 ms | no loss | no loss |
+| 500 kB | 251 ms | 314 ms | 85 ms |
+| 1 MB | 251 ms | 314 ms | 118 ms |
 
 A full VOQ of 256 kB takes 20 ms to drain at 100 Mb/s, so a sender learns of a loss after 20 ms and of its repair after 40 ms. With VOQs of 128 and 256 kB the congestion window stays below 500 kB, so the last 2 rows are the same.
 
 ## What the recovery depends on
 
-- Behind a full queue, proportional rate reduction (PRR) by RFC 6937 loses retransmissions again, because every ACK lets the sender transmit 1 segment more than was delivered. With a window of 500 kB the recovery then takes 649 ms and 554 ms instead of 274 ms and 341 ms. [RFC 9937](https://www.rfc-editor.org/rfc/rfc9937.html), which obsoletes it, only allows the additional segment on an ACK that advances the window and reports no further loss. margay follows RFC 9937.
-- Packets on a new circuit overtake those still queued in the packet network, which looks like loss to the sender. margay undoes such a window reduction, as Linux does with timestamps and DSACK. The window is then larger when the circuit goes away, and more of it is lost: with a 1 MB window and a 256 kB VOQ the flow recovers after 341 ms, and after 146 ms without the undo.
+- Behind a full queue, proportional rate reduction (PRR) by RFC 6937 loses retransmissions again, because every ACK lets the sender transmit 1 segment more than was delivered. With a window of 500 kB the recovery then takes 748 ms and 555 ms instead of 251 ms and 314 ms. [RFC 9937](https://www.rfc-editor.org/rfc/rfc9937.html), which obsoletes it, only allows the additional segment on an ACK that advances the window and reports no further loss. margay follows RFC 9937.
+- Packets on a new circuit overtake those still queued in the packet network, which looks like loss to the sender. margay undoes such a window reduction, as Linux does with timestamps and DSACK. The window is then larger when the circuit goes away, and more of it is lost: with a 1 MB window and a 256 kB VOQ the flow recovers after 314 ms, and after 146 ms without the undo.
 
 ## How to run
 

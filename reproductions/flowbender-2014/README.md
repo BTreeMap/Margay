@@ -1,6 +1,6 @@
 # FlowBender
 
-With [FlowBender](https://doi.org/10.1145/2674005.2674985) (Kabbani, Vamanan, Hasan and Duchene, CoNEXT 2014) the sender balances the load. When more than 5% of the ACKs of an RTT carry an ECN mark, it changes a header field that switches hash for ECMP, and the flow takes another path. PLB (SIGCOMM 2022), which Linux has, follows the same rule with other numbers. On the same flows the mean FCT of an ns-3 that has FlowBender is in margay's range over 10 seeds in 2 of 4 cases, and at most 2.4% above it in the other 2. In the paper's own test, long flows between 2 racks, margay's mean FCT is within 11% of the paper's. ECMP is much slower in the paper than random hashing over the 8 routes.
+With [FlowBender](https://doi.org/10.1145/2674005.2674985) (Kabbani, Vamanan, Hasan and Duchene, CoNEXT 2014) the sender balances the load. When more than 5% of the ACKs of an RTT carry an ECN mark, it changes a header field that switches hash for ECMP, and the flow takes another path. PLB (SIGCOMM 2022), which Linux has, follows the same rule with other numbers. On the same flows the mean FCT of an ns-3 that has FlowBender is in margay's range over 10 seeds in 3 of 4 cases, and 2.8% above it in the other. In the paper's own test, long flows between 2 racks, margay's mean FCT is within 11% of the paper's. ECMP is much slower in the paper than random hashing over the 8 routes.
 
 ## Comparison with ns-3
 
@@ -8,21 +8,21 @@ The setup is that of [CONGA](../conga-2014/README.md): 32 hosts, 4 leaves, 4 spi
 
 | Links | Load | Scheme | Mean, ns-3 | margay | Mean up to 100 kB, ns-3 | margay | 99th percentile, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Symmetric | 40% | ECMP | 4.29 | 4.20 to 4.56 | 0.48 | 0.46 to 0.49 | 50.6 | 45.2 to 54.9 |
-| | | FlowBender | 4.36 | 4.30 to 4.41 | 0.40 | 0.40 to 0.41 | 51.6 | 50.9 to 54.7 |
-| | 70% | ECMP | 9.18 | 8.45 to 10.12 | 0.73 | 0.73 to 0.78 | 97.7 | 91.6 to 126.6 |
-| | | FlowBender | 11.15 | 10.62 to 10.88 | 0.60 | 0.60 to 0.63 | 138.9 | 128.1 to 134.6 |
-| Asymmetric | 40% | ECMP | 10.53 | 8.91 to 18.05 | 0.94 | 0.80 to 1.05 | 238.7 | 183.7 to 499.4 |
-| | | FlowBender | 5.33 | 5.15 to 5.68 | 0.61 | 0.57 to 0.64 | 58.2 | 50.9 to 63.7 |
-| | 70% | ECMP | 11.72 | 11.64 to 13.58 | 1.39 | 1.40 to 1.69 | 226.6 | 219.6 to 328.1 |
-| | | FlowBender | 9.78 | 8.64 to 9.66 | 1.33 | 1.29 to 1.60 | 145.1 | 119.8 to 139.9 |
+| Symmetric | 40% | ECMP | 4.29 | 4.18 to 4.59 | 0.48 | 0.45 to 0.49 | 50.6 | 45.0 to 58.4 |
+| | | FlowBender | 4.36 | 4.29 to 4.48 | 0.40 | 0.39 to 0.41 | 51.6 | 52.2 to 58.8 |
+| | 70% | ECMP | 9.18 | 8.40 to 10.16 | 0.73 | 0.72 to 0.77 | 97.7 | 90.6 to 123.6 |
+| | | FlowBender | 11.15 | 10.49 to 10.76 | 0.60 | 0.60 to 0.63 | 138.9 | 125.4 to 139.3 |
+| Asymmetric | 40% | ECMP | 10.33 | 8.92 to 17.53 | 0.94 | 0.84 to 1.03 | 233.9 | 211.7 to 461.9 |
+| | | FlowBender | 5.29 | 5.12 to 5.61 | 0.61 | 0.58 to 0.66 | 58.2 | 53.3 to 64.4 |
+| | 70% | ECMP | 11.14 | 11.42 to 13.58 | 1.39 | 1.39 to 1.61 | 190.5 | 215.2 to 330.3 |
+| | | FlowBender | 9.69 | 8.54 to 9.86 | 1.33 | 1.23 to 1.63 | 143.4 | 122.5 to 143.7 |
 
 Both simulators show the same gains and costs:
 
-- FlowBender moves flows away from the slow link. At 40% load the mean is 49% below that of ECMP in ns-3 and 60% in margay.
-- On symmetric links at 70% load flows up to 100 kB take 18% less time in both, but the mean is 21% higher in ns-3 and 19% in margay. Long flows pay for it: 1 RTT in 4 counts as congested, so they keep moving.
+- FlowBender moves flows away from the slow link. At 40% load the mean is 49% below that of ECMP in ns-3 and 59% in margay.
+- On symmetric links at 70% load flows up to 100 kB take 17% less time in ns-3 and 18% less in margay, but the mean is 21% higher in ns-3 and 19% in margay. Long flows pay for it: 1 RTT in 4 counts as congested, so they keep moving.
 
-A segment on a shorter path also overtakes those sent before it, and NewReno takes that for loss. This is the smaller part of the cost: with RACK, which finds losses by time, the mean at 70% load is 2% lower.
+A segment on a shorter path also overtakes those sent before it, and NewReno takes that for loss. This is the smaller part of the cost: with RACK, which finds losses by time, the mean at 70% load is 3% lower.
 
 ## Long flows between two racks
 
@@ -30,18 +30,18 @@ In Section 4.2.2 of the paper 8, 16 or 24 flows of 250 MB go from one ToR to ano
 
 | Flows | Scheme | Mean FCT, paper | margay | Longest FCT, paper | margay |
 | --- | --- | --- | --- | --- | --- |
-| 8 | FlowBender | 294 | 303 | 367 | 314 |
-| | ECMP | 588 | 372 | 1,950 | 535 |
-| 16 | FlowBender | 580 | 578 | 740 | 605 |
-| | ECMP | 1,468 | 534 | 5,220 | 843 |
-| 24 | FlowBender | 897 | 803 | 1,144 | 832 |
-| | ECMP | 2,515 | 732 | 9,238 | 1,192 |
+| 8 | FlowBender | 294 | 312 | 367 | 325 |
+| | ECMP | 588 | 375 | 1,950 | 535 |
+| 16 | FlowBender | 580 | 573 | 740 | 596 |
+| | ECMP | 1,468 | 543 | 5,220 | 843 |
+| 24 | FlowBender | 897 | 803 | 1,144 | 838 |
+| | ECMP | 2,515 | 741 | 9,238 | 1,192 |
 
-FlowBender's mean is within 3%, 1% and 11% of the paper's. The longest flow takes at most 1.05x the mean in margay and 1.3x in the paper.
+FlowBender's mean is within 6%, 1% and 11% of the paper's. The longest flow takes at most 1.04x the mean in margay and 1.3x in the paper.
 
-ECMP does not agree. If each flow had 1 of the 8 routes at random, 8 flows could take at most 1,650 ms, with all of them on one route, and the paper has 1,950. So its ECMP spreads flows worse than a random hash, and the paper does not say how it hashes. Against random hashing, FlowBender lowers the longest FCT by 28% to 41%, where the paper finds 5x to 8x. It lowers the mean by 19% with 8 flows and raises it by 8% and 10% with 16 and 24.
+ECMP does not agree. If each flow had 1 of the 8 routes at random, 8 flows could take at most 1,650 ms, with all of them on one route, and the paper has 1,950. So its ECMP spreads flows worse than a random hash, and the paper does not say how it hashes. Against random hashing, FlowBender lowers the longest FCT by 29% to 39%, where the paper finds 5x to 8x. It lowers the mean by 17% with 8 flows and raises it by 6% and 8% with 16 and 24.
 
-The paper does not say how its TCP finds losses either. The table has RACK. With NewReno (`recovery=newreno`) the means are 306, 606 and 852 ms.
+The paper does not say how its TCP finds losses either. The table has RACK. With NewReno (`recovery=newreno`) the means are 320, 609 and 853 ms.
 
 ## PLB
 

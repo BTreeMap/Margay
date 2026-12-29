@@ -18,7 +18,8 @@ pub const SOURCE: Source = Source {
 };
 
 pub const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(10));
-/// 2 classes that take turns, ACKs and data. a switch has a shared buffer besides
+/// ACKs and data take turns at a switch, which has a shared buffer besides, and are in one queue
+/// at a host
 pub const FABRIC: LeafSpine = LeafSpine {
     leaves: 8,
     spines: 8,
@@ -28,10 +29,10 @@ pub const FABRIC: LeafSpine = LeafSpine {
     host_link: LINK,
     fabric_link: LINK,
     switch_queues: &QUEUES,
-    host_queues: &QUEUES,
+    host_queues: &[Queue::new(u64::MAX)],
 };
 const QUEUES: [Queue; 2] = [Queue {
-    round_robin: Some(RoundRobin::Deficit(1_466)),
+    round_robin: Some(RoundRobin::Packet),
     ..Queue::new(u64::MAX)
 }; 2];
 pub const RTT: Duration = Duration::from_us(80);

@@ -1,6 +1,6 @@
 # Sizing router buffers
 
-[Appenzeller, Keslassy and McKeown](https://doi.org/10.1145/1015467.1015499) (SIGCOMM 2004) show that a link shared by n long TCP flows needs a buffer of RTT × C/√n, not RTT × C. They check this in ns-2 and on a router. We run the 16 rows of the paper's table in margay and in ns-2.35. Link utilization differs by at most 0.7 points between the two. Both confirm the rule: utilization is at least 98.0% with a buffer of RTT × C/√n and at least 99.7% with twice that. With half of it both have 90% to 95%, below the 94.7% to 99.2% of the paper's ns-2 runs. The paper does not give the RTTs of its flows, and their spread alone changes this number by 10 points.
+[Appenzeller, Keslassy and McKeown](https://doi.org/10.1145/1015467.1015499) (SIGCOMM 2004) show that a link shared by n long TCP flows needs a buffer of RTT × C/√n, not RTT × C. They check this in ns-2 and on a router. We run the 16 rows of the paper's table in margay and in ns-2.35. Link utilization differs by at most 0.7 points between the two. Both confirm the rule: utilization is at least 97.9% with a buffer of RTT × C/√n and at least 99.8% with twice that. With half of it both have 90% to 95%, below the 94.7% to 99.2% of the paper's ns-2 runs. The paper does not give the RTTs of its flows, and their spread alone changes this number by 10 points.
 
 ## Setup
 
@@ -14,15 +14,15 @@ The table shows link utilization in percent. The first 3 columns of numbers are 
 
 | Flows | Buffer / (RTT × C/√n) | Packets | Model | ns-2 | Router | ns-2.35, our run | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100 | 0.5 | 64 | 96.9 | 94.7 | 94.9 | 90.6 | 90.7 |
+| 100 | 0.5 | 64 | 96.9 | 94.7 | 94.9 | 90.6 | 90.2 |
 | | 1 | 129 | 99.9 | 99.3 | 98.1 | 98.1 | 97.9 |
-| | 2 | 258 | 100 | 99.9 | 99.8 | 99.8 | 99.7 |
+| | 2 | 258 | 100 | 99.9 | 99.8 | 99.8 | 99.8 |
 | | 3 | 387 | 100 | 99.8 | 99.7 | 100.0 | 100.0 |
-| 200 | 0.5 | 46 | 98.8 | 97.0 | 98.6 | 93.2 | 93.2 |
-| | 1 | 91 | 99.9 | 99.2 | 99.7 | 99.2 | 99.2 |
+| 200 | 0.5 | 46 | 98.8 | 97.0 | 98.6 | 93.2 | 93.1 |
+| | 1 | 91 | 99.9 | 99.2 | 99.7 | 99.2 | 99.1 |
 | | 2 | 182 | 100 | 99.8 | 99.8 | 99.9 | 99.9 |
 | | 3 | 273 | 100 | 100 | 99.8 | 100.0 | 100.0 |
-| 300 | 0.5 | 37 | 99.5 | 98.6 | 99.6 | 93.8 | 94.1 |
+| 300 | 0.5 | 37 | 99.5 | 98.6 | 99.6 | 93.8 | 94.3 |
 | | 1 | 74 | 100 | 99.3 | 99.8 | 99.5 | 99.5 |
 | | 2 | 148 | 100 | 99.9 | 99.8 | 100.0 | 100.0 |
 | | 3 | 222 | 100 | 100 | 100 | 100.0 | 100.0 |
@@ -31,7 +31,9 @@ The table shows link utilization in percent. The first 3 columns of numbers are 
 | | 2 | 128 | 100 | 100 | 100 | 100.0 | 100.0 |
 | | 3 | 192 | 100 | 100 | 99.9 | 100.0 | 100.0 |
 
-Both simulators ran with seed 1. In the first row, seeds 1 to 5 give 90.3 to 91.4 in margay and 90.5 to 91.3 in ns-2, and margay has 5% to 6% fewer fast recoveries and drops. For 400 flows with 32 packets margay has 94.7 to 95.0 and 0.3% more drops.
+Both simulators ran with seed 1. In the first row, seeds 1 to 5 give 90.2 to 91.2 in margay and 90.5 to 91.3 in ns-2. For 400 flows with 32 packets they give 94.8 to 95.0 and 94.1 to 94.4.
+
+margay drops 5% fewer packets than ns-2 in the first row, and 0.8% more with 400 flows and 32 packets. Part of the 5% comes from the sender. ns-2 halves the congestion window where RFC 5681 halves the data in flight, and it also grows the window on the ACK that ends a recovery. With these 2 rules margay drops 3% fewer. The rest is not traced.
 
 ## Spread of RTTs
 
@@ -39,15 +41,15 @@ The spread of RTTs decides how much the flows synchronize. The table shows utili
 
 | RTTs, ms | 100 flows, 64 packets | 100, 129 | 400, 32 | 400, 64 |
 | --- | --- | --- | --- | --- |
-| all 100 | 86.5 / 87.6 | 84.8 / 85.9 | 94.0 / 96.0 | 93.9 / 95.0 |
-| 98 to 102 | 97.1 / 97.1 | 98.3 / 98.0 | 99.8 / 99.6 | 100.0 / 100.0 |
-| 95 to 105 | 97.3 / 97.2 | 98.2 / 98.3 | 99.0 / 98.7 | 100.0 / 100.0 |
-| 90 to 110 | 95.3 / 95.3 | 98.2 / 98.3 | 96.9 / 96.4 | 99.9 / 99.9 |
-| 80 to 120 | 90.7 / 90.6 | 97.9 / 98.1 | 94.9 / 94.2 | 99.6 / 99.5 |
-| 60 to 140 | 88.2 / 89.4 | 97.3 / 97.8 | 94.1 / 93.6 | 98.9 / 98.9 |
-| 20 to 180 | 91.3 / 93.4 | 97.3 / 98.5 | 94.2 / 94.0 | 98.7 / 98.6 |
+| all 100 | 87.0 / 87.6 | 84.8 / 85.9 | 96.2 / 96.0 | 95.3 / 95.0 |
+| 98 to 102 | 97.2 / 97.1 | 98.2 / 98.0 | 99.8 / 99.6 | 100.0 / 100.0 |
+| 95 to 105 | 97.2 / 97.2 | 98.2 / 98.3 | 99.0 / 98.7 | 100.0 / 100.0 |
+| 90 to 110 | 95.2 / 95.3 | 98.1 / 98.3 | 96.9 / 96.4 | 99.9 / 99.9 |
+| 80 to 120 | 90.2 / 90.6 | 97.9 / 98.1 | 94.9 / 94.2 | 99.6 / 99.5 |
+| 60 to 140 | 88.2 / 89.4 | 97.2 / 97.8 | 94.1 / 93.6 | 99.0 / 98.9 |
+| 20 to 180 | 91.1 / 93.4 | 97.3 / 98.5 | 94.3 / 94.0 | 98.8 / 98.6 |
 
-With equal RTTs all flows lose packets in the same RTT and the queue empties. A spread of 2% breaks the synchronization, and with half the buffer a wider one lowers the utilization again. The simulators agree within 0.7 points for spreads from 2% to 20%, within 1.3 at 40% and within 2.1 at 80%.
+With equal RTTs all flows lose packets in the same RTT and the queue empties. A spread of 2% breaks the synchronization, and with half the buffer a wider one lowers the utilization again. The simulators agree within 0.7 points for spreads from 2% to 20%, within 1.2 with equal RTTs and at 40%, and within 2.3 at 80%.
 
 ## Sender
 

@@ -10,16 +10,16 @@ Both simulate the paper's network: 144 hosts at 10 Gb/s, 9 leaf switches, 4 spin
 
 | Workload, load | Scheme | Mean FCT, ns-2 | margay | Mean up to 100 kB, ns-2 | margay | Mean above 10 MB, ns-2 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Web search, 80%, 8,537 flows | PIAS | 5.33 ms | 5.30 ms | 146 µs | 147 µs | 64.1 ms | 64.5 ms |
-| | DCTCP | 5.85 ms | 5.92 ms | 226 µs | 234 µs | 68.8 ms | 69.7 ms |
-| | LAS | 6.72 ms | 6.63 ms | 116 µs | 115 µs | 84.8 ms | 83.8 ms |
-| | pFabric | 4.90 ms | 4.83 ms | 114 µs | 113 µs | 76.7 ms | 75.3 ms |
-| Web search, 90%, 9,629 flows | PIAS | 6.23 ms | 6.23 ms | 147 µs | 147 µs | 71.9 ms | 72.7 ms |
-| | DCTCP | 6.87 ms | 6.99 ms | 242 µs | 250 µs | 77.3 ms | 77.8 ms |
-| | LAS | 7.99 ms | 7.94 ms | 116 µs | 116 µs | 92.6 ms | 92.1 ms |
-| | pFabric | 5.58 ms | 5.51 ms | 115 µs | 113 µs | 84.3 ms | 84.2 ms |
-| Data mining, 80%, 2,848 flows | PIAS | 10.82 ms | 10.90 ms | 89 µs | 89 µs | 253 ms | 255 ms |
-| | DCTCP | 10.78 ms | 10.81 ms | 116 µs | 116 µs | 251 ms | 252 ms |
+| Web search, 80%, 8,537 flows | PIAS | 5.33 ms | 5.29 ms | 146 µs | 147 µs | 64.1 ms | 64.7 ms |
+| | DCTCP | 5.85 ms | 5.97 ms | 226 µs | 231 µs | 68.8 ms | 69.6 ms |
+| | LAS | 6.72 ms | 6.64 ms | 116 µs | 115 µs | 84.8 ms | 84.0 ms |
+| | pFabric | 4.90 ms | 4.84 ms | 114 µs | 113 µs | 76.7 ms | 75.2 ms |
+| Web search, 90%, 9,629 flows | PIAS | 6.23 ms | 6.23 ms | 147 µs | 146 µs | 71.9 ms | 72.8 ms |
+| | DCTCP | 6.87 ms | 7.02 ms | 242 µs | 253 µs | 77.3 ms | 77.7 ms |
+| | LAS | 7.99 ms | 7.92 ms | 116 µs | 116 µs | 92.6 ms | 92.1 ms |
+| | pFabric | 5.58 ms | 5.52 ms | 115 µs | 113 µs | 84.3 ms | 83.9 ms |
+| Data mining, 80%, 2,848 flows | PIAS | 10.82 ms | 10.83 ms | 89 µs | 89 µs | 253 ms | 254 ms |
+| | DCTCP | 10.78 ms | 10.79 ms | 116 µs | 116 µs | 251 ms | 252 ms |
 | | LAS | 10.87 ms | 10.85 ms | 88 µs | 88 µs | 255 ms | 255 ms |
 | | pFabric | 8.73 ms | 8.71 ms | 88 µs | 88 µs | 204 ms | 204 ms |
 

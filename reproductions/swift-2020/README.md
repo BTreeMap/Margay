@@ -10,9 +10,9 @@ The table shows the FCT difference per flow and the max FCT. Ranges are over 3 s
 
 | Flows | Mean difference | Max difference | Max FCT, htsim | margay |
 | --- | --- | --- | --- | --- |
-| Permutation, 1,024 hosts | 0.27% to 0.29% | 4.3% | 813.6 to 869.9 µs | 813.6 to 871.2 µs |
-| 15:1 incast | 0.85% to 0.96% | 2.6% | 2,409 to 2,412 µs | 2,404 to 2,405 µs |
-| 127:1 incast | 1.2% to 1.6% | 6.5% | 20,340 to 20,348 µs | 20,336 to 20,346 µs |
+| Permutation, 1,024 hosts | 0.27% to 0.29% | 4.3% | 813.6 to 869.9 µs | 813.6 to 872.0 µs |
+| 15:1 incast | 0.26% to 0.73% | 2.7% | 2,409 to 2,412 µs | 2,409 to 2,410 µs |
+| 127:1 incast | 1.3% to 2.3% | 7.1% | 20,340 to 20,348 µs | 20,332 to 20,341 µs |
 
 The patch fixes 2 bugs that this comparison found in htsim. First, a copy of a route loses its hop count, and every flow sends on a copy, which disables topology scaling. In the 15:1 incast the 3 flows from the receiver's pod then finish after 757 to 1,412 µs and the other 12 after 2,366 to 2,410 µs. With the fix all 15 finish between 2,308 and 2,409 µs. Second, flow scaling rounds the window down to whole packets. `AS_PUBLISHED=1` runs htsim with both bugs.
 
@@ -24,7 +24,7 @@ Each of 127 hosts sends 40 flows of 80 kB to one receiver. The 5,080 flows start
 | --- | --- | --- | --- | --- | --- |
 | htsim | 11.3 to 12.1 | 23.4 to 24.0 | 22.7 to 23.2 | 31.1 to 31.3 | 142.9 to 147.3 |
 | htsim, `NEWEST_WINDOW=1` | 14.9 to 15.0 | 24.1 to 24.7 | 23.5 to 23.7 | 31.0 to 31.1 | 34.0 to 36.1 |
-| margay | 13.8 to 14.4 | 24.0 to 24.4 | 23.2 to 23.5 | 31.1 | 34.5 to 37.2 |
+| margay | 31.6 to 31.8 | 32.2 to 33.0 | 32.0 to 32.7 | 32.5 to 34.0 | 32.8 to 35.8 |
 
 The paper does not say how to pace such a window, and the simulators differ. htsim schedules the next packet when the last one leaves. A later ACK that changes the window does not move it, and it leaves even if the last packet is still in flight. margay reschedules the packet on every ACK and keeps at most 1 packet in flight. With margay's rules in htsim (`NEWEST_WINDOW=1`) the distributions agree within 8% at the 10th percentile, 7% at the maximum and 2% elsewhere.
 

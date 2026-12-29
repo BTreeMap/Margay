@@ -463,7 +463,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
                 let at = &mut calls.below.link.ports[port];
-                at.port.pause(now, class, paused, calls.below.out);
+                let queue = at.port.queue_of(class);
+                at.port.pause(now, queue, paused, calls.below.out);
                 if at.notify != Notify::Never {
                     at.port.call_back(now, calls.below.out);
                 }
@@ -555,7 +556,7 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
         match credits {
-            None => at.admit(self.now, packet, limit, self.out),
+            None => at.admit(self.now, at.queue_of(packet.0.class()), packet, limit, self.out),
             Some(credits) => credits.admit(self.now, port, at, packet, limit, self.out),
         }
     }
@@ -673,7 +674,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
     }
 
     fn class_queue_length(&self, port: u32, class: u8) -> u64 {
-        self.link.ports[port].port.class_queue_length(class)
+        let port = &self.link.ports[port].port;
+        port.class_queue_length(port.queue_of(class))
     }
 
     fn is_up(&self, port: u32) -> bool {
@@ -681,7 +683,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
     }
 
     fn is_paused(&self, port: u32, class: u8) -> bool {
-        self.link.ports[port].port.is_paused(class)
+        let port = &self.link.ports[port].port;
+        port.is_paused(port.queue_of(class))
     }
 
     fn is_idle(&self, port: u32) -> bool {

@@ -15,13 +15,13 @@ margay is `examples/pfabric_2013.rs` with `paper=dcpim-2022 scheme=dcpim` and th
 | Flows | 55,207 | 12,867 | 14,322 |
 | Mean normalized FCT, ideal | 1.144 | 1.202 | 1.014 |
 | dcPIM, authors' simulator | 1.477 | 1.863 | 1.232 |
-| margay | 1.480 | 1.861 | 1.232 |
+| margay | 1.481 | 1.864 | 1.232 |
 | Mean up to 1 BDP, authors' simulator | 1.034 | 1.032 | 1.019 |
-| margay | 1.034 | 1.032 | 1.020 |
+| margay | 1.033 | 1.031 | 1.019 |
 | 99th percentile up to 1 BDP, authors' simulator | 1.098 | 1.112 | 1.069 |
-| margay | 1.093 | 1.113 | 1.069 |
+| margay | 1.092 | 1.113 | 1.066 |
 | Mean above 1 BDP, authors' simulator | 3.48 | 2.73 | 2.23 |
-| margay | 3.50 | 2.72 | 2.23 |
+| margay | 3.51 | 2.73 | 2.23 |
 
 The ideal is a central scheduler that always serves the flow with the least left. For flows of up to 1 BDP the paper gives a mean of 1.03 to 1.04 and a 99th percentile of 1.09 to 1.16.
 

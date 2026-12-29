@@ -28,7 +28,7 @@ Events of one time at one node have an order that depends only on what was sent,
 This order matters because such ties are common. Behind a full queue every departure brings an ACK and every ACK a new packet, so the packets of all hosts keep the beat of that port ([Floyd and Jacobson](https://doi.org/10.1145/122419.122421), 1991).
 
 - A packet that arrives in the moment in which another has left still finds that one in the queue. In a switch a packet needs some time from the buffer to the wire, so the other leaves a little after the arrival. With the opposite order a host that sends at line rate would take every place that gets free, and packets that arrive 1 µs later would all be dropped. If nothing waits, the packet is sent at once and needs no room.
-- Of 2 packets from different edges, the first is drawn anew for every time, from a hash of the time, the edge, the node and the seed. If the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 99.2 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
+- Of 2 packets from different edges, the first is drawn anew for every time, from a hash of the time, the edge, the node and the seed. If the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 99.1 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
 
 ### Messages
 
