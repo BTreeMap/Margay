@@ -364,6 +364,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             Sort { group, note }
         });
         dues.others.copy_from_slice(&dues.waiting);
+        chassis.fetch(&dues.waiting);
         let mut next = Time::MAX;
         while let Some((port, mut arrivals)) = inbox.next_group() {
             if port == ports {
@@ -898,6 +899,31 @@ impl<H, S: Program<H>> Chassis<H, S> {
             at,
         };
         alone.visit(arrivals, until, &mut self.room)
+    }
+
+    /// reads something of every line that the ports are going to need. most are out of the cache,
+    /// and come from memory all at once if a visit asks for all before it needs the first
+    #[inline(never)]
+    fn fetch(&self, waiting: &[u64]) {
+        let first: u64 = self.ports.iter().map(Port::queue_length).sum();
+        let bits = |(word, bits): (usize, &u64)| {
+            let (mut bits, first) = (*bits, word * 64);
+            std::iter::from_fn(move || {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits.wrapping_sub(1);
+                (bit < 64).then_some(first + bit)
+            })
+        };
+        let ports = || {
+            waiting
+                .iter()
+                .enumerate()
+                .flat_map(bits)
+                .map(|port| &self.ports[port])
+        };
+        let second: u64 = ports().map(Port::fetch_classes).sum();
+        let third: u64 = ports().map(Port::fetch_packets).sum();
+        std::hint::black_box((first, second, third));
     }
 
     /// packets that no port gets: without a route, or with a TTL that is used up

@@ -133,6 +133,11 @@ impl Place {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    #[inline(always)]
+    pub(crate) fn from_index(index: usize) -> Place {
+        Place(index as u32)
+    }
 }
 
 impl<M: Copy> Group<'_, M> {
@@ -149,15 +154,25 @@ impl<M: Copy> Group<'_, M> {
     /// when message `nth` comes, and where it is. they are in order
     #[inline(always)]
     pub fn get(&self, nth: usize) -> Option<(Time, Place)> {
-        let key = self.keys.get(nth)?;
-        let time = Time::from_ps(self.base + (key >> 32));
-        Some((time, Place((key & self.places) as u32)))
+        self.keys.get(nth).map(|key| self.at(*key))
     }
 
-    /// the messages are at places with a lower `Place::index`
+    /// that of all
     #[inline(always)]
-    pub fn places(&self) -> usize {
-        self.sorts.len()
+    pub fn places(&self) -> impl Iterator<Item = (Time, Place)> {
+        self.keys.iter().map(|key| self.at(*key))
+    }
+
+    #[inline(always)]
+    fn at(&self, key: u64) -> (Time, Place) {
+        let time = Time::from_ps(self.base + (key >> 32));
+        (time, Place((key & self.places) as u32))
+    }
+
+    /// `Place::index` of the next message that is added. all others have a lower one
+    #[inline(always)]
+    pub(crate) fn end(&self) -> usize {
+        self.items.len()
     }
 
     /// what `Sort` said of a message

@@ -2,7 +2,7 @@
 //! it finds. a packet stays where it came in, and goes to a queue only if it is still here when
 //! the visit ends
 
-use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Queued, Transmitter};
+use super::{Limits, Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Queued, Transmitter};
 use crate::kernel::{Group, Onward, Place, Slot, Time};
 use crate::model::Wire;
 use crate::model::packet::{Descriptor, Frame};
@@ -12,9 +12,11 @@ use crate::model::program::Hop;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Rate {
     byte: u64,
-    preamble: u64,
+    /// preamble and ifg
+    more: u64,
     ifg: u64,
-    /// the far end hears of a packet after its head, or after all of it
+    /// the far end hears of a packet after its head, or after all of it. `head` has the ifg in
+    /// it, which `delay` has not
     head: u64,
     delay: u64,
 }
@@ -22,14 +24,32 @@ pub(super) struct Rate {
 impl Rate {
     pub(super) fn new(link: &Link, head: u32) -> Rate {
         let byte = link.speed.byte().as_ps();
-        let preamble = u64::from(link.preamble) * byte;
+        let (preamble, ifg) = (u64::from(link.preamble) * byte, u64::from(link.ifg) * byte);
         Rate {
             byte,
-            preamble,
-            ifg: u64::from(link.ifg) * byte,
-            head: preamble + u64::from(head) * byte,
-            delay: link.delay.as_ps(),
+            more: preamble + ifg,
+            ifg,
+            head: preamble + ifg + u64::from(head) * byte,
+            delay: link.delay.as_ps().wrapping_sub(ifg),
         }
+    }
+
+    /// until the next packet may begin
+    #[inline(always)]
+    fn takes(&self, bytes: u32) -> u64 {
+        self.more + u64::from(bytes) * self.byte
+    }
+
+    /// a packet begins at `now`. when the next may
+    #[inline(always)]
+    fn send(&self, now: u64, bytes: u32, place: Place) -> (Onward, u64) {
+        let takes = self.takes(bytes);
+        let onward = Onward {
+            now: Time::from_ps(now),
+            arrival: Time::from_ps((now + takes.min(self.head)).wrapping_add(self.delay)),
+            place,
+        };
+        (onward, now + takes)
     }
 }
 
@@ -95,6 +115,13 @@ impl Port {
         room: &mut Room,
         out: &mut W,
     ) -> usize {
+        room.onward.clear();
+        if self.tx.is_rare || !self.tx.profile.is_plain {
+            return next;
+        }
+        if next == 0 && !W::SHARES && !W::DEPARTS && self.calm(arrivals, until, &mut room.onward) {
+            return arrivals.len();
+        }
         let Room {
             onward,
             lines,
@@ -108,7 +135,6 @@ impl Port {
             class: port_class,
             armed,
             number,
-            is_rare,
             packets,
             bytes: port_bytes,
             profile,
@@ -116,9 +142,6 @@ impl Port {
             marked,
             ..
         } = &mut self.tx;
-        if *is_rare || !profile.is_plain {
-            return next;
-        }
         let (held, before) = (self.held, self.waiting);
         lines.clear();
         lines.resize(profile.classes.len(), Line::default());
@@ -127,18 +150,11 @@ impl Port {
             let queue = &self.queues[class];
             (lines[class].bytes, lines[class].queued) = (queue.bytes, queue.packets.len() as u32);
         }
-        if links.len() < arrivals.places() {
-            links.resize(arrivals.places(), Place::default());
+        if links.len() < arrivals.end() {
+            links.resize(arrivals.end(), Place::default());
         }
-        let Rate {
-            byte,
-            preamble,
-            ifg,
-            head,
-            delay,
-        } = profile.rate;
-        let until = until.as_ps();
-        let (mut free_at, mut left_at) = (port_free_at.as_ps(), port_left_at.as_ps());
+        let (rate, until) = (profile.rate, until.as_ps());
+        let mut free_at = port_free_at.as_ps();
         let mut wire = u32::from(*on_wire) | u32::from(*port_class) << 16;
         let (mut waiting, mut queued, mut sent) = (before, self.queued, 0);
         loop {
@@ -188,7 +204,7 @@ impl Port {
                 };
                 if ready != 0 || free_at > now || held >> class & 1 != 0 {
                     let (line, bytes) = (&mut lines[class], u64::from(noted & 0xffff));
-                    let on_wire = match now < left_at {
+                    let on_wire = match now + rate.ifg < free_at {
                         true => wire,
                         false => 0,
                     };
@@ -243,19 +259,15 @@ impl Port {
                 };
                 out.departs(hop, packet, headers);
             }
-            let bytes = u64::from(noted & 0xffff);
-            left_at = now + preamble + bytes * byte;
-            free_at = left_at + ifg;
-            wire = noted;
-            sent += bytes;
-            onward.push(Onward {
-                now: Time::from_ps(now),
-                arrival: Time::from_ps(left_at.min(now + head) + delay),
-                place,
-            });
+            let (packet, free) = rate.send(now, noted & 0xffff, place);
+            onward.push(packet);
+            (free_at, wire) = (free, noted);
+            sent += u64::from(noted & 0xffff);
         }
-        *port_free_at = Time::from_ps(free_at);
-        *port_left_at = Time::from_ps(left_at);
+        if !onward.is_empty() {
+            *port_free_at = Time::from_ps(free_at);
+            *port_left_at = Time::from_ps(free_at - rate.ifg);
+        }
         (*on_wire, *port_class) = (wire as u16, (wire >> 16) as u8);
         *packets += onward.len() as u64;
         *port_bytes += sent;
@@ -278,6 +290,143 @@ impl Port {
             }
         }
         next
+    }
+}
+
+/// packets of one class that leave in the order they came
+#[derive(Clone, Copy)]
+struct Turns {
+    rate: Rate,
+    free_at: u64,
+    /// the longest that one waits
+    wait: u64,
+}
+
+impl Turns {
+    /// `packets`: when each came, where it is, and what is noted of it
+    // a function for itself: the loop needs all registers
+    #[inline(never)]
+    fn plan(
+        mut self,
+        packets: impl Iterator<Item = (Time, Place, u32)>,
+        onward: &mut Vec<Onward>,
+    ) -> Turns {
+        onward.extend(packets.map(|(came, place, note)| {
+            let now = self.free_at.max(came.as_ps());
+            self.wait = self.wait.max(now - came.as_ps());
+            self.send(now, note & 0xffff, place)
+        }));
+        self
+    }
+
+    #[inline(always)]
+    fn send(&mut self, now: u64, bytes: u32, place: Place) -> Onward {
+        let packet;
+        (packet, self.free_at) = self.rate.send(now, bytes, place);
+        packet
+    }
+}
+
+impl Port {
+    /// all of `sweep` where packets of one class come to a short queue. they leave in the order
+    /// they came, so when each does takes no look at the queue.
+    ///
+    /// nor does what it finds: all that one finds in the queue is gone by the time it leaves, so
+    /// that is no more than fits into its wait. all that one leaves behind, but for the last, is
+    /// gone by the time that the last leaves, which was there already, so that fits into the wait
+    /// of the last. beside these there is one packet on the wire. so if none waits for longer than
+    /// the least limit less 2 packets takes, then none is marked, cut or dropped. else this does
+    /// nothing, and returns false
+    #[inline(always)]
+    fn calm(&mut self, arrivals: &mut Group<Frame>, until: Time, onward: &mut Vec<Onward>) -> bool {
+        let Some((_, first)) = arrivals.get(0) else {
+            return false;
+        };
+        let first = arrivals.note(first);
+        // bits that differ between them, all bytes, and when the last came
+        let (mut other, mut came, mut last) = (0, 0, Time::ZERO);
+        for (time, place) in arrivals.places() {
+            let note = arrivals.note(place);
+            other |= note ^ first;
+            came += u64::from(note & 0xffff);
+            last = time;
+        }
+        let class = (first >> 16) as usize;
+        let Port {
+            waiting,
+            held,
+            queued: bytes,
+            tx,
+            queues,
+            ..
+        } = self;
+        let (rate, classes) = (tx.profile.rate, &tx.profile.classes);
+        let Some(Limits { calm, .. }) = classes.get(class) else {
+            return false;
+        };
+        let mut turns = Turns {
+            rate,
+            free_at: tx.free_at.as_ps(),
+            wait: *bytes * rate.byte,
+        };
+        let is_one = other >> 16 == 0 && *waiting & !(1 << class) == 0;
+        // the last waits for about as long as this, if the wire is never free before
+        let ahead = turns.free_at + (*bytes + came) * rate.byte;
+        if *held != 0 || !is_one || turns.wait.max(ahead.saturating_sub(last.as_ps())) > *calm {
+            return false;
+        }
+        let mut most = (first | other) & 0xffff | u32::from(tx.on_wire);
+        if *waiting != 0 {
+            for (place, queued) in (arrivals.end()..).zip(&queues[class].packets) {
+                let (place, bytes) = (Place::from_index(place), queued.packet.bytes());
+                onward.push(turns.send(turns.free_at, bytes, place));
+                most |= bytes;
+            }
+        }
+        let (kept, before) = (onward.len(), *bytes);
+        let packets = arrivals.places();
+        let packets = packets.map(|(time, place)| (time, place, arrivals.note(place)));
+        turns = turns.plan(packets, onward);
+        if turns.wait + 2 * u64::from(most) * rate.byte > *calm {
+            onward.clear();
+            return false;
+        }
+        // what cannot begin by the end stays
+        while onward.last().is_some_and(|last| last.now > until) {
+            onward.pop();
+        }
+        let drained = onward.len().min(kept);
+        let passed = onward.len() - drained;
+        if let Some(last) = onward.last() {
+            let bytes = match passed {
+                0 => queues[class].packets[drained - 1].packet.bytes(),
+                _ => arrivals.note(last.place) & 0xffff,
+            };
+            let free_at = last.now.as_ps() + rate.takes(bytes);
+            tx.free_at = Time::from_ps(free_at);
+            tx.until = Time::from_ps(free_at - rate.ifg);
+            (tx.on_wire, tx.class) = (bytes as u16, class as u8);
+            tx.packets += onward.len() as u64;
+        }
+        if drained > 0 || passed < arrivals.len() {
+            let queue = &mut queues[class];
+            for Queued { packet, headers } in queue.packets.drain(..drained) {
+                *bytes -= u64::from(packet.bytes());
+                arrivals.add(&Frame::Packet(packet), Some(headers));
+            }
+            for nth in passed..arrivals.len() {
+                let (_, place) = arrivals.get(nth).expect("one of them");
+                let (packet, headers) = packet(arrivals, place);
+                *bytes += u64::from(packet.bytes());
+                let packet = *packet;
+                queue.packets.push_back(Queued { packet, headers });
+            }
+            queue.bytes = *bytes;
+            *waiting = u32::from(!queue.packets.is_empty()) << class;
+        }
+        tx.bytes += before + came - *bytes;
+        tx.armed = *waiting != 0;
+        true
     }
 }
 

@@ -336,12 +336,15 @@ struct Limits {
     /// no packet is marked that finds fewer bytes than this as it is queued, and none that
     /// leaves fewer behind
     unmarked: (u64, u64),
+    /// what a port sends in so many ps, if all of it waits here, marks none and has room
+    calm: u64,
     config: Queue,
 }
 
 impl Limits {
-    fn new(config: &Queue) -> Limits {
+    fn new(config: &Queue, speed: Speed) -> Limits {
         let never = u64::MAX;
+        let calm = (config.marking).map_or(config.size, |marking| marking.kmin.min(config.size));
         let unmarked = config.marking.map_or((never, never), |marking| {
             let above = marking.kmin.saturating_add(1);
             match marking.at {
@@ -353,6 +356,7 @@ impl Limits {
         });
         Limits {
             unmarked,
+            calm: calm.saturating_mul(speed.byte().as_ps()),
             config: *config,
         }
     }
@@ -382,7 +386,9 @@ impl Profile {
             head: u32::MAX,
             gap: link.speed.time(link.ifg.into()),
             faces_host: false,
-            classes: queues.iter().map(Limits::new).collect(),
+            classes: (queues.iter())
+                .map(|queue| Limits::new(queue, link.speed))
+                .collect(),
             is_plain: sweep::is_plain(queues, link.loss),
             rate: sweep::Rate::new(&link, u32::MAX),
         }
@@ -1175,6 +1181,20 @@ impl Port {
             LossModel::LinkLayerRetry { .. } => 0,
             _ => self.tx.corrupted,
         }
+    }
+
+    pub(super) fn fetch_classes(&self) -> u64 {
+        self.queues.iter().map(|queue| queue.bytes).sum()
+    }
+
+    pub(super) fn fetch_packets(&self) -> u64 {
+        let first = |queue: &Class| {
+            queue
+                .packets
+                .front()
+                .map_or(0, |queued| queued.packet.bytes())
+        };
+        self.queues.iter().map(first).map(u64::from).sum()
     }
 
     /// bytes queued, the packet on the wire not counted
