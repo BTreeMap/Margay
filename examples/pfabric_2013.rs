@@ -34,7 +34,7 @@ use margay::model::tcp::{self, Algorithm, Config, Rank, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Phost, Queue, Random,
-    Record, Speed, Transport,
+    Rate, Record, Speed, Transport,
 };
 use options::Options;
 use std::error::Error;
@@ -296,10 +296,7 @@ fn main() -> Result<(), Fail> {
         }
         (None, None) => {
             let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
-            let rate = (
-                8_000_000_000_000 / fabric.edge.byte().as_ps(),
-                options.number("load", 600)? as u32,
-            );
+            let rate = (Rate::of(fabric.edge).0, options.number("load", 600)? as u32);
             let mut flows = poisson(seed, SHAPE.0 * SHAPE.2, sizes, rate, until);
             let permutation = options.number("permutation", 0)? > 0;
             for flow in &mut flows {

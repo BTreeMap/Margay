@@ -49,13 +49,13 @@ pub struct HopMetadata {
     pub time: Time,
     pub tx_bytes: u64,
     pub queue_length: u32,
-    /// picoseconds a byte
-    byte: NonZeroU32,
+    /// picoseconds of 8 bytes
+    speed: NonZeroU32,
 }
 
 impl HopMetadata {
     pub fn speed(&self) -> Speed {
-        Speed::per_byte(Duration::from_ps(self.byte.get().into()))
+        Speed::per_8_bytes(Duration::from_ps(self.speed.get().into()))
     }
 }
 
@@ -92,12 +92,12 @@ impl TelemetryHeader for PathMetadata {
     fn add_hop(&mut self, port: u64, hop: &Hop) {
         self.path ^= port;
         let free = self.hops.iter_mut().find(|hop| hop.is_none());
-        let byte = NonZeroU32::new(hop.speed.byte().as_ps() as u32);
+        let speed = NonZeroU32::new(hop.speed.time(8).as_ps() as u32);
         *free.expect("a path of more than five switches") = Some(HopMetadata {
             time: hop.now,
             tx_bytes: hop.tx_bytes,
             queue_length: u32::try_from(hop.queue_length).unwrap_or(u32::MAX),
-            byte: byte.expect("a byte takes 1 ps at least"),
+            speed: speed.expect("8 bytes take 1 ps at least"),
         });
     }
 }

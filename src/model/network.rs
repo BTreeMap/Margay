@@ -1202,12 +1202,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             End::Ocs(ocs, _) => NodeId(circuits as u32 + ocs),
         };
 
-        // by switch: what a byte takes at its fastest port
+        // by switch: what 8 bytes take at its fastest port
         let mut fastest = vec![Duration::MAX; self.switches.len()];
         for (near, _, link, _) in self.cables.iter().flat_map(Cable::ways) {
             if let End::Switch(switch) = near {
                 let least = &mut fastest[switch as usize];
-                *least = link.speed.byte().min(*least);
+                *least = link.speed.time(8).min(*least);
             }
         }
 
@@ -1275,7 +1275,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     turns[far as usize].push(turn as u16);
                 }
                 let head = match far {
-                    End::Switch(far) if link.speed.byte() <= fastest[far as usize] => self.head,
+                    End::Switch(far) if link.speed.time(8) <= fastest[far as usize] => self.head,
                     _ => None,
                 };
                 let least = match self.least.min(head.unwrap_or(u32::MAX)) {

@@ -29,43 +29,56 @@ pub const fn cable(metres: u64) -> Duration {
     Duration::from_ns(5).times(metres)
 }
 
-/// link speed. kept as the time of one byte, so a serialization delay is whole picoseconds
+/// link speed. kept as the time of 8 bytes: whole picoseconds up to 64 Tb/s, where one byte
+/// takes 2.5 ps at 3.2 Tb/s
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Speed(Duration);
 
 impl Speed {
-    /// panics unless a byte takes whole picoseconds: `gbps` must divide 8,000
+    /// panics unless 8 bytes take whole picoseconds: `gbps` must divide 64,000
     pub const fn gbps(gbps: u64) -> Speed {
-        assert!(
-            gbps > 0 && 8_000 % gbps == 0,
-            "a byte must take whole picoseconds"
-        );
-        Speed(Duration::from_ps(8_000 / gbps))
+        Speed::of(64_000, gbps)
     }
 
-    /// panics unless a byte takes whole picoseconds: `mbps` must divide 8,000,000
+    /// panics unless 8 bytes take whole picoseconds: `mbps` must divide 64,000,000
     pub const fn mbps(mbps: u64) -> Speed {
-        assert!(
-            mbps > 0 && 8_000_000 % mbps == 0,
-            "a byte must take whole picoseconds"
-        );
-        Speed(Duration::from_ps(8_000_000 / mbps))
+        Speed::of(64_000_000, mbps)
     }
 
-    /// for a speed that is no whole number of Mb/s, or at which a byte takes no whole
-    /// number of picoseconds: the caller rounds
+    const fn of(slowest: u64, times: u64) -> Speed {
+        assert!(
+            times > 0 && slowest.is_multiple_of(times),
+            "8 bytes must take whole picoseconds"
+        );
+        Speed(Duration::from_ps(slowest / times))
+    }
+
+    /// for a speed that is no whole number of Mb/s, or at which 8 bytes take no whole number of
+    /// picoseconds: the caller rounds
     pub const fn per_byte(time: Duration) -> Speed {
+        Speed(time.times(8))
+    }
+
+    pub(super) const fn per_8_bytes(time: Duration) -> Speed {
         Speed(time)
     }
 
-    /// serialization delay of one byte
-    pub const fn byte(self) -> Duration {
-        self.0
+    /// of `links` like this together. panics as `gbps` does
+    pub const fn times(self, links: u64) -> Speed {
+        Speed::of(self.0.as_ps(), links)
     }
 
-    /// serialization delay of `bytes`
+    /// serialization delay of `bytes`, down to a whole picosecond
+    #[inline(always)]
     pub const fn time(self, bytes: u64) -> Duration {
-        self.0.times(bytes)
+        let ps = self.0.as_ps() as u128 * bytes as u128 / 8;
+        assert!(ps <= u64::MAX as u128, "a time below 2^64 ps");
+        Duration::from_ps(ps as u64)
+    }
+
+    /// whole bytes sent in `time`. of a round-trip time, the bandwidth-delay product
+    pub const fn bytes(self, time: Duration) -> u64 {
+        (time.as_ps() as u128 * 8 / self.0.as_ps() as u128) as u64
     }
 }
 
@@ -356,7 +369,7 @@ impl Limits {
         });
         Limits {
             unmarked,
-            calm: calm.saturating_mul(speed.byte().as_ps()),
+            calm: calm.saturating_mul(speed.time(8).as_ps()) / 8,
             config: *config,
         }
     }

@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(leaves * hosts, 144);
         let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::LATENCY);
         assert_eq!(
-            (link.speed.byte().as_ps(), link.preamble, link.ifg),
+            (link.speed.time(1).as_ps(), link.preamble, link.ifg),
             (10, 8, 12)
         );
     }

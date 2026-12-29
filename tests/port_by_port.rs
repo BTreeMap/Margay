@@ -350,7 +350,7 @@ impl Dice {
             },
             _ => LossModel::None,
         };
-        let gbps = self.one(&[10, 25, 100, 400]);
+        let gbps = self.one(&[10, 25, 100, 400, 3_200]);
         Link {
             loss,
             ..self.cable(gbps)

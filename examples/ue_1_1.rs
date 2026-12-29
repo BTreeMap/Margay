@@ -140,7 +140,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let base_rtt = (HOP * 2 + speed.time(PACKET) + speed.time(HEADER.into())) * DIAMETER;
     // in whole packets: the BDP, a queue of 1 BDP with trimming and 5 without, and
     // marking from 0.2 to 0.8 BDP
-    let bdp = (base_rtt.as_ps() / speed.byte().as_ps()).div_ceil(PACKET);
+    let bdp = speed.bytes(base_rtt).div_ceil(PACKET);
     let queue = bdp * if trim { 1 } else { 5 } * PACKET;
     let marking = Marking {
         kmin: (bdp * 2).div_ceil(10) * PACKET,
@@ -235,7 +235,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     // from the first core switches down to the first pod
     for core in tree.cores.iter().take(options.number("slow", 0)? as usize) {
-        network.link_from((*core, 0))?.speed = Speed::per_byte(speed.byte() * 4);
+        network.link_from((*core, 0))?.speed = Speed::per_byte(speed.time(4));
         for queue in network.queues_from((*core, 0))? {
             queue.size /= 4;
             if let Some(marking) = &mut queue.marking {

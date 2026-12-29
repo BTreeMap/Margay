@@ -232,7 +232,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
 fn a_byte_takes_whole_picoseconds_at_every_standard_speed() {
     for gbps in SPEEDS {
         let link = ethernet(gbps, cable(1));
-        assert_eq!(link.speed.byte().as_ps() * gbps, 8_000, "{gbps} Gb/s");
+        assert_eq!(link.speed.time(1).as_ps() * gbps, 8_000, "{gbps} Gb/s");
         assert_eq!(
             (link.preamble, link.ifg, link.delay),
             (8, 12, Duration::from_ns(5))
@@ -852,12 +852,12 @@ fn a_trimmed_packet_needs_a_queue() {
 fn times_that_do_not_fit_are_refused() {
     let panics = |compute: fn() -> Duration| std::panic::catch_unwind(compute).is_err();
     assert!(panics(
-        || Speed::per_byte(Duration::from_ps(1 << 63)).time(2)
+        || Speed::per_byte(Duration::from_ps(1 << 60)).time(16)
     ));
-    assert!(panics(|| Speed::gbps((1 << 61) + 1).byte()));
+    assert!(panics(|| Speed::gbps((1 << 61) + 1).time(1)));
     assert!(panics(|| cable(u64::MAX)));
     assert_eq!(
-        Speed::per_byte(Duration::from_ps(1 << 62)).time(3),
-        Duration::from_ps(3 << 62)
+        Speed::per_byte(Duration::from_ps(1 << 60)).time(15),
+        Duration::from_ps(15 << 60)
     );
 }

@@ -19,7 +19,7 @@ impl Rate {
 
     /// of a link: whole bits a second
     pub const fn of(speed: Speed) -> Rate {
-        Rate(PER_BYTE as u64 / speed.byte().as_ps())
+        Rate((8 * PER_BYTE) as u64 / speed.time(8).as_ps())
     }
 
     /// `bytes` in `time`

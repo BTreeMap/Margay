@@ -32,8 +32,8 @@ pub struct Path {
     pub cables: u32,
     /// one way, for the first bit
     pub delay: Duration,
-    /// what each byte of a packet adds, store-and-forward
-    pub byte: Duration,
+    /// what each 8 bytes of a packet add, store-and-forward
+    pub eight_bytes: Duration,
     /// of its slowest cable
     pub gbps: u64,
 }
@@ -41,7 +41,7 @@ pub struct Path {
 impl Path {
     /// from the first bit of a packet sent to the last one there
     pub fn time(&self, bytes: u64) -> Duration {
-        self.delay + self.byte.times(bytes)
+        self.delay + Duration::from_ps(self.eight_bytes.times(bytes).as_ps() / 8)
     }
 }
 
@@ -91,7 +91,7 @@ impl Topology {
         paths[from as usize] = Some(Path {
             cables: 0,
             delay: Duration::ZERO,
-            byte: Duration::ZERO,
+            eight_bytes: Duration::ZERO,
             gbps: u64::MAX,
         });
         let mut next = std::collections::VecDeque::from([from]);
@@ -104,7 +104,7 @@ impl Topology {
                 paths[*far as usize] = Some(Path {
                     cables: path.cables + 1,
                     delay: path.delay + cable.delay,
-                    byte: path.byte + Speed::gbps(cable.gbps).byte(),
+                    eight_bytes: path.eight_bytes + Speed::gbps(cable.gbps).time(8),
                     gbps: path.gbps.min(cable.gbps),
                 });
                 if self.switches[*far as usize] {
@@ -234,18 +234,17 @@ mod tests {
     #[test]
     fn a_path_has_the_fewest_cables() {
         let paths = Topology::read(FILE).unwrap().paths(0);
-        let path = |cables, delay, byte, gbps| {
-            let (delay, byte) = (Duration::from_ns(delay), Duration::from_ps(byte));
+        let path = |cables, delay, eight_bytes, gbps| {
             Some(Path {
                 cables,
-                delay,
-                byte,
+                delay: Duration::from_ns(delay),
+                eight_bytes: Duration::from_ps(eight_bytes),
                 gbps,
             })
         };
-        assert_eq!(paths[1], path(2, 2_000, 160, 100));
+        assert_eq!(paths[1], path(2, 2_000, 1_280, 100));
         // by its own cable to the second switch, though that takes longer
-        assert_eq!(paths[2], path(2, 9_500, 100, 100));
+        assert_eq!(paths[2], path(2, 9_500, 800, 100));
         assert_eq!(paths[2].unwrap().time(1_000), Duration::from_ns(9_600));
     }
 

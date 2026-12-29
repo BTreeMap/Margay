@@ -143,10 +143,10 @@ fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     };
     let (data, ack) = (1_500, 40);
     let (trace, directory) = leaves_and_spines(&ROOMY, &[one(1)]);
-    let near = ACCESS.speed.byte() * (2 * data + 2 * ack) + ACCESS.delay * 4;
+    let near = ACCESS.speed.time(2 * data + 2 * ack) + ACCESS.delay * 4;
     assert_eq!(took(&trace), [near]);
     let (trace, _) = leaves_and_spines(&ROOMY, &[one(16)]);
-    let far = near + TRUNK.speed.byte() * (2 * data + 2 * ack) + TRUNK.delay * 4;
+    let far = near + TRUNK.speed.time(2 * data + 2 * ack) + TRUNK.delay * 4;
     assert_eq!(took(&trace), [far]);
     // 144 hosts. one path within a leaf, one through each of the four spines to another
     let at = |host| directory.address(HostId(host), 0).unwrap();

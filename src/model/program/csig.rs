@@ -58,7 +58,7 @@ impl Meter {
             self.last = if next { hop.tx_bytes - self.sent } else { 0 };
             (self.number, self.sent) = (number, hop.tx_bytes);
         }
-        let capacity = interval / hop.speed.byte().as_ps();
+        let capacity = hop.speed.bytes(self.interval);
         let left = capacity.saturating_sub(self.last);
         match self.signal {
             SignalType::MinAbw => {

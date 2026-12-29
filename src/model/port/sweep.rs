@@ -11,9 +11,9 @@ use crate::model::program::Hop;
 /// what a packet takes on a wire. times are in ps
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Rate {
-    byte: u64,
-    /// preamble and ifg
-    more: u64,
+    eight_bytes: u64,
+    /// in bytes
+    preamble: u64,
     ifg: u64,
     /// the far end hears of a packet after its head, or after all of it. `head` has the ifg in
     /// it, which `delay` has not
@@ -23,21 +23,26 @@ pub(super) struct Rate {
 
 impl Rate {
     pub(super) fn new(link: &Link, head: u32) -> Rate {
-        let byte = link.speed.byte().as_ps();
-        let (preamble, ifg) = (u64::from(link.preamble) * byte, u64::from(link.ifg) * byte);
+        let time = |bytes: u64| link.speed.time(bytes).as_ps();
+        let (preamble, ifg) = (u64::from(link.preamble), time(link.ifg.into()));
         Rate {
-            byte,
-            more: preamble + ifg,
+            eight_bytes: time(8),
+            preamble,
             ifg,
-            head: preamble + ifg + u64::from(head) * byte,
+            head: time(preamble + u64::from(head)) + ifg,
             delay: link.delay.as_ps().wrapping_sub(ifg),
         }
+    }
+
+    #[inline(always)]
+    fn time(&self, bytes: u64) -> u64 {
+        bytes * self.eight_bytes / 8
     }
 
     /// until the next packet may begin
     #[inline(always)]
     fn takes(&self, bytes: u32) -> u64 {
-        self.more + u64::from(bytes) * self.byte
+        self.time(self.preamble + u64::from(bytes)) + self.ifg
     }
 
     /// a packet begins at `now`. when the next may
@@ -367,11 +372,11 @@ impl Port {
         let mut turns = Turns {
             rate,
             free_at: tx.free_at.as_ps(),
-            wait: *bytes * rate.byte,
+            wait: rate.time(*bytes),
         };
         let is_one = other >> 16 == 0 && *waiting & !(1 << class) == 0;
         // the last waits for about as long as this, if the wire is never free before
-        let ahead = turns.free_at + (*bytes + came) * rate.byte;
+        let ahead = turns.free_at + rate.time(*bytes + came);
         if *held != 0 || !is_one || turns.wait.max(ahead.saturating_sub(last.as_ps())) > *calm {
             return false;
         }
@@ -387,7 +392,9 @@ impl Port {
         let packets = arrivals.places();
         let packets = packets.map(|(time, place)| (time, place, arrivals.note(place)));
         turns = turns.plan(packets, onward);
-        if turns.wait + 2 * u64::from(most) * rate.byte > *calm {
+        // each time is rounded down, by less than 1 ps
+        let rounded = onward.len() as u64 + 1;
+        if turns.wait + rate.time(2 * u64::from(most)) + rounded > *calm {
             onward.clear();
             return false;
         }

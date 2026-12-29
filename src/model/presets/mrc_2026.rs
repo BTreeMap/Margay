@@ -37,7 +37,7 @@ pub const fn base_rtt(port: Speed) -> Duration {
 /// MRC on a NIC with `planes` ports of `port`, where a full packet and its ACK take
 /// `base_rtt` on the longest path. switches trim
 pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
-    let nic = Speed::per_byte(Duration::from_ps(port.byte().as_ps() / planes as u64));
+    let nic = port.times(planes as u64);
     Config {
         mss: MSS,
         header: HEADER,
@@ -71,7 +71,7 @@ pub const fn marking(plane_bdp: u64) -> Marking {
 /// of a port to a T0 or T1 switch or to a NIC: control, data sent again, and data. what is
 /// beyond the BDP of the plane is trimmed
 pub const fn queues(port: Speed) -> [Queue; 3] {
-    let bdp = base_rtt(port).as_ps() / port.byte().as_ps();
+    let bdp = port.bytes(base_rtt(port));
     let data = Queue {
         marking: Some(marking(bdp)),
         trimming: Some(Trimming {

@@ -77,7 +77,7 @@ impl<H: Clone> Abm<H> {
         let mut congested = vec![0; classes];
         let mut queues = Vec::with_capacity(asic.ports().len() * classes);
         for (number, port) in (0..).zip(asic.ports()) {
-            let most = self.config.interval.as_ps() / port.speed().byte().as_ps();
+            let most = port.speed().bytes(self.config.interval);
             for (class, alpha) in (0..).zip(self.config.alphas.iter()) {
                 let queued = port.class_queue_length(class);
                 let waits = queued > 0;
