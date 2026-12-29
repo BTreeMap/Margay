@@ -12,6 +12,12 @@ concurrency:
 
 permissions:
   contents: read
+# nothing to gain: 1% of a build is dependencies. and nothing to poison
+cache-mode: none
+
+env:
+  # backtraces keep file and line
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # fails if any part of a pipe does
 defaults:
@@ -23,12 +29,12 @@ jobs:
   # checksum on both
   check:
     runs-on: ${{ matrix.machine }}
-    strategy:
+    strategy: &machines
       fail-fast: false
       matrix:
-        machine: [ubuntu-24.04, ubuntu-24.04-arm]
-    timeout-minutes: 20
-    env:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+    timeout-minutes: 30
+    env: &strict
       RUSTFLAGS: -D warnings
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -39,11 +45,10 @@ jobs:
       - run: |
           rustup toolchain install 1.88.0 --profile minimal
           cargo +1.88.0 check --locked --lib --features mimalloc
-      - run: cargo test --locked --features mimalloc
-      # as users build it: no overflow checks, no debug assertions
-      - run: cargo test --locked --release --features mimalloc
-      # a changed model shows here which pages to run again
-      - run: reproductions/check.sh
+      # `optimized` builds the examples
+      - run: |
+          cargo test --locked --features mimalloc --tests
+          cargo test --locked --features mimalloc --doc
       - run: cargo doc --locked --no-deps --features mimalloc
       # the scripts that measure stop on a run that fails
       - run: benches/test.sh
@@ -51,17 +56,35 @@ jobs:
       # what crates.io gets, built from the packed files alone
       - run: cargo package --locked --features mimalloc
 
+  # as users build it: no overflow checks, no debug assertions
+  optimized:
+    runs-on: ${{ matrix.machine }}
+    strategy: *machines
+    timeout-minutes: 30
+    env: *strict
+    steps:
+      - uses: actions/checkout@v7
+      # with link-time optimization these take nearly twice as long to build
+      - run: |
+          cargo test --locked --release --features mimalloc --tests
+          cargo test --locked --release --features mimalloc --doc
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      # the examples have it. a changed model shows here which pages to run again
+      - run: reproductions/check.sh
+
   # without mimalloc, for programs with an allocator of their own
   bare:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --locked
 
   # what Verus proves of the code that runs
   proofs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -71,7 +94,7 @@ jobs:
 
   # no part of the crate, so nothing below waits for it
   astra-sim:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -83,8 +106,8 @@ jobs:
   # to crates.io, if it lacks the version in Cargo.toml
   publish:
     if: github.repository == 'BTreeMap/Margay' && github.ref == 'refs/heads/main'
-    needs: [check, bare, proofs]
-    runs-on: ubuntu-24.04
+    needs: [check, optimized, bare, proofs]
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       id-token: write
@@ -127,7 +150,7 @@ jobs:
   release:
     needs: publish
     if: needs.publish.outputs.version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: write
