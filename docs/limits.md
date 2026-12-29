@@ -23,6 +23,8 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Links
 
 - Link speeds do not change during a run.
+- A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the cable is cut.
+- With cut-through, a packet is out of danger once its head has reached the next switch. If the cable is cut after that, a real switch passes on a truncated packet, which the receiver discards.
 - Random loss hits packets with equal probability, whatever their length. Bit errors hit long packets more often.
 - A packet costs its bytes plus 8 of preamble and 12 of inter-frame gap. Forward error correction and the alignment of packets to 8 bytes are not modeled.
 
@@ -38,7 +40,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Transports
 
 - Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
-- TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
+- TCP: a sender answers ECN marks as DCTCP does or not at all. The answer of RFC 3168, which RFC 9438 gives CUBIC as well, is not implemented. Switches never mark or drop packets without ECN at a marking threshold, where RED drops them. There is no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ is not implemented. The RTO restarts when new data is acknowledged, as in RFC 6298. Linux also restarts it when it retransmits the first segment, and has fewer spurious RTOs where the RTT is more than half the minimum RTO.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
 - MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
 - ExpressPass: credits have to return along the path of the data. With several paths that needs `Multipath::SourceRouting` in a Clos network whose switches are wired alike. Other networks are refused.

@@ -73,7 +73,7 @@ let transport = Both::new(roce, tcp, |flow| flow.id < 1_000_000);
 
 A flow that depends on earlier ones needs an `Application`. An application sees its `Host`, which starts flows and sets timers. It hears when a flow for it has arrived, and when a flow it sent is acknowledged, which is one way later. csg-htsim and the ns-3 frontend of ASTRA-sim know only the second time, and start what depends on a flow then.
 
-`RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and `window` limits how many of its chunks are on their way at once. With a window of 1 it waits for the ACK of each chunk, and every step of the ring takes one way longer.
+`RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and is done when the last one has. `window` limits how many of its chunks are on their way at once. NCCL has room for 2. With a window of 1, a member waits for the ACK of a chunk before it sends the next, so each step but the last takes one way longer.
 
 ## Running
 
@@ -82,7 +82,7 @@ A flow that depends on earlier ones needs an `Application`. An application sees 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
 - `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops and pauses.
 - `HostNode::unfinished_flows` counts flows that did not complete.
-- `Parallel::with_checksum` computes a checksum over all events, to compare 2 runs.
+- `Parallel::with_checksum` computes a checksum over all inputs and messages, to compare 2 runs. Timers and records are not part of it.
 
 A run can be copied at any time. This starts a burst in a copy of a warm network:
 
@@ -108,7 +108,7 @@ network.link_down(at, (host, 0), until, WhileDown::Hold)?;
 network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
 ```
 
-Routes do not change after a failure. Ultra Ethernet and MRC stop using a path on their own.
+A cut loses the packet that is on the cable, what waits at both ends, and what they are given to send before the repair. Routes do not change after a failure. Ultra Ethernet and MRC stop using a path on their own.
 
 ## Your own protocol
 

@@ -33,7 +33,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 - Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
-- `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
+- `src/kernel/bounds.rs` and `src/model/port/short.rs` are proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
 
 ## 3. No slower
 
