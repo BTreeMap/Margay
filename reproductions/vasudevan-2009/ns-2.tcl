@@ -27,6 +27,14 @@ Agent/TCP set window_ 100000
 Agent/TCP set minrto_ $rto
 Agent/TCP set tcpTick_ 0.000001
 Agent/TCP set overhead_ $overhead
+# as margay has them: <rto> is the first RTO too, every ACK is a sample of the RTT and ends the
+# backoff of the RTO, and there is no limited transmit
+Agent/TCP set rtxcur_init_ $rto
+Agent/TCP set timestamps_ true
+Agent/TCP set ts_option_size_ 0
+Agent/TCP set ts_resetRTO_ true
+Agent/TCPSink set ts_echo_rfc1323_ true
+Agent/TCP set singledup_ 0
 
 set ns [new Simulator]
 set rng [new RNG]

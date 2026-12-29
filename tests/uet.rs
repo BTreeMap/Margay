@@ -39,6 +39,18 @@ const EARLY: EarlyLoss = EarlyLoss {
 };
 const ROOMY: [Queue; 2] = [Queue::new(1 << 30); 2];
 
+const FABRIC: LeafSpine = LeafSpine {
+    leaves: 2,
+    spines: 4,
+    hosts_per_leaf: 1,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &ROOMY,
+    host_queues: &ROOMY,
+};
+
 type Trace = Vec<(Time, NodeId, Record<Done>)>;
 
 /// as uet-htsim runs it, with queues of one BDP
@@ -111,6 +123,49 @@ fn a_short_flow_takes_its_packets_and_one_round_trip() {
     };
     assert_eq!((port(1).packets, port(1).bytes), (8, 8 * PACKET));
     assert_eq!((port(0).packets, port(0).bytes), (3, 3 * ACK));
+}
+
+/// a PDC goes on from PSN 0 after 2^32 - 1. packets are trimmed or dropped, lost and late, and
+/// up to 12 or 150 of a flow are on their way
+#[test]
+fn a_pdc_goes_on_after_the_last_psn() {
+    let lossy = Link {
+        loss: LossModel::Bernoulli(u32::MAX / 50),
+        ..LINK
+    };
+    for (trimming, has_window) in [(true, true), (false, true), (true, false)] {
+        let ended = |start_psn: u32| {
+            let config = config(trimming);
+            let config = uet::Config {
+                start_psn,
+                nscc: config.nscc.filter(|_| has_window),
+                early_loss: Some(EARLY),
+                ..config
+            };
+            let trimmed = Trimming {
+                bytes: 64,
+                class: 0,
+                newest: false,
+                last_hop: true,
+            };
+            let data = Queue {
+                trimming: trimming.then_some(trimmed),
+                ..Queue::new(12 * PACKET)
+            };
+            let down = [Queue::new(1 << 30), data];
+            let (_, _, trace) = star(config, 3, 150, &down, lossy);
+            done(&trace)
+        };
+        let from_zero = ended(0);
+        assert!(from_zero.iter().all(|(_, done)| done.retransmits > 0));
+        for before in [64, 128] {
+            assert_eq!(ended(0u32.wrapping_sub(before)), from_zero, "{before}");
+        }
+        // the words of a SACK begin elsewhere
+        for before in [1, 77, 149] {
+            assert_eq!(ended(0u32.wrapping_sub(before)).len(), 3, "{before}");
+        }
+    }
 }
 
 /// messages are not interleaved on a PDC (UE 1.1, 3.5.8.1): a flow of 1 packet leaves behind the
@@ -216,7 +271,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "c5e73fb2dfc62b4f");
+    assert_eq!(checksum(), "a9add5d17aa4b9bc");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -305,12 +360,15 @@ fn planes(
         ..uet_htsim_65ea315::uet(speed, BASE_RTT, ue_1_1::bdp(speed, BASE_RTT), true)
     };
     let mut network = Network::new(1);
-    let (shape, links) = ((1, 0, 2), (Duration::ZERO, LINK, LINK));
+    let fabric = LeafSpine {
+        leaves: 1,
+        spines: 0,
+        hosts_per_leaf: 2,
+        planes,
+        ..FABRIC
+    };
     let host = |number| (uet(config, number), ());
-    let queues = (&ROOMY[..], &ROOMY[..]);
-    let hosts = LeafSpine::multi_plane(&mut network, planes, shape, links, queues, host)
-        .unwrap()
-        .hosts;
+    let hosts = fabric.build(&mut network, host).unwrap().hosts;
     let flow = Flow {
         dst: hosts[1],
         id: 0,
@@ -413,10 +471,12 @@ fn four_paths(
     };
     let mut network = Network::new(1);
     network.multipath(Multipath::SourceRouting);
-    let (shape, links) = ((2, 4, 1), (Duration::ZERO, LINK, LINK));
-    let queues = (&trimming(true)[..], &ROOMY[..]);
+    let fabric = LeafSpine {
+        switch_queues: &trimming(true),
+        ..FABRIC
+    };
     let host = |number| (uet(config, number), ());
-    let fabric = LeafSpine::new(&mut network, shape, links, queues, host).unwrap();
+    let fabric = fabric.build(&mut network, host).unwrap();
     let flow = Flow {
         dst: fabric.hosts[1],
         id: 0,
@@ -496,7 +556,7 @@ const PACED_ACROSS: u64 = BYTE * (8 + 4_096) + 1_000_000;
 
 /// 48 packets: eight at once, which ask for as many more, and so on. the receiver gives
 /// credit for what it has been asked for, each time when what it gave before has had two
-/// slots a packet: for the last two when 38 have
+/// slots a packet: for the last one when 39 have
 #[test]
 fn a_receiver_paces_its_sender() {
     let mut network = Network::new(1);
@@ -516,7 +576,7 @@ fn a_receiver_paces_its_sender() {
     let (_, _, trace) = run(network);
     let done = done(&trace);
     let rtt = 2 * PACED_ACROSS + 2 * ACK_ACROSS;
-    let last = 2 * PACED_ACROSS + 2 * 38 * PACED + 2 * ACK_ACROSS + PACED;
+    let last = 2 * PACED_ACROSS + 2 * 39 * PACED + 2 * ACK_ACROSS;
     assert_eq!(done[0].1.fct.as_ps(), last + rtt);
     // the sender was given as much as it starts with while it was idle
     assert_eq!(done[1].1.fct.as_ps(), 7 * PACED + rtt);

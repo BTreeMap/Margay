@@ -19,6 +19,12 @@ const LATENCY: Duration = Duration::from_ns(250);
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 /// a packet of 1,000 bytes: 936 of payload
 const PAYLOAD: u64 = 936;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PAYLOAD as u32,
+    header: 64,
+    class: 1,
+    spray: false,
+};
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 const DARK: Duration = Duration::from_us(1);
 const PERIOD: Duration = Duration::from_us(2);
@@ -66,7 +72,7 @@ fn run_with(
     let mut network: Network<OpenLoop, (), Program> = Network::with_program(
         1,
         DemandAware::new(Config {
-            controller: (0, 0),
+            controller: (SwitchId(0), 0),
             racks: Vec::new(),
             period: PERIOD,
             drain,
@@ -82,7 +88,7 @@ fn run_with(
     let mut plan = Vec::new();
     for at in 0..racks {
         let rack = network.switch(LATENCY);
-        let host = OpenLoop::new(1_000, 64, 1, false);
+        let host = OpenLoop::new(OPEN_LOOP);
         network
             .host(rack, LINK, (&ROOMY, &ROOMY), host, ())
             .unwrap();
@@ -92,7 +98,7 @@ fn run_with(
             network.link(rack, core, link, &ROOMY).unwrap();
         }
         plan.push(Rack {
-            switch: rack.0,
+            switch: rack,
             control: (1, at),
             fiber: (2, there.unwrap()),
             uplink: core.map(|_| 3),
@@ -108,7 +114,7 @@ fn run_with(
         Some(Fault::Rack(from, until)) => lost((controller, 0), from, until),
         Some(Fault::CircuitSwitch(from, until)) => lost((controller, racks), from, until),
         Some(Fault::Fiber(from, until)) => {
-            let port = (SwitchId(plan[0].switch), plan[0].fiber.0);
+            let port = (plan[0].switch, plan[0].fiber.0);
             network.cable_down(at(from), port, at(until)).unwrap();
         }
         None => {}
@@ -116,9 +122,9 @@ fn run_with(
     // reports are there 261 ns after they leave
     let start = Time::ZERO + Duration::from_ns(300);
     network.program_input(start, controller, Start).unwrap();
-    let first_rack = plan[0].switch as usize;
+    let first_rack = plan[0].switch.0 as usize;
     network.program(DemandAware::new(Config {
-        controller: (controller.0, racks),
+        controller: (controller, racks),
         racks: plan,
         period: PERIOD,
         drain,

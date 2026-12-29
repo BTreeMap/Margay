@@ -5,8 +5,9 @@
 //! simplified: every packet has a tag, a tag takes no bytes on the wire, and values are not
 //! quantized. not written: max(Delay), and queue depth, which the standard leaves optional
 
-use super::{Hop, Program, Signal};
+use super::{Hop, Program, Signal, Stages};
 use crate::kernel::Duration;
+use crate::model::packet::SwitchId;
 use std::convert::Infallible;
 
 /// every switch of a network is to have the same
@@ -75,22 +76,24 @@ impl<H> Program<H> for Csig {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = Meter;
+    type PortState = Meter;
 
-    const PORT_BY_PORT: bool = true;
+    const STAGES: Stages = Stages::Egress;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
-    fn egress(&self, switch: u32, port: u32) -> Meter {
+    fn port_state(&self, switch: SwitchId, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");
         Meter {
             signal: self.signal,
             interval: self.interval,
-            at: (switch, port),
+            at: (switch.0, port),
             ..Meter::default()
         }
     }
 
     #[inline(always)]
-    fn departs(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
+    fn egress(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
         // an answer and a trimmed packet count as traffic, and their tags stay
         let value = meter.value(hop);
         let Tag { worst, back } = tag;
@@ -99,7 +102,7 @@ impl<H> Program<H> for Csig {
             let (switch, port) = meter.at;
             *worst = Some(Signal {
                 value,
-                switch,
+                switch: SwitchId(switch),
                 port,
             });
         }
@@ -133,7 +136,7 @@ mod tests {
             signal: SignalType::MinRelativeAbw,
             interval: Duration::from_us(1),
         };
-        let mut meter = Program::<()>::egress(&csig, 3, 4);
+        let mut meter = Program::<()>::port_state(&csig, SwitchId(3), 4);
         let mut said = |ns, sent, trimmed, shim| {
             let hop = Hop {
                 now: Time::ZERO + Duration::from_ns(ns),
@@ -146,11 +149,11 @@ mod tests {
                 tx_bytes: sent,
             };
             let mut tag = shim;
-            Csig::departs(&mut meter, &hop, &mut (), &mut tag);
+            Csig::egress(&mut meter, &hop, &mut (), &mut tag);
             tag
         };
         let tag = |value| {
-            let (switch, port) = (3, 4);
+            let (switch, port) = (SwitchId(3), 4);
             Tag {
                 worst: Some(Signal {
                     value,

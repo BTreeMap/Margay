@@ -50,7 +50,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
         mss: SEGMENT,
         header: HEADER,
         initial_window: 10,
-        ..Config::new(Duration::from_s(1), None)
+        ..Config::new(Duration::from_s(1))
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
@@ -162,6 +162,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             seen.timeouts
         );
         return Ok(());
+    }
+    if !arguments.is_empty() {
+        return Err("both of the RTT and one in how many packets is lost, or none".into());
     }
     for (ms, table) in [(100, TABLE_1), (10, TABLE_2)] {
         let rtt = Duration::from_ms(ms);

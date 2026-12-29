@@ -110,11 +110,11 @@ struct Sending<C> {
 #[derive(Clone, Copy)]
 struct Recovery {
     /// where it began: this packet is sent again whether or not a later one has arrived
-    first: u32,
+    first: u64,
     /// it ends when all packets are acknowledged that were sent before it
-    until: u32,
+    until: u64,
     /// packets before this one it has been through
-    next: u32,
+    next: u64,
 }
 
 /// how the flows of one port take turns
@@ -205,18 +205,22 @@ pub enum Timer {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Record {
+    /// the last byte of a flow is acknowledged
+    #[non_exhaustive]
     Done {
         flow: u32,
         dst: HostId,
         size: u64,
+        /// flow completion time: from `Transport::start` to the last ACK at the sender
+        fct: Duration,
         /// packets sent again
         retransmits: u32,
+        /// RTO expirations
         timeouts: u32,
-        /// flow completion time: from `Transport::start` to the last ACK
-        fct: Duration,
     },
     /// a NACK or a timeout sent the flow back to byte `to`. with IRN, recovery began there
-    WentBack { flow: u32, to: u64 },
+    #[non_exhaustive]
+    GoBackN { flow: u32, to: u64 },
 }
 
 impl<C: RateControl> Roce<C> {
@@ -405,7 +409,7 @@ impl<C: RateControl> Roce<C> {
             state.expected += u64::from(payload);
             state.unacknowledged += u64::from(payload);
             if selective {
-                let next = u64::from(state.arrived.next()) * u64::from(self.config.mss);
+                let next = state.arrived.next() * u64::from(self.config.mss);
                 state.expected = next.min(size);
             }
         }
@@ -487,8 +491,8 @@ impl<C: RateControl> Roce<C> {
 }
 
 /// the number of the packet that starts at byte `at`
-fn psn(at: u64, config: &Config) -> u32 {
-    (at / u64::from(config.mss)) as u32
+fn psn(at: u64, config: &Config) -> u64 {
+    at / u64::from(config.mss)
 }
 
 impl<C: RateControl> Sending<C> {
@@ -501,18 +505,18 @@ impl<C: RateControl> Sending<C> {
             }
             let next = recovery.next;
             if next < self.acknowledged.end() || next == recovery.first {
-                return Some(u64::from(next) * u64::from(config.mss));
+                return Some(next * u64::from(config.mss));
             }
         }
         let flight = self.next - self.unacknowledged;
         let open = self.control.window().is_none_or(|window| flight < window)
-            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.cap);
+            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.cap.into());
         (self.next < self.flow.size && open).then_some(self.next)
     }
 
     /// IRN: takes in an ACK, or a NACK for the packet of byte `arrived`. whether that is news
     fn selectively(&mut self, arrived: Option<u64>, config: &Config) -> bool {
-        while u64::from(self.acknowledged.next()) * u64::from(config.mss) < self.unacknowledged {
+        while self.acknowledged.next() * u64::from(config.mss) < self.unacknowledged {
             self.acknowledged.insert(self.acknowledged.next());
         }
         let ended = |recovery: &Recovery| self.acknowledged.next() >= recovery.until;
@@ -523,7 +527,7 @@ impl<C: RateControl> Sending<C> {
     }
 
     fn rto(&self, config: &Config) -> Option<Duration> {
-        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.few);
+        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.few.into());
         few.map(|irn| irn.rto_low).or(config.rto)
     }
 
@@ -533,8 +537,8 @@ impl<C: RateControl> Sending<C> {
     }
 
     /// in packets
-    fn in_flight(&self, config: &Config) -> u32 {
-        (self.next - self.unacknowledged).div_ceil(config.mss.into()) as u32
+    fn in_flight(&self, config: &Config) -> u64 {
+        (self.next - self.unacknowledged).div_ceil(config.mss.into())
     }
 
     /// when its rate lets it send the next packet
@@ -561,7 +565,7 @@ impl<C: RateControl> Sending<C> {
             }
         }
         self.control.on_loss(nic.now());
-        nic.record(|| Record::WentBack { flow, to });
+        nic.record(|| Record::GoBackN { flow, to });
     }
 }
 

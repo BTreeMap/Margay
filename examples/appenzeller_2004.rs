@@ -34,7 +34,7 @@ fn run(
     let link = |byte, delay| Link::new(Speed::per_byte(byte), delay);
     // `buffer` packets wait, and one more is on the wire
     let queue = [Queue::new((buffer + 1) * PACKET)];
-    let config = Config::new(MIN_RTO, None);
+    let config = Config::new(MIN_RTO);
     let mut network = Network::new(seed);
     let (near, far) = (
         network.switch(Duration::ZERO),
@@ -91,6 +91,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (used, dropped) = run(flows as u32, buffer, (least, most), seed)?;
         println!("utilization {:.2}%, {dropped} dropped", used * 100.0);
         return Ok(());
+    }
+    if !arguments.is_empty() {
+        return Err("all of flows, buffer, least and most RTT and seed, or none".into());
     }
     println!("flows  buffer  packets | model   ns-2  router | margay");
     for row in TABLE {

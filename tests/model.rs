@@ -26,6 +26,12 @@ const LINK: Link = Link {
 /// a full packet: 64 bytes of headers, 936 of payload
 const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PAYLOAD as u32,
+    header: 64,
+    class: 1,
+    spray: false,
+};
 /// from one packet's first bit to the next packet's
 const SLOT: Duration = Duration::from_ps(10 * (8 + 1_000 + 12));
 /// one packet from host to host through one switch: twice its bytes, both cables, the switch
@@ -38,7 +44,7 @@ fn data(limit: u64) -> Queue {
 }
 
 fn burst(spray: bool) -> OpenLoop {
-    OpenLoop::new(PACKET, 64, 1, spray)
+    OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP })
 }
 
 type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
@@ -71,9 +77,10 @@ impl Ran {
             .transport()
     }
 
-    fn received(&self) -> Vec<(Time, open_loop::Done)> {
+    /// flows that have arrived: when, from where, their ids and FCTs
+    fn received(&self) -> Vec<(Time, HostId, u32, Duration)> {
         let received = |(time, _, record): &(Time, NodeId, Record<open_loop::Done>)| match record {
-            Record::Transport(received) => Some((*time, *received)),
+            Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
             _ => None,
         };
         self.trace.iter().filter_map(received).collect()
@@ -113,12 +120,8 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
         )
         .unwrap();
     let ran = run(network);
-    let want = open_loop::Done {
-        src: hosts[0],
-        flow: 7,
-        fct: ACROSS,
-    };
-    assert_eq!(ran.received(), [(Time::ZERO + ACROSS, want)]);
+    let want = (Time::ZERO + ACROSS, hosts[0], 7, ACROSS);
+    assert_eq!(ran.received(), [want]);
 }
 
 #[test]
@@ -257,12 +260,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
         .unwrap();
     let ran = run(network);
     let took = SLOT * 9 + ACROSS;
-    let want = open_loop::Done {
-        src: hosts[0],
-        flow: 0,
-        fct: took,
-    };
-    assert_eq!(ran.received(), [(begin + took, want)]);
+    assert_eq!(ran.received(), [(begin + took, hosts[0], 0, took)]);
     assert_eq!(ran.port(SwitchId(0), 1).packets, 10);
     // the start, nine timers at the sender for the next packet, an arrival at each of two hops
     assert_eq!(ran.run.events(), 1 + 9 + 2 * 10);
@@ -288,7 +286,7 @@ fn a_short_frame_waits_behind_a_long_one() {
     // has left there with its ifg: one slot after that packet was queued
     let leaves_switch = Duration::from_ps(10 * (8 + 1_000) + 10_000 + 250_000) + SLOT;
     let took = leaves_switch + BYTE * (8 + 65) + CABLE;
-    assert_eq!(ran.received()[0].1.fct, took);
+    assert_eq!(ran.received()[0].3, took);
     // the flow, a timer of the host, and each packet at the switch and at its host
     assert_eq!(ran.run.events(), 1 + 1 + 2 * 2);
 }
@@ -309,35 +307,46 @@ fn incast(packets: u64, class: Queue) -> (Ran, Vec<HostId>) {
 
 /// packets that came whole and trimmed, and when the latest of them came
 fn arrived(packets: u64, trimmed: u64, latest: Duration) -> open_loop::Received {
-    open_loop::Received {
-        bytes: packets * PAYLOAD,
-        packets,
-        trimmed,
-        latest: Time::ZERO + latest,
-    }
+    let mut arrived = open_loop::Received::default();
+    (arrived.bytes, arrived.packets) = (packets * PAYLOAD, packets);
+    (arrived.trimmed, arrived.latest) = (trimmed, Time::ZERO + latest);
+    arrived
 }
 
 #[test]
-fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
+fn a_full_queue_drops_and_neither_sender_wins_the_room() {
     // room for five packets, the one on the wire counted. slot 0: one on the wire, one
-    // queued. each slot one more, five at slot 3. from slot 4 the first sender's packet
-    // takes the freed place
-    let (ran, hosts) = incast(20, data(5_000));
+    // queued. each slot one more, five at slot 3. from slot 4 on two packets come in the same
+    // picosecond, and one of them takes the freed place
+    let packets = 1_000;
+    let (ran, hosts) = incast(packets, data(5_000));
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
-    // the port sends without pause: the two senders in turn four times, then the first
-    let first = arrived(20, 0, ACROSS + SLOT * 23);
-    assert_eq!(ran.host(2).received(hosts[0], 0), first);
-    let second = arrived(4, 0, ACROSS + SLOT * 7);
-    assert_eq!(ran.host(2).received(hosts[1], 0), second);
+    let most = packets + 4;
+    assert_eq!((port.packets, port.dropped, port.trimmed), (most, 996, 0));
+    let [first, second] = [0, 1].map(|sender| ran.host(2).received(hosts[sender], 0));
+    // the port sends without pause
+    assert_eq!(
+        first.latest.max(second.latest),
+        Time::ZERO + ACROSS + SLOT * (most - 1)
+    );
+    assert_eq!(first.packets + second.packets, most);
+    // each sender takes half of the places, within four standard deviations of 996 draws
+    assert!(
+        first.packets.abs_diff(second.packets) < 4 * 32,
+        "{first:?} {second:?}"
+    );
     // a flow that lost packets never completes
-    let flow = |src, fct| open_loop::Done { src, flow: 0, fct };
-    let took = ACROSS + SLOT * 23;
-    assert_eq!(ran.received(), [(first.latest, flow(hosts[0], took))]);
-    // the second sender, by where it attaches
-    let from = Address::new(0, 1);
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
-    assert_eq!(dropped.count(), 16);
+    assert_eq!(ran.received(), []);
+    // by where the senders attach
+    let dropped = |sender| {
+        let from = Address::new(SwitchId(0), sender);
+        let lost = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
+        lost.count() as u64
+    };
+    assert_eq!(
+        [0, 1].map(dropped),
+        [packets - first.packets, packets - second.packets]
+    );
 }
 
 #[test]
@@ -366,21 +375,20 @@ fn a_full_queue_trims_what_may_be_trimmed() {
         port.bytes,
         (first.packets + second.packets) * 1_000 + port.trimmed * 64
     );
-    // the 16 packets the test above drops are trimmed. two more of the first sender
-    // are: the headers leave first, 840 ps each, and data falls behind by as much
-    let counts = |arrived: open_loop::Received| (arrived.packets, arrived.trimmed);
-    assert_eq!((counts(first), counts(second)), ((18, 2), (4, 16)));
-    assert_eq!(first.bytes, 18 * PAYLOAD);
-    // the last packet of the second sender is trimmed, and passes the queue it did not fit in
-    assert!(second.latest < first.latest);
+    // without trimming 16 packets would be dropped. two more are trimmed: the headers leave
+    // first, 840 ps each, and data falls behind by as much
+    assert_eq!(port.trimmed, 18);
+    let whole = |arrived: open_loop::Received| arrived.packets * PAYLOAD;
+    assert_eq!([first, second].map(whole), [first.bytes, second.bytes]);
     // every packet came, but not whole: neither flow completes
     assert_eq!(ran.received(), []);
 }
 
 #[test]
 fn a_frame_is_marked_by_what_it_leaves_behind() {
-    // marked when more than two packets stay. ten slots fill: the packet leaving in
-    // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark.
+    // marked when more than two packets stay. ten slots fill: two packets come as one leaves, so
+    // that of slot j leaves j from slot 2 on, and slots 3 to 10 mark. ten slots drain: 9, 8, .. 0
+    // stay, 9 to 3 mark.
     // the same from a ramp that never marks: with a Pmax of 0 only what is above Kmax does
     for (kmin, pmax) in [(2_000, Marking::ALWAYS), (0, 0)] {
         let class = Queue {
@@ -395,7 +403,7 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
         };
         let (ran, _) = incast(10, class);
         let port = ran.port(SwitchId(0), 2);
-        assert_eq!((port.packets, port.marked, port.dropped), (20, 6 + 7, 0));
+        assert_eq!((port.packets, port.marked, port.dropped), (20, 8 + 7, 0));
     }
 }
 
@@ -500,12 +508,7 @@ fn a_line_loses_every_third_frame_one_way() {
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
     assert_eq!(ran.host(1).received(hosts[0], 0), arrived(7, 0, took));
-    let done = open_loop::Done {
-        src: hosts[1],
-        flow: 0,
-        fct: took,
-    };
-    assert_eq!(ran.received(), [(Time::ZERO + took, done)]);
+    assert_eq!(ran.received(), [(Time::ZERO + took, hosts[1], 0, took)]);
     let lost: Vec<_> = (ran.trace.iter())
         .filter(|(.., record)| matches!(record, Record::Loss(Loss::Corrupted { .. })))
         .map(|(time, node, _)| (*time, *node))
@@ -687,7 +690,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "51d93680a5592526");
+    assert_eq!(checksum(5).to_string(), "bc3f6459b876a7c0");
 }
 
 #[test]
@@ -716,18 +719,10 @@ fn a_frame_for_nowhere_is_recorded() {
         .unwrap();
     let dst = network.address(far, 0).unwrap();
     let ran = run(network);
-    let lost: Vec<_> = ran
-        .trace
-        .iter()
-        .map(|(_, node, record)| (*node, record.clone()))
-        .collect();
-    assert_eq!(
-        lost,
-        [(
-            ran.nodes.switches[0],
-            Record::Loss(Loss::Unroutable { dst })
-        )]
-    );
+    let [(_, node, Record::Loss(Loss::Unroutable { dst: to, .. }))] = &ran.trace[..] else {
+        panic!("{:?}", ran.trace);
+    };
+    assert_eq!((*node, *to), (ran.nodes.switches[0], dst));
 }
 
 #[test]
@@ -797,10 +792,17 @@ fn addresses_have_room_for_65536_switches_and_ports() {
 fn a_fat_tree_has_switches_of_an_even_number_of_ports() {
     for k in [0, 1, 3] {
         let mut network = Network::new(1);
-        let host = |_| (burst(false), ());
-        let queues: (&[Queue], &[Queue]) = (&[CONTROL], &[CONTROL]);
-        let tree = FatTree::new(&mut network, k, (LATENCY, LINK), queues, host);
-        assert_eq!(tree.err(), Some(NetworkError::FatTree(k)));
+        let tree = FatTree {
+            k,
+            hosts_per_edge: 1,
+            latency: LATENCY,
+            host_link: LINK,
+            fabric_link: LINK,
+            switch_queues: &[CONTROL],
+            host_queues: &[CONTROL],
+        };
+        let made = tree.build(&mut network, |_| (burst(false), ()));
+        assert_eq!(made.err(), Some(NetworkError::FatTree(k)));
     }
 }
 

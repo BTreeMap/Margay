@@ -17,11 +17,11 @@ The table shows throughput by the number of pairs of racks with traffic, of 240 
 | Pairs of racks | One hop, computed | margay | Two hops, linear program | RotorLB in margay | of the ideal |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 0.35% | 0.35% | 5.19% | 5.02% | 97% |
-| 16 | 5.53% | 5.51% | 36.30% | 34.03% | 94% |
-| 16, a permutation | 5.53% | 5.51% | 44.25% | 43.16% | 98% |
-| 48 | 16.59% | 16.51% | 49.78% | 45.61% | 92% |
-| 96 | 33.19% | 33.07% | 58.08% | 52.78% | 91% |
-| 144 | 49.78% | 49.59% | 66.37% | 60.05% | 90% |
+| 16 | 5.53% | 5.51% | 36.30% | 34.05% | 94% |
+| 16, a permutation | 5.53% | 5.51% | 44.25% | 43.23% | 98% |
+| 48 | 16.59% | 16.51% | 49.78% | 45.65% | 92% |
+| 96 | 33.19% | 33.07% | 58.08% | 52.77% | 91% |
+| 144 | 49.78% | 49.59% | 66.37% | 60.06% | 90% |
 | 192 | 66.38% | 66.14% | 74.67% | 69.41% | 93% |
 | 240, uniform | 82.97% | 82.69% | 82.97% | 82.69% | 100% |
 
@@ -29,7 +29,7 @@ The paper gives these curves without numbers. What it says about them holds:
 
 - One pair of racks gets as many times its one-hop throughput as there are other racks. On the 8 racks of the paper's prototype that is 7 times, and 6.8 times in margay (`racks=8 rotors=2`).
 - With uniform traffic RotorLB sends everything over one hop.
-- A permutation is the worst case, because most packets cross the network twice. Of the 88.5% it gets 49% with 16 racks and 48% with 64. The paper has 50%.
+- A permutation is the worst case, because most packets cross the network twice. Of the 88.5% it gets 49% with 16 racks and with 64. The paper has 50%.
 
 ## Differences
 

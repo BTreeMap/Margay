@@ -19,6 +19,12 @@ const LATENCY: Duration = Duration::from_ns(250);
 const PACKET: u32 = 1_000;
 const HEADER: u32 = 64;
 const PAYLOAD: u64 = (PACKET - HEADER) as u64;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PACKET - HEADER,
+    header: HEADER,
+    class: 1,
+    spray: false,
+};
 /// from one packet's first bit to the next packet's, in ps
 const SLOT: u64 = 10 * 1_020;
 /// from a packet's first bit at the host to when it can leave the switch, in ps
@@ -83,7 +89,10 @@ fn hosts(buffer: Buffer, classes: &[u8]) -> Network<OpenLoop> {
     network.buffer(buffer);
     let switch = network.switch(LATENCY);
     for class in classes {
-        let host = OpenLoop::new(PACKET, HEADER, *class, false);
+        let host = OpenLoop::new(open_loop::Config {
+            class: *class,
+            ..OPEN_LOOP
+        });
         let queues = (&QUEUES[..], &QUEUES[..]);
         network.host(switch, LINK, queues, host, ()).unwrap();
     }
@@ -216,7 +225,7 @@ fn random_packets_leave_as_a_model_of_one_link_says() {
             ..LINK
         };
         for links in [[bytes[2], bytes[0]], [bytes[1], bytes[2]]] {
-            let host = OpenLoop::new(PACKET, HEADER, 1, false);
+            let host = OpenLoop::new(OPEN_LOOP);
             let queues = (&QUEUES[..], &QUEUES[..]);
             let host = network.host(switch, links.map(link), queues, host, ());
             host.unwrap();
@@ -252,7 +261,7 @@ fn a_class_without_credits_blocks_no_other() {
         let [near, far] = [LATENCY; 2].map(|latency| network.switch(latency));
         let queues = (&QUEUES[..], &QUEUES[..]);
         for class in [1, 2] {
-            let host = OpenLoop::new(PACKET, HEADER, class, false);
+            let host = OpenLoop::new(open_loop::Config { class, ..OPEN_LOOP });
             network.host(near, LINK, queues, host, ()).unwrap();
         }
         network.link(near, far, LINK, &QUEUES).unwrap();
@@ -261,7 +270,7 @@ fn a_class_without_credits_blocks_no_other() {
                 speed: Speed::gbps(speed),
                 ..LINK
             };
-            let host = OpenLoop::new(PACKET, HEADER, 1, false);
+            let host = OpenLoop::new(OPEN_LOOP);
             network.host(far, [link, LINK], queues, host, ()).unwrap();
         }
         // class 1 to the slow host, class 2 to the fast one, over the same link between the two
@@ -322,13 +331,27 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
             size: buffer.size + 100_000_000,
             ..buffer
         });
-        let fabric = LeafSpine::new(
-            &mut network,
-            (2, 2, 4),
-            (LATENCY, LINK, LINK),
-            (&QUEUES, &QUEUES),
-            |host| (OpenLoop::new(PACKET, HEADER, host as u8 % 3, true), ()),
-        )
+        let fabric = LeafSpine {
+            leaves: 2,
+            spines: 2,
+            hosts_per_leaf: 4,
+            planes: 1,
+            latency: LATENCY,
+            host_link: LINK,
+            fabric_link: LINK,
+            switch_queues: &QUEUES,
+            host_queues: &QUEUES,
+        }
+        .build(&mut network, |host| {
+            (
+                OpenLoop::new(open_loop::Config {
+                    class: host as u8 % 3,
+                    spray: true,
+                    ..OPEN_LOOP
+                }),
+                (),
+            )
+        })
         .unwrap();
         let mut times: Vec<u64> = (0..200).map(|_| random.below(20_000_000)).collect();
         times.sort_unstable();

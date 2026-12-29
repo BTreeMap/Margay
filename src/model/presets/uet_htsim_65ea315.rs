@@ -78,6 +78,7 @@ pub const fn uet(speed: Speed, base_rtt: Duration, queue: u64, trimming: bool) -
         rccc: None,
         spraying: Spraying::Recycle,
         evs: EVS,
+        start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * HEADER,
         ack_gen_min_pkt_add: 0,

@@ -14,8 +14,8 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{self, FABRIC_LINK, NIC_LINK, SWITCH, roce};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
-    Application, Flow, Host, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random,
-    Record, Roce, Speed, SwitchId, Transport, Uet,
+    Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
+    Queue, Random, Record, Roce, Speed, Transport, Uet,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -27,7 +27,6 @@ const T0S: u32 = 4;
 /// of a plane
 const T1S: u32 = 64;
 const HOSTS_PER_T0: u32 = 16;
-const SHAPE: (u32, u32, u32) = (T0S, T1S, HOSTS_PER_T0);
 const HOSTS: u32 = T0S * HOSTS_PER_T0;
 
 /// what one queue pair sends before the next has its turn
@@ -119,9 +118,24 @@ fn link(speed: Speed, delay: Duration) -> Link {
     }
 }
 
+/// one plane with ports of `speed`, and no queues yet
+fn fabric(speed: Speed) -> LeafSpine<'static> {
+    LeafSpine {
+        leaves: T0S,
+        spines: T1S,
+        hosts_per_leaf: HOSTS_PER_T0,
+        planes: 1,
+        latency: SWITCH,
+        host_link: link(speed, NIC_LINK),
+        fabric_link: link(speed, FABRIC_LINK),
+        switch_queues: &[],
+        host_queues: &[],
+    }
+}
+
 /// starts the collective, and returns when the last host is done
 fn run<T>(
-    (mut network, fabric): (Network<T, Member>, LeafSpine),
+    (mut network, fabric): (Network<T, Member>, LeafSpineIds),
     planes: u32,
     loss: LossModel,
     threads: usize,
@@ -133,9 +147,7 @@ where
         // what comes in at the NIC, so a packet meets it once, and its ACK once
         for port in 0..planes {
             let leaf = network.address(*host, port).ok_or("no such port")?;
-            network
-                .link_from((SwitchId(leaf.switch()), leaf.port()))?
-                .loss = loss;
+            network.link_from(leaf)?.loss = loss;
         }
         network.start(Time::ZERO, *host, ())?;
     }
@@ -203,10 +215,13 @@ fn main() -> Result<(), Fail> {
         let config = mrc_2026::mrc(4, port, mrc_2026::base_rtt(port));
         let mut network = Network::new(seed);
         network.multipath(Multipath::SourceRouting);
-        let links = (SWITCH, link(port, NIC_LINK), link(port, FABRIC_LINK));
-        let own = [Queue::new(u64::MAX); 3];
-        let queues = (&mrc_2026::queues(port)[..], &own[..]);
-        let fabric = LeafSpine::multi_plane(&mut network, 4, SHAPE, links, queues, |host| {
+        let fabric = LeafSpine {
+            planes: 4,
+            switch_queues: &mrc_2026::queues(port),
+            host_queues: &[Queue::new(u64::MAX); 3],
+            ..fabric(port)
+        };
+        let fabric = fabric.build(&mut network, |host| {
             (Uet::new(config, Random::new(seed, host, 0)), member(host))
         })?;
         run((network, fabric), 4, loss, threads)?
@@ -225,9 +240,12 @@ fn main() -> Result<(), Fail> {
         network.buffer(roce::BUFFER);
         // ECMP: a queue pair has a path at random, and keeps it
         network.multipath(Multipath::SourceRouting);
-        let links = (SWITCH, link(speed, NIC_LINK), link(speed, FABRIC_LINK));
-        let queues = (&[control, data][..], &[control; 2][..]);
-        let fabric = LeafSpine::new(&mut network, SHAPE, links, queues, |host| {
+        let fabric = LeafSpine {
+            switch_queues: &[control, data],
+            host_queues: &[control; 2],
+            ..fabric(speed)
+        };
+        let fabric = fabric.build(&mut network, |host| {
             (Roce::new(config, Dcqcn::new(roce::DCQCN)), member(host))
         })?;
         run((network, fabric), 1, loss, threads)?

@@ -17,12 +17,10 @@ mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::homa::{Done, Homa};
-use margay::model::presets::homa_2018::{FABRIC_LINK, HOST_LINK, SCHEDULED, SHAPE, homa};
-use margay::model::program::{Asic, Hop, PacketOf, Program};
+use margay::model::presets::homa_2018::{FABRIC, SCHEDULED, homa};
+use margay::model::program::{Asic, Hop, PacketOf, Program, Stages};
 use margay::model::workload::exponential;
-use margay::model::{
-    Application, Device, Flow, Host, HostId, LeafSpine, Network, Queue, Random, Record,
-};
+use margay::model::{Application, Device, Flow, Host, HostId, Network, Random, Record};
 use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
@@ -31,7 +29,7 @@ use std::sync::Arc;
 
 type Fail = Box<dyn Error>;
 
-const HOSTS: u32 = SHAPE.0 * SHAPE.2;
+const HOSTS: u32 = FABRIC.leaves * FABRIC.hosts_per_leaf;
 /// after this long what has arrived is taken from the trace
 const STEP: Duration = Duration::from_us(100);
 /// names of HomaSimulation, and the bytes that one unit of size stands for
@@ -176,17 +174,19 @@ impl<H> Program<H> for Watch {
     type Input = Infallible;
     type Record = Infallible;
     /// when the packet on the wire will have left
-    type Egress = Time;
+    type PortState = Time;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    const STAGES: Stages = Stages::Pipelines;
+
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let ports = asic.next_hops(packet.dst).len() as u64;
         let pick = asic.random().below(ports) as usize;
         let number = asic.next_hops(packet.dst)[pick];
         let (now, port) = (asic.now(), &asic.ports()[number as usize]);
         if now > self.from && now <= self.until {
-            let on_wire = asic.egress(number).max(&now).as_ps() - now.as_ps();
+            let on_wire = asic.port_state(number).max(&now).as_ps() - now.as_ps();
             let queued = port.queue_length() + on_wire / port.speed().time(1).as_ps();
-            let tier = match (asic.switch() < SHAPE.1, port.faces_host()) {
+            let tier = match (asic.switch().0 < FABRIC.spines, port.faces_host()) {
                 (true, _) => 1,
                 (false, false) => 0,
                 (false, true) => 2,
@@ -199,7 +199,7 @@ impl<H> Program<H> for Watch {
         asic.send(number, packet);
     }
 
-    fn departs(until: &mut Time, hop: &Hop, _: &mut H, (): &mut ()) {
+    fn egress(until: &mut Time, hop: &Hop, _: &mut H, (): &mut ()) {
         *until = hop.now + hop.speed.time(u64::from(hop.bytes) + 20);
     }
 }
@@ -224,7 +224,8 @@ fn arrived(
 ) {
     for (time, node, record) in trace.drain(..) {
         if let Record::Transport(done) = record {
-            let one_rack = done.src.0 / SHAPE.2 == (node.0 - first) / SHAPE.2;
+            let rack = |host| host / FABRIC.hosts_per_leaf;
+            let one_rack = rack(done.src.0) == rack(node.0 - first);
             let fct = done.fct.as_ps() as f64 / 1e3;
             if each {
                 let start = (time - Time::ZERO - done.fct).as_ps() as f64 / 1e3;
@@ -304,15 +305,13 @@ fn main() -> Result<(), Fail> {
         }
         std::fs::write(file, lines)?;
     }
-    let queues = [Queue::new(u64::MAX); 8];
-    let links = (Duration::ZERO, HOST_LINK, FABRIC_LINK);
     let watch = Watch {
         from: warm,
         until: end,
         tiers: Default::default(),
     };
     let mut network = Network::with_program(seed, watch);
-    let fabric = LeafSpine::new(&mut network, SHAPE, links, (&queues, &queues), |number| {
+    let fabric = FABRIC.build(&mut network, |number| {
         (Homa::new(config.clone()), source(number))
     })?;
     for host in &fabric.hosts {

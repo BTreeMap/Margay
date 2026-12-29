@@ -26,15 +26,15 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcpim_2022::{self, DCPIM};
 use margay::model::presets::pfabric_2013::{
-    DATA_MINING, DCTCP, DCTCP_QUEUE, DELAYS, PFABRIC, QUEUE, SHAPE, SPEEDS, WEB_SEARCH,
+    DATA_MINING, DCTCP, DCTCP_QUEUE, FABRIC, HOST_DELAY, PFABRIC, QUEUE, RENO, WEB_SEARCH,
 };
 use margay::model::presets::phost_2015::{self, IMC10};
 use margay::model::presets::pias_2015;
-use margay::model::tcp::{self, Algorithm, Config, Rank, Tcp};
+use margay::model::tcp::{self, Config, Rank, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Phost, Queue, Random,
-    Rate, Record, Speed, Transport,
+    Rate, Record, Transport,
 };
 use options::Options;
 use std::error::Error;
@@ -44,15 +44,8 @@ type Fail = Box<dyn Error>;
 const MSS: u64 = 1_460;
 const HEADER: u64 = 40;
 
-/// of a link to a host and of one between switches, of a cable, and in a host each time a
-/// packet enters or leaves it
-#[derive(Clone, Copy)]
-struct Fabric {
-    edge: Speed,
-    core: Speed,
-    cable: Duration,
-    host: Duration,
-}
+/// a network, and what a host adds each time a packet enters or leaves it
+type Fabric = (LeafSpine<'static>, Duration);
 
 /// what a paper simulates
 struct Paper {
@@ -65,12 +58,7 @@ struct Paper {
 
 fn paper(name: &str) -> Option<Paper> {
     let pfabric = Paper {
-        fabric: Fabric {
-            edge: Speed::gbps(SPEEDS.0),
-            core: Speed::gbps(SPEEDS.1),
-            cable: DELAYS.0,
-            host: DELAYS.1,
-        },
+        fabric: (FABRIC, HOST_DELAY),
         queue: QUEUE.size,
         pfabric: (PFABRIC, QUEUE),
         dctcp: (DCTCP, DCTCP_QUEUE),
@@ -78,29 +66,18 @@ fn paper(name: &str) -> Option<Paper> {
     Some(match name {
         "pfabric-2013" => pfabric,
         "phost-2015" => Paper {
-            fabric: Fabric {
-                host: Duration::ZERO,
-                ..pfabric.fabric
-            },
+            fabric: (FABRIC, Duration::ZERO),
             pfabric: (phost_2015::PFABRIC, QUEUE),
             ..pfabric
         },
         "pias-2015" => Paper {
-            fabric: Fabric {
-                host: pias_2015::HOST,
-                ..pfabric.fabric
-            },
+            fabric: (FABRIC, pias_2015::HOST),
             queue: pias_2015::PFABRIC_QUEUE.size,
             pfabric: (pias_2015::PFABRIC, pias_2015::PFABRIC_QUEUE),
             dctcp: (pias_2015::DCTCP, pias_2015::QUEUE),
         },
         "dcpim-2022" => Paper {
-            fabric: Fabric {
-                edge: dcpim_2022::SPEEDS.0,
-                core: dcpim_2022::SPEEDS.1,
-                cable: dcpim_2022::DELAY,
-                host: Duration::ZERO,
-            },
+            fabric: (dcpim_2022::FABRIC, Duration::ZERO),
             queue: dcpim_2022::QUEUE,
             ..pfabric
         },
@@ -110,21 +87,18 @@ fn paper(name: &str) -> Option<Paper> {
 
 /// the FCT of a flow alone: its bytes at the host's speed, and then the last packet over the
 /// other links and its ACK back
-fn alone(flow: &Arrival, fabric: Fabric) -> Duration {
-    let Fabric {
-        edge,
-        core,
-        cable,
-        host,
-    } = fabric;
+fn alone(flow: &Arrival, (fabric, host): Fabric) -> Duration {
+    let (edge, core) = (fabric.host_link, fabric.fabric_link);
     let packets = flow.size.div_ceil(MSS);
     let last = flow.size - (packets - 1) * MSS + HEADER;
     // the last packet waits behind a full one where it is shorter
     let full = if packets > 1 { MSS + HEADER } else { last };
-    let mut time = edge.time(flow.size + packets * HEADER + full) + edge.time(2 * HEADER);
-    time = time + (cable + host) * 4;
-    if flow.src / SHAPE.2 != flow.dst / SHAPE.2 {
-        time = time + core.time(2 * full) + core.time(2 * HEADER) + cable * 4;
+    let wire = flow.size + packets * HEADER + full;
+    let mut time = edge.speed.time(wire) + edge.speed.time(2 * HEADER);
+    time = time + (edge.delay + host) * 4;
+    let rack = |host| host / fabric.hosts_per_leaf;
+    if rack(flow.src) != rack(flow.dst) {
+        time = time + core.speed.time(2 * full) + core.speed.time(2 * HEADER) + core.delay * 4;
     }
     time
 }
@@ -134,7 +108,7 @@ type Fcts = Vec<Option<Duration>>;
 
 /// FCTs when at every moment the flows with the least left have both their hosts' links
 fn ideal(flows: &[Arrival], fabric: Fabric) -> Fcts {
-    let edge = fabric.edge;
+    let edge = fabric.0.host_link.speed;
     let wire = |flow: &Arrival| edge.time(flow.size + flow.size.div_ceil(MSS) * HEADER);
     let mut fct = vec![None; flows.len()];
     // what is left of each flow, as time at full speed, and its number
@@ -187,24 +161,27 @@ fn simulate<T>(
     flows: &[Arrival],
     (transport, arbiter, queues): (impl Fn(u32) -> T, Option<T>, &[Queue]),
     ended: impl Fn(T::Record) -> Option<(u32, Duration)>,
-    net: Fabric,
+    (fabric, host): Fabric,
     (seed, threads, until): (u64, usize, Time),
 ) -> Result<(Fcts, Dropped), Fail>
 where
     T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
 {
-    let links = (
-        Duration::ZERO,
-        Link::new(net.edge, net.cable + net.host),
-        Link::new(net.core, net.cable),
-    );
     let mut network = Network::new(seed);
     network.multipath(Multipath::RoundRobin);
-    let fabric = LeafSpine::new(&mut network, SHAPE, links, (queues, queues), |host| {
-        (transport(host), ())
-    })?;
+    let host_link = Link {
+        delay: fabric.host_link.delay + host,
+        ..fabric.host_link
+    };
+    let fabric = LeafSpine {
+        host_link,
+        switch_queues: queues,
+        host_queues: queues,
+        ..fabric
+    };
+    let fabric = fabric.build(&mut network, |host| (transport(host), ()))?;
     if let Some(arbiter) = arbiter {
-        network.host(fabric.leaves[0], links.1, (queues, queues), arbiter, ())?;
+        network.host(fabric.leaves[0], host_link, (queues, queues), arbiter, ())?;
     }
     for (id, flow) in (0..).zip(flows) {
         let Arrival { at, src, dst, size } = *flow;
@@ -224,7 +201,7 @@ where
                 }
             }
             Record::Loss(Loss::Dropped { dst, bytes, .. }) => {
-                let last = nodes.switches[dst.switch() as usize];
+                let last = nodes.switches[dst.switch().0 as usize];
                 let place = match run.node(node).host() {
                     Some(_) => 0,
                     None => 1 + usize::from(node == last),
@@ -275,8 +252,12 @@ fn main() -> Result<(), Fail> {
     })?;
     let mut fabric = paper.fabric;
     if options.word("host").is_some() {
-        fabric.host = Duration::from_ns(options.number("host", 0)?);
+        fabric.1 = Duration::from_ns(options.number("host", 0)?);
     }
+    let (edge, hosts) = (
+        fabric.0.host_link.speed,
+        FABRIC.leaves * FABRIC.hosts_per_leaf,
+    );
     let seed = options.number("seed", 1)?;
     let sizes = match options.word("workload").unwrap_or("web-search") {
         "web-search" => WEB_SEARCH,
@@ -296,14 +277,14 @@ fn main() -> Result<(), Fail> {
         }
         (None, None) => {
             let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
-            let rate = (Rate::of(fabric.edge).0, options.number("load", 600)? as u32);
-            let mut flows = poisson(seed, SHAPE.0 * SHAPE.2, sizes, rate, until);
+            let offered = Rate(Rate::of(edge).0 / 1_000 * options.number("load", 600)?);
+            let mut flows = poisson(seed, hosts, sizes, offered, until);
             let permutation = options.number("permutation", 0)? > 0;
             for flow in &mut flows {
                 flow.size = flow.size.div_ceil(MSS) * MSS;
                 if permutation {
                     // in the next rack but one, or the next
-                    flow.dst = (flow.src + SHAPE.2 + 1) % (SHAPE.0 * SHAPE.2);
+                    flow.dst = (flow.src + FABRIC.hosts_per_leaf + 1) % hosts;
                 }
             }
             flows
@@ -343,7 +324,7 @@ fn main() -> Result<(), Fail> {
             tcp::Record::Done { flow, fct, .. } => Some((flow, fct)),
             _ => None,
         };
-        let tcp = Tcp::new(config, Algorithm::RENO);
+        let tcp = Tcp::new(config, RENO);
         let tcp = |_| tcp.clone();
         simulate(&flows, (tcp, None, &queues), ended, fabric, run)
     };
@@ -379,14 +360,14 @@ fn main() -> Result<(), Fail> {
             tcp(window(config)?, pias_2015::QUEUE)?
         }
         "phost" => {
-            let phost = |_| Phost::new(phost_2015::phost(fabric.edge));
+            let phost = |_| Phost::new(phost_2015::phost(edge));
             let queues = [Queue::new(size); 3];
             let ended = |done: margay::model::phost::Done| Some((done.flow, done.fct));
             simulate(&flows, (phost, None, &queues), ended, fabric, run)?
         }
         "fastpass" => {
-            let config = phost_2015::fastpass(fabric.edge);
-            let endpoint = |_| Fastpass::endpoint(config, HostId(SHAPE.0 * SHAPE.2));
+            let config = phost_2015::fastpass(edge);
+            let endpoint = |_| Fastpass::endpoint(config, HostId(hosts));
             let arbiter = Some(Fastpass::arbiter(config));
             let queues = [Queue::new(size); 2];
             let ended = |done: margay::model::fastpass::Done| Some((done.flow, done.fct));

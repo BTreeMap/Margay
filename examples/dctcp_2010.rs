@@ -4,14 +4,16 @@
 //! switch marks a packet that finds more than 40 queued, and the gain is 1/16.
 //! the table is printed for five senders: the paper's, ns-3's with its window reduction at once
 //! and as it ships, Linux's, and the paper's with its window held for a round trip after
-//! a reduction. each is a preset, with the scenario's RTO and every packet acknowledged. with
-//! two arguments it times a run instead, for the comparison with ns-3:
+//! a reduction. each is a preset, with the scenario's RTO and every packet acknowledged.
+//!   cargo run --release --features mimalloc --example dctcp_2010 -- classic
+//! has Reno and CUBIC in place of DCTCP, which answer a mark as a loss (RFC 3168). with two
+//! arguments it times a run instead, for the comparison with ns-3:
 //!   cargo run --release --features mimalloc --example dctcp_2010 -- 40 1
 //! is 40 flows for 1 s
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49};
-use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, Reduction, Tcp};
+use margay::model::presets::{dctcp_2010, linux_6_18, ns_3_49, pfabric_2013, rfc_9438};
+use margay::model::tcp::{self, Algorithm, Cause, Config, Dctcp, EcnMode, Reduction, Tcp};
 use margay::model::{Flow, Link, MarkAt, Marking, Network, Queue, Record, Speed};
 use std::error::Error;
 use std::time::Instant;
@@ -36,6 +38,14 @@ struct Seen {
     /// time between two reductions of one flow, on average
     period: Duration,
     dropped: u64,
+}
+
+impl Seen {
+    /// the period in round trips, which take the queue's time too
+    fn trips(&self) -> f64 {
+        let trip = 100.0 + self.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
+        self.period.as_ps() as f64 / 1e6 / trip
+    }
 }
 
 /// the sender of a preset in this scenario: its RTO, and every packet acknowledged
@@ -120,7 +130,10 @@ fn run(flows: u32, sender: Sender, from: Duration, to: Duration) -> Result<Seen,
     reason = "the clock is read outside the run"
 )]
 fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
-    let paper = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+    let paper = Config {
+        ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
+        ..Config::new(dctcp_2010::MIN_RTO)
+    };
     let (inputs, nodes) = network(flows, (paper, Algorithm::RENO))?.build()?;
     let mut run = Parallel::new(inputs, 1);
     let start = Instant::now();
@@ -137,21 +150,62 @@ fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Reno and CUBIC with the ECN of RFC 3168, as ns-3 has them
+fn classic() -> Result<(), Box<dyn Error>> {
+    println!("flows  max queue  amplitude   mean  period in RTTs");
+    use Reduction::{Cwr, Prr};
+    for (growth, reduction, name) in [
+        (ns_3_49::RENO, Cwr, "Reno, immediate reduction:"),
+        (ns_3_49::RENO, Prr, "Reno, PRR:"),
+        (
+            linux_6_18::CUBIC,
+            Cwr,
+            "CUBIC of Linux, immediate reduction:",
+        ),
+        (linux_6_18::CUBIC, Prr, "CUBIC of Linux, PRR:"),
+        (
+            rfc_9438::CUBIC,
+            Cwr,
+            "CUBIC of RFC 9438, immediate reduction:",
+        ),
+        (rfc_9438::CUBIC, Prr, "CUBIC of RFC 9438, PRR:"),
+    ] {
+        println!("{name}");
+        let config = sender(Config {
+            ecn: EcnMode::Classic(reduction),
+            ..ns_3_49::TCP
+        });
+        for flows in [2u32, 10, 40] {
+            let between = (Duration::from_ms(50), Duration::from_ms(150));
+            let seen = run(flows, (config, growth), between.0, between.1)?;
+            println!(
+                "{flows:>5} {:>10} {:>10} {:>6.1} {:>15.2}",
+                seen.most,
+                seen.high - seen.low,
+                seen.mean,
+                seen.trips(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     match &args[1..] {
         [] => {}
+        [classic] if classic == "classic" => return self::classic(),
         [flows, seconds] => return time(flows.parse()?, seconds.parse()?),
-        _ => return Err("usage: dctcp_2010 [flows seconds]".into()),
+        _ => return Err("usage: dctcp_2010 [classic | flows seconds]".into()),
     }
     println!("flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)");
     let held = |dctcp| Dctcp {
         reduction: Reduction::Cwr,
         ..dctcp
     };
-    let paper = Config::new(dctcp_2010::MIN_RTO, None);
+    let paper = Config::new(dctcp_2010::MIN_RTO);
     let with = |dctcp, tcp| Config {
-        dctcp: Some(dctcp),
+        ecn: EcnMode::Dctcp(dctcp),
         ..tcp
     };
     let senders = [
@@ -159,6 +213,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             with(dctcp_2010::DCTCP, paper),
             Algorithm::RENO,
             "dctcp-2010:",
+        ),
+        (
+            with(dctcp_2010::DCTCP, paper),
+            pfabric_2013::RENO,
+            "dctcp-2010, growth as in the authors' ns-2:",
         ),
         (
             with(held(ns_3_49::DCTCP), ns_3_49::TCP),
@@ -183,14 +242,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let pipe = 100e-6 * 10e9 / (8.0 * PACKET as f64) + MARK_ABOVE as f64;
             let swing = 0.5 * (2.0 * f64::from(flows) * pipe).sqrt();
             let period = 0.5 * (2.0 * pipe / f64::from(flows)).sqrt();
-            // a round trip takes the queue's time too
-            let trip = 100.0 + seen.mean * (BYTE * PACKET).as_ps() as f64 / 1e6;
             println!(
                 "{flows:>5} {:>10} ({:>3})      {:>10} ({swing:>4.1})     {:>10.2} ({period:.2})",
                 seen.most,
                 MARK_ABOVE + u64::from(flows),
                 seen.high - seen.low,
-                seen.period.as_ps() as f64 / 1e6 / trip,
+                seen.trips(),
             );
         }
     }

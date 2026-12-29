@@ -24,15 +24,15 @@ use cubic::Ns3Cubic;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::hpcc_2019::WEB_SEARCH;
 use margay::model::presets::reverie_2024::{
-    BASE_RTT, DCQCN, LINK, QUEUES, ROCE, SHAPE, TCP, reverie, sonic, unscheduled,
+    BASE_RTT, DCQCN, FABRIC, ROCE, TCP, reverie, sonic, unscheduled,
 };
 use margay::model::program::mmu::{self, Mmu, Sharing};
 use margay::model::roce::{self, dcqcn::Dcqcn};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Application, Both, Either, Flow, Host, HostId, LeafSpine, Multipath, Network, Random, Record,
-    Roce, Transport,
+    Application, Both, Either, Flow, Host, HostId, Multipath, Network, Random, Record, Roce,
+    Transport,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -42,8 +42,8 @@ type Fail = Box<dyn Error>;
 type Cubic = Tcp<Ns3Cubic>;
 type Header = <Both<Roce<Dcqcn>, Both<Cubic, Cubic>> as Transport>::Header;
 
-const LEAVES: u32 = SHAPE.0;
-const HOSTS: u32 = SHAPE.2;
+const LEAVES: u32 = FABRIC.leaves;
+const HOSTS: u32 = FABRIC.hosts_per_leaf;
 
 #[derive(Clone, Copy)]
 struct Start {
@@ -103,7 +103,7 @@ struct Draw {
 
 fn draw(draw: &Draw) -> Vec<Start> {
     // the uplinks of a rack have as many hosts' speed as there are spines
-    let uplinks = 25_000_000_000 * u64::from(SHAPE.1) / u64::from(HOSTS);
+    let uplinks = 25_000_000_000 * u64::from(FABRIC.spines) / u64::from(HOSTS);
     let mut flows = Vec::new();
     for host in 0..LEAVES * HOSTS {
         let rack = (host / HOSTS + 1) % LEAVES * HOSTS;
@@ -124,7 +124,7 @@ fn draw(draw: &Draw) -> Vec<Start> {
                     to: rack + random.below(HOSTS.into()) as u32,
                     size: WEB_SEARCH.sample(&mut random),
                     kind: 2 * tcp,
-                    path: random.below(SHAPE.1.into()) as u32,
+                    path: random.below(FABRIC.spines.into()) as u32,
                 });
             }
             let mut random = stream(1);
@@ -142,7 +142,7 @@ fn draw(draw: &Draw) -> Vec<Start> {
                     to: host,
                     size: burst / u64::from(HOSTS),
                     kind: 2 * tcp + 1,
-                    path: random.below(SHAPE.1.into()) as u32,
+                    path: random.below(FABRIC.spines.into()) as u32,
                 }));
             }
         }
@@ -197,8 +197,7 @@ fn simulate(
         let transport = Both::new(roce, Both::new(tcp(burst), tcp(TCP), is_burst), is_rdma);
         (transport, Receive)
     };
-    let links = (Duration::ZERO, LINK, LINK);
-    let fabric = LeafSpine::new(&mut network, SHAPE, links, (&QUEUES, &QUEUES), host)?;
+    let fabric = FABRIC.build(&mut network, host)?;
     for (place, flow) in flows.iter().enumerate() {
         let (from, dst) = (
             fabric.hosts[flow.from as usize],
@@ -339,7 +338,8 @@ fn main() -> Result<(), Fail> {
                     }
             });
             let slowdown = |(flow, fct): (&Start, &Duration)| {
-                fct.as_ps() as f64 / (BASE_RTT + LINK.speed.time(flow.size)).as_ps() as f64
+                fct.as_ps() as f64
+                    / (BASE_RTT + FABRIC.host_link.speed.time(flow.size)).as_ps() as f64
             };
             let mut slowdowns: Vec<f64> = of_kind.map(slowdown).collect();
             slowdowns.sort_by(f64::total_cmp);

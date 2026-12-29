@@ -38,13 +38,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..swift(Rate::gbps(gbps))
     });
     let host = |_| (Roce::new(SWIFT, control.clone()), ());
-    let tree = FatTree::new(
-        &mut network,
-        k.parse()?,
-        (Duration::ZERO, link),
-        (&QUEUE, &QUEUE),
-        host,
-    )?;
+    let k = k.parse()?;
+    let tree = FatTree {
+        k,
+        hosts_per_edge: k / 2,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &QUEUE,
+        host_queues: &QUEUE,
+    };
+    let tree = tree.build(&mut network, host)?;
     let flows = connection_matrix(&std::fs::read_to_string(matrix)?)?;
     for (id, flow) in flows.iter().enumerate() {
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);

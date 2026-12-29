@@ -3,17 +3,26 @@
 //! below what Reno would have. in integers: bytes and microseconds.
 //! simplified: no HyStart++, and time in which a flow has nothing to send counts
 
+mod linux;
+
+pub use linux::LinuxCubic;
+
 use super::Cause;
 use super::congestion::{Ack, CongestionControl, Window};
 use crate::kernel::Time;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Cubic {
+pub struct Config {
     /// C, in thousandths of a segment per second cubed
-    c: u32,
+    pub c: u32,
     /// beta_cubic, in thousandths
-    beta: u32,
-    fast_convergence: bool,
+    pub beta: u32,
+    pub fast_convergence: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Cubic {
+    config: Config,
     /// cwnd before the last reduction, as fast convergence left it. 0 after a timeout
     w_max: u64,
     /// cwnd before the last reduction
@@ -42,13 +51,13 @@ const LONGEST: u64 = 10_000_000_000;
 const FRACTION: u32 = 20;
 
 impl Cubic {
-    /// `c` and `beta` in thousandths: RFC 9438 has 400 and 700
-    pub const fn new(c: u32, beta: u32, fast_convergence: bool) -> Cubic {
-        assert!(c > 0 && beta < 1_000, "C above 0, and beta below 1");
+    pub const fn new(config: Config) -> Cubic {
+        assert!(
+            config.c > 0 && config.beta < 1_000,
+            "C above 0, and beta below 1"
+        );
         Cubic {
-            c,
-            beta,
-            fast_convergence,
+            config,
             w_max: 0,
             cwnd_prior: 0,
             epoch: None,
@@ -59,7 +68,8 @@ impl Cubic {
     fn w_cubic(&self, epoch: &Epoch, t: u64, mss: u64) -> u64 {
         let from_plateau = i128::from(t.min(LONGEST)) - i128::from(epoch.k);
         // segments and seconds to bytes and microseconds
-        let above = from_plateau.pow(3) * i128::from(self.c) * i128::from(mss) / 10i128.pow(21);
+        let above =
+            from_plateau.pow(3) * i128::from(self.config.c) * i128::from(mss) / 10i128.pow(21);
         (i128::from(epoch.w_max) + above).max(0) as u64
     }
 }
@@ -78,7 +88,7 @@ impl CongestionControl for Cubic {
             }
         }
         let cwnd = window.cwnd;
-        let Cubic { c, beta, .. } = *self;
+        let Config { c, beta, .. } = self.config;
         let mut epoch = self.epoch.unwrap_or_else(|| {
             // a stage that begins above the old plateau has its plateau where it begins
             let w_max = self.w_max.max(cwnd);
@@ -120,18 +130,23 @@ impl CongestionControl for Cubic {
     }
 
     fn reduce(&mut self, cause: Cause, window: &Window, flight: u64, mss: u64) -> u64 {
-        let (cwnd, beta) = (window.cwnd, u128::from(self.beta));
+        let (cwnd, beta) = (window.cwnd, u128::from(self.config.beta));
         self.w_max = match cause {
             // RFC 9438, 4.8: the next stage has its plateau where it begins
             Cause::Timeout => 0,
             // 4.7: a flow that lost again below its plateau leaves room for the others
-            _ if self.fast_convergence && cwnd < self.w_max => {
+            _ if self.config.fast_convergence && cwnd < self.w_max => {
                 (u128::from(cwnd) * (1_000 + beta) / 2_000) as u64
             }
             _ => cwnd,
         };
         (self.cwnd_prior, self.epoch) = (cwnd, None);
         ((u128::from(flight) * beta / 1_000) as u64).max(2 * mss)
+    }
+
+    /// 4.9
+    fn undo(&mut self, before: &Cubic) {
+        *self = *before;
     }
 }
 
@@ -153,8 +168,17 @@ mod tests {
     use super::*;
     use crate::kernel::Duration;
 
-    const MSS: u64 = 1_460;
-    const RTT: Duration = Duration::from_ms(100);
+    pub const MSS: u64 = 1_460;
+    pub const RTT: Duration = Duration::from_ms(100);
+
+    /// as RFC 9438 has it
+    fn made(fast_convergence: bool) -> Cubic {
+        Cubic::new(Config {
+            c: 400,
+            beta: 700,
+            fast_convergence,
+        })
+    }
 
     #[test]
     fn cube_roots_are_whole_and_never_above() {
@@ -171,7 +195,12 @@ mod tests {
     /// a flow whose cwnd was `before` segments when a loss was found, at the end of its
     /// recovery. then `rtts` round trips of 100 ms, each with ACKs of `covers` segments,
     /// evenly spread. returns cwnd in segments after each
-    fn after_a_loss(cubic: &mut Cubic, before: u64, rtts: u32, covers: u64) -> Vec<f64> {
+    pub fn after_a_loss<C: CongestionControl>(
+        cubic: &mut C,
+        before: u64,
+        rtts: u32,
+        covers: u64,
+    ) -> Vec<f64> {
         let mut window = Window {
             cwnd: before * MSS,
             ssthresh: u64::MAX,
@@ -207,7 +236,7 @@ mod tests {
     #[test]
     fn the_window_is_the_cubic_function_of_time() {
         for covers in [1, 2, 8] {
-            let mut cubic = Cubic::new(400, 700, false);
+            let mut cubic = made(false);
             let cwnd = after_a_loss(&mut cubic, 1_000, 182, covers);
             assert_eq!(cubic.epoch.unwrap().k, 9_085_602);
             let at = |seconds: f64| cwnd[(seconds * 10.0) as usize - 1];
@@ -222,7 +251,7 @@ mod tests {
     /// RFC 5681, equation 2: in slow start an ACK is worth a segment at most
     #[test]
     fn slow_start_counts_a_segment_an_ack() {
-        let mut cubic = Cubic::new(400, 700, true);
+        let mut cubic = made(true);
         let mut window = Window {
             cwnd: 10 * MSS,
             ssthresh: 12 * MSS,
@@ -253,7 +282,7 @@ mod tests {
     /// segments of a window, so it adds that share of the rate
     #[test]
     fn a_small_window_grows_as_reno_would() {
-        let mut cubic = Cubic::new(400, 700, false);
+        let mut cubic = made(false);
         let cwnd = after_a_loss(&mut cubic, 12, 14, 1);
         let (alpha, mut want) = (3.0 * 0.3 / 1.7, 8.4f64);
         for (trip, cwnd) in cwnd.iter().enumerate() {
@@ -269,7 +298,7 @@ mod tests {
     #[test]
     fn fast_convergence_lowers_the_plateau() {
         for (fast, plateau) in [(true, 595 * MSS), (false, 700 * MSS)] {
-            let mut cubic = Cubic::new(400, 700, fast);
+            let mut cubic = made(fast);
             after_a_loss(&mut cubic, 1_000, 1, 1);
             let window = Window {
                 cwnd: 700 * MSS,
@@ -280,11 +309,27 @@ mod tests {
         }
     }
 
+    /// 4.9: what was no loss leaves no trace in the function
+    #[test]
+    fn a_reduction_for_nothing_is_taken_back() {
+        let mut cubic = made(true);
+        after_a_loss(&mut cubic, 1_000, 10, 1);
+        let before = cubic;
+        let window = Window {
+            cwnd: 800 * MSS,
+            ssthresh: 700 * MSS,
+        };
+        cubic.reduce(Cause::Timeout, &window, 800 * MSS, MSS);
+        assert_ne!(cubic, before);
+        cubic.undo(&before);
+        assert_eq!(cubic, before);
+    }
+
     /// 4.8: after a timeout the stage has its plateau where it begins, and the window
     /// rises from there at once: convex
     #[test]
     fn after_a_timeout_the_plateau_is_where_the_stage_begins() {
-        let mut cubic = Cubic::new(400, 700, true);
+        let mut cubic = made(true);
         let mut window = Window {
             cwnd: 1_000 * MSS,
             ssthresh: u64::MAX,

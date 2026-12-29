@@ -16,7 +16,7 @@
 mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
-use margay::model::presets::conweave_ns3_236a801::{self as preset, LINK, SHAPE};
+use margay::model::presets::conweave_ns3_236a801::{self as preset, FABRIC, LINK};
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::conweave::{ConWeave, Counts};
@@ -39,12 +39,15 @@ type Header = roce::Header<()>;
 
 /// how many, then source, destination, priority group, port, bytes and the start in seconds
 fn write_flows(options: &Options) -> Result<(), Fail> {
-    let (leaves, spines, per_leaf) = SHAPE;
-    let load = options.number("load", 50)? as u32 * 10 * spines / per_leaf;
+    // of the uplinks of a leaf
+    let uplinks = Rate::of(LINK.speed).0 / 100 * options.number("load", 50)? * FABRIC.spines as u64;
+    let offered = Rate(uplinks / u64::from(FABRIC.hosts_per_leaf));
     let until = Time::ZERO + Duration::from_us(options.number("us", 5_000)?);
-    let speed = Rate::of(LINK.speed).0;
-    let (seed, hosts) = (options.number("seed", 1)?, leaves * per_leaf);
-    let flows = workload::poisson(seed, hosts, preset::ALI_STORAGE, (speed, load), until);
+    let (seed, hosts) = (
+        options.number("seed", 1)?,
+        FABRIC.leaves * FABRIC.hosts_per_leaf,
+    );
+    let flows = workload::poisson(seed, hosts, preset::ALI_STORAGE, offered, until);
     println!("{}", flows.len());
     for Arrival { at, src, dst, size } in flows {
         // that simulator needs time zero to be longer ago than `CONWEAVE.inactive`
@@ -102,7 +105,7 @@ impl Fabric<'_> {
     fn run<S>(&self, program: S, mut look: impl FnMut(usize, &S)) -> Result<(), Fail>
     where
         S: Program<Header, Shim: Send, Message: Send, Timer: Send, Input: Send, Record: Send>,
-        S: Program<Header, Egress: Send> + Send,
+        S: Program<Header, PortState: Send> + Send,
         Roce<Dcqcn>: MessageHandler<S::Message>,
     {
         let Fabric {
@@ -129,12 +132,17 @@ impl Fabric<'_> {
                 Link::new(Speed::per_byte(byte), LINK.delay)
             }
         };
-        let links = (Duration::ZERO, link, link);
-        let fabric = LeafSpine::new(&mut network, SHAPE, links, (&queues, &[line; 2]), |_| {
+        let fabric = LeafSpine {
+            host_link: link,
+            fabric_link: link,
+            switch_queues: &queues,
+            ..FABRIC
+        };
+        let fabric = fabric.build(&mut network, |_| {
             (Roce::new(config, Dcqcn::new(preset::DCQCN)), ())
         })?;
-        let (leaves, spines, per_leaf) = SHAPE;
-        let hosts = leaves * per_leaf;
+        let (spines, per_leaf) = (FABRIC.spines, FABRIC.hosts_per_leaf);
+        let hosts = FABRIC.leaves * per_leaf;
         // it counts the flows from each host and to each for the ports of UDP
         let (mut from, mut to) = (vec![0; hosts as usize], vec![0; hosts as usize]);
         for (place, (src, dst, size, start)) in (0..).zip(self.flows.iter().copied()) {
@@ -167,7 +175,7 @@ impl Fabric<'_> {
     }
 
     fn report<P>(&self, trace: &[(Time, NodeId, Record<roce::Record, Infallible, P>)]) {
-        let (_, spines, per_leaf) = SHAPE;
+        let (spines, per_leaf) = (FABRIC.spines, FABRIC.hosts_per_leaf);
         let (mut lost, mut again, mut timed_out) = (0, 0, 0);
         for (.., record) in trace {
             let &Record::Transport(roce::Record::Done {
@@ -225,7 +233,7 @@ fn fabric(file: &str, options: &Options) -> Result<(), Fail> {
         None | Some("conweave") => {
             // of a port to a host the flows held there, and of a leaf the bytes
             let (mut flows, mut bytes) = (Vec::new(), Vec::new());
-            let mut counts = [Counts::default(); SHAPE.0 as usize];
+            let mut counts = [Counts::default(); FABRIC.leaves as usize];
             fabric.run(ConWeave::new(preset::CONWEAVE), |leaf, program| {
                 let (mut ports, mut held) = (BTreeMap::new(), 0);
                 for (to, _, bytes) in program.held() {

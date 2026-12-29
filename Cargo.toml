@@ -1,6 +1,6 @@
 [package]
 name = "margay"
-version = "0.0.16"
+version = "0.0.17"
 edition = "2024"
 rust-version = "1.88"
 description = "Deterministic packet-level network simulator for datacenter transports and fabrics: Ultra Ethernet, MRC, RoCEv2, TCP, programmable and optical circuit switches"
@@ -55,3 +55,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# of reproductions/check.sh: a sum that overflows and a broken invariant end the run
+[profile.checked]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+overflow-checks = true
+debug-assertions = true

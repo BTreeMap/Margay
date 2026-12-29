@@ -91,6 +91,7 @@ pub enum Segment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Data {
     pub src: HostId,
     /// `Flow::id`, and `Flow::size`
@@ -106,9 +107,10 @@ pub struct Data {
 
 /// written by a receiver when every byte of a message has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub src: HostId,
     pub flow: u32,
+    pub src: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` at the sender to the last arrival
     pub fct: Duration,
@@ -482,7 +484,7 @@ impl Transport for Homa {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Random;
+    use crate::model::{Random, SwitchId};
 
     fn config(cutoffs: &[u64], by_bytes_left: bool) -> Config {
         Config {
@@ -539,7 +541,7 @@ mod tests {
         for _ in 0..500 {
             let size = 1 + dice.below(60);
             let mut message = Receiving {
-                from: Address::new(0, 0),
+                from: Address::new(SwitchId(0), 0),
                 size,
                 until: 0,
                 beyond: BTreeMap::new(),

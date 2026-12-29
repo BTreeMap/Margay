@@ -11,14 +11,20 @@ use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// payload of a full packet
+    pub mss: u32,
+    /// what a packet has besides
+    pub header: u32,
+    pub class: u8,
+    /// a new entropy value for every packet, else the flow's id for all of them
+    pub spray: bool,
+}
+
 #[derive(Clone)]
 pub struct OpenLoop {
-    /// bytes of a full packet, of which `header` are not payload
-    packet: u32,
-    header: u32,
-    class: u8,
-    /// a new entropy value for every packet, else the flow's id for all of them
-    spray: bool,
+    config: Config,
     waiting: VecDeque<Waiting>,
     sent: u32,
     /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
@@ -57,6 +63,7 @@ pub struct Segment {
 
 /// what has arrived of one flow
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct Received {
     /// payload bytes
     pub bytes: u64,
@@ -69,22 +76,20 @@ pub struct Received {
 
 /// written by a receiver when every packet of a flow has arrived whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub src: HostId,
     pub flow: u32,
+    pub src: HostId,
+    pub size: u64,
     /// flow completion time: from `Transport::start` at the sender to the last arrival
     pub fct: Duration,
 }
 
 impl OpenLoop {
-    /// `packet` bytes to a full packet, `header` of them not payload
-    pub fn new(packet: u32, header: u32, class: u8, spray: bool) -> OpenLoop {
-        assert!(header < packet, "a packet longer than its header");
+    pub fn new(config: Config) -> OpenLoop {
+        assert!(config.mss > 0, "a full packet has payload");
         OpenLoop {
-            packet,
-            header,
-            class,
-            spray,
+            config,
             waiting: VecDeque::new(),
             sent: 0,
             busy: 0,
@@ -99,7 +104,10 @@ impl OpenLoop {
 
     /// entropy value of the next packet of `flow`, and the port it picks
     fn pick(&self, flow: &Flow, mut ports: u64) -> (u32, u32) {
-        let entropy = if self.spray { self.sent } else { flow.id };
+        let entropy = match self.config.spray {
+            true => self.sent,
+            false => flow.id,
+        };
         // spares two divisions a packet
         if ports == 1 {
             return (entropy, 0);
@@ -130,7 +138,9 @@ impl OpenLoop {
                 0 => first,
                 port => resolve(flow.dst, port, nic),
             };
-            let mss = self.packet - self.header;
+            let Config {
+                mss, header, class, ..
+            } = self.config;
             let left = &mut self.waiting[0].left;
             let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
@@ -144,10 +154,10 @@ impl OpenLoop {
             };
             let packet = Packet {
                 entropy,
-                class: self.class,
+                class,
                 ecn: Ecn::Ect,
                 trim: Trim::Trimmable,
-                ..Packet::new(dst, nic.address(port), self.header + payload, segment)
+                ..Packet::new(dst, nic.address(port), header + payload, segment)
             };
             if last {
                 self.waiting.pop_front();
@@ -191,7 +201,7 @@ impl Transport for OpenLoop {
         };
         self.waiting.push_back(Waiting {
             flow,
-            packets: flow.packets(self.packet - self.header),
+            packets: flow.packets(self.config.mss),
             left: flow.size,
             began: nic.now(),
             ports,
@@ -229,7 +239,13 @@ impl Transport for OpenLoop {
         arrived.packets += 1;
         if total.is_some_and(|total| arrived.packets == u64::from(total)) {
             let fct = nic.now() - began;
-            nic.record(|| Done { src, flow, fct });
+            let size = arrived.bytes;
+            nic.record(|| Done {
+                flow,
+                src,
+                size,
+                fct,
+            });
             nic.received(src, flow);
         }
     }

@@ -1,6 +1,6 @@
 //! PowerTCP and the algorithms it is compared with, in the settings of its authors'
 //! simulator (Addanki et al., NSDI 2022, figure 4):
-//!   cargo run --release --features mimalloc --example powertcp_2022 -- ALGORITHM [senders=10] [each=0]
+//!   cargo run --release --features mimalloc --example powertcp_2022 -- ALGORITHM [senders=10] [each=0] [seed=1]
 //! one host sends to another on the same switch, at 25 Gb/s. 2 ms later so many others join
 //! in at once, each with a long flow, or with `each` bytes. prints the throughput of the
 //! receiver's port and its queue every 6.96 us, as that simulator does.
@@ -29,12 +29,12 @@ const HEADROOM: u64 = 9_375;
 fn run<C: RateControl + Send>(
     config: Config,
     control: C,
-    (senders, each): (u32, u64),
+    (senders, each, seed): (u32, u64, u64),
 ) -> Result<(), Box<dyn Error>>
 where
     C::Telemetry: Send,
 {
-    let mut network = Network::with_program(1, Telemetry);
+    let mut network = Network::with_program(seed, Telemetry);
     network.buffer(preset::buffer(u64::from(senders + 2) * HEADROOM));
     let switch = network.switch(Duration::ZERO);
     let queue = Queue {
@@ -86,12 +86,13 @@ where
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, algorithm, rest @ ..] = &args[..] else {
-        return Err("usage: powertcp_2022 <algorithm> [senders=10] [each=0]".into());
+        return Err("usage: powertcp_2022 <algorithm> [senders=10] [each=0] [seed=1]".into());
     };
-    let options = Options::new(rest, "senders each")?;
+    let options = Options::new(rest, "senders each seed")?;
     let burst = (
         options.number("senders", 10)? as u32,
         options.number("each", 0)?,
+        options.number("seed", 1)?,
     );
     let line = Rate::gbps(GBPS);
     let telemetry = preset::roce(

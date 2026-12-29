@@ -194,6 +194,7 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::SwitchId;
 
     const CONFIG: Config = Config {
         mtu: 4_096,
@@ -202,7 +203,7 @@ mod tests {
         interval: Duration::from_us(1),
         share: false,
     };
-    const BACK: (u32, Address, u32) = (0, Address::new(0, 0), 0);
+    const BACK: (u32, Address, u32) = (0, Address::new(SwitchId(0), 0), 0);
 
     /// who, all it was given, and nanoseconds until the next
     fn grants(pacer: &mut Pacer, count: usize) -> Vec<(u32, u32, u64)> {

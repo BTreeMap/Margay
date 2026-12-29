@@ -93,15 +93,17 @@ pub enum Segment {
 
 /// written by a receiver when every byte of a flow has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub src: HostId,
     pub flow: u32,
+    pub src: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` at the sender to the last arrival
     pub fct: Duration,
 }
 
 #[derive(Clone, Hash)]
+#[non_exhaustive]
 pub enum Timer {
     /// a receiver sends the credit of this number
     Credit(FlowKey, u32),

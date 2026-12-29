@@ -60,7 +60,7 @@ pub struct Config {
 /// a NACK's cause, as far as NSCC tells causes apart
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub enum Nack {
+pub(super) enum Nack {
     Trimmed,
     /// no congestion response if RCCC is on too: it handles the last hop
     TrimmedLastHop {
@@ -71,7 +71,7 @@ pub enum Nack {
 
 /// Table 3-98
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Nscc {
+pub(super) struct Nscc {
     cwnd: u64,
     /// below zero at times: the receiver rounds what it counts up to 256 bytes
     inflight: i64,
@@ -124,14 +124,6 @@ impl Nscc {
 
     pub fn inflight(&self) -> i64 {
         self.inflight
-    }
-
-    pub fn base_rtt(&self) -> Duration {
-        self.base_rtt
-    }
-
-    pub fn avg_delay(&self) -> Duration {
-        self.avg_delay
     }
 
     pub fn can_send(&self, config: &Config) -> bool {
@@ -433,7 +425,7 @@ mod tests {
             now = now + Duration::from_ns(100);
             nscc.on_ack(&config, now, bytes, false, Some(Duration::from_ns(100)));
         }
-        assert_eq!(nscc.base_rtt(), Duration::from_ns(100));
+        assert_eq!(nscc.base_rtt, Duration::from_ns(100));
         assert_eq!(nscc.cwnd(), MTU);
     }
 
@@ -475,7 +467,7 @@ mod tests {
         let (mut now, mut cuts) = (us(100), Vec::new());
         for _ in 0..2_000 {
             now = now + Duration::from_ns(100);
-            let (before, average) = (nscc.cwnd(), nscc.avg_delay());
+            let (before, average) = (nscc.cwnd(), nscc.avg_delay);
             nscc.on_ack(&config, now, MTU, true, rtt);
             if nscc.cwnd() < before {
                 // the average the cut saw has this ACK's sample in it
@@ -591,7 +583,7 @@ mod tests {
             (
                 nscc.cwnd(),
                 nscc.inflight(),
-                nscc.avg_delay() > Duration::ZERO,
+                nscc.avg_delay > Duration::ZERO,
             )
         };
         assert_eq!(after(Nack::Trimmed), (221_000, 0, true));
@@ -643,7 +635,7 @@ mod tests {
         let config = config();
         let mut nscc = Nscc::new(&config, Time::ZERO);
         nscc.on_ack(&config, us(1), MTU, false, Some(Duration::from_us(8)));
-        assert_eq!(nscc.base_rtt(), Duration::from_us(8));
+        assert_eq!(nscc.base_rtt, Duration::from_us(8));
         // 1.5 x 8 µs at 100 Gb/s
         nscc.on_ack(&config, us(20), MTU, false, Some(Duration::from_us(8)));
         assert_eq!(nscc.cwnd(), 150_000);

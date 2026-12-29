@@ -1,8 +1,9 @@
 //! in-band network telemetry (INT): every switch adds metadata to a packet, what its port
 //! looks like as the packet leaves. the receiver sends it back
 
-use super::{Hop, Program};
+use super::{Hop, Program, Stages};
 use crate::kernel::{Duration, Time};
+use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use crate::rapid;
 use std::convert::Infallible;
@@ -28,16 +29,18 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     type Input = Infallible;
     type Record = Infallible;
     /// the number of the port
-    type Egress = u64;
+    type PortState = u64;
 
-    const PORT_BY_PORT: bool = true;
+    const STAGES: Stages = Stages::Egress;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
-    fn egress(&self, switch: u32, port: u32) -> u64 {
-        rapid::hash(&[switch.into(), port.into()], 0)
+    fn port_state(&self, switch: SwitchId, port: u32) -> u64 {
+        rapid::hash(&[switch.0.into(), port.into()], 0)
     }
 
     #[inline(always)]
-    fn departs(port: &mut u64, hop: &Hop, header: &mut H, _: &mut ()) {
+    fn egress(port: &mut u64, hop: &Hop, header: &mut H, _: &mut ()) {
         header.add_hop(*port, hop);
     }
 }

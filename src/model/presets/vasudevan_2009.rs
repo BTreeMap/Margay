@@ -3,7 +3,7 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::Speed;
-use crate::model::tcp::Config;
+use crate::model::tcp::{Config, IdleRestart};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -26,7 +26,7 @@ pub const JITTER: Duration = Duration::from_us(20);
 /// NewReno with a minimum RTO of `min_rto`, over connections that stay
 pub const fn tcp(min_rto: Duration) -> Config {
     Config {
-        persistent_connections: true,
-        ..Config::new(min_rto, None)
+        persistent_connections: Some(IdleRestart::Rfc5681),
+        ..Config::new(min_rto)
     }
 }

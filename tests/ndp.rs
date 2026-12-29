@@ -47,14 +47,16 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), ());
-    let tree = FatTree::new(
-        &mut network,
+    let fabric = FatTree {
         k,
-        (Duration::ZERO, LINK),
-        (&switch(queue), &HOST),
-        host,
-    )
-    .unwrap();
+        hosts_per_edge: k / 2,
+        latency: Duration::ZERO,
+        host_link: LINK,
+        fabric_link: LINK,
+        switch_queues: &switch(queue),
+        host_queues: &HOST,
+    };
+    let tree = fabric.build(&mut network, host).unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
         let flow = Flow {
             dst: tree.hosts[*to as usize],
@@ -179,7 +181,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "4725e1f09dc12cce");
+    assert_eq!(checksum(1), "7d7b433269530196");
 }
 
 /// the size of the comparison with htsim in reproductions/ndp-2017: 432 hosts

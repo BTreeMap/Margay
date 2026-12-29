@@ -5,12 +5,16 @@ use super::congestion::{
     Ack, CaState, CongestionControl, Delivery, LostSegment, RateSample, Window,
 };
 use super::repath::Entropy;
-use super::{Cause, Config, Dctcp, Rank, Record, Recovery, Reduction, Segment, Tcp, Tdn, Timer};
+use super::{
+    Cause, Config, EcnMode, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule, Segment, Tcp,
+    Tdn, Timer,
+};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::host::{Flow, Nic};
 use crate::model::packet::{Address, Ecn, Packet};
 use crate::model::rate::Rate;
+use std::ops::RangeInclusive;
 
 /// names as RFC 793, RFC 5681, RFC 6298, RFC 6582 and RFC 8985 have them
 #[derive(Clone)]
@@ -43,6 +47,8 @@ pub(super) struct Sender<C> {
     /// when the next segment may leave by the pace, and whether a timer is pending for it
     paced_until: Time,
     waits: bool,
+    /// the next new segment has CWR
+    cwr: bool,
     pub retransmits: u32,
     pub timeouts: u32,
 }
@@ -60,17 +66,22 @@ pub(super) struct Path<C> {
     /// everything sent when the last loss was found. until `snd_una` reaches it there is no
     /// second reduction
     recover: u64,
-    undo: Option<Undo>,
+    undo: Option<Box<Undo<C>>>,
     /// picoseconds, once there is a sample
     srtt_rttvar: Option<(u64, u64)>,
     pub dctcp: Alpha,
+    /// no reduction for ECN before `snd_una` passes this
+    cwr_end: u64,
+    /// the last ACK had ECE
+    echoes: bool,
 }
 
 /// a reduction for loss, which may turn out to be for nothing
-#[derive(Clone, Copy)]
-struct Undo {
+#[derive(Clone)]
+struct Undo<C> {
     /// before it
     window: Window,
+    congestion: C,
     /// `snd_una` then. what arrives twice from before it is of an earlier one
     una: u64,
     /// when the first segment left again, of all whose ACK may still come: one from an
@@ -115,8 +126,6 @@ pub(super) struct Alpha {
     ahead: u64,
     /// alpha changes when `snd_una` passes this
     window_end: u64,
-    /// no reduction for ECN before `snd_una` passes this
-    cwr_end: u64,
 }
 
 /// one at a time. after Linux's congestion states
@@ -205,6 +214,7 @@ impl<C: CongestionControl> Sender<C> {
             pacing_rate: None,
             paced_until: began,
             waits: false,
+            cwr: false,
             retransmits: 0,
             timeouts: 0,
         };
@@ -268,11 +278,14 @@ impl<C: CongestionControl> Sender<C> {
         if self.pacing_rate.is_some() {
             return;
         }
-        let rested = self.began - kept.since > kept.rto;
         let first = u64::from(config.initial_window) * u64::from(config.mss);
-        let most = if rested { first } else { u64::MAX };
-        kept.path.renew(most);
-        kept.others.iter_mut().for_each(|path| path.renew(most));
+        let cwnd = match config.persistent_connections {
+            _ if self.began - kept.since <= kept.rto => 0..=u64::MAX,
+            Some(IdleRestart::Ns2) => first..=first,
+            _ => 0..=first,
+        };
+        kept.path.renew(&cwnd);
+        kept.others.iter_mut().for_each(|path| path.renew(&cwnd));
         (self.path, self.others, self.rto) = (kept.path, kept.others, kept.rto);
     }
 
@@ -307,12 +320,14 @@ impl<C: CongestionControl> Sender<C> {
 
     fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Segment> {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
+        let is_new = seq >= self.snd_max;
         let data = Segment::Data {
             flow: self.flow.id,
             seq,
             len,
             ts: nic.now(),
             fin: seq + u64::from(len) == self.flow.size,
+            cwr: self.cwr && is_new,
         };
         Packet {
             entropy: self.entropy.value,
@@ -325,9 +340,10 @@ impl<C: CongestionControl> Sender<C> {
                 Rank::Las => u32::try_from(seq).unwrap_or(u32::MAX),
             },
             class: config.class + config.demotion.partition_point(|after| *after < seq) as u8,
-            ecn: match config.dctcp {
-                Some(_) => Ecn::Ect,
-                None => Ecn::NotEct,
+            ecn: match config.ecn {
+                EcnMode::Off => Ecn::NotEct,
+                EcnMode::Classic(_) if !is_new => Ecn::NotEct,
+                _ => Ecn::Ect,
             },
             ..Packet::new(self.dst, nic.address(0), len + config.header, data)
         }
@@ -430,7 +446,11 @@ impl<C: CongestionControl> Sender<C> {
                 undo.again += 1;
             }
         }
+        if config.rto_rule == RtoRule::Linux && seq == self.snd_una {
+            self.rto_at = Some(nic.now() + self.rto);
+        }
         nic.send(0, self.packet(config, seq, nic));
+        self.cwr &= seq < self.snd_max;
         if let State::Prr(prr) | State::Fast(prr) = &mut self.path.state {
             prr.prr_out += end - seq;
         }
@@ -535,21 +555,17 @@ impl<C: CongestionControl> Sender<C> {
             Some((srtt, rttvar)) => ((srtt * 7 + rtt) / 8, (rttvar * 3 + srtt.abs_diff(rtt)) / 4),
         };
         self.path.srtt_rttvar = Some((srtt, rttvar));
-        let rto = self.slowest(|srtt, rttvar| srtt + rttvar * 4);
+        let min_over_srtt = match config.rto_rule {
+            RtoRule::Rfc6298 => 0,
+            RtoRule::Linux => config.min_rto.as_ps(),
+        };
+        let rto = self.slowest(|srtt, rttvar| srtt + (rttvar * 4).max(min_over_srtt));
         self.rto = rto.max(config.min_rto).min(config.max_rto);
     }
 
-    /// DCTCP: counts ECE over a window of data, then updates alpha. reduces cwnd on ECE,
-    /// once per window. `acked`: bytes this ACK is the first to tell of
-    fn ecn_echo(
-        &mut self,
-        config: &Config,
-        dctcp: Dctcp,
-        acked: u64,
-        ece: bool,
-        nic: &mut impl Nic<Tcp<C>>,
-    ) {
-        let (alpha, shift_g) = (&mut self.path.dctcp, dctcp.shift_g);
+    /// DCTCP: counts ECE over a window of data, then updates alpha
+    fn count_marks(&mut self, config: &Config, shift_g: u32, (acked, ece): (u64, bool), now: Time) {
+        let alpha = &mut self.path.dctcp;
         alpha.seen.0 += acked;
         alpha.seen.1 += if ece { acked } else { 0 };
         if self.snd_una > alpha.window_end && alpha.seen.0 > 0 {
@@ -557,31 +573,49 @@ impl<C: CongestionControl> Sender<C> {
             alpha.value = alpha.value - (alpha.value >> shift_g) + (fraction >> shift_g);
             let (acked, marked) = std::mem::take(&mut alpha.seen);
             alpha.window_end = self.snd_max;
-            self.entropy.round(config, (marked, acked), nic.now());
-        }
-        if ece && self.snd_una > alpha.cwr_end && !self.repairs() {
-            self.path.dctcp.cwr_end = self.snd_max;
-            let reduced = self.path.cwnd - (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
-            let mss = u64::from(config.mss);
-            self.reduced(Cause::Ecn, mss);
-            let min_cwnd = u64::from(dctcp.min_cwnd.max(1)) * mss;
-            if dctcp.reduction == Reduction::Prr {
-                self.path.ssthresh = reduced.max(min_cwnd);
-                self.path.state = State::Prr(Prr::new(self.path.ssthresh, self.path.cwnd));
-                self.prr(acked, mss);
-            } else {
-                self.path.cwnd = reduced.max(min_cwnd);
-                self.path.ssthresh = self.path.cwnd;
-                if dctcp.reduction == Reduction::Cwr {
-                    self.path.state = State::Cwr;
-                }
-            }
-            self.record(Cause::Ecn, self.path.ssthresh, nic);
+            self.entropy.round(config, (marked, acked), now);
         }
     }
 
-    /// RFC 9937 on an ACK of `acked` bytes during a reduction. Linux's
-    /// tcp_cwnd_reduction, in bytes
+    /// reduces cwnd on ECE, once per window of data. `acked`: bytes this ACK is the first to
+    /// tell of
+    fn ecn_echo(&mut self, config: &Config, acked: u64, ece: bool, nic: &mut impl Nic<Tcp<C>>) {
+        if let EcnMode::Dctcp(dctcp) = config.ecn {
+            self.count_marks(config, dctcp.shift_g, (acked, ece), nic.now());
+        }
+        self.path.echoes = ece;
+        let Some(reduction) = config.ecn.reduction() else {
+            return;
+        };
+        if !ece || self.snd_una <= self.path.cwr_end || self.repairs() {
+            return;
+        }
+        let mss = u64::from(config.mss);
+        let mut ssthresh = self.reduced(Cause::Ecn, acked, mss);
+        if let EcnMode::Dctcp(dctcp) = config.ecn {
+            let mut less = (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
+            if dctcp.whole_segments {
+                less -= less % mss;
+            }
+            ssthresh = (self.path.cwnd - less).max(u64::from(dctcp.min_cwnd.max(1)) * mss);
+        }
+        self.path.cwr_end = self.snd_max;
+        self.cwr = matches!(config.ecn, EcnMode::Classic(_));
+        self.path.ssthresh = ssthresh;
+        if reduction == Reduction::Prr {
+            self.path.state = State::Prr(Prr::new(ssthresh, self.path.cwnd));
+            self.prr(acked, mss);
+        } else {
+            self.path.cwnd = ssthresh;
+            if reduction == Reduction::Cwr {
+                self.path.state = State::Cwr;
+            }
+        }
+        self.record(Cause::Ecn, ssthresh, nic);
+    }
+
+    /// RFC 9937 on an ACK of `acked` bytes during a reduction. in whole segments, rounded up, as
+    /// Linux's tcp_cwnd_reduction
     fn prr(&mut self, acked: u64, mss: u64) {
         let flight = self.flight();
         let (State::Prr(prr) | State::Fast(prr)) = &mut self.path.state else {
@@ -589,7 +623,7 @@ impl<C: CongestionControl> Sender<C> {
         };
         prr.prr_delivered += acked;
         let may = if flight > prr.ssthresh {
-            let share = (prr.prr_delivered * prr.ssthresh).div_ceil(prr.prior_cwnd);
+            let share = (prr.prr_delivered * prr.ssthresh).div_ceil(prr.prior_cwnd * mss) * mss;
             share.saturating_sub(prr.prr_out)
         } else {
             let behind = prr.prr_delivered.saturating_sub(prr.prr_out).max(acked);
@@ -601,16 +635,31 @@ impl<C: CongestionControl> Sender<C> {
         self.path.cwnd = flight + may;
     }
 
-    /// ssthresh from the congestion control, for congestion found by `cause`
-    fn reduced(&mut self, cause: Cause, mss: u64) -> u64 {
-        let mut flight = self.snd_max - self.snd_una;
-        // with SACK that also counts what has arrived after a gap
-        if self.rack.is_some() {
-            flight = flight.min(self.path.cwnd);
+    /// ssthresh from the congestion control, for congestion found by `cause` in an ACK of `acked`
+    /// bytes
+    fn reduced(&mut self, cause: Cause, acked: u64, mss: u64) -> u64 {
+        // without what NewReno adds for duplicate ACKs
+        let cwnd = match self.path.state {
+            State::NewReno { .. } => self.path.ssthresh,
+            _ => self.path.cwnd,
+        };
+        // before this ACK. more can be unacknowledged: what has arrived after a gap
+        let flight = (self.snd_max - self.snd_una + acked).min(cwnd);
+        let window = Window {
+            cwnd,
+            ..self.window()
+        };
+        self.path.congestion.reduce(cause, &window, flight, mss)
+    }
+
+    /// the same for a loss, which is no second reason in a window of data that has had a mark
+    /// (RFC 3168, 6.1.2)
+    fn reduced_once(&mut self, config: &Config, cause: Cause) -> u64 {
+        let is_classic = matches!(config.ecn, EcnMode::Classic(_));
+        match is_classic && self.snd_una <= self.path.cwr_end {
+            true => self.path.ssthresh,
+            false => self.reduced(cause, 0, config.mss.into()),
         }
-        self.path
-            .congestion
-            .reduce(cause, &self.window(), flight, mss)
     }
 
     fn record(&self, cause: Cause, cwnd: u64, nic: &mut impl Nic<Tcp<C>>) {
@@ -629,7 +678,7 @@ impl<C: CongestionControl> Sender<C> {
         let now = nic.now();
         let mss = u64::from(config.mss);
         // everything sent before the reduction for ECN is acknowledged
-        let cwr_done = self.snd_una > self.path.dctcp.cwr_end;
+        let cwr_done = self.snd_una > self.path.cwr_end;
         if let (State::Prr(prr), true) = (&self.path.state, cwr_done) {
             self.path.cwnd = prr.ssthresh;
         }
@@ -637,12 +686,16 @@ impl<C: CongestionControl> Sender<C> {
             self.path.state = State::Open;
         }
         self.prr(acked, mss);
-        // Linux starts the next reduction before it would grow cwnd
-        let uses_prr = |dctcp: Dctcp| dctcp.reduction == Reduction::Prr;
-        let reduce_again = ece && cwr_done && config.dctcp.is_some_and(uses_prr);
+        // Linux and ns-3 start the next reduction before they would grow cwnd. in the ns-2 of
+        // DCTCP's authors every ACK grows it but the first with ECE after one without
+        let reduces = match config.ecn.reduction() {
+            None => false,
+            Some(Reduction::Immediate) => ece && !self.path.echoes,
+            Some(_) => ece && cwr_done,
+        };
         // a window that is not half used says nothing about the path (RFC 7661)
         let used = self.path.peak.0 * 2 >= self.path.cwnd;
-        if used && matches!(self.path.state, State::Open | State::Loss) && !reduce_again {
+        if used && matches!(self.path.state, State::Open | State::Loss) && !reduces {
             let mut window = self.window();
             let ack = Ack {
                 now,
@@ -727,33 +780,42 @@ impl<C: CongestionControl> Sender<C> {
                 self.path.state = State::NewReno { partial: true };
                 self.retransmit(config, nic);
             }
-            if let Some(dctcp) = config.dctcp {
-                let counted = acked.min(self.path.dctcp.ahead);
-                self.path.dctcp.ahead -= counted;
-                self.ecn_echo(config, dctcp, acked - counted, ece, nic);
-            }
+            let counted = acked.min(self.path.dctcp.ahead);
+            self.path.dctcp.ahead -= counted;
+            self.ecn_echo(config, acked - counted, ece, nic);
         } else if ack == self.snd_una && self.snd_una < self.snd_max {
             // it says that one segment has arrived, and whether with CE, as any ACK does
-            if let Some(dctcp) = config.dctcp {
-                self.path.dctcp.ahead += mss;
-                self.ecn_echo(config, dctcp, mss, ece, nic);
-            }
+            self.path.dctcp.ahead += mss;
+            self.ecn_echo(config, mss, ece, nic);
             self.dupacks += 1;
             if self.recovers() {
                 self.path.cwnd += mss;
-            } else if self.dupacks == 3 && self.snd_una >= self.path.recover {
-                self.path.ssthresh = self.reduced(Cause::DupAcks, mss);
+            } else if self.dupacks == 3
+                // at `recover` itself they may be for segments that were sent again for nothing
+                && (self.snd_una > self.path.recover || self.path.recover == 0)
+            {
+                self.path.ssthresh = self.reduced_once(config, Cause::DupAcks);
                 self.path.cwnd = self.path.ssthresh + 3 * mss;
                 (self.path.state, self.path.recover) =
                     (State::NewReno { partial: false }, self.snd_max);
                 self.record(Cause::DupAcks, self.path.ssthresh, nic);
                 self.retransmit(config, nic);
-            } else if config.limited_transmit
-                && self.dupacks < 3
-                && let Some(seq) = self.next()
-            {
-                self.send(seq, config, nic);
+            } else if config.limited_transmit && self.dupacks < 3 {
+                self.send_beyond_cwnd(config, nic);
             }
+        }
+    }
+
+    /// RFC 3042: a new segment for a duplicate ACK, if the receiver has room. with room in cwnd
+    /// `fill` sends it
+    fn send_beyond_cwnd(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
+        let Some(seq) = self.next() else {
+            return;
+        };
+        let len = u64::from(config.mss).min(self.flow.size - seq);
+        let fits = seq + len - self.snd_una <= config.room();
+        if fits && self.room(seq, config) < len {
+            self.send(seq, config, nic);
         }
     }
 
@@ -849,7 +911,7 @@ impl<C: CongestionControl> Sender<C> {
         }
         if acked > 0 {
             if heard.repaired && matches!(self.path.state, State::Open) {
-                self.path.ssthresh = self.reduced(Cause::Rack, mss);
+                self.path.ssthresh = self.reduced_once(config, Cause::Rack);
                 self.path.cwnd = self.path.cwnd.min(self.path.ssthresh);
                 self.record(Cause::Rack, self.path.cwnd, nic);
             } else if let State::Fast(_) = self.path.state {
@@ -858,9 +920,7 @@ impl<C: CongestionControl> Sender<C> {
                 self.grow(config, acked, (ts_echo, ece), nic);
             }
         }
-        if let Some(dctcp) = config.dctcp {
-            self.ecn_echo(config, dctcp, acked, ece, nic);
-        }
+        self.ecn_echo(config, acked, ece, nic);
     }
 
     /// takes the last reduction for loss back if nothing was lost: the first ACK of new data
@@ -884,6 +944,10 @@ impl<C: CongestionControl> Sender<C> {
         }
         rack.board.restore();
         let Window { cwnd, ssthresh } = undo.window;
+        // not of a window that has grown beyond that since (RFC 9438, 4.9.2)
+        if self.path.cwnd < cwnd {
+            self.path.congestion.undo(&undo.congestion);
+        }
         self.path.undo = None;
         self.path.cwnd = self.path.cwnd.max(cwnd);
         self.path.ssthresh = self.path.ssthresh.max(ssthresh);
@@ -913,9 +977,11 @@ impl<C: CongestionControl> Sender<C> {
             false => rack.board.detect(nic.now(), (window, overdue), tell),
         };
         if lost > 0 && !repairs {
-            self.path.undo = (!by_count).then(|| Undo::new(before, self.snd_una, &rack.board));
+            let congestion = &self.path.congestion;
+            self.path.undo =
+                (!by_count).then(|| Undo::new((before, congestion), self.snd_una, &rack.board));
             let prior_cwnd = self.path.cwnd;
-            self.path.ssthresh = self.reduced(Cause::Rack, config.mss.into());
+            self.path.ssthresh = self.reduced_once(config, Cause::Rack);
             self.path.state = State::Fast(Prr::new(self.path.ssthresh, prior_cwnd));
             self.path.recover = self.snd_max;
             self.record(Cause::Rack, self.path.ssthresh.min(prior_cwnd), nic);
@@ -945,9 +1011,20 @@ impl<C: CongestionControl> Sender<C> {
                 && !self.repairs()
                 && let Some(rack) = &self.rack
             {
-                self.path.undo = Some(Undo::new(self.window(), self.snd_una, &rack.board));
+                let before = (self.window(), &self.path.congestion);
+                self.path.undo = Some(Undo::new(before, self.snd_una, &rack.board));
             }
-            self.path.ssthresh = self.reduced(Cause::Timeout, mss);
+            // ssthresh stays while one RTO follows another (RFC 5681, 3.1), and with Linux in a
+            // recovery too. pFabric's ns-2 halves it every time
+            let stays = match config.recovery {
+                Recovery::Rack => self.silent > 0 || self.recovers(),
+                Recovery::Timeout => false,
+                Recovery::NewReno | Recovery::Sack => self.silent > 0,
+            };
+            let ssthresh = self.reduced(Cause::Timeout, 0, mss);
+            if !stays {
+                self.path.ssthresh = ssthresh;
+            }
             (self.dupacks, self.path.recover) = (0, self.snd_max);
             let (srtt, before) = (self.srtt(), self.window());
             if let Some(rack) = &mut self.rack {
@@ -974,6 +1051,7 @@ impl<C: CongestionControl> Sender<C> {
                     len: 0,
                     ts: now,
                     fin: false,
+                    cwr: false,
                 };
                 let packet = Packet {
                     bytes: config.header + 1,
@@ -1003,7 +1081,10 @@ impl<C: CongestionControl> Sender<C> {
 
 impl<C> Path<C> {
     fn new(config: &Config, tdn: Tdn, congestion: C) -> Path<C> {
-        let alpha = |dctcp: Dctcp| u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024;
+        let alpha = match config.ecn {
+            EcnMode::Dctcp(dctcp) => u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024,
+            _ => 0,
+        };
         Path {
             tdn,
             congestion,
@@ -1017,17 +1098,19 @@ impl<C> Path<C> {
                 .handshake_rtt
                 .map(|rtt| (rtt.as_ps(), rtt.as_ps() / 2)),
             dctcp: Alpha {
-                value: config.dctcp.map_or(0, alpha),
+                value: alpha,
                 ..Alpha::default()
             },
+            cwr_end: 0,
+            echoes: false,
         }
     }
 
-    /// for the next flow, with a cwnd of `most` at most
-    fn renew(&mut self, most: u64) {
-        self.cwnd = self.cwnd.min(most);
+    /// for the next flow, with its cwnd brought into the range `cwnd`
+    fn renew(&mut self, cwnd: &RangeInclusive<u64>) {
+        self.cwnd = self.cwnd.clamp(*cwnd.start(), *cwnd.end());
         (self.peak, self.state) = ((0, 0), State::Open);
-        (self.recover, self.undo) = (0, None);
+        (self.recover, self.cwr_end, self.undo) = (0, 0, None);
         self.dctcp = Alpha {
             value: self.dctcp.value,
             ..Alpha::default()
@@ -1035,16 +1118,17 @@ impl<C> Path<C> {
     }
 }
 
-impl Undo {
-    fn new(window: Window, una: u64, board: &Board) -> Undo {
+impl<C: Clone> Undo<C> {
+    fn new((window, congestion): (Window, &C), una: u64, board: &Board) -> Box<Undo<C>> {
         let (again, since) = board.retransmits_in_flight();
-        Undo {
+        Box::new(Undo {
             window,
+            congestion: congestion.clone(),
             una,
             since,
             again,
             lost: false,
-        }
+        })
     }
 }
 
@@ -1062,20 +1146,20 @@ impl Prr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::HostId;
     use crate::model::tcp::Algorithm;
+    use crate::model::{HostId, SwitchId};
 
     const SEGMENT: u64 = 1_460;
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
     fn nine_to_seven() -> Sender<Algorithm> {
-        let config = Config::new(Duration::from_ms(10), None);
+        let config = Config::new(Duration::from_ms(10));
         let flow = Flow {
             dst: HostId(0),
             id: 0,
             size: u64::MAX,
         };
-        let dst = Address::new(0, 0);
+        let dst = Address::new(SwitchId(0), 0);
         let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
         (sender.path.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);
         sender.path.state = State::Prr(Prr::new(7 * SEGMENT, 9 * SEGMENT));
@@ -1095,23 +1179,36 @@ mod tests {
         sent
     }
 
-    /// RFC 9937 by hand, nine segments to seven. the first acknowledgement lets one segment
-    /// out. after the second, 7/9 of 2,920 bytes is 2,271.1, so 2,272 may have left and
-    /// 1,460 have: 812 more, not a segment. the third finds seven unacknowledged, which is
-    /// the target, and from then on every acknowledgement lets one out
+    /// RFC 9937 by hand, nine segments to seven. after n acknowledgements 7n/9 may have left,
+    /// rounded up: 1, 2, 3, 4, and 4 again, so the fifth lets none out. the sixth finds seven
+    /// unacknowledged, which is the target, and from then on every one lets one out
     #[test]
     fn a_window_comes_down_in_step_with_what_is_acknowledged() {
         let mut sender = nine_to_seven();
-        assert_eq!(acknowledge(&mut sender), 1);
-        assert_eq!(sender.path.cwnd, 9 * SEGMENT);
-        assert_eq!(acknowledge(&mut sender), 0);
-        assert_eq!(sender.path.cwnd, 8 * SEGMENT + 812);
-        assert_eq!(acknowledge(&mut sender), 0);
-        assert_eq!(sender.path.cwnd, 7 * SEGMENT);
-        for _ in 0..5 {
-            assert_eq!(acknowledge(&mut sender), 1);
-            assert_eq!(sender.path.cwnd, 7 * SEGMENT);
+        let mut segments = Vec::new();
+        for _ in 0..9 {
+            let sent = acknowledge(&mut sender);
+            segments.push((sent, sender.path.cwnd / SEGMENT));
         }
+        let expected = [1, 1, 1, 1, 0, 0, 1, 1, 1].into_iter();
+        let expected: Vec<_> = expected.zip([9, 9, 9, 9, 8, 7, 7, 7, 7]).collect();
+        assert_eq!(segments, expected);
+    }
+
+    /// new segments leave for the duplicate ACKs of a recovery, so 40 can be outstanding with a
+    /// window of 8. a loss after it halves the window, and so does an RTO in it, though cwnd has
+    /// a segment for each of these ACKs. an ACK with ECE for one of 8 leaves 7, and halves 8
+    #[test]
+    fn a_reduction_halves_the_window_and_not_what_is_outstanding() {
+        let mut sender = nine_to_seven();
+        sender.path.state = State::Open;
+        (sender.path.cwnd, sender.snd_max) = (8 * SEGMENT, 7 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::Ecn, SEGMENT, SEGMENT), 4 * SEGMENT);
+        (sender.path.cwnd, sender.snd_max) = (8 * SEGMENT, 40 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::DupAcks, 0, SEGMENT), 4 * SEGMENT);
+        sender.path.state = State::NewReno { partial: true };
+        (sender.path.cwnd, sender.path.ssthresh) = (41 * SEGMENT, 8 * SEGMENT);
+        assert_eq!(sender.reduced(Cause::Timeout, 0, SEGMENT), 4 * SEGMENT);
     }
 
     /// below the target a window catches up by what was acknowledged and not yet sent for,

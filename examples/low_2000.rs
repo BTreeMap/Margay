@@ -4,10 +4,13 @@
 //! prints for each flow its lowest RTT and its mean RTT in ms, its rate in KB/s and its mean
 //! window in packets, and the mean queue in packets, from 20 s on
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::low_2000::{BOTTLENECK, DELAYS, HOST, TCP, VEGAS};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Flow, HostId, Link, Network, Queue, Speed};
+use options::numbers;
 use std::error::Error;
 
 const PACKET: u64 = (TCP.mss + TCP.header) as u64;
@@ -19,9 +22,8 @@ const WARM_UP: u64 = 20;
 const SAMPLES: u64 = 1_000;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let seconds: u64 = std::env::args()
-        .nth(1)
-        .map_or(Ok(60), |text| text.parse())?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [seconds] = numbers(&words, [60])?;
     let link = |speed: Speed, delay| Link::new(speed, delay);
     let queue = [Queue::new(1 << 40)];
     let mut network = Network::new(1);

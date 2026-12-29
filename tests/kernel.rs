@@ -97,32 +97,75 @@ fn same_time_events_follow_the_source() {
         .into_iter()
         .map(|(.., record)| record)
         .collect();
-    let want = [
-        (Source::Input, 1),
-        (Source::Timer, 2),
-        (Source::Edge(first), 3),
-        (Source::Edge(second), 4),
-    ];
-    assert_eq!(got, want);
+    assert_eq!(got[0], (Source::Input, 1));
+    // in either order
+    let [a, b] = [(Source::Edge(first), 3), (Source::Edge(second), 4)];
+    assert!(got[1..3] == [a, b] || got[1..3] == [b, a], "{got:?}");
+    assert_eq!(got[3..], [(Source::Timer, 2)]);
 }
 
-/// the example of docs/design.md: A and B delay S in the same picosecond
-#[test]
-fn the_lower_edge_wins_a_tie() {
-    let (mut inputs, n) = scripted(3);
-    let (a, b, s) = (n[0], n[1], n[2]);
-    let cable = NS * 10;
-    let (b_to_s, from_b) = inputs.edge(b, s, cable).unwrap();
-    let (a_to_s, from_a) = inputs.edge(a, s, cable).unwrap();
-    inputs
-        .event(at(0), a, Told::Do(vec![(Some(a_to_s), cable, 1)]))
-        .unwrap();
-    inputs
-        .event(at(0), b, Told::Do(vec![(Some(b_to_s), cable, 2)]))
-        .unwrap();
+/// `senders` nodes send two messages each to another node, all of them for one time, and again
+/// every 1,172,800 ps, which is a packet time of the ABM paper. for each time the edges in the
+/// order in which they brought theirs
+fn ties(senders: u32, seed: u64, times: u64) -> Vec<Vec<u32>> {
+    let (mut inputs, n) = scripted(senders + 1);
+    inputs.seed(seed);
+    let to = n[senders as usize];
+    for from in &n[..senders as usize] {
+        let (edge, _) = inputs.edge(*from, to, NS).unwrap();
+        for time in 0..times {
+            let at = Time::from_ps(1_172_800 * time);
+            let steps = [1, 2].map(|tag| (Some(edge), NS, tag));
+            inputs.event(at, *from, Told::Do(steps.into())).unwrap();
+        }
+    }
     let got = finish(inputs).unwrap();
-    assert_eq!(got[0], (at(10), s, (Source::Edge(from_b), 2)));
-    assert_eq!(got[1], (at(10), s, (Source::Edge(from_a), 1)));
+    let edge = |source: &Source| match source {
+        Source::Edge(edge) => edge.0,
+        _ => panic!("{source:?}"),
+    };
+    got.chunks(2 * senders as usize)
+        .map(|together| {
+            assert!(together.iter().all(|(at, ..)| *at == together[0].0));
+            let pairs = together.chunks(2);
+            pairs
+                .map(|pair| {
+                    // those over one edge stay together, as they were sent
+                    let [(.., (a, 1)), (.., (b, 2))] = pair else {
+                        panic!("{pair:?}");
+                    };
+                    assert_eq!(a, b);
+                    edge(a)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// each edge is the first and the last of a tie as often as any other, within four standard
+/// deviations
+#[test]
+fn no_edge_wins_ties_more_often() {
+    let times = 4_000;
+    for senders in [2, 3, 7] {
+        let share = 1.0 / f64::from(senders);
+        let (mean, spread) = (
+            share * times as f64,
+            (times as f64 * share * (1.0 - share)).sqrt(),
+        );
+        let orders = ties(senders, 1, times);
+        for place in [0, senders as usize - 1] {
+            for edge in 0..senders {
+                let count = orders.iter().filter(|order| order[place] == edge).count();
+                assert!(
+                    (count as f64 - mean).abs() < 4.0 * spread,
+                    "of {senders} edges {edge} was at {place} {count} times"
+                );
+            }
+        }
+        assert_eq!(orders, ties(senders, 1, times));
+        assert_ne!(orders, ties(senders, 2, times));
+    }
 }
 
 #[test]

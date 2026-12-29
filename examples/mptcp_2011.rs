@@ -79,13 +79,18 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
     network.multipath(Multipath::SourceRouting);
     let (link, [switch, host]) = (link(options)?, queues(options)?);
     let congestion = congestion(options)?;
-    let tree = FatTree::new(
-        &mut network,
+    let tree = FatTree {
         k,
-        (Duration::ZERO, link),
-        (&switch, &host),
-        |host| (Mptcp::new(config(host), congestion), ()),
-    )?;
+        hosts_per_edge: k / 2,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &switch,
+        host_queues: &host,
+    };
+    let tree = tree.build(&mut network, |host| {
+        (Mptcp::new(config(host), congestion), ())
+    })?;
     for flow in flows {
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         // a host has one flow
@@ -160,13 +165,18 @@ fn short(options: &Options) -> Result<(), Fail> {
     let mut network = Network::new(seed);
     network.min_packet(TCP.header);
     let (link, [switch, host]) = (link(options)?, queues(options)?);
-    let tree = FatTree::oversubscribed(
-        &mut network,
-        (K, RACK),
-        (Duration::ZERO, link),
-        (&switch, &host),
-        |host| (Mptcp::new(config(host), congestion), ()),
-    )?;
+    let tree = FatTree {
+        k: K,
+        hosts_per_edge: RACK,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &switch,
+        host_queues: &host,
+    };
+    let tree = tree.build(&mut network, |host| {
+        (Mptcp::new(config(host), congestion), ())
+    })?;
     let until = Time::ZERO + Duration::from_ms(options.number("until", 20_000)?);
     let mut started = 0;
     for (at, host) in order.iter().enumerate() {

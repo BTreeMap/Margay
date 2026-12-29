@@ -3,7 +3,8 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::dcpim::Config;
-use crate::model::port::Speed;
+use crate::model::leaf_spine::LeafSpine;
+use crate::model::port::{Link, Queue, Speed};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -13,12 +14,19 @@ pub const SOURCE: Source = Source {
     notes: include_str!("dcpim-2022.md"),
 };
 
-/// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (9, 4, 16);
-/// of a link to a host, and of one between a leaf and a spine
-pub const SPEEDS: (Speed, Speed) = (Speed::gbps(100), Speed::gbps(400));
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 9,
+    spines: 4,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: Link::new(Speed::gbps(100), DELAY),
+    fabric_link: Link::new(Speed::gbps(400), DELAY),
+    switch_queues: &[Queue::new(QUEUE); 7],
+    host_queues: &[Queue::new(QUEUE); 7],
+};
 /// of a cable, with half of a switch or a host
-pub const DELAY: Duration = Duration::from_ns(650);
+const DELAY: Duration = Duration::from_ns(650);
 /// bytes that a port holds
 pub const QUEUE: u64 = 500_000;
 

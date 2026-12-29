@@ -15,6 +15,12 @@ use std::convert::Infallible;
 
 const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const PACKET: u32 = 1_000;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PACKET - 100,
+    header: 100,
+    class: 0,
+    spray: false,
+};
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);
 
@@ -34,15 +40,24 @@ fn fabric<S>(program: S, leaves: u32, flows: &[(Duration, u32, u32, u64)]) -> Fa
 where
     S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
     S::Shim: Send,
-    S::Egress: Send,
+    S::PortState: Send,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::with_program(1, program);
     let queues = [Queue::new(u64::MAX)];
-    let shape = (leaves, 2, 2);
-    let links = (Duration::ZERO, LINK, LINK);
-    let host = |_| (OpenLoop::new(PACKET, 100, 0, false), ());
-    let made = LeafSpine::new(&mut network, shape, links, (&queues, &queues), host).unwrap();
+    let fabric = LeafSpine {
+        leaves,
+        spines: 2,
+        hosts_per_leaf: 2,
+        planes: 1,
+        latency: Duration::ZERO,
+        host_link: LINK,
+        fabric_link: LINK,
+        switch_queues: &queues,
+        host_queues: &queues,
+    };
+    let host = |_| (OpenLoop::new(OPEN_LOOP), ());
+    let made = fabric.build(&mut network, host).unwrap();
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let flow = Flow {
             dst: made.hosts[*to as usize],
@@ -66,7 +81,7 @@ impl<S> Fabric<S>
 where
     S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
     S::Shim: Send,
-    S::Egress: Send,
+    S::PortState: Send,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     /// packets that `leaf` has sent to each spine by `until`
@@ -153,9 +168,9 @@ impl<H> Program<H> for Turns {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         if asic.next_hops(packet.dst).len() < 2 {
             return asic.forward(packet);
         }
@@ -193,7 +208,7 @@ fn a_flow_that_shares_an_entry_still_goes_where_it_should() {
             .unwrap();
     }
     let hosts = [0, 4, 5].map(|at| {
-        let open = OpenLoop::new(PACKET, 100, 0, false);
+        let open = OpenLoop::new(OPEN_LOOP);
         network
             .host(switches[at], LINK, (&queues, &queues), open, ())
             .unwrap()

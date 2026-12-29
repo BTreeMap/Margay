@@ -83,6 +83,7 @@ pub enum Segment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
     /// `Flow::id`, and `Flow::size`
@@ -94,6 +95,7 @@ pub struct Announced {
 
 /// of channels, in a round of a matching
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Offer {
     /// who sends this packet
     pub from: HostId,
@@ -106,8 +108,10 @@ pub struct Offer {
 
 /// written by the sender of a flow when its ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub flow: u32,
+    pub dst: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` to the ACK
     pub fct: Duration,
@@ -678,6 +682,7 @@ impl Transport for Dcpim {
                 if let Some(Sending { flow, began, .. }) = self.sending.remove(&flow) {
                     let done = Done {
                         flow: flow.id,
+                        dst: flow.dst,
                         size: flow.size,
                         fct: now - began,
                     };

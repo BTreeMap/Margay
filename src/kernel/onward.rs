@@ -1,5 +1,6 @@
 //! messages that a node sends on, many at a time
 
+use super::bounds::follows;
 use super::inbox::{Group, Place};
 use super::node::{InEdge, OutEdge, Outbox};
 use super::time::Time;
@@ -49,12 +50,13 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         // all that the loop needs, where it is at hand
         let (items, rank) = (group.items(), InEdge(edge.to.rank));
         let (from, least, base) = (self.from, edge.minimum, edge.base);
-        let (mut last, mut is_right) = (edge.last, true);
+        // while it is right, `last` is at least `least`
+        let (mut last, mut is_right) = (edge.last, edge.last >= least);
         let before = list.len();
         list.extend(onward[..count].iter().map(|next| {
             let (now, arrival) = (next.now.as_ps(), next.arrival.as_ps());
             // `Edges::again`
-            is_right &= (now >= from) & (arrival >= last.max(now + least));
+            is_right &= (now >= from) & follows(now, arrival, least, last);
             last = arrival;
             // a copy of all of it takes less than one of what stays
             let mut item = items[next.place.index()];

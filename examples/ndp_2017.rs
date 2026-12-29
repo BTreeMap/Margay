@@ -72,13 +72,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let host = |number| (Ndp::new(config, Random::new(seed, number, 0)), ());
     let queues = switch(options.number("queue", 15)?);
-    let tree = FatTree::new(
-        &mut network,
-        k.parse()?,
-        (Duration::ZERO, link),
-        (&queues, &HOST),
-        host,
-    )?;
+    let k = k.parse()?;
+    let tree = FatTree {
+        k,
+        hosts_per_edge: k / 2,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &queues,
+        host_queues: &HOST,
+    };
+    let tree = tree.build(&mut network, host)?;
 
     let flows = connection_matrix(&std::fs::read_to_string(matrix)?)?;
     for (id, flow) in flows.iter().enumerate() {

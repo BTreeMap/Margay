@@ -4,7 +4,7 @@ This page shows how to build a network, give it traffic, run it, and add a proto
 
 ## Networks
 
-A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` build the common topologies, `LeafSpine::multi_plane` builds several fabrics side by side with a port of every host on each, and `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
 
 ```rust
 let tor = network.switch(Duration::from_ns(250));
@@ -52,7 +52,7 @@ use margay::model::workload::{connection_matrix, poisson};
 
 // web search flows at 50% load on 100 Gb/s links for 2 ms
 let until = Time::ZERO + Duration::from_ms(2);
-let flows = poisson(seed, hosts, hpcc_2019::WEB_SEARCH, (100_000_000_000, 500), until);
+let flows = poisson(seed, hosts, hpcc_2019::WEB_SEARCH, Rate::gbps(50), until);
 // or a connection matrix of htsim
 let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 ```
@@ -120,7 +120,19 @@ A cut loses the packet that is on the cable, what waits at both ends, and what t
 | load balancing, telemetry or in-network state | `Program` | `src/model/program/drill.rs` |
 | an application | `Application` | `src/model/app.rs` |
 
+A flow has a destination, an id and a size. What else a transport has to know of a flow, such as a deadline or a path, it looks up by the id in a table that it is built with.
+
 `Network::with_program` gives every switch a program. Draw random numbers only from the streams that the interface provides, and keep state in types with a fixed order such as `BTreeMap`. Then the result does not depend on the number of threads.
+
+In an optimized build a sum that overflows wraps around without a message. With this profile a run ends at such a sum in your own code and takes 2% to 3% longer. The sums of margay are checked in its tests.
+
+```toml
+[profile.release]
+overflow-checks = true
+
+[profile.release.package.margay]
+overflow-checks = false
+```
 
 C, C++ and ASTRA-sim use margay through its [bindings](../bindings/README.md).
 
@@ -148,5 +160,7 @@ From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1 if it 
 - Configurations start from a preset or a constructor and name what they change: `Queue { marking, ..Queue::new(size) }`. A new version may add a field.
 - A `match` on one of margay's enums has an arm for new variants.
 - A pattern for a record ends in `..`.
+
+The promise covers the trait `Handler` but not `Node` with its `Inbox` and `Outbox`, which may change with the way that switches work through their packets.
 
 Results can change when a model is corrected, and the release notes say so. To repeat a result, give the version and pin it with `margay = "=0.1.0"`.

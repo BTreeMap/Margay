@@ -8,7 +8,7 @@ use margay::kernel::{
     Rule, Sequential, Time,
 };
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
-use margay::model::{Flow, Link, Network, OpenLoop, Queue};
+use margay::model::{Flow, Link, Network, OpenLoop, Queue, open_loop};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -74,7 +74,12 @@ fn a_run_that_stops_often_is_the_same_run() {
             .link(switches[0], switches[1], far, &queues)
             .unwrap();
         let hosts = [0, 0, 1, 1].map(|at| {
-            let nic = OpenLoop::new(1_500, 60, 0, false);
+            let nic = OpenLoop::new(open_loop::Config {
+                mss: 1_440,
+                header: 60,
+                class: 0,
+                spray: false,
+            });
             let host = network.host(switches[at], near, (&queues, &queues), nic, ());
             host.unwrap()
         });
@@ -353,6 +358,12 @@ fn a_run_goes_to_the_end_of_time() {
 }
 
 const HOST: Link = ethernet(800, Duration::from_ns(10));
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: 936,
+    header: 64,
+    class: 0,
+    spray: true,
+};
 const QUEUES: [Queue; 1] = [Queue::new(1 << 20)];
 
 /// `leaves` switches of `each` hosts under `spines` switches, every host sending to another
@@ -376,7 +387,7 @@ fn two_tier(
             network.link(leaf, *spine, link, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = OpenLoop::new(1_000, 64, 0, true);
+            let burst = OpenLoop::new(OPEN_LOOP);
             hosts.push(
                 network
                     .host(leaf, HOST, (&QUEUES, &QUEUES), burst, ())

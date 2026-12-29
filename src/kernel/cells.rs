@@ -4,7 +4,7 @@
 use super::bounds::{self, Bounds, END, NEAR, Now};
 use super::calendar::Calendar;
 use super::edges::Edges;
-use super::inbox::{Delivery, Item};
+use super::inbox::{Delivery, Item, Ties};
 use super::store::Store;
 use super::wheel::Wheel;
 use std::cmp::Ordering;
@@ -691,7 +691,7 @@ impl<M: Copy> Queue<M> {
     }
 
     /// puts the messages to `part` at `time` in `items`, in the order it gets them
-    pub(super) fn take(&mut self, time: u64, part: u32, items: &mut Vec<Item<M>>) {
+    pub(super) fn take(&mut self, (time, part): (u64, u32), ties: Ties, items: &mut Vec<Item<M>>) {
         items.clear();
         while self.peek() == Some((time, part)) {
             let item = self.pending.pop().and_then(|least| least.item);
@@ -699,7 +699,7 @@ impl<M: Copy> Queue<M> {
         }
         if items.len() > 1 {
             // stable: over one edge as they were sent
-            items.sort_by_key(|item| item.from);
+            items.sort_by_key(|item| (ties.draw(time, item.from), item.from));
         }
     }
 }

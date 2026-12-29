@@ -3,7 +3,8 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::homa::Config;
-use crate::model::port::{Link, Speed};
+use crate::model::leaf_spine::LeafSpine;
+use crate::model::port::{Link, Queue, Speed};
 use std::sync::Arc;
 
 /// the paper
@@ -14,8 +15,20 @@ pub const SOURCE: Source = Source {
     notes: include_str!("homa-2018.md"),
 };
 
-/// racks, aggregation switches, and hosts in a rack: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (9, 4, 16);
+/// a leaf for each rack. each link to a host has half of what software and NICs take of the way
+/// from host to host, and half of a switch. each of the others has one switch
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 9,
+    spines: 4,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: link(10, 875),
+    fabric_link: link(40, 250),
+    switch_queues: &QUEUES,
+    host_queues: &QUEUES,
+};
+const QUEUES: [Queue; 8] = [Queue::new(u64::MAX); 8];
 
 const fn link(gbps: u64, ns: u64) -> Link {
     Link {
@@ -24,11 +37,6 @@ const fn link(gbps: u64, ns: u64) -> Link {
         ..Link::new(Speed::gbps(gbps), Duration::from_ns(ns))
     }
 }
-
-/// half of what software and NICs take of the way from host to host, and half of a switch
-pub const HOST_LINK: Link = link(10, 875);
-/// one switch
-pub const FABRIC_LINK: Link = link(40, 250);
 
 /// how many of the eight classes are for scheduled packets, for workloads W1 to W5
 pub const SCHEDULED: [u8; 5] = [1, 3, 4, 7, 7];

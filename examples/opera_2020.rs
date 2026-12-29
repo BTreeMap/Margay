@@ -14,8 +14,8 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::opera_sim_c098613 as preset;
-use margay::model::program::PacketOf;
 use margay::model::program::scheduled::RoutingSchedule;
+use margay::model::program::{PacketOf, Stages};
 use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::{
     Asic, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record, RotorSchedule,
@@ -92,14 +92,14 @@ impl<H> Program<H> for Routing {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
-        if dst.switch() == here {
-            asic.send(dst.port(), packet);
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+        let (here, now, dst) = (asic.switch(), asic.now(), packet.dst.switch());
+        if dst == here {
+            asic.send(packet.dst.port(), packet);
             return;
         }
         let Some((_, shim)) = packet.header.transport() else {
@@ -123,7 +123,7 @@ impl<H> Program<H> for Routing {
             let periods = labels.ports.len() as u64 / u64::from(labels.racks).pow(2);
             let period = now.as_ps() / labels.period.as_ps() % periods;
             Way {
-                route: (period as u32 * labels.racks + here) * labels.racks + dst.switch(),
+                route: (period as u32 * labels.racks + here.0) * labels.racks + dst.0,
                 hop: 0,
             }
         });
@@ -336,7 +336,7 @@ fn run<T, S>(
 where
     T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
     S: Program<T::Header, Message = Infallible, Record = Infallible> + Send,
-    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, Egress: Send>,
+    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, PortState: Send>,
 {
     let text = std::fs::read_to_string(flows)?;
     let flow = |line: &str| -> Result<[u64; 4], Fail> {

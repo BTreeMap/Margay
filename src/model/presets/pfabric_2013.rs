@@ -2,8 +2,11 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::port::{MarkAt, Marking, Queue, QueueDiscipline};
-use crate::model::tcp::{Config, Dctcp, Rank, Recovery, Reduction};
+use crate::model::leaf_spine::LeafSpine;
+use crate::model::port::{Link, MarkAt, Marking, Queue, QueueDiscipline, Speed};
+use crate::model::tcp::{
+    Algorithm, Config, Dctcp, EcnMode, Increase, Rank, Recovery, Reduction, Reno,
+};
 use crate::model::workload::FlowSizeCdf;
 
 /// the paper
@@ -14,20 +17,37 @@ pub const SOURCE: Source = Source {
     notes: include_str!("pfabric-2013.md"),
 };
 
-/// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (9, 4, 16);
+/// under pFabric. each link has the delay of its cable
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 9,
+    spines: 4,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: Link::new(Speed::gbps(10), CABLE),
+    fabric_link: Link::new(Speed::gbps(40), CABLE),
+    switch_queues: &[QUEUE],
+    host_queues: &[QUEUE],
+};
+const CABLE: Duration = Duration::from_ns(200);
 
-/// Gb/s of a link to a host, and of one between a leaf and a spine
-pub const SPEEDS: (u64, u64) = (10, 40);
-
-/// of a cable, and what a host adds each time a packet enters or leaves it
-pub const DELAYS: (Duration, Duration) = (Duration::from_ns(200), Duration::from_ns(2_500));
+/// what a host adds each time a packet enters or leaves it
+pub const HOST_DELAY: Duration = Duration::from_ns(2_500);
 
 /// least remaining flow size first
 pub const QUEUE: Queue = Queue {
     discipline: QueueDiscipline::Pfabric,
     ..Queue::new(36_000)
 };
+
+/// growth of cwnd in the authors' ns-2, under every scheme
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(
+    Increase::PerWindow {
+        restart: true,
+        round_up: true,
+    },
+    1,
+));
 
 /// a window of a BDP at once, a short RTO, and nothing else to find losses
 pub const PFABRIC: Config = Config {
@@ -37,7 +57,7 @@ pub const PFABRIC: Config = Config {
     recovery: Recovery::Timeout,
     probe_after: Some(5),
     rank: Rank::Srpt,
-    ..Config::new(RTO, None)
+    ..Config::new(RTO)
 };
 const RTO: Duration = Duration::from_us(45);
 
@@ -59,15 +79,14 @@ pub const DCTCP: Config = Config {
     receive_window: Some(149),
     max_rto: Duration::from_us(200),
     recovery: Recovery::Timeout,
-    ..Config::new(
-        Duration::from_us(200),
-        Some(Dctcp {
-            shift_g: 4,
-            initial_alpha: 0,
-            reduction: Reduction::Immediate,
-            min_cwnd: 1,
-        }),
-    )
+    ecn: EcnMode::Dctcp(Dctcp {
+        shift_g: 4,
+        initial_alpha: 60,
+        reduction: Reduction::Immediate,
+        min_cwnd: 1,
+        whole_segments: false,
+    }),
+    ..Config::new(Duration::from_us(200))
 };
 
 /// payload of a full packet, in which the two distributions count

@@ -74,7 +74,7 @@ impl Bfc {
 
     /// place of the flow of `packet`, which leaves by `port`
     fn entry<P>(&self, port: u32, packet: &Packet<P>) -> usize {
-        let address = |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
+        let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
         let (src, dst) = (address(packet.src), address(packet.dst));
         let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
         let entries = self.config.entries;
@@ -118,12 +118,16 @@ impl<H> Program<H> for Bfc {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const DEPARTURES: bool = true;
-    const FLOWS_BY_ENTROPY: bool = true;
+    const PICKS_NEXT_HOPS: bool = false;
 
-    fn packet<X: Asic<H, Self>>(&mut self, from: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(
+        &mut self,
+        from: u32,
+        mut packet: PacketOf<H, Self>,
+        asic: &mut X,
+    ) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
@@ -167,12 +171,12 @@ impl<H> Program<H> for Bfc {
         if let Some(slot) = pauses {
             self.pauses[slot] += 1;
             if self.pauses[slot] == 1 {
-                asic.pause(from, before, true);
+                asic.pause(from, before);
             }
         }
     }
 
-    fn departed<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
+    fn dequeued<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
         if class < self.config.first {
             return;
         }
@@ -184,7 +188,7 @@ impl<H> Program<H> for Bfc {
             self.pauses[slot] -= 1;
             if self.pauses[slot] == 0 {
                 let (from, class) = (slot / CLASSES, slot % CLASSES);
-                asic.pause(from as u32, class as u8, false);
+                asic.resume(from as u32, class as u8);
             }
         }
     }

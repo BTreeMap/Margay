@@ -8,7 +8,7 @@ pub mod bbr;
 pub mod bbr3;
 mod board;
 mod congestion;
-mod cubic;
+pub mod cubic;
 mod filter;
 mod lia;
 pub mod mptcp;
@@ -23,7 +23,7 @@ pub use congestion::{
     Ack, Algorithm, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample,
     Subflow, Window,
 };
-pub use cubic::Cubic;
+pub use cubic::{Cubic, LinuxCubic};
 pub use lia::Lia;
 pub use mptcp::Mptcp;
 pub use reno::{Increase, Reno};
@@ -48,10 +48,9 @@ pub struct Config {
     /// in segments
     pub initial_window: u32,
     /// one connection carries the flows from a host to another, one after another: a flow
-    /// goes on with the window and the RTT of the one before it. after an RTO without one,
-    /// cwnd is `initial_window` again (RFC 5681, 4.1). an algorithm that sets the pace
-    /// itself begins anew
-    pub persistent_connections: bool,
+    /// goes on with the window and the RTT of the one before it. an algorithm that sets the
+    /// pace itself begins anew. none: each flow has a connection of its own
+    pub persistent_connections: Option<IdleRestart>,
     /// the RTT that the handshake of a connection has measured. without it the first is that of
     /// its first segment, and an RTO after an incast is longer
     pub handshake_rtt: Option<Duration>,
@@ -61,7 +60,8 @@ pub struct Config {
     pub min_rto: Duration,
     /// where the RTO stops growing. at `min_rto` it is always that
     pub max_rto: Duration,
-    pub dctcp: Option<Dctcp>,
+    pub rto_rule: RtoRule,
+    pub ecn: EcnMode,
     pub recovery: Recovery,
     /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
     /// byte at each, and goes on with the next ACK. needs `Recovery::Timeout`.
@@ -101,6 +101,19 @@ pub struct Config {
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
     /// at every RTO, and its ACKs do each time a segment arrives again, from the second on
     pub protective_reroute: bool,
+}
+
+/// what the RTO is, and when it starts again
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RtoRule {
+    /// SRTT + 4 RTTVAR, and `min_rto` at least. it starts again when new data is acknowledged
+    /// (RFC 6298)
+    Rfc6298,
+    /// the same with 4 RTTVAR of `min_rto` at least, so that the RTO is always so much more than
+    /// the RTT. it also starts again when the first segment leaves again, so that few expire in
+    /// a recovery
+    Linux,
 }
 
 /// how a sender finds losses and repairs them
@@ -143,6 +156,20 @@ pub struct Pacing {
     pub avoidance: u32,
 }
 
+/// what a sender and a receiver make of marks
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum EcnMode {
+    /// segments are not ECN-capable: no switch marks them
+    Off,
+    /// RFC 3168. from a mark on every ACK has ECE, until a segment with CWR comes. on ECE the
+    /// algorithm reduces cwnd as for a loss, once per window of data. a segment that is sent again
+    /// is not ECN-capable. BBR takes no notice of ECE
+    Classic(Reduction),
+    /// RFC 8257. an ACK has ECE if its segment was marked, and cwnd shrinks by the share of marks
+    Dctcp(Dctcp),
+}
+
 /// `presets` has the values of the paper, of Linux and of ns-3
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Dctcp {
@@ -153,13 +180,26 @@ pub struct Dctcp {
     pub reduction: Reduction,
     /// in segments, 1 at least
     pub min_cwnd: u32,
+    /// cwnd shrinks by whole segments, rounded down: a cwnd of 10 stays at an alpha of 0.1, where
+    /// it is 9.5 without this
+    pub whole_segments: bool,
 }
 
-/// how a DCTCP sender reduces cwnd on ECN
+/// cwnd of a connection that was without a flow for longer than its RTO
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum IdleRestart {
+    /// what it was, but `initial_window` at most (RFC 5681, 4.1)
+    Rfc5681,
+    /// `initial_window`, also where it was less
+    Ns2,
+}
+
+/// how a sender reduces cwnd on ECE
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Reduction {
-    /// at once, and cwnd grows again with the next ACK: the paper
+    /// at once, and cwnd grows on, with every ACK but the first of those with ECE: the paper
     Immediate,
     /// at once, and no growth until everything sent before is acknowledged
     Cwr,
@@ -182,6 +222,8 @@ pub enum Segment {
         ts: Time,
         /// it carries the last byte of the flow
         fin: bool,
+        /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
+        cwr: bool,
     },
     Ack {
         flow: u32,
@@ -193,7 +235,7 @@ pub enum Segment {
         sack: (u32, u32),
         /// `ts` of the segment it acknowledges
         ts_echo: Time,
-        /// that segment came with CE
+        /// that segment came with CE, or one before it (`EcnMode::Classic`)
         ece: bool,
         /// in use at the receiver
         tdn: Tdn,
@@ -226,6 +268,7 @@ pub enum Timer {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Record {
+    #[non_exhaustive]
     CwndReduced {
         flow: u32,
         cause: Cause,
@@ -233,17 +276,20 @@ pub enum Record {
         cwnd: u64,
     },
     /// what was taken for lost was only late, so cwnd is what it was
+    #[non_exhaustive]
     CwndRestored { flow: u32, cwnd: u64 },
     /// the last byte of a flow is acknowledged
+    #[non_exhaustive]
     Done {
-        dst: HostId,
         flow: u32,
+        dst: HostId,
+        size: u64,
+        /// flow completion time: from `Transport::start` to the last ACK at the sender
+        fct: Duration,
         /// segments sent again
         retransmits: u32,
         /// RTO expirations
         timeouts: u32,
-        /// flow completion time: from `Transport::start` to the last ACK at the sender
-        fct: Duration,
     },
 }
 
@@ -294,6 +340,8 @@ struct Receiver {
     delayed: Option<Delayed>,
     /// where the flow ends, once the segment that says so has come
     fin: Option<u64>,
+    /// `EcnMode::Classic`: a mark has come, and no CWR since
+    ece: bool,
     acks: AckEntropy,
 }
 
@@ -305,19 +353,31 @@ struct Delayed {
     due: Time,
 }
 
+impl EcnMode {
+    /// of cwnd, if a mark brings one
+    const fn reduction(self) -> Option<Reduction> {
+        match self {
+            EcnMode::Off => None,
+            EcnMode::Classic(reduction) => Some(reduction),
+            EcnMode::Dctcp(dctcp) => Some(dctcp.reduction),
+        }
+    }
+}
+
 impl Config {
-    /// 1,500 byte packets, an initial window of 2 segments, no delayed ACK
-    pub const fn new(min_rto: Duration, dctcp: Option<Dctcp>) -> Config {
+    /// 1,500 byte packets, an initial window of 2 segments, no ECN, no delayed ACK
+    pub const fn new(min_rto: Duration) -> Config {
         Config {
             mss: 1_460,
             header: 40,
             initial_window: 2,
-            persistent_connections: false,
+            persistent_connections: None,
             handshake_rtt: None,
             receive_window: None,
             min_rto,
             max_rto: Duration::from_s(60),
-            dctcp,
+            rto_rule: RtoRule::Rfc6298,
+            ecn: EcnMode::Off,
             recovery: Recovery::NewReno,
             probe_after: None,
             pacing: None,
@@ -418,6 +478,7 @@ impl Receiver {
             ooo: BTreeMap::new(),
             delayed: None,
             fin: None,
+            ece: false,
             acks: AckEntropy::new(entropy),
         }
     }
@@ -504,11 +565,15 @@ impl Receiver {
             len,
             ts,
             fin,
+            cwr,
         } = packet.header
         else {
             return false;
         };
-        let (ce, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let (marked, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let is_classic = matches!(config.ecn, EcnMode::Classic(_));
+        self.ece = is_classic && (marked || self.ece && !cwr);
+        let ce = marked || self.ece;
         let before = self.rcv_nxt;
         let duplicate = self.has(seq, end);
         if duplicate {
@@ -546,7 +611,7 @@ impl Receiver {
         };
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
         let first = match self.delayed.take() {
-            Some(delayed) if delayed.ce != ce => {
+            Some(delayed) if delayed.ce != ce && !is_classic => {
                 send_ack(nic, (before, (0, 0)), delayed.ts, delayed.ce);
                 None
             }
@@ -663,16 +728,17 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                 sender.use_tdn(self.tdn);
                 if sender.on_ack(&self.config, ack, nic) {
                     let done = Record::Done {
-                        dst: sender.flow.dst,
                         flow,
+                        dst: sender.flow.dst,
+                        size: sender.flow.size,
+                        fct: nic.now() - sender.began,
                         retransmits: sender.retransmits,
                         timeouts: sender.timeouts,
-                        fct: nic.now() - sender.began,
                     };
                     nic.record(|| done);
                     nic.sent(sender.flow);
                     if let Some(sender) = self.senders.remove(&flow)
-                        && self.config.persistent_connections
+                        && self.config.persistent_connections.is_some()
                     {
                         let kept = sender.keep(nic.now());
                         self.idle.insert(kept.dst, Box::new(kept));
@@ -740,7 +806,7 @@ mod tests {
             let queue = [Queue::new(1 << 20)];
             let config = Config {
                 delayed_ack,
-                ..Config::new(Duration::from_ms(1), None)
+                ..Config::new(Duration::from_ms(1))
             };
             let mut network = Network::new(1);
             let switch = network.switch(Duration::ZERO);

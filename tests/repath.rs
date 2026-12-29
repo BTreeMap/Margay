@@ -6,7 +6,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::{dctcp_2010, flowbender_2014};
-use margay::model::tcp::{Algorithm, Config, Record as Told, Tcp};
+use margay::model::tcp::{Algorithm, Config, EcnMode, Record as Told, Tcp};
 use margay::model::{Flow, Link, Multipath, Network, Queue, Record, Speed, SwitchId, WhileDown};
 
 /// a segment of 1,460 bytes and its header take 1.2 us
@@ -79,7 +79,7 @@ fn run(
 fn one_segment(down: [&[u32]; 2]) -> (Duration, u32) {
     let config = Config {
         protective_reroute: true,
-        ..Config::new(RTO, None)
+        ..Config::new(RTO)
     };
     run(config, &[(0, 1_460)], down, Multipath::SourceRouting)[0]
 }
@@ -109,7 +109,7 @@ fn acks_move_when_a_segment_comes_a_third_time() {
 /// without it a flow stays where nothing gets through
 #[test]
 fn a_flow_without_it_stays() {
-    let config = Config::new(RTO, None);
+    let config = Config::new(RTO);
     assert!(run(config, &[(0, 1_460)], [&[0], &[]], Multipath::SourceRouting).is_empty());
 }
 
@@ -120,7 +120,8 @@ fn flows_on_a_congested_path_part() {
     let ran = |repathing, id| {
         let config = Config {
             repathing,
-            ..Config::new(Duration::from_ms(10), Some(dctcp_2010::DCTCP))
+            ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
+            ..Config::new(Duration::from_ms(10))
         };
         let flows = [(0, 10_000_000), (id, 10_000_000)];
         let done = run(config, &flows, [&[], &[]], Multipath::Ecmp);

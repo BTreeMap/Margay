@@ -39,7 +39,7 @@ pub const TCP: tcp::Config = tcp::Config {
     initial_window: 10,
     recovery: Recovery::NewReno,
     class: 1,
-    ..tcp::Config::new(Duration::from_ms(250), None)
+    ..tcp::Config::new(Duration::from_ms(250))
 };
 
 /// packets of 4,000 bytes in all, an ACK of 40 for each

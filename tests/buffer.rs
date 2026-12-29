@@ -11,7 +11,7 @@ use margay::model::program::abm::{self, Abm};
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
     PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed, Trimming,
-    WhileDown, Xoff,
+    WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -23,6 +23,12 @@ const LATENCY: Duration = Duration::from_ns(250);
 /// bytes of a full packet, and of its payload
 const PACKET: u64 = 1_000;
 const PAYLOAD: u64 = 936;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PAYLOAD as u32,
+    header: 64,
+    class: 1,
+    spray: false,
+};
 /// from one packet's first bit to the next packet's
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 /// one packet from host to host through the switch
@@ -54,13 +60,16 @@ fn run_program<S>(
 ) -> Ran<S>
 where
     S: Program<Segment, Message = Infallible, Record: Copy + PartialEq + Debug + Send> + Send,
-    S: Program<Segment, Shim: Send, Timer: Send, Input: Send, Egress: Send>,
+    S: Program<Segment, Shim: Send, Timer: Send, Input: Send, PortState: Send>,
 {
     let mut network = Network::with_program(1, program);
     network.buffer(buffer);
     let switch = network.switch(LATENCY);
     for class in classes {
-        let host = OpenLoop::new(PACKET as u32, 64, *class, false);
+        let host = OpenLoop::new(open_loop::Config {
+            class: *class,
+            ..OPEN_LOOP
+        });
         let queues = (&QUEUES[..], &QUEUES[..]);
         network.host(switch, LINK, queues, host, ()).unwrap();
     }
@@ -229,7 +238,7 @@ fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
             ..Buffer::new(1 << 20)
         });
         let switch = network.switch(LATENCY);
-        let transport = OpenLoop::new(PACKET as u32, 64, 1, false);
+        let transport = OpenLoop::new(OPEN_LOOP);
         (network.host(switch, LINK, (queues, queues), transport, ())).unwrap();
         network.build().unwrap();
     })
@@ -353,7 +362,10 @@ fn a_buffer_fares_the_same_in_both_orders() {
     network.buffer(buffer);
     let switch = network.switch(LATENCY);
     for host in 0..HOSTS {
-        let host = OpenLoop::new(PACKET as u32, 64, host as u8 % 2, false);
+        let host = OpenLoop::new(open_loop::Config {
+            class: host as u8 % 2,
+            ..OPEN_LOOP
+        });
         let queues = (&QUEUES[..], &QUEUES[..]);
         network.host(switch, LINK, queues, host, ()).unwrap();
     }
@@ -413,7 +425,11 @@ fn a_packet_on_the_wire_takes_room_in_a_later_visit() {
     let queues = [Queue::new(1 << 40)];
     let slow = ethernet(10, Duration::from_ns(10));
     for link in [slow, LINK, LINK, LINK] {
-        let host = OpenLoop::new(4_000, 64, 0, false);
+        let host = OpenLoop::new(open_loop::Config {
+            mss: 3_936,
+            class: 0,
+            ..OPEN_LOOP
+        });
         let queues = (&queues[..], &queues[..]);
         network.host(switch, link, queues, host, ()).unwrap();
     }
@@ -453,7 +469,10 @@ fn a_port_without_light_gives_its_buffer_back() {
         let switch = network.switch(LATENCY);
         let lock = Duration::ZERO;
         network.fiber(switch, ocs, fiber, &queues, lock).unwrap();
-        let host = OpenLoop::new(PACKET as u32, 64, 0, false);
+        let host = OpenLoop::new(open_loop::Config {
+            class: 0,
+            ..OPEN_LOOP
+        });
         let link = ethernet(100, ten);
         let queues = (&queues[..], &queues[..]);
         network.host(switch, link, queues, host, ()).unwrap()

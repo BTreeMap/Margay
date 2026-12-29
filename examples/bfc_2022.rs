@@ -19,7 +19,7 @@
 mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
-use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, LINK, SHAPE, queues};
+use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, FABRIC, LINK, queues};
 use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{ROCE, SWITCH};
 use margay::model::presets::hpcc_2019;
 use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETRY_ACK};
@@ -113,8 +113,7 @@ fn arrivals(
 
 /// flows on a leaf-spine fabric
 struct Scenario {
-    /// leaves, spines, and hosts under each leaf
-    shape: (u32, u32, u32),
+    fabric: LeafSpine<'static>,
     /// in order of time. their places are their ids
     flows: Vec<Start>,
     /// when to look at flow 0, which host 0 sends
@@ -143,17 +142,18 @@ impl Scenario {
     ) -> Result<Seen, Fail>
     where
         C: RateControl<Telemetry: Send> + Send,
-        S: Program<roce::Header<C::Telemetry>, Shim = (), Egress: Send> + Send,
+        S: Program<roce::Header<C::Telemetry>, Shim = (), PortState: Send> + Send,
         S: Program<roce::Header<C::Telemetry>, Message = Infallible, Timer = Infallible>,
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
     {
         let mut network = Network::with_program(options.number("seed", 1)?, program);
         network.buffer(buffer);
-        let links = (Duration::ZERO, LINK, LINK);
-        let own = vec![Queue::new(u64::MAX); queues.len()];
-        let fabric = LeafSpine::new(&mut network, self.shape, links, (queues, &own), |_| {
-            (Roce::new(config, control.clone()), ())
-        })?;
+        let fabric = LeafSpine {
+            switch_queues: queues,
+            host_queues: &vec![Queue::new(u64::MAX); queues.len()],
+            ..self.fabric
+        };
+        let fabric = fabric.build(&mut network, |_| (Roce::new(config, control.clone()), ()))?;
         for (id, flow) in (0..).zip(&self.flows) {
             let (from, dst) = (
                 fabric.hosts[flow.from as usize],
@@ -218,8 +218,8 @@ impl Scenario {
 
     /// the FCT of a flow alone in the network
     fn alone(&self, flow: &Start, seen: &Seen) -> Duration {
-        let per_leaf = self.shape.2;
-        let links = if flow.from / per_leaf == flow.to / per_leaf {
+        let leaf = |host| host / self.fabric.hosts_per_leaf;
+        let links = if leaf(flow.from) == leaf(flow.to) {
             2
         } else {
             4
@@ -278,7 +278,12 @@ fn link(options: &Options) -> Result<(), Fail> {
     });
     flows.sort_by_key(|flow| (flow.at, flow.from));
     let scenario = Scenario {
-        shape: (2, 1, per_leaf),
+        fabric: LeafSpine {
+            leaves: 2,
+            spines: 1,
+            hosts_per_leaf: per_leaf,
+            ..FABRIC
+        },
         flows,
         looks: vec![warm, until],
     };
@@ -316,10 +321,11 @@ const INCAST: u64 = 200_000;
 /// writes flows for the fabric: source, destination, packets, bytes of each, start in ns
 fn write_flows(options: &Options) -> Result<(), Fail> {
     let sizes = Sizes::read(options)?;
-    let hosts = SHAPE.0 * SHAPE.2;
+    let hosts = FABRIC.leaves * FABRIC.hosts_per_leaf;
     // the links between leaves and spines take this if all flows cross them
     let load = options.number("load", 60)? as f64 / 100.0;
-    let gbps = load * f64::from(SHAPE.0 * SHAPE.1) * Rate::of(LINK.speed).0 as f64 / 1e9;
+    let gbps =
+        load * f64::from(FABRIC.leaves * FABRIC.spines) * Rate::of(LINK.speed).0 as f64 / 1e9;
     let until = options.number("us", 2_000)?;
     let end = Time::ZERO + Duration::from_us(until);
     let mut random = Random::new(options.number("seed", 1)?, 0, 0);
@@ -385,7 +391,7 @@ fn fabric(file: &str, options: &Options) -> Result<(), Fail> {
     };
     let text = std::fs::read_to_string(file)?;
     let scenario = Scenario {
-        shape: SHAPE,
+        fabric: FABRIC,
         flows: text.lines().map(flow).collect::<Result<_, _>>()?,
         looks: vec![Time::MAX],
     };
@@ -418,7 +424,7 @@ fn table(file: &str, options: &Options) -> Result<(), Fail> {
             return Err(format!("not a flow: {line}").into());
         };
         // alone it takes the round trip, its bytes on one link, and its last packet on the others
-        let per_leaf = u64::from(SHAPE.2);
+        let per_leaf = u64::from(FABRIC.hosts_per_leaf);
         let links = if from / per_leaf == to / per_leaf {
             2
         } else {

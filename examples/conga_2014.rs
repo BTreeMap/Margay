@@ -71,7 +71,7 @@ impl Scenario {
         S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
         S::Shim: Send,
         S::Record: Send,
-        S::Egress: Send,
+        S::PortState: Send,
     {
         let mut network = Network::with_program(self.seed, program);
         let mut switches = |count| -> Vec<SwitchId> {

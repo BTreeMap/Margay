@@ -72,6 +72,7 @@ pub struct RingAllReduce {
 
 /// written by a member when its last step ends. what it sent in that may still be on its way
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub steps: u32,
     /// from the start to the end of the last step
@@ -125,9 +126,9 @@ impl RingAllReduce {
     }
 
     fn can_end(&self) -> bool {
-        let on_the_way = self.step + 1 - self.acknowledged.next();
+        let on_the_way = self.step + 1 - self.acknowledged.next() as u32;
         let is_last = self.step + 1 == self.steps;
-        self.arrived.next() > self.step && (is_last || on_the_way < self.window)
+        self.arrived.next() > self.step.into() && (is_last || on_the_way < self.window)
     }
 
     /// ends all steps that can end now

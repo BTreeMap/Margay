@@ -1,6 +1,6 @@
 # Routers with very small buffers
 
-[Enachescu, Ganjali, Goel, McKeown and Roughgarden](https://doi.org/10.1109/INFOCOM.2006.240) (INFOCOM 2006) argue that backbone routers need buffers of only 10 to 20 packets if TCP traffic is not too bursty, either because senders pace their packets or because access links are slow. They support this with a theorem and ns-2 simulations. We run the scenarios of Figures 1, 3, 4 and 5(b) in margay. The claims of all 4 hold, and the throughput of margay and ns-2.35 differs by at most 0.02 for every buffer from 2 to 200 packets.
+[Enachescu, Ganjali, Goel, McKeown and Roughgarden](https://doi.org/10.1109/INFOCOM.2006.240) (INFOCOM 2006) argue that backbone routers need buffers of only 10 to 20 packets if TCP traffic is not too bursty, either because senders pace their packets or because access links are slow. They support this with a theorem and ns-2 simulations. We run the scenarios of Figures 1, 3, 4 and 5(b) in margay. The claims of all 4 hold, and the throughput of margay and ns-2.35 differs by at most 0.02 for every buffer from 1 to 200 packets.
 
 ## Setup
 
@@ -14,20 +14,18 @@ As in Figure 1, 40 flows share 100 Mb/s. The table shows link utilization over 3
 
 | Buffer, packets | NewReno, ns-2.35 | NewReno, margay | Paced, margay |
 | --- | --- | --- | --- |
-| 1 | 0.05 | 0.11 | 0.21 |
-| 2 | 0.14 to 0.15 | 0.14 to 0.15 | 0.37 |
-| 5 | 0.25 | 0.25 | 0.67 |
-| 10 | 0.34 to 0.35 | 0.34 | 0.92 to 0.93 |
+| 1 | 0.05 | 0.06 | 0.21 |
+| 2 | 0.14 to 0.15 | 0.14 | 0.36 |
+| 5 | 0.25 | 0.24 | 0.67 |
+| 10 | 0.34 to 0.35 | 0.34 | 0.92 |
 | 20 | 0.45 to 0.46 | 0.44 to 0.45 | 0.96 to 0.97 |
-| 50 | 0.62 to 0.63 | 0.61 to 0.63 | 1.00 |
-| 70 | 0.69 to 0.70 | 0.69 to 0.70 | 1.00 |
-| 90 | 0.76 to 0.77 | 0.76 | 1.00 |
+| 50 | 0.62 to 0.63 | 0.61 to 0.62 | 1.00 |
+| 70 | 0.69 to 0.70 | 0.69 | 1.00 |
+| 90 | 0.76 to 0.77 | 0.74 to 0.76 | 1.00 |
 | 100 | 0.79 | 0.78 to 0.79 | 1.00 |
 | 120 | 1.00 | 1.00 | 1.00 |
 
 In the paper Reno needs about 100 packets for 80% utilization and paced TCP needs 10. We see the same. At 120 packets nothing is dropped and all 40 flows stay at their maximum window.
-
-With a buffer of 1 packet most losses end in an RTO. ns-2 without timestamps keeps a backed-off RTO until its next RTT sample. margay takes a sample from every ACK, so its flows recover sooner.
 
 ## Many flows, and slow access links
 
@@ -35,11 +33,11 @@ The load is 80%, the buffer is 10 packets, and the link speed grows with the num
 
 | Flows | NewReno, ns-2.35 | NewReno, margay | Paced, margay | 5 Mb/s access links, ns-2.35 | margay |
 | --- | --- | --- | --- | --- | --- |
-| 10 | 0.30 | 0.31 | 0.80 | 0.63 | 0.62 |
+| 10 | 0.30 | 0.30 | 0.80 | 0.63 | 0.61 |
 | 40 | 0.30 | 0.29 | 0.80 | 0.76 | 0.75 |
-| 100 | 0.30 | 0.29 | 0.76 | 0.76 | 0.76 |
-| 200 | 0.30 | 0.30 | 0.74 | 0.75 | 0.74 |
-| 400 | 0.32 | 0.31 | 0.73 | 0.74 | 0.74 |
+| 100 | 0.30 | 0.29 | 0.76 | 0.76 | 0.75 |
+| 200 | 0.30 | 0.29 | 0.74 | 0.75 | 0.74 |
+| 400 | 0.32 | 0.31 | 0.73 | 0.74 | 0.73 |
 
 In the paper paced TCP stays at about 0.7 and Reno at about 0.2 regardless of the number of flows, and slow access links help Reno as much as pacing does. margay agrees, with Reno at 0.3.
 
@@ -49,10 +47,10 @@ Paced flows share 100 Mb/s, as in Figure 4, where 40 flows are 100% load.
 
 | Buffer, packets | 20 flows | 40 | 100 | 200 |
 | --- | --- | --- | --- | --- |
-| 1 | 0.16 | 0.21 | 0.29 | 0.35 |
-| 5 | 0.50 | 0.67 | 0.76 | 0.83 |
+| 1 | 0.16 | 0.21 | 0.28 | 0.35 |
+| 5 | 0.50 | 0.67 | 0.76 | 0.82 |
 | 10 | 0.52 | 0.92 | 0.93 | 0.95 |
-| 20 | 0.52 | 0.96 | 0.89 | 0.94 |
+| 20 | 0.52 | 0.97 | 0.89 | 0.94 |
 | 50 | 0.52 | 1.00 | 0.88 | 0.93 |
 | 100 | 0.52 | 1.00 | 0.90 | 0.93 |
 | 1,000 | 0.52 | 1.00 | 0.99 | 1.00 |
@@ -65,10 +63,10 @@ Reno flows with windows of up to 10,000 packets share 1 Gb/s with a buffer of 10
 
 | Access links, Mb/s | 1 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100 flows | 0.10 | 0.20 | 0.40 | 0.60 | 0.80 | 1.00 | 0.86 | 0.79 | 0.79 | 0.78 |
-| 200 flows | 0.20 | 0.40 | 0.80 | 0.83 | 0.80 | 0.81 | 0.80 | 0.79 | 0.79 | 0.78 |
+| 100 flows | 0.10 | 0.20 | 0.40 | 0.60 | 0.80 | 1.00 | 0.84 | 0.78 | 0.78 | 0.77 |
+| 200 flows | 0.20 | 0.40 | 0.80 | 0.83 | 0.80 | 0.81 | 0.80 | 0.79 | 0.79 | 0.79 |
 
-As in the paper, throughput grows with the speed of the access links until the shared link is full, and then drops slowly, because faster access links space packets less.
+As in the paper, throughput grows with the speed of the access links until the shared link is full, and then drops slowly, because faster access links space packets less. At 10 Mb/s the access links of 100 flows are together as fast as the shared link. margay then has 1.00 with 3 seeds, and ns-2.35 0.96 to 1.00.
 
 ## Differences
 

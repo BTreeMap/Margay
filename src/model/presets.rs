@@ -115,6 +115,7 @@ pub const ALL: [&Source; 43] = [
 mod tests {
     use super::*;
     use crate::model::MarkAt;
+    use crate::model::tcp::EcnMode;
     use crate::model::workload::FlowSizeCdf;
 
     /// the published sizes are distributions, and their means by hand: each stretch has
@@ -152,8 +153,8 @@ mod tests {
             linux.delayed_ack.map(|wait| wait.as_ps()),
             Some(40_000_000_000)
         );
-        assert_eq!(linux.dctcp, Some(linux_6_18::DCTCP));
-        assert_eq!(linux_6_18::TCP.dctcp, None);
+        assert_eq!(linux.ecn, EcnMode::Dctcp(linux_6_18::DCTCP));
+        assert_eq!(linux_6_18::TCP.ecn, EcnMode::Off);
         assert_eq!(ns_3_49::TCP_DCTCP.min_rto.as_ps(), 1_000_000_000_000);
         assert_eq!(
             ndp_2017::ndp(crate::model::Speed::gbps(10)).initial_window,
@@ -165,8 +166,8 @@ mod tests {
             (htsim.initial_window, htsim.pull_interval.as_ps()),
             (15, 732_444)
         );
-        let (leaves, _, hosts) = pfabric_2013::SHAPE;
-        assert_eq!(leaves * hosts, 144);
+        let fabric = pfabric_2013::FABRIC;
+        assert_eq!(fabric.leaves * fabric.hosts_per_leaf, 144);
         let link = ieee_802_3dj_2026::ethernet(800, tomahawk_ultra_bcm78920::LATENCY);
         assert_eq!(
             (link.speed.time(1).as_ps(), link.preamble, link.ifg),

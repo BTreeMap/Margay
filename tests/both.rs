@@ -41,7 +41,7 @@ fn tcp() -> Tcp {
         mss: 1_008,
         initial_window: 64,
         class: 2,
-        ..tcp::Config::new(Duration::from_ms(1), None)
+        ..tcp::Config::new(Duration::from_ms(1))
     };
     Tcp::new(config, Algorithm::RENO)
 }
@@ -61,9 +61,9 @@ impl<H> Program<H> for Classes {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = u8;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let class = packet.class;
         asic.record(|| class);
         asic.forward(packet);
@@ -130,11 +130,18 @@ where
 {
     let mut network = Network::new(1);
     network.multipath(Multipath::Ecmp);
-    let links = (Duration::from_ns(500), LINK, LINK);
-    let fabric = LeafSpine::new(&mut network, (2, 2, 4), links, (&QUEUES, &QUEUES), |_| {
-        (transport(), ())
-    })
-    .unwrap();
+    let fabric = LeafSpine {
+        leaves: 2,
+        spines: 2,
+        hosts_per_leaf: 4,
+        planes: 1,
+        latency: Duration::from_ns(500),
+        host_link: LINK,
+        fabric_link: LINK,
+        switch_queues: &QUEUES,
+        host_queues: &QUEUES,
+    };
+    let fabric = (fabric.build(&mut network, |_| (transport(), ()))).unwrap();
     for (n, Arrival { at, src, dst, size }) in (0..).zip(flows) {
         let dst = fabric.hosts[*dst as usize];
         let (id, size) = (id(n), *size);
@@ -156,7 +163,7 @@ where
 /// flows that all go by one of them end when they do in a network without the other
 #[test]
 fn without_flows_the_other_changes_nothing() {
-    let rate = (100_000_000_000, 600);
+    let rate = Rate::gbps(60);
     let until = Time::ZERO + Duration::from_ms(1);
     let flows = poisson(3, 8, WEB_SEARCH, rate, until);
     assert!(flows.len() > 20);

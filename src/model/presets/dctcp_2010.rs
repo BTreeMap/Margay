@@ -19,6 +19,7 @@ pub const DCTCP: Dctcp = Dctcp {
     initial_alpha: 0,
     reduction: Reduction::Immediate,
     min_cwnd: 1,
+    whole_segments: false,
 };
 
 /// a queue of a port of 1 Gb/s: a packet that finds more than 20 of 1,500 bytes is marked

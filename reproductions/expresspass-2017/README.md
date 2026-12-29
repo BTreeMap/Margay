@@ -14,25 +14,25 @@ In the first scenario long flows share 1 link with an RTT of 100 µs. The table 
 
 | Flows | Data rate, ns-2 | margay | Max queue, ns-2 | margay | Jain's index, ns-2 | margay |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4 | 94.8% to 95.0% | 94.9% to 95.0% | 3.1 KB | 3.1 KB | 0.989 to 0.993 | 0.989 to 0.996 |
-| 16 | 91.9% to 92.1% | 91.8% to 92.1% | 3.1 KB | 3.1 KB | 0.992 to 0.995 | 0.990 to 0.994 |
-| 64 | 95.4% | 95.3% to 95.4% | 3.1 KB | 3.1 KB | 0.994 to 0.996 | 0.994 |
-| 256 | 96.0% | 96.0% | 1.5 KB | 1.5 KB | 0.995 | 0.994 to 0.995 |
-| 1,024 | 96.3% | 96.3% | 1.5 KB | 1.5 KB | 0.986 to 0.987 | 0.986 |
+| 4 | 94.8% to 95.0% | 94.9% to 95.0% | 3.1 KB | 3.1 KB | 0.989 to 0.993 | 0.997 to 0.998 |
+| 16 | 91.9% to 92.1% | 91.8% to 91.9% | 3.1 KB | 3.1 KB | 0.992 to 0.995 | 0.988 to 0.996 |
+| 64 | 95.4% | 95.3% to 95.4% | 3.1 KB | 3.1 KB | 0.994 to 0.996 | 0.995 to 0.996 |
+| 256 | 96.0% | 96.0% | 1.5 KB | 1.5 KB | 0.995 | 0.995 |
+| 1,024 | 96.3% | 96.3% | 1.5 KB | 1.5 KB | 0.986 to 0.987 | 0.987 |
 
 The paper reports about 95% and a max queue of 1.34 KB. Many flows exceed 94.8% because credits vary in size and short ones pass the rate limit more often. With credits of one size margay has 94.6% to 94.8%.
 
-When a flow joins another one, its goodput is 2.5, 3.1 and 3.9 Gb/s after 0.3, 1 and 2 ms in ns-2, and 2.4, 3.2 and 3.8 Gb/s in margay (mean over 20 seeds, in intervals of 100 µs).
+When a flow joins another one, its goodput is 2.5, 3.1 and 3.9 Gb/s after 0.3, 1 and 2 ms in ns-2, and 2.5, 3.2 and 4.2 Gb/s in margay (mean over 20 seeds, in intervals of 100 µs).
 
 The second scenario is the paper's fat tree with 192 hosts, 3:1 oversubscribed at the ToR switches. Web search flows arrive for 100 ms as a Poisson process that loads the ToR uplinks to 60%. The table shows the mean FCT in µs. The last column is the difference on the same flows.
 
 | Flow size | Flows | ns-2 | margay | Difference |
 | --- | --- | --- | --- | --- |
-| all | 2,580 to 2,721 | 4,875 to 5,905 | 4,872 to 5,897 | -0.5% to -0.1% |
-| up to 10 kB | 401 to 424 | 162 to 164 | 161 to 165 | -1.3% to 1.1% |
-| 10 to 100 kB | 988 to 1,053 | 271 to 290 | 256 to 293 | -6.0% to 5.8% |
-| 100 kB to 1 MB | 390 to 439 | 1,459 to 1,739 | 1,444 to 1,781 | -1.1% to 2.4% |
-| over 1 MB | 771 to 836 | 15,345 to 17,890 | 15,364 to 17,824 | -0.5% to 0.1% |
+| all | 2,580 to 2,721 | 4,875 to 5,905 | 4,878 to 5,919 | 0.1% to 0.2% |
+| up to 10 kB | 401 to 424 | 162 to 164 | 161 to 165 | -0.5% to 1.1% |
+| 10 to 100 kB | 988 to 1,053 | 271 to 290 | 280 to 287 | -1.1% to 3.5% |
+| 100 kB to 1 MB | 390 to 439 | 1,459 to 1,739 | 1,410 to 1,714 | -3.4% to 0.2% |
+| over 1 MB | 771 to 836 | 15,345 to 17,890 | 15,367 to 17,935 | 0.1% to 0.3% |
 
 The credits explain differences of this size. On one set of flows another seed changes the mean of a size group by up to 5% within each simulator, and the ranges of the 2 simulators overlap in every group. No data packet is lost in either.
 
@@ -42,20 +42,20 @@ Table 3 of the paper gives the queue lengths of switches at 10 Gb/s in KB. We ru
 
 | Workload | Load | Mean, paper | margay | Max, paper | margay |
 | --- | --- | --- | --- | --- | --- |
-| Web server | 20% | 0.06 | 0.03 | 38.5 | 16.3 |
-| | 40% | 0.12 | 0.14 | 40.7 | 20.0 |
-| | 60% | 0.47 | 0.34 | 46.1 | 17.6 |
-| Cache follower | 20% | 0.08 | 0.03 | 40.2 | 31.2 |
-| | 40% | 0.29 | 0.15 | 49.3 | 24.7 |
-| | 60% | 0.54 | 0.36 | 30.9 | 22.2 |
-| Web search | 20% | 0.07 | 0.04 | 34.0 | 31.3 |
-| | 40% | 0.27 | 0.16 | 41.8 | 31.4 |
-| | 60% | 0.50 | 0.36 | 32.3 | 33.3 |
-| Data mining | 20% | 0.14 | 0.06 | 30.8 | 200.6 |
-| | 40% | 0.32 | 0.11 | 29.3 | 81.7 |
-| | 60% | 0.41 | 0.16 | 20.8 | 59.1 |
+| Web server | 20% | 0.06 | 0.03 | 38.5 | 17.0 |
+| | 40% | 0.12 | 0.14 | 40.7 | 26.1 |
+| | 60% | 0.47 | 0.34 | 46.1 | 20.1 |
+| Cache follower | 20% | 0.08 | 0.03 | 40.2 | 23.7 |
+| | 40% | 0.29 | 0.15 | 49.3 | 23.2 |
+| | 60% | 0.54 | 0.36 | 30.9 | 24.6 |
+| Web search | 20% | 0.07 | 0.04 | 34.0 | 29.7 |
+| | 40% | 0.27 | 0.16 | 41.8 | 28.1 |
+| | 60% | 0.50 | 0.36 | 32.3 | 29.3 |
+| Data mining | 20% | 0.14 | 0.06 | 30.8 | 243.7 |
+| | 40% | 0.32 | 0.11 | 29.3 | 102.2 |
+| | 60% | 0.41 | 0.16 | 20.8 | 53.0 |
 
-The means grow with the load as in the paper, and most are lower. The paper does not say how it averages. We sample every port of every switch each 1 µs until the last flow ends. Samples 100 ns apart raise the max by at most 1 packet in the two runs we tried, web server and web search at 60% load with 10,000 flows. The max agrees in scale except for data mining, which has flows of up to 1 GB.
+The means grow with the load as in the paper, and all but one are lower. The paper does not say how it averages. We sample every port of every switch each 1 µs until the last flow ends. Samples 100 ns apart raise the max by at most 1 packet in the two runs we tried, web server and web search at 60% load with 10,000 flows. The max agrees in scale except for data mining, which has flows of up to 1 GB.
 
 These flows show a weakness of the credit sizes in the authors' script. Credits have 76 to 92 bytes, and the rate limit is set for their mean of 84. A nearly full queue has room for a short credit more often than for a long one, so the credits that get through are shorter than the mean and trigger up to 96% of the link rate in data. A link that also carries 5% of credits for the data of the other direction is then overloaded by about 1%, and its queue grows as long as the flows last. On the first 3,000 flows at 20% load the queue reaches 351 KB in ns-2. In margay it reaches its limit of 384.5 KB, and 76 data packets are dropped. With credits of one size (`spread=0`) the max is 22 KB. The paper gives credits 84 to 92 bytes, which leaves a reserve.
 
@@ -63,15 +63,15 @@ In the paper's parking lot 1 flow crosses 1 to 6 links and competes with 1 other
 
 | Links | Paper | ns-2 | margay |
 | --- | --- | --- | --- |
-| 1 | 100% | 99.7% | 98.8% to 99.0% |
-| 2 | 98.0% | 97.0% to 97.3% | 95.9% to 96.2% |
-| 6 | 97.8% | 95.9% to 96.1% | 96.3% to 96.5% |
+| 1 | 100% | 99.7% | 98.6% to 98.8% |
+| 2 | 98.0% | 97.0% to 97.3% | 95.8% to 96.2% |
+| 6 | 97.8% | 95.9% to 96.1% | 96.3% to 96.6% |
 
 Without the feedback from credit loss, the paper reports 83.3% with 2 links and 60% with 6.
 
 ## Differences
 
-- margay counts a packet as queued until its last bit has left, and ns-2 until its first. With a queue of only 2 credits margay therefore drops more of them. If we count as ns-2 does, the parking lot has the values of ns-2 (99.6% to 99.7%, 97.1% to 97.4%, and 95.9% to 96.2%).
+- margay counts a packet as queued until its last bit has left, and ns-2 until its first. With a queue of only 2 credits margay therefore drops more of them. If we count as ns-2 does, the parking lot has the values of ns-2 within 0.3 points (99.6% to 99.8%, 96.9% to 97.1%, and 95.6% to 95.9%).
 - The authors' simulator differs from Algorithm 1 of the paper, and margay follows the simulator. The target loss falls from 12.5% to 0 as a flow approaches the maximum rate, and is 10% in the paper. The aggressiveness factor grows by 0.05 per RTT without loss, and in the paper by half the way to 1/2.
 - The paper reports that a new flow converges within 3 RTTs, without a definition. In both simulators its goodput is 60% to 70% of the fair share by then if α = `w_init` = 1/2, and within 5% of it after 20 RTTs.
 - In margay the receiver confirms that a flow has arrived, which the paper leaves to TCP above ExpressPass. This adds 1 or 2 packets of 84 bytes to a flow.

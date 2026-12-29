@@ -103,27 +103,28 @@ fn at(ps: u64) -> Time {
 }
 
 /// a queue of 9 packets drains within the 2 us of a hop's RTT, and one of 10 does not. the
-/// 17th packet is the first that finds one so long, and the pause gets to the sender as it
-/// sends the 41st. it goes on once all from the 17th on have left the queue
+/// 16th packet is the first that finds one so long, for the 6th leaves at that moment, and the
+/// pause gets to the sender as it sends the 40th. it goes on once all from the 16th on have left
+/// the queue
 #[test]
 fn a_flow_is_paused_until_its_excess_is_gone() {
     let (packet, slow, frame) = (83_840, 209_600, 5_120);
     let delay = 1_000_000;
     let mut ran = build(SWITCH, &[FAST, SLOW], &[(0, 1, 1_000_000)]);
-    let paused = delay + 17 * packet + frame + delay;
+    let paused = delay + 16 * packet + frame + delay;
     ran.until(at(paused - 1));
-    assert_eq!(ran.sent(0), (41, 0));
+    assert_eq!(ran.sent(0), (40, 0));
     ran.until(at(paused));
-    assert_eq!(ran.sent(0), (41, 1));
-    // the 41st comes as the switch sends the 17th
-    ran.until(at(delay + 41 * packet));
+    assert_eq!(ran.sent(0), (40, 1));
+    // the 40th comes as the switch sends the 16th
+    ran.until(at(delay + 40 * packet));
     assert_eq!(ran.queued(1), 24 * u64::from(PACKET));
-    let resumed = delay + packet + 40 * slow + frame + delay;
+    let resumed = delay + packet + 39 * slow + frame + delay;
     ran.until(at(resumed - 1));
-    assert_eq!(ran.sent(0), (41, 1));
+    assert_eq!(ran.sent(0), (40, 1));
     assert_eq!(ran.queued(1), 0);
     ran.until(at(resumed));
-    assert_eq!(ran.sent(0), (42, 1));
+    assert_eq!(ran.sent(0), (41, 1));
     ran.until(Time::MAX);
     assert_eq!(ran.done().len(), 1);
 }

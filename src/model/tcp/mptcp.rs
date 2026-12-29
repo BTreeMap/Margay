@@ -32,6 +32,7 @@ pub struct Config {
 
 /// header of an MPTCP packet
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Segment {
     /// from 0 on
     pub subflow: u8,
@@ -56,6 +57,7 @@ pub enum Dss {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Timer {
     pub subflow: u8,
     pub tcp: super::Timer,
@@ -67,14 +69,16 @@ pub struct Timer {
 pub enum Record {
     Subflow(u8, super::Record),
     /// the last byte of a flow is acknowledged
+    #[non_exhaustive]
     Done {
-        dst: HostId,
         flow: u32,
+        dst: HostId,
+        size: u64,
+        /// flow completion time: from `Transport::start` to the last DATA_ACK at the sender
+        fct: Duration,
         /// of all subflows
         retransmits: u32,
         timeouts: u32,
-        /// flow completion time: from `Transport::start` to the last DATA_ACK at the sender
-        fct: Duration,
     },
 }
 
@@ -345,7 +349,7 @@ impl<C: CongestionControl> Mptcp<C> {
     pub fn new(config: Config, congestion: C) -> Mptcp<C> {
         assert!(config.subflows > 0, "a flow has a subflow at least");
         assert!(
-            config.tcp.tdns == 1 && !config.tcp.persistent_connections,
+            config.tcp.tdns == 1 && config.tcp.persistent_connections.is_none(),
             "MPTCP has one TDN and new connections"
         );
         assert!(
@@ -475,11 +479,12 @@ impl<C: CongestionControl> Mptcp<C> {
             counts.sum()
         };
         let done = Record::Done {
-            dst: outgoing.flow.dst,
             flow,
+            dst: outgoing.flow.dst,
+            size: outgoing.flow.size,
+            fct: nic.now() - outgoing.began,
             retransmits: of(|sender| sender.retransmits),
             timeouts: of(|sender| sender.timeouts),
-            fct: nic.now() - outgoing.began,
         };
         nic.record(|| done);
         nic.sent(outgoing.flow);

@@ -13,6 +13,12 @@ use std::collections::BTreeSet;
 
 const LINK: Link = ethernet(800, Duration::from_ns(10));
 const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: 936,
+    header: 64,
+    class: 0,
+    spray: false,
+};
 
 /// the shortest paths from switch 0 to the last of `switches`, by the switches they pass,
 /// found by walking every link of `links` onward. every link leads one hop nearer
@@ -50,7 +56,7 @@ fn one_way(switches: u32, links: &[(u32, u32)], entropy: u32, back: bool) -> (Ve
         network.link(from, to, LINK, &ROOMY).unwrap();
     }
     let hosts = [made[0], made[made.len() - 1]].map(|switch| {
-        let transport = OpenLoop::new(1_000, 64, 0, false);
+        let transport = OpenLoop::new(OPEN_LOOP);
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
         host.unwrap()
     });
@@ -198,7 +204,7 @@ fn a_cut_cable_is_cut_both_ways() {
         let mut network = Network::new(1);
         network.multipath(Multipath::SourceRouting);
         let switches = [0; 2].map(|_| network.switch(Duration::ZERO));
-        let transport = || OpenLoop::new(1_000, 64, 0, false);
+        let transport = || OpenLoop::new(OPEN_LOOP);
         // the hosts first at one switch and last at the other: a cable has two numbers
         let left = network.host(switches[0], LINK, (&ROOMY, &ROOMY), transport(), ());
         for _ in 0..3 {
@@ -263,7 +269,7 @@ fn packets_take_the_next_hops_in_turn() {
             network.link(*middle, made[5], LINK, &ROOMY).unwrap();
         }
         let hosts = [made[0], made[5]].map(|switch| {
-            let transport = OpenLoop::new(1_000, 64, 0, false);
+            let transport = OpenLoop::new(OPEN_LOOP);
             let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
@@ -333,7 +339,7 @@ fn a_ttl_lasts_for_63_switches() {
         let middle = row[(count - 1) / 2];
         network.link(middle, row[count], LINK, &ROOMY).unwrap();
         let hosts = [row[0], row[count - 1]].map(|switch| {
-            let transport = OpenLoop::new(1_000, 64, 0, false);
+            let transport = OpenLoop::new(OPEN_LOOP);
             let host = network.host(switch, far, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
@@ -366,7 +372,7 @@ fn a_loop_of_circuits_ends() {
         .link(switches[0], switches[2], LINK, &ROOMY)
         .unwrap();
     let hosts = [switches[0], switches[1]].map(|switch| {
-        let transport = OpenLoop::new(1_000, 64, 0, false);
+        let transport = OpenLoop::new(OPEN_LOOP);
         network
             .host(switch, LINK, (&ROOMY, &ROOMY), transport, ())
             .unwrap()

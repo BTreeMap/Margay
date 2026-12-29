@@ -11,8 +11,8 @@ use std::fmt::Debug;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Source {
     Input,
-    Timer,
     Edge(InEdge),
+    Timer,
 }
 
 /// one run on every executor. `Sequential` answers; the others must agree

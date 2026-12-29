@@ -42,27 +42,27 @@ pub mod workload;
 pub use app::{Application, Host, RingAllReduce};
 pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
-pub use cbfc::{Cbfc, CreditCounts, CreditLimit, CreditUpdate};
+pub use cbfc::{Cbfc, CreditLimit};
 pub use dcpim::Dcpim;
 pub use directory::{Directory, HostId};
 pub use expresspass::ExpressPass;
 pub use fastpass::Fastpass;
-pub use fat_tree::FatTree;
+pub use fat_tree::{FatTree, FatTreeIds};
 pub use format::FormatError;
 pub use homa::Homa;
 pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
-pub use leaf_spine::LeafSpine;
+pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
-pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId, SwitchId};
-pub use ocs::{Circuit, CircuitSchedule, Fiber, Ocs, OcsCounters, RotorSchedule};
+pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId};
+pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Control, Descriptor, Ecn, Frame, Halves, Headers, Packet, Trim};
+pub use packet::{Address, Ecn, Headers, Packet, SwitchId, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Hop, Program, Signal};
+pub use program::{Asic, Hop, Program, Signal, Stages};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
@@ -75,6 +75,8 @@ pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
 use crate::kernel::{Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
+use cbfc::CreditUpdate;
+use packet::{Descriptor, Frame};
 use program::HeadersOf;
 use std::convert::Infallible;
 
@@ -102,26 +104,31 @@ pub enum Input<A, S = Infallible> {
 #[non_exhaustive]
 pub enum Loss {
     /// queue full
+    #[non_exhaustive]
     Dropped {
         dst: Address,
         src: Address,
         bytes: u32,
     },
     /// queue full: forwarded without its payload
+    #[non_exhaustive]
     Trimmed { dst: Address, src: Address },
     /// on a link, as its `LossModel` says, or because its cable was cut meanwhile
+    #[non_exhaustive]
     Corrupted {
         dst: Address,
         src: Address,
         bytes: u32,
     },
     /// at an optical circuit switch, with no circuit or before it is lit
+    #[non_exhaustive]
     NoCircuit {
         dst: Address,
         src: Address,
         bytes: u32,
     },
     /// a switch had no route, or a host got a packet for another address
+    #[non_exhaustive]
     Unroutable { dst: Address },
     /// at a switch, as `Packet::ttl` says
     TtlExceeded { dst: Address, src: Address },
@@ -163,16 +170,16 @@ trait Wire {
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
     fn free(&mut self, headers: Slot);
-    /// `departs`, or `waits` and `leaves`, do something
-    const DEPARTS: bool = false;
+    /// `egress`, or `waits` and `leaves`, do something
+    const EGRESS: bool = false;
     const SHARES: bool = false;
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
-    fn departs(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
-    /// in `Port::sweep`, a packet of `class` that came in over an edge waits now, and one leaves
-    /// a queue: bytes in all queues of the port before and after
+    fn egress(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
+    /// in `Port::sweep`, a packet that came in over an edge, with its class and `Group::rank`,
+    /// waits now, and one leaves a queue: bytes in all queues of the port before and after
     #[inline(always)]
-    fn waits(&mut self, _: (Time, InEdge), _class: u8, _queued: (u64, u64)) {}
+    fn waits(&mut self, _: (Time, u32), _: (InEdge, u8), _queued: (u64, u64)) {}
     #[inline(always)]
     fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }

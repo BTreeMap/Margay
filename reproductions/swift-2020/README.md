@@ -10,9 +10,9 @@ The table shows the FCT difference per flow and the max FCT. Ranges are over 3 s
 
 | Flows | Mean difference | Max difference | Max FCT, htsim | margay |
 | --- | --- | --- | --- | --- |
-| Permutation, 1,024 hosts | 0.27% to 0.29% | 4.3% | 813.6 to 869.9 µs | 813.6 to 871.2 µs |
-| 15:1 incast | 0.85% to 0.96% | 2.6% | 2,409 to 2,412 µs | 2,404 to 2,405 µs |
-| 127:1 incast | 1.2% to 1.6% | 6.5% | 20,340 to 20,348 µs | 20,336 to 20,346 µs |
+| Permutation, 1,024 hosts | 0.27% to 0.29% | 4.3% | 813.6 to 869.9 µs | 813.6 to 872.0 µs |
+| 15:1 incast | 0.26% to 0.73% | 2.7% | 2,409 to 2,412 µs | 2,409 to 2,410 µs |
+| 127:1 incast | 1.3% to 2.3% | 7.1% | 20,340 to 20,348 µs | 20,332 to 20,341 µs |
 
 The patch fixes 2 bugs that this comparison found in htsim. First, a copy of a route loses its hop count, and every flow sends on a copy, which disables topology scaling. In the 15:1 incast the 3 flows from the receiver's pod then finish after 757 to 1,412 µs and the other 12 after 2,366 to 2,410 µs. With the fix all 15 finish between 2,308 and 2,409 µs. Second, flow scaling rounds the window down to whole packets. `AS_PUBLISHED=1` runs htsim with both bugs.
 
@@ -24,9 +24,9 @@ Each of 127 hosts sends 40 flows of 80 kB to one receiver. The 5,080 flows start
 | --- | --- | --- | --- | --- | --- |
 | htsim | 11.3 to 12.1 | 23.4 to 24.0 | 22.7 to 23.2 | 31.1 to 31.3 | 142.9 to 147.3 |
 | htsim, `NEWEST_WINDOW=1` | 14.9 to 15.0 | 24.1 to 24.7 | 23.5 to 23.7 | 31.0 to 31.1 | 34.0 to 36.1 |
-| margay | 13.8 to 14.4 | 24.0 to 24.4 | 23.2 to 23.5 | 31.1 | 34.5 to 37.2 |
+| margay | 14.0 to 14.8 | 23.8 to 24.8 | 23.1 to 23.7 | 30.7 to 31.2 | 32.8 to 35.8 |
 
-The paper does not say how to pace such a window, and the simulators differ. htsim schedules the next packet when the last one leaves. A later ACK that changes the window does not move it, and it leaves even if the last packet is still in flight. margay reschedules the packet on every ACK and keeps at most 1 packet in flight. With margay's rules in htsim (`NEWEST_WINDOW=1`) the distributions agree within 8% at the 10th percentile, 7% at the maximum and 2% elsewhere.
+The paper does not say how to pace such a window, and the simulators differ. htsim schedules the next packet when the last one leaves. A later ACK that changes the window does not move it, and it leaves even if the last packet is still in flight. margay reschedules the packet on every ACK and keeps at most 1 packet in flight. With margay's rules in htsim (`NEWEST_WINDOW=1`) the distributions agree within 6% at the 10th percentile and at the maximum, and within 4% elsewhere.
 
 ## The paper's experiments
 
@@ -34,12 +34,12 @@ The paper does not say how to pace such a window, and the simulators differ. hts
 
 | Experiment | Paper | margay |
 | --- | --- | --- |
-| 5,000:1 incast, windows down to 0.001 packets: mean RTT, loss rate | 110.2 µs, 0.0003% | 166.2 µs, 0 |
+| 5,000:1 incast, windows down to 0.001 packets: mean RTT, loss rate | 110.2 µs, 0.0003% | 164.4 µs, 0 |
 | The same with windows of at least 1 packet | 2,027.4 µs, 28.7% | 2,004.5 µs, 19.3% |
 | Jain's index of these flows with flow scaling, and without | 0.91, 0.78 | 0.89, 0.77 |
 | Topology scaling: throughput of an intra-rack and an inter-rack flow, Gb/s | 24.88 and 24.66 | 24.19 and 25.81 |
 | Without topology scaling | 28.89 and 20.63 | 41.18 and 8.82 |
-| Mean RTT of 100 flows with a base target of 15 to 70 µs, no scaling | follows the target | 1.18x to 1.36x the target |
+| Mean RTT of 100 flows with a base target of 15 to 70 µs, no scaling | follows the target | 1.18x to 1.37x the target |
 
 - The paper does not give the buffer size. An RTT of 2,027 µs at 50 Gb/s is 12.7 MB of queue, so we use 12.5 MB. The RTT in the second row is therefore an input, not a result.
 - In the second row the paper's throughput drops to 8.7 Gb/s, and margay keeps the link busy at 50 Gb/s. We do not know what limited the testbed.

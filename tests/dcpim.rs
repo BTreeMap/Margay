@@ -4,15 +4,16 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::presets::dcpim_2022::{DCPIM, DELAY, SPEEDS};
+use margay::model::presets::dcpim_2022::{DCPIM, FABRIC};
 use margay::model::{Dcpim, Flow, HostId, Link, Network, Queue, Random, Record};
 
 const MSS: u64 = 1_460;
 const HOSTS: u32 = 4;
+const LINK: Link = FABRIC.host_link;
 
 /// of a full packet, and of a packet without data
-const FULL: Duration = SPEEDS.0.time(1_500);
-const CONTROL: Duration = SPEEDS.0.time(40);
+const FULL: Duration = LINK.speed.time(1_500);
+const CONTROL: Duration = LINK.speed.time(40);
 
 fn ns(ns: u64) -> Time {
     Time::ZERO + Duration::from_ns(ns)
@@ -20,7 +21,7 @@ fn ns(ns: u64) -> Time {
 
 /// from a host through the switch to another
 fn crosses(packet: Duration) -> Duration {
-    (packet + DELAY) * 2
+    (packet + LINK.delay) * 2
 }
 
 /// flows as (start, from, to, packets), and when the ACK of each came
@@ -28,10 +29,9 @@ fn run(flows: &[(Time, u32, u32, u64)]) -> Vec<Time> {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let queues = [Queue::new(1 << 30); 7];
-    let link = Link::new(SPEEDS.0, DELAY);
     for number in 0..HOSTS {
         let dcpim = Dcpim::new(DCPIM, Random::new(1, number, 0));
-        (network.host(switch, link, (&queues, &queues), dcpim, ())).unwrap();
+        (network.host(switch, LINK, (&queues, &queues), dcpim, ())).unwrap();
     }
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * MSS);
@@ -96,13 +96,15 @@ fn a_long_flow_waits_for_a_matching() {
     }
 }
 
-/// a sender has flows to two receivers. in the first round it grants the shorter flow what it
-/// needs, two channels, and the other what is left
+/// a sender has flows to two receivers. in the first round of a matching it grants the shorter flow
+/// what it needs, two channels, and the other what is left. both RTSs come in the last round of
+/// the matching before. in a later round it would choose at random
 #[test]
 fn a_sender_grants_the_flow_with_the_fewest_packets_left_first() {
-    let flows = [(ns(0), 0, 1, 1_000), (ns(0), 0, 2, 100)];
+    let start = ns(21_000);
+    let flows = [(start, 0, 1, 1_000), (start, 0, 2, 100)];
     let done = run(&flows);
-    let begin = matched(ns(0));
+    let begin = matched(start);
     // it waits for a packet of the other at most
     let alone = after_tokens(begin, 100, 2);
     assert!(done[1] >= alone && done[1] < alone + FULL * 2);

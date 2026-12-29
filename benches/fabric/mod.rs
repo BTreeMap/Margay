@@ -6,7 +6,7 @@
 
 use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
-use margay::model::{Flow, Link, Network, OpenLoop, Queue};
+use margay::model::{Flow, Link, Network, OpenLoop, Queue, open_loop};
 use std::time::Instant;
 
 pub const HOST: Link = ethernet(800, Duration::from_ns(10));
@@ -38,7 +38,12 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Network<OpenLoop> {
             network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
         }
         for _ in 0..each {
-            let burst = OpenLoop::new(PAYLOAD + HEADER, HEADER, 1, true);
+            let burst = OpenLoop::new(open_loop::Config {
+                mss: PAYLOAD,
+                header: HEADER,
+                class: 1,
+                spray: true,
+            });
             let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, ());
             hosts.push(host.unwrap());
         }

@@ -176,5 +176,5 @@ pub const TCP: tcp::Config = tcp::Config {
     initial_window: 46,
     recovery: Recovery::Sack,
     class: 1,
-    ..tcp::Config::new(Duration::from_ms(10), None)
+    ..tcp::Config::new(Duration::from_ms(10))
 };

@@ -39,7 +39,7 @@ The first compares margay with the simulators that the papers used or their auth
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 38x to 49x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 134x |
-| State in switches | ConWeave beside ECMP and LetFlow, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 37x to 81x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.6% | 37x to 81x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.6x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
@@ -47,9 +47,9 @@ Two simulators can share an error, so the second compares margay with hardware a
 | Mechanism | Scenario | Reference | Agreement |
 | --- | --- | --- | --- |
 | Failures | MRC at 800 Gb/s with failed ports, paths and switches | hardware in the MRC paper | a failed port or ToR switch costs 12.5% of the throughput, a failure in the core nothing |
-| TCP over circuits | TDTCP and CUBIC on a hybrid network | testbed in the TDTCP paper | TDTCP has 26% more throughput, and 24% on the testbed |
+| TCP over circuits | TDTCP and CUBIC on a hybrid network | testbed in the TDTCP paper | TDTCP has 28% more throughput, and 24% on the testbed |
 | Queue dynamics | DCTCP with 2, 10 and 40 flows | analysis in the DCTCP paper | max queue within 1 packet |
-| Model-based TCP | BBRv3 beside CUBIC, 7 buffer sizes | Linux on a testbed | Jain's index within 0.07 for 6 sizes, 0.12 for the other |
+| Model-based TCP | BBRv3 beside CUBIC, 7 buffer sizes | Linux on a testbed | Jain's index within 0.04 for 5 sizes, 0.12 for the other 2 |
 
 Each reproduction has a page with the setup, the results, the differences and their causes, and the commands.
 
@@ -80,23 +80,27 @@ In this example 4 DCTCP flows cross a leaf-spine fabric at 10 Gb/s. [usage.md](h
 use margay::kernel::{Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Algorithm, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, EcnMode, Tcp};
 use margay::model::{Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // 2 leaves, 2 spines and 4 hosts per leaf
     let queue = [Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(1 << 20) }];
-    let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
-    let latency = tomahawk_ultra_bcm78920::LATENCY;
+    let ecn = EcnMode::Dctcp(dctcp_2010::DCTCP);
+    let dctcp = Config { ecn, ..Config::new(dctcp_2010::MIN_RTO) };
     let mut network = Network::new(1);
-    let fabric = LeafSpine::new(
-        &mut network,
-        (2, 2, 4),
-        (latency, ethernet(10, cable(2)), ethernet(10, cable(50))),
-        (&queue, &queue),
-        |_| (Tcp::new(dctcp, Algorithm::RENO), ()),
-    )?;
+    let fabric = LeafSpine {
+        leaves: 2,
+        spines: 2,
+        hosts_per_leaf: 4,
+        planes: 1,
+        latency: tomahawk_ultra_bcm78920::LATENCY,
+        host_link: ethernet(10, cable(2)),
+        fabric_link: ethernet(10, cable(50)),
+        switch_queues: &queue,
+        host_queues: &queue,
+    }
+    .build(&mut network, |_| (Tcp::new(dctcp, Algorithm::RENO), ()))?;
     // every host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
         let flow = Flow { dst: fabric.hosts[4 + host], id: host as u32, size: 10_000_000 };
@@ -119,10 +123,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ```console
 $ cargo run --release --features mimalloc --example dctcp_leaf_spine
-flow to host 4: FCT 16.452 ms
-flow to host 5: FCT 16.452 ms
-flow to host 6: FCT 16.667 ms
+flow to host 4: FCT 16.438 ms
+flow to host 5: FCT 16.450 ms
 flow to host 7: FCT 16.667 ms
+flow to host 6: FCT 16.667 ms
 ```
 
 ECMP maps 2 flows to each uplink, so each gets 5 Gb/s.

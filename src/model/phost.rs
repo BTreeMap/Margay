@@ -68,6 +68,7 @@ pub enum Segment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
     /// `Flow::id`, and `Flow::size`
@@ -79,8 +80,10 @@ pub struct Announced {
 
 /// written by the sender of a flow when its ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub flow: u32,
+    pub dst: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` to the ACK
     pub fct: Duration,
@@ -439,6 +442,7 @@ impl Transport for Phost {
                     (self.ready).remove(&(sending.left, sending.began, flow));
                     let done = Done {
                         flow,
+                        dst: sending.flow.dst,
                         size: sending.flow.size,
                         fct: nic.now() - sending.began,
                     };

@@ -4,7 +4,7 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking, Queue, Speed};
 use crate::model::program::conga;
-use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno};
+use crate::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Increase, Reduction, Reno};
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -44,15 +44,14 @@ pub const TCP: Config = Config {
     max_burst: Some(2),
     limited_transmit: true,
     ack_duplicates: false,
-    ..Config::new(
-        Duration::from_ms(5),
-        Some(Dctcp {
-            shift_g: 4,
-            initial_alpha: 1_024,
-            reduction: Reduction::Cwr,
-            min_cwnd: 1,
-        }),
-    )
+    ecn: EcnMode::Dctcp(Dctcp {
+        shift_g: 4,
+        initial_alpha: 1_024,
+        reduction: Reduction::Cwr,
+        min_cwnd: 1,
+        whole_segments: false,
+    }),
+    ..Config::new(Duration::from_ms(5))
 };
 pub const RENO: Algorithm = Algorithm::Reno(Reno::new(Increase::PerAck, 1));
 

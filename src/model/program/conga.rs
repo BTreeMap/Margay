@@ -4,8 +4,9 @@
 //! path to every other leaf, and a flowlet takes the least loaded
 
 use super::flowlet::FlowletTable;
-use super::{Asic, Hop, PacketOf, Program};
+use super::{Asic, Hop, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
+use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -108,10 +109,10 @@ pub struct Conga {
     config: Config,
     flowlets: FlowletTable,
     /// Congestion-To-Leaf: per other leaf, of the paths there by uplink of this one
-    to: BTreeMap<u32, Loads>,
+    to: BTreeMap<SwitchId, Loads>,
     /// Congestion-From-Leaf: per other leaf, of the paths from there by uplink of that one,
     /// and whose turn it is to be told
-    from: BTreeMap<u32, (Loads, usize)>,
+    from: BTreeMap<SwitchId, (Loads, usize)>,
 }
 
 impl Conga {
@@ -125,7 +126,7 @@ impl Conga {
     }
 
     /// the next load to tell `leaf`: in turns, news first
-    fn feedback(&mut self, leaf: u32, now: Time) -> Option<(u16, u8)> {
+    fn feedback(&mut self, leaf: SwitchId, now: Time) -> Option<(u16, u8)> {
         let age = self.config.age;
         let (loads, turn) = self.from.get_mut(&leaf)?;
         let order = (*turn..loads.len()).chain(0..*turn);
@@ -151,7 +152,7 @@ impl Conga {
         let port = self.flowlets.port(&packet, asic, |asic, before| {
             let load = |port: u32| {
                 let speed = asic.ports()[port as usize].speed();
-                let here = asic.egress(port).load(now, speed);
+                let here = asic.port_state(port).load(now, speed);
                 let beyond = to.and_then(|loads| *loads.get(port as usize)?);
                 here.max(beyond.map_or(
                     0,
@@ -189,16 +190,15 @@ impl<H> Program<H> for Conga {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = Dre;
+    type PortState = Dre;
 
-    const PICKS_NEXT_HOPS: bool = true;
-    const FLOWS_BY_ENTROPY: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
 
-    fn egress(&self, _: u32, _: u32) -> Dre {
+    fn port_state(&self, _: SwitchId, _: u32) -> Dre {
         Dre::new(self.config)
     }
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (src, dst) = (packet.src.switch(), packet.dst.switch());
         let header = packet.header.transport().and_then(|(_, shim)| *shim);
         match header {
@@ -217,7 +217,7 @@ impl<H> Program<H> for Conga {
         }
     }
 
-    fn departs(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
+    fn egress(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
         dre.add(hop.now, hop.bytes);
         if let Some(header) = shim
             && std::mem::replace(&mut header.left, true)
@@ -231,6 +231,7 @@ impl<H> Program<H> for Conga {
 mod tests {
     use super::*;
 
+    const LEAF: SwitchId = SwitchId(7);
     const CONFIG: Config = Config {
         period: Duration::from_us(20),
         share: 200_000,
@@ -265,20 +266,20 @@ mod tests {
     fn news_goes_first_and_then_in_turns() {
         let mut conga = Conga::new(CONFIG, FlowletTable::new(Duration::from_us(500), 1));
         let ms = |ms| Time::ZERO + Duration::from_ms(ms);
-        assert_eq!(conga.feedback(7, ms(1)), None);
-        let (loads, _) = conga.from.entry(7).or_default();
+        assert_eq!(conga.feedback(LEAF, ms(1)), None);
+        let (loads, _) = conga.from.entry(LEAF).or_default();
         for (uplink, load) in [(0, 1), (2, 5), (3, 3)] {
             hear(loads, uplink, load, ms(1));
         }
-        let told: Vec<_> = (0..4).map(|_| conga.feedback(7, ms(2))).collect();
+        let told: Vec<_> = (0..4).map(|_| conga.feedback(LEAF, ms(2))).collect();
         assert_eq!(
             told,
             [Some((0, 1)), Some((2, 5)), Some((3, 3)), Some((0, 1))]
         );
-        hear(&mut conga.from.get_mut(&7).unwrap().0, 0, 2, ms(3));
-        assert_eq!(conga.feedback(7, ms(3)), Some((0, 2)));
+        hear(&mut conga.from.get_mut(&LEAF).unwrap().0, 0, 2, ms(3));
+        assert_eq!(conga.feedback(LEAF, ms(3)), Some((0, 2)));
         // the others are too old to tell
-        assert_eq!(conga.feedback(7, ms(12)), Some((0, 2)));
-        assert_eq!(conga.feedback(7, ms(14)), None);
+        assert_eq!(conga.feedback(LEAF, ms(12)), Some((0, 2)));
+        assert_eq!(conga.feedback(LEAF, ms(14)), None);
     }
 }

@@ -1,4 +1,4 @@
-use super::super::packet::Address;
+use super::super::packet::{Address, SwitchId};
 use super::*;
 use crate::kernel::Store;
 use crate::model::presets::ieee_802_3dj_2026::ethernet;
@@ -44,12 +44,18 @@ impl Wire for Log {
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
     let (packet, number) = packet.split();
     let headers = log.numbers.put(number);
-    port.admit(now, (&packet, headers), |_, _| u64::MAX, log)
+    port.admit(
+        now,
+        packet.class(),
+        (&packet, headers),
+        |_, _| u64::MAX,
+        log,
+    )
 }
 
 /// packet `number` of the flow `entropy`
 fn packet(entropy: u32, rank: u32, number: u32) -> Packet<u32> {
-    let here = Address::new(0, 0);
+    let here = Address::new(SwitchId(0), 0);
     Packet {
         entropy,
         rank,
@@ -316,7 +322,13 @@ impl Port {
             Told::Send(packet) => {
                 let (packet, number) = packet.split();
                 let headers = far.numbers.put(number);
-                self.admit(now, (&packet, headers), |_, _| u64::MAX, far);
+                self.admit(
+                    now,
+                    packet.class(),
+                    (&packet, headers),
+                    |_, _| u64::MAX,
+                    far,
+                );
             }
             Told::Down(outage) => {
                 self.link_down(now, outage, far);
@@ -364,7 +376,7 @@ impl Port {
 
 /// packet `number`, which says so in its source too
 fn numbered(number: u32, class: u8, bytes: u32) -> Packet<u32> {
-    let from = Address::new(0, number);
+    let from = Address::new(SwitchId(0), number);
     Packet {
         src: from,
         bytes,

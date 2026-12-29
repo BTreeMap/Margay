@@ -24,7 +24,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 - Compare on same flows with simulator that authors used. It runs as they ship it: fixed commit, patch beside script, `reproductions/fetch.sh`. Fix in it = named on the page.
 - Difference: trace to cause, or list as not traced. Never tune until numbers match.
 - Test against arithmetic, or against second model written another way. Checksum in a test pins repeatability, says nothing about right.
-- Model changed = `reproductions/check.sh` names the cases that moved. Run their pages again, change pages and `expected.txt` in same commit.
+- Model changed = `reproductions/check.sh` names the cases that moved, with every sum and invariant checked. Run their pages again, change pages and `expected.txt` in same commit.
 - New mechanism = what does it leave out? `docs/limits.md`.
 
 ## 2. Same inputs, same run

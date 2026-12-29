@@ -1,6 +1,6 @@
 # pFabric
 
-[pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf) (Alizadeh et al., SIGCOMM 2013) decouples flow scheduling from rate control. Packets carry the remaining size of their flow as priority, switches with 36 kB per port send the highest priority first and drop the lowest, and senders start at line rate and recover losses with a small RTO alone. We compare margay with the authors' ns-2 on the same flows: the mean flow completion time (FCT) agrees within 0.2% for pFabric and within 0.5% for DCTCP. We then run the paper's experiments. The mean FCT is 1.1% to 17.7% above that of an ideal scheduler, and 0.7% to 17.8% in the paper.
+[pFabric](https://people.csail.mit.edu/alizadeh/papers/pfabric-sigcomm13.pdf) (Alizadeh et al., SIGCOMM 2013) decouples flow scheduling from rate control. Packets carry the remaining size of their flow as priority, switches with 36 kB per port send the highest priority first and drop the lowest, and senders start at line rate and recover losses with a small RTO alone. We compare margay with the authors' ns-2 on the same flows: the mean flow completion time (FCT) agrees within 0.6% for pFabric and within 0.3% for DCTCP. We then run the paper's experiments. The mean FCT is 1.1% to 17.2% above that of an ideal scheduler, and 0.7% to 17.8% in the paper.
 
 ## Setup
 
@@ -14,12 +14,12 @@ The code of pFabric for ns-2 is published with that of [PIAS](../pias-2015/READM
 
 | Load | Scheme | Mean FCT, ns-2 | margay | Normalized, ns-2 | margay | Up to 100 kB, ns-2 | margay | Above 10 MB, ns-2 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 50% | pFabric | 2.434 ms | 2.430 ms | 1.224 | 1.221 | 1.074 | 1.073 | 2.36 | 2.36 |
-| | DCTCP | 3.213 ms | 3.228 ms | 2.257 | 2.244 | 2.119 | 2.142 | 2.46 | 2.51 |
-| 80% | pFabric | 3.565 ms | 3.571 ms | 1.413 | 1.410 | 1.106 | 1.102 | 3.64 | 3.66 |
-| | DCTCP | 5.137 ms | 5.153 ms | 3.221 | 3.183 | 2.671 | 2.705 | 3.61 | 3.68 |
+| 50% | pFabric | 2.434 ms | 2.421 ms | 1.224 | 1.219 | 1.074 | 1.071 | 2.36 | 2.37 |
+| | DCTCP | 3.213 ms | 3.206 ms | 2.257 | 2.241 | 2.119 | 2.103 | 2.46 | 2.46 |
+| 80% | pFabric | 3.565 ms | 3.556 ms | 1.413 | 1.406 | 1.106 | 1.100 | 3.64 | 3.63 |
+| | DCTCP | 5.137 ms | 5.126 ms | 3.221 | 3.178 | 2.671 | 2.623 | 3.61 | 3.60 |
 
-Flow by flow, the median ratio of the 2 FCTs is between 0.999 and 1.003. The packets dropped agree as well: at 80% load ns-2 drops 250,492 packets in the hosts and 140,561 at the last hop, and margay 252,260 and 141,925. [pHost's page](../phost-2015/README.md) compares pFabric with a second simulator, YAPS.
+Flow by flow, the median ratio of the 2 FCTs is between 0.994 and 0.999. The packets dropped agree as well: at 80% load ns-2 drops 250,492 packets in the hosts and 140,561 at the last hop, and margay 253,683 and 142,019. [pHost's page](../phost-2015/README.md) compares pFabric with a second simulator, YAPS.
 
 ## Probe mode
 
@@ -32,7 +32,7 @@ A sender whose RTO expires 5 times in a row goes into probe mode: at each RTO it
 | 20 | 19.8% | 19.8% | 1.1% | 1.0% |
 | 50 | 38.9% | 38.9% | 6.3% | 2.5% |
 
-In the published code probe mode never begins, since nothing reads the option that the scripts set for it. [ns2-pias.patch](../pias-2015/ns2-pias.patch) has the code read it, for `PROBE=5`. The comparison above has it off in both. In margay it lowers the mean normalized FCT at 80% load from 1.410 to 1.406.
+In the published code probe mode never begins, since nothing reads the option that the scripts set for it. [ns2-pias.patch](../pias-2015/ns2-pias.patch) has the code read it, for `PROBE=5`. The comparison above has it off in both. In margay it lowers the mean normalized FCT at 80% load from 1.406 to 1.401.
 
 ## The paper's experiments
 
@@ -40,28 +40,29 @@ The table shows the mean normalized FCT in margay, the metric of the paper's Fig
 
 | Load | Web search, ideal | pFabric | DCTCP | Data mining, ideal | pFabric | DCTCP |
 | --- | --- | --- | --- | --- | --- | --- |
-| 20% | 1.05 | 1.08 | 1.54 | 1.00 | 1.03 | 1.36 |
-| 40% | 1.13 | 1.20 | 2.15 | 1.01 | 1.05 | 1.66 |
-| 60% | 1.27 | 1.40 | 3.11 | 1.01 | 1.07 | 1.92 |
-| 80% | 1.51 | 1.77 | 5.16 | 1.02 | 1.09 | 2.17 |
+| 20% | 1.05 | 1.08 | 1.54 | 1.00 | 1.03 | 1.37 |
+| 40% | 1.13 | 1.20 | 2.16 | 1.01 | 1.05 | 1.66 |
+| 60% | 1.27 | 1.39 | 3.09 | 1.01 | 1.07 | 1.93 |
+| 80% | 1.51 | 1.77 | 5.09 | 1.02 | 1.09 | 2.17 |
 
 The next table has the numbers that the paper gives in its text. Ranges are over loads from 10% to 80%.
 
 | | Paper | margay |
 | --- | --- | --- |
-| Mean FCT above ideal, web search | 0.7% to 17.8% | 1.5% to 17.7% |
-| Mean FCT above ideal, data mining | 1.7% to 10.6% | 1.1% to 7.0% |
-| Mean FCT above ideal, flows up to 100 kB | 1.3% to 13.4% | 1.3% to 11.8% |
-| 99th percentile above ideal, flows up to 100 kB | 3.3% to 29% | 2.6% to 23.3% |
-| Mean FCT above ideal, flows above 10 MB, web search at 80% load | about 30% | 42% |
+| Mean FCT above ideal, web search | 0.7% to 17.8% | 1.5% to 17.2% |
+| Mean FCT above ideal, data mining | 1.7% to 10.6% | 1.1% to 6.9% |
+| Mean FCT above ideal, flows up to 100 kB | 1.3% to 13.4% | 1.3% to 11.6% |
+| 99th percentile above ideal, flows up to 100 kB | 3.3% to 29% | 2.6% to 22.2% |
+| Mean FCT above ideal, flows above 10 MB, web search at 80% load | about 30% | 41% |
 | Packets dropped at the last hop, web search at 80% load | about 4.3% | 3.5% |
-| Incast of 100 MB from 50 hosts | 81.1 ms, 1.4% above the optimum | 83.6 ms, 1.7% above |
+| Incast of 100 MB from 50 hosts | 81.1 ms, 1.4% above the optimum | 83.4 ms, 1.5% above |
 
-At 80% load the queue of long flows still grows after a second, so the results depend on how long flows arrive: with arrivals for 100 ms the mean FCT is 9.9% above ideal, and the last hop drops 1.2% of the packets. The paper does not give the length of its runs.
+At 80% load the queue of long flows still grows after a second, so the results depend on how long flows arrive: with arrivals for 100 ms the mean FCT is 9.5% above ideal, and the last hop drops 1.2% of the packets. The paper does not give the length of its runs.
 
 ## Differences
 
-- The 99th percentile up to 100 kB is 1.35 in margay and 1.57 in ns-2 at 80% load. A flow that finds the connection between its hosts busy opens a new one, and in ns-2 that takes a handshake. Without the 54 of 4,722 flows that do so it is 1.35 and 1.37.
+- The 99th percentile up to 100 kB is 1.38 to 1.41 in margay over 4 seeds and 1.57 in ns-2 at 80% load. A flow that finds the connection between its hosts busy opens a new one, and in ns-2 that takes a handshake. Without the 54 of 4,722 flows that do so ns-2 has 1.37.
+- With probe mode 50 flows of 20 MB to one host lose 2.5% of all bytes in margay and 6.3% in ns-2. This is not traced.
 - PDQ, which the paper compares with, is not implemented.
 
 ## How to run

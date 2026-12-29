@@ -27,6 +27,7 @@ pub enum InputError {
 /// a handler broke a rule of the kernel. the run is over
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Violation {
+    /// as the node says
     pub time: Time,
     pub node: NodeId,
     pub rule: Rule,

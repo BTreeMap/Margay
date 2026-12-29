@@ -81,13 +81,13 @@ How fast could a simulator be? `benches/floor.rs` is the same leaf-spine fabric 
 | Hosts | Program | Time, ns | Instructions | L1 misses | L2 misses |
 | --- | --- | --- | --- | --- | --- |
 | 256 | floor | 12 | 165 | 1.0 | 0.0 |
-| 256 | margay | 32 | 415 | 2.7 | 1.2 |
+| 256 | margay | 32 | 433 | 2.7 | 1.2 |
 | 2,048 | floor | 15 | 174 | 1.4 | 0.9 |
-| 2,048 | margay | 31 | 395 | 3.3 | 1.7 |
+| 2,048 | margay | 31 | 413 | 3.3 | 1.7 |
 | 8,192 | floor | 16 | 181 | 2.4 | 0.9 |
-| 8,192 | margay | 45 | 396 | 4.0 | 1.7 |
+| 8,192 | margay | 45 | 414 | 4.0 | 1.7 |
 
-margay takes 2.1x to 2.7x the time. Of its instructions the kernel executes 44%, the ports 24%, hosts and their transport 18%, and switches 11%. A port of margay looks up the class of a packet, makes sure that no threshold can be reached, and counts, where the floor has nothing to check. A packet with its time and its edge is 32 bytes. A switch copies it once, or twice if it is still there at the end of a visit. The floor writes 24 bytes once.
+margay takes 2.1x to 2.7x the time. Of its instructions the kernel executes 44%, the ports 23%, hosts and their transport 18%, and switches 10%. A port of margay looks up the class of a packet, makes sure that no threshold can be reached, and counts, where the floor has nothing to check. A packet with its time and its edge is 32 bytes. A switch copies it once, or twice if it is still there at the end of a visit. The floor writes 24 bytes once.
 
 ## Short cycles
 

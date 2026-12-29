@@ -2,7 +2,7 @@
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
 use super::cbfc::CreditUpdate;
-use super::packet::{Control, Frame, Headers};
+use super::packet::{Control, Frame, Headers, SwitchId};
 use super::port::{LossModel, Outage, Speed, WhileDown};
 use super::random::Random;
 use super::{Input, Loss, PortTimer, Wire};
@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Fiber {
+pub(super) struct Fiber {
     pub speed: Speed,
     pub preamble: u32,
     /// from this port to the queue at its far end: propagation, and `latency` of the
@@ -52,6 +52,7 @@ struct Port {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct OcsCounters {
     pub packets: u64,
     /// packets that met no circuit, or one not yet lit
@@ -134,7 +135,7 @@ pub(super) struct Uplink {
     /// how long after the start of a slot its circuit is there
     pub dark: Duration,
     /// by matching: the switch at the far end
-    pub peers: Vec<Option<u32>>,
+    pub peers: Vec<Option<SwitchId>>,
 }
 
 /// what one uplink of a switch has in one slot
@@ -143,7 +144,7 @@ pub struct Circuit {
     /// of the switch
     pub port: u32,
     /// the switch at the far end, if there is one
-    pub peer: Option<u32>,
+    pub peer: Option<SwitchId>,
     /// when it is lit and locked, and when it ends
     pub from: Time,
     pub until: Time,
@@ -151,13 +152,13 @@ pub struct Circuit {
 
 impl CircuitSchedule {
     /// how many ports of `switch` lead to rotor switches. they go by number, from 0 on
-    pub fn uplinks(&self, switch: u32) -> u32 {
-        self.uplinks.get(switch as usize).map_or(0, Vec::len) as u32
+    pub fn uplinks(&self, switch: SwitchId) -> u32 {
+        self.uplinks.get(switch.0 as usize).map_or(0, Vec::len) as u32
     }
 
     /// that of the slot which `now` is in
-    pub fn circuit(&self, switch: u32, uplink: u32, now: Time) -> Circuit {
-        let uplink = &self.uplinks[switch as usize][uplink as usize];
+    pub fn circuit(&self, switch: SwitchId, uplink: u32, now: Time) -> Circuit {
+        let uplink = &self.uplinks[switch.0 as usize][uplink as usize];
         let since = now.as_ps() + uplink.slot.as_ps() - uplink.first.as_ps();
         let slot = since / uplink.slot.as_ps();
         let matching = (slot % uplink.peers.len() as u64) as usize;
@@ -176,7 +177,7 @@ impl CircuitSchedule {
 
 impl Ocs {
     /// no port connected
-    pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>, random: Random) -> Ocs {
+    pub(super) fn new(reconfiguration: Duration, fibers: Vec<Fiber>, random: Random) -> Ocs {
         let port = |fiber| Port {
             fiber,
             sent: 0,

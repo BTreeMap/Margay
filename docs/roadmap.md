@@ -10,16 +10,18 @@ Items are in order of work, without dates.
 
 ## Reproductions
 
-1. EQDS, NSDI 2022.
-2. Short and bulk flows at the same time on Opera.
-3. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
+1. InfiniFlow, SIGCOMM 2026: flow control by credits, for each class of a link and for all together. Its ns-3 code and its measurements on an FPGA would be the first reference for our CBFC.
+2. EQDS, NSDI 2022, against htsim.
+3. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
+4. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
+5. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
+6. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
 
 ## Models
 
-1. ECN of RFC 3168 for Reno and CUBIC, before 0.1.0.
-2. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-3. CSIG's delay signal, and a sender that reacts to CSIG.
-4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+2. CSIG's delay signal, and a sender that reacts to CSIG.
+3. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 
@@ -35,10 +37,12 @@ Items are in order of work, without dates.
 
 ## Differences not traced
 
-- DCTCP: the period of the queue oscillations is 7% to 8% from ns-3 with PRR at 2 and 40 flows.
-- Ultra Ethernet: 2% to 6% more retransmissions than uet-htsim in the 15:1 incast.
-- NDP: 2% to 3% fewer retransmissions than htsim at 10 Gb/s.
-- DRILL: flows up to 100 kB take 6% to 16% less than in ns-3.
-- MRC collectives: at 1% loss the all-to-all is up to 5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
-- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas utilizes the circuit 28 points less than on the testbed.
-- CUBIC: 1.4% to 2.4% below the function of RFC 9438. Square root law: 3% to 5% below the fits in its paper.
+- Ultra Ethernet: 4% more retransmissions than uet-htsim in the 15:1 incast.
+- NDP: 1% fewer retransmissions than htsim in a permutation at 10 Gb/s.
+- CONGA: at 70% load flows up to 100 kB take 4% to 11% longer than in ns-3, with the same rules for load.
+- Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
+- MRC collectives: at 1% loss the all-to-all is up to 5.5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
+- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas and DCTCP utilize the circuit 19 and 7 points less than on the testbed.
+- Reverie: under SONiC 18 of 4,128 answers over TCP take more than 2 ms, and 89 in ns-3.
+- pFabric's probe mode: 50 flows of 20 MB to one host lose 2.5% of all bytes, and 6.3% in ns-2.
+- Sizing router buffers: 3% fewer drops than in ns-2 with 100 flows and 64 packets, under the same rules for the window.

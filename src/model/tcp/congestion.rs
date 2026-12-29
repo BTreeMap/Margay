@@ -4,7 +4,7 @@
 use super::Cause;
 use super::bbr::Bbr;
 use super::bbr3::Bbr3;
-use super::cubic::Cubic;
+use super::cubic::{Cubic, LinuxCubic};
 use super::lia::Lia;
 use super::reno::{Increase, Reno};
 use super::vegas::Vegas;
@@ -13,14 +13,15 @@ use crate::model::Rate;
 use crate::model::program::Signal;
 
 /// of one flow, in bytes
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Window {
     pub cwnd: u64,
     pub ssthresh: u64,
 }
 
 /// an ACK of new data, with no loss recovery and no reduction under way
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct Ack {
     pub now: Time,
     pub mss: u64,
@@ -37,7 +38,8 @@ pub struct Ack {
 }
 
 /// one subflow of an MPTCP flow
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct Subflow {
     /// cwnd in bytes, or ssthresh in fast recovery
     pub window: u64,
@@ -46,9 +48,10 @@ pub struct Subflow {
 }
 
 /// where loss recovery stands, in the names of Linux's `tcp_ca_state`
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[non_exhaustive]
 pub enum CaState {
+    #[default]
     Open,
     /// fast recovery
     Recovery,
@@ -57,7 +60,8 @@ pub enum CaState {
 }
 
 /// any ACK, under `Recovery::Rack`: what it says of the path, in bytes
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct Delivery {
     pub now: Time,
     pub mss: u64,
@@ -78,7 +82,8 @@ pub struct Delivery {
 
 /// how fast segments arrived while the last of them was on its way
 /// (draft-ietf-ccwg-bbr, section 4.1)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct RateSample {
     pub rate: Rate,
     /// `Delivery::delivered` when that segment left, and what has arrived since
@@ -92,7 +97,8 @@ pub struct RateSample {
 }
 
 /// a segment taken for lost under `Recovery::Rack`, in bytes
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct LostSegment {
     pub now: Time,
     pub bytes: u64,
@@ -140,6 +146,10 @@ pub trait CongestionControl: Clone {
     /// returns ssthresh. for `Cause::Ecn` DCTCP sets the window instead, and the call
     /// only says that cwnd is reduced
     fn reduce(&mut self, cause: Cause, window: &Window, flight: u64, mss: u64) -> u64;
+
+    /// the last reduction was for nothing: cwnd and ssthresh are again what they were. `before`:
+    /// what the algorithm was
+    fn undo(&mut self, _before: &Self) {}
 }
 
 /// the algorithms written here, so that hosts of one network may differ in theirs
@@ -148,6 +158,7 @@ pub trait CongestionControl: Clone {
 pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),
+    LinuxCubic(LinuxCubic),
     Bbr(Bbr),
     Bbr3(Bbr3),
     Vegas(Vegas),
@@ -196,6 +207,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Lia(lia) => lia.on_ack(window, ack),
             Algorithm::Reno(reno) => reno.on_ack(window, ack),
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
+            Algorithm::LinuxCubic(cubic) => cubic.on_ack(window, ack),
             Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
             Algorithm::Bbr3(bbr) => bbr.on_ack(window, ack),
             Algorithm::Vegas(vegas) => vegas.on_ack(window, ack),
@@ -206,10 +218,17 @@ impl CongestionControl for Algorithm {
         match self {
             Algorithm::Reno(reno) => reno.reduce(cause, window, flight, mss),
             Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
+            Algorithm::LinuxCubic(cubic) => cubic.reduce(cause, window, flight, mss),
             Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Vegas(vegas) => vegas.reduce(cause, window, flight, mss),
             Algorithm::Lia(lia) => lia.reduce(cause, window, flight, mss),
+        }
+    }
+
+    fn undo(&mut self, before: &Algorithm) {
+        if let (Algorithm::Cubic(cubic), Algorithm::Cubic(before)) = (self, before) {
+            cubic.undo(before);
         }
     }
 }

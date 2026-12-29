@@ -152,9 +152,15 @@ impl Week {
 
     /// whether there is a circuit, or will be within `ahead`
     fn ready(&self, now: Time) -> bool {
-        let within = now.as_ps() % (self.slots * self.slot);
-        let from = self.days.0 * self.slot + self.night - self.tor.ahead.as_ps();
-        (from..(self.days.1 + 1) * self.slot).contains(&within)
+        let week = self.slots * self.slot;
+        let within = now.as_ps() % week;
+        let (from, end) = (
+            self.days.0 * self.slot + self.night,
+            (self.days.1 + 1) * self.slot,
+        );
+        let soon = within + self.tor.ahead.as_ps();
+        // the circuit of this week, or that of the next
+        (within < end && soon >= from) || soon >= week + from
     }
 
     /// the network that comes at `now`, if another was there before
@@ -236,14 +242,14 @@ impl Program<Segment> for Rack {
     type Timer = ();
     type Input = Week;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     fn input<X: Asic<Segment, Self>>(&mut self, week: Week, asic: &mut X) {
         self.week = Some(week);
         Rack::wait(week, asic);
     }
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         from: u32,
         mut packet: PacketOf<Segment, Self>,

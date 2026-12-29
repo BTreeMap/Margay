@@ -63,7 +63,7 @@ refuse() {
         die "with '$2' as the claim, want one error: $output"
 }
 
-prove src/kernel/bounds.rs 36
+prove src/kernel/bounds.rs 38
 refuse 'due >= had(pass, after),' 'false,'
 prove src/model/port/short.rs 9
 refuse 'sum(packets, first, at) + 2 * most <= limit,' '#[trigger] sum(packets, first, at) < 0,'

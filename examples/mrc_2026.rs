@@ -26,8 +26,8 @@ use margay::model::presets::mrc_2026::{
 };
 use margay::model::uet;
 use margay::model::{
-    Application, Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue,
-    Random, Record, RingAllReduce, Speed, SwitchId, Uet,
+    Application, Device, Flow, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath,
+    Network, Queue, Random, Record, RingAllReduce, Speed, Uet,
 };
 use options::Options;
 use std::error::Error;
@@ -45,23 +45,38 @@ fn link(speed: Speed, delay: Duration) -> Link {
     }
 }
 
-/// `planes` planes of T0s, T1s and hosts per T0, with source routing
+/// planes of T0s and T1s with ports of one speed. the queues are filled in below
+fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSpine<'static> {
+    LeafSpine {
+        leaves: t0s,
+        spines: t1s,
+        hosts_per_leaf: hosts,
+        planes,
+        latency: SWITCH,
+        host_link: link(port, NIC_LINK),
+        fabric_link: link(port, FABRIC_LINK),
+        switch_queues: &[],
+        host_queues: &[],
+    }
+}
+
+/// the network of `shape`, with source routing
 fn fabric<A: Application>(
-    (planes, port, shape): (u32, Speed, (u32, u32, u32)),
+    shape: LeafSpine,
     config: uet::Config,
     seed: u64,
     mut app: impl FnMut(u32) -> A,
-) -> Result<(Network<Uet, A>, LeafSpine), Box<dyn Error>> {
+) -> Result<(Network<Uet, A>, LeafSpineIds), Box<dyn Error>> {
     let mut network = Network::new(seed);
     network.multipath(Multipath::SourceRouting);
-    let made = LeafSpine::multi_plane(
-        &mut network,
-        planes,
-        shape,
-        (SWITCH, link(port, NIC_LINK), link(port, FABRIC_LINK)),
-        (&mrc_2026::queues(port), &[Queue::new(u64::MAX); 3]),
-        |host| (Uet::new(config, Random::new(seed, host, 0)), app(host)),
-    )?;
+    let shape = LeafSpine {
+        switch_queues: &mrc_2026::queues(shape.host_link.speed),
+        host_queues: &[Queue::new(u64::MAX); 3],
+        ..shape
+    };
+    let made = shape.build(&mut network, |host| {
+        (Uet::new(config, Random::new(seed, host, 0)), app(host))
+    })?;
     Ok((network, made))
 }
 
@@ -98,15 +113,15 @@ fn watch(
     Ok(())
 }
 
-type Pair = (Network<Uet>, LeafSpine, [(HostId, HostId); 2]);
+type Pair = (Network<Uet>, LeafSpineIds, [(HostId, HostId); 2]);
 
 /// an endless flow each way between two hosts of eight planes: under one T0, or each under
 /// its own with `t1s` T1s a plane between them
 fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn Error>> {
     let mut config = mrc_2026::mrc(8, PORT, base_rtt(PORT));
     config.evs = evs.unwrap_or(config.evs);
-    let shape = t1s.map_or((1, 0, 2), |t1s| (2, t1s, 1));
-    let (mut network, fabric) = fabric((8, PORT, shape), config, seed, |_| ())?;
+    let shape = shape(8, PORT, t1s.map_or((1, 0, 2), |t1s| (2, t1s, 1)));
+    let (mut network, fabric) = fabric(shape, config, seed, |_| ())?;
     let [a, b] = fabric.hosts[..] else {
         unreachable!("two hosts");
     };
@@ -170,8 +185,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "incast" | "balance" => {
             let speed = Speed::gbps(400);
             let config = mrc_2026::mrc(1, speed, base_rtt(speed));
-            let shape = (4, 4, 4);
-            let (mut network, fabric) = fabric((1, speed, shape), config, seed, |_| ())?;
+            let shape = shape(1, speed, (4, 4, 4));
+            let (mut network, fabric) = fabric(shape, config, seed, |_| ())?;
             let hosts = &fabric.hosts;
             let flows = if what == "balance" {
                 (0..8).map(|host| (hosts[host], hosts[host + 8])).collect()
@@ -212,14 +227,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let chunk = bytes / u64::from(members);
                 RingAllReduce::new(ends, chunk, steps, Duration::ZERO).window(window as u32)
             };
-            let shape = (leaves, spines, per_leaf);
-            let (mut network, fabric) = fabric((4, PORT, shape), config, seed, ring)?;
+            let shape = shape(4, PORT, (leaves, spines, per_leaf));
+            let (mut network, fabric) = fabric(shape, config, seed, ring)?;
             for host in &fabric.hosts {
                 // what comes in at the NIC, so a packet meets it once, and its ACK once
                 for port in 0..4 {
                     let leaf = network.address(*host, port).ok_or("no such port")?;
-                    let port = (SwitchId(leaf.switch()), leaf.port());
-                    network.link_from(port)?.loss = loss;
+                    network.link_from(leaf)?.loss = loss;
                 }
                 network.start(Time::ZERO, *host, ())?;
             }

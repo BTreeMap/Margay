@@ -224,11 +224,17 @@ impl<H: Clone> Program<H> for Mmu<H> {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const DEPARTURES: bool = true;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 
-    fn packet<X: Asic<H, Self>>(&mut self, from: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(
+        &mut self,
+        from: u32,
+        mut packet: PacketOf<H, Self>,
+        asic: &mut X,
+    ) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
@@ -269,18 +275,18 @@ impl<H: Clone> Program<H> for Mmu<H> {
         self.packets[slot(port, class)].push_back((at as u32, bytes));
         if self.stored(at, class, bytes.into()) {
             self.pauses += 1;
-            asic.pause(from, class, true);
+            asic.pause(from, class);
         }
     }
 
-    fn departed<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
+    fn dequeued<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
         if !has(self.config.lossless | self.config.lossy, class) {
             return;
         }
         let queue = &mut self.packets[slot(port, class)];
         let (at, bytes) = queue.pop_front().expect("sent before it left");
         if self.released(at as usize, class, bytes.into()) {
-            asic.pause(at / CLASSES as u32, class, false);
+            asic.resume(at / CLASSES as u32, class);
         }
     }
 }

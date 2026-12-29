@@ -13,7 +13,7 @@ use margay::model::{
     Alpha, Buffer, ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking,
     MessageHandler, Multipath, Ndp, Network, OpenLoop, Pfc, PortCounters, PortId, Program, Queue,
     QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Speed, SwitchId, Tcp, Transport,
-    Trimming, Uet, WhileDown, Xoff,
+    Trimming, Uet, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -28,13 +28,16 @@ impl<H> Program<H> for Whole {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
+
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
 }
 
 /// a program that does nothing
 trait Idle<H>:
     Program<H, Shim = (), Message = Infallible, Timer = Infallible, Input = Infallible>
-    + Program<H, Record = Infallible, Egress = ()>
+    + Program<H, Record = Infallible, PortState = ()>
     + Send
 {
 }
@@ -59,6 +62,27 @@ const fn trimming(packets: u64) -> [Queue; 2] {
 }
 
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
+
+const LEAF_SPINE: LeafSpine = LeafSpine {
+    leaves: 2,
+    spines: 3,
+    hosts_per_leaf: 4,
+    planes: 1,
+    latency: Duration::from_ns(500),
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &ROOMY,
+    host_queues: &ROOMY,
+};
+const FAT_TREE: FatTree = FatTree {
+    k: 4,
+    hosts_per_edge: 2,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &ROOMY,
+    host_queues: &ROOMY,
+};
 
 /// what happened: the records of transports by host, what became of packets, and what each
 /// port of each switch counted
@@ -134,9 +158,12 @@ fn ndp_on_a_fat_tree() {
         network.multipath(Multipath::SourceRouting);
         let config = csg_htsim_841d9e7::ndp(LINK.speed);
         let host = |number| (Ndp::new(config, Random::new(3, number, 0)), ());
-        let switch = (Duration::from_ns(500), LINK);
-        let queues = (&trimming(8)[..], &ROOMY[..]);
-        let tree = FatTree::new(&mut network, 4, switch, queues, host).unwrap();
+        let fabric = FatTree {
+            latency: Duration::from_ns(500),
+            switch_queues: &trimming(8),
+            ..FAT_TREE
+        };
+        let tree = fabric.build(&mut network, host).unwrap();
         for (host, from) in (0..).zip(&tree.hosts) {
             for (id, to) in [(0, 0), (1, (host + 5) % 16)] {
                 let flow = Flow {
@@ -165,7 +192,10 @@ fn ndp_on_a_fat_tree() {
 fn dctcp_on_a_leaf_spine() {
     fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
         let mut network = Network::with_program(4, program);
-        let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+        let config = tcp::Config {
+            ecn: tcp::EcnMode::Dctcp(dctcp_2010::DCTCP),
+            ..tcp::Config::new(dctcp_2010::MIN_RTO)
+        };
         let marks = [Queue {
             marking: Some(dctcp_2010::MARKING_10G),
             ..Queue::new(300_000)
@@ -175,9 +205,12 @@ fn dctcp_on_a_leaf_spine() {
             ..LINK
         };
         let host = |_| (Tcp::new(config, Algorithm::RENO), ());
-        let links = (Duration::from_ns(500), LINK, lossy);
-        let queues = (&marks[..], &ROOMY[..]);
-        let made = LeafSpine::new(&mut network, (2, 3, 4), links, queues, host).unwrap();
+        let fabric = LeafSpine {
+            fabric_link: lossy,
+            switch_queues: &marks,
+            ..LEAF_SPINE
+        };
+        let made = fabric.build(&mut network, host).unwrap();
         for host in 0..8 {
             for id in 0..4 {
                 let flow = Flow {
@@ -207,10 +240,15 @@ fn uet_on_two_planes() {
         let rtt = Duration::from_us(10);
         let config = uet_htsim_65ea315::uet(speed, rtt, 250_000, true);
         let host = |number| (Uet::new(config, Random::new(5, number, 0)), ());
-        let links = (Duration::from_ns(500), LINK, LINK);
-        let queues = (&trimming(20)[..], &ROOMY[..]);
-        let shape = (3, 2, 3);
-        let made = LeafSpine::multi_plane(&mut network, 2, shape, links, queues, host).unwrap();
+        let fabric = LeafSpine {
+            leaves: 3,
+            spines: 2,
+            hosts_per_leaf: 3,
+            planes: 2,
+            switch_queues: &trimming(20),
+            ..LEAF_SPINE
+        };
+        let made = fabric.build(&mut network, host).unwrap();
         for from in &made.hosts {
             for HostId(id) in made.hosts.iter().filter(|to| *to != from) {
                 let flow = Flow {
@@ -248,9 +286,13 @@ fn expresspass_on_a_fat_tree() {
                 (),
             )
         };
-        let switch = (Duration::ZERO, LINK);
-        let queues = &queues(LINK.speed)[..];
-        let tree = FatTree::new(&mut network, 4, switch, (queues, queues), host).unwrap();
+        let queues = queues(LINK.speed);
+        let fabric = FatTree {
+            switch_queues: &queues,
+            host_queues: &queues,
+            ..FAT_TREE
+        };
+        let tree = fabric.build(&mut network, host).unwrap();
         for (host, from) in (0..).zip(&tree.hosts) {
             for (id, to) in [(host % 4, 0), (4 + host % 4, (host + 5) % 16)] {
                 let flow = Flow {
@@ -276,7 +318,10 @@ fn expresspass_on_a_fat_tree() {
 fn dctcp_down_and_up_again() {
     fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
         let mut network = Network::with_program(6, program);
-        let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+        let config = tcp::Config {
+            ecn: tcp::EcnMode::Dctcp(dctcp_2010::DCTCP),
+            ..tcp::Config::new(dctcp_2010::MIN_RTO)
+        };
         let queues = [Queue {
             marking: Some(dctcp_2010::MARKING_10G),
             ..Queue::new(100_000)
@@ -438,7 +483,12 @@ impl Dice {
         for _ in 0..self.between(3, 9) {
             let bytes = self.one(&[100, 500, 4_000]);
             let (bytes, class) = (self.between(bytes / 2, bytes), self.between(0, classes - 1));
-            let host = OpenLoop::new(bytes as u32, 40, class as u8, false);
+            let host = OpenLoop::new(open_loop::Config {
+                mss: bytes as u32 - 40,
+                header: 40,
+                class: class as u8,
+                spray: false,
+            });
             let mut queues = self.queues(classes, 0, false);
             for queue in &mut queues {
                 queue.size = self.between(4_000, 20_000);
@@ -513,7 +563,12 @@ impl Dice {
         for switch in &switches {
             for _ in 0..3 {
                 let (bytes, class) = (self.between(200, 4_000), self.between(0, classes - 1));
-                let host = OpenLoop::new(bytes as u32, 64, class as u8, self.is(50));
+                let host = OpenLoop::new(open_loop::Config {
+                    mss: bytes as u32 - 64,
+                    header: 64,
+                    class: class as u8,
+                    spray: self.is(50),
+                });
                 let queues = [(); 2].map(|()| self.queues(classes, lossless, ranks));
                 let queues = (&queues[0][..], &queues[1][..]);
                 hosts.push((network.host(*switch, self.link(), queues, host, ())).unwrap());

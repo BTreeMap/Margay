@@ -12,17 +12,17 @@ margay is `examples/pfabric_2013.rs` with `paper=phost-2015`, a scheme, and the 
 
 | Workload | Transport | Mean normalized FCT, YAPS | margay | 99th percentile up to 100 kB, YAPS | margay |
 | --- | --- | --- | --- | --- | --- |
-| Web search, 6,371 flows | pFabric | 1.255 | 1.258 | 1.38 | 1.41 |
-| | pHost | 1.428 | 1.434 | 2.68 | 2.78 |
-| | Fastpass | 1.550 | 1.546 | 2.55 | 2.53 |
-| Data mining, 5,684 flows | pFabric | 1.120 | 1.118 | 1.55 | 1.54 |
-| | pHost | 1.131 | 1.134 | 1.57 | 1.56 |
-| | Fastpass | 2.341 | 2.322 | 4.71 | 4.68 |
-| IMC10, 55,207 flows | pFabric | 1.451 | 1.456 | 1.82 | 1.84 |
-| | pHost | 1.491 | 1.497 | 1.87 | 1.89 |
+| Web search, 6,371 flows | pFabric | 1.255 | 1.256 | 1.38 | 1.38 |
+| | pHost | 1.428 | 1.431 | 2.68 | 2.73 |
+| | Fastpass | 1.550 | 1.545 | 2.55 | 2.55 |
+| Data mining, 5,684 flows | pFabric | 1.120 | 1.119 | 1.55 | 1.57 |
+| | pHost | 1.131 | 1.135 | 1.57 | 1.57 |
+| | Fastpass | 2.341 | 2.324 | 4.71 | 4.64 |
+| IMC10, 55,207 flows | pFabric | 1.451 | 1.452 | 1.82 | 1.82 |
+| | pHost | 1.491 | 1.492 | 1.87 | 1.90 |
 | | Fastpass | 2.914 | 2.891 | 5.41 | 5.33 |
 
-A flow alone in the network takes the same time in both, to the nanosecond. In the 9 runs the median over flows of the FCT in margay over that in YAPS is between 0.998 and 1.003. The rest comes from the order in which switches spray packets, which begins at random.
+A flow alone in the network takes the same time in both, to the nanosecond. In the 9 runs the median over flows of the FCT in margay over that in YAPS is between 0.997 and 1.001. The rest comes from the order in which switches spray packets, which begins at random.
 
 ## Beside the paper
 
@@ -31,7 +31,7 @@ A flow alone in the network takes the same time in both, to the nanosecond. In t
 | Mean FCT, pHost over pFabric | 4% above | 14%, 1% and 3% above | 14%, 1% and 3% above |
 | Mean FCT, Fastpass over pHost | 1.3x to 4x | 1.1x, 2.1x and 2.0x | 1.1x, 2.0x and 1.9x |
 | 100 MB from 5, 20 or 50 hosts to one, mean FCT | all 3 within 7% | within 7% | within 7% |
-| Permutation of hosts, mean FCT, pHost over pFabric | pHost is significantly better | 12%, 1% and 2% above | 13%, 1% and 3% above |
+| Permutation of hosts, mean FCT, pHost over pFabric | pHost is significantly better | 12%, 1% and 2% above | 13%, 1% and 2% above |
 | 6.2 kB per port, mean FCT of pHost, web search | less than 1% apart | 4% below | 4% below |
 | 6.2 kB per port, mean FCT of pFabric, web search | less than 1% apart | 2.9x | 3.0x |
 

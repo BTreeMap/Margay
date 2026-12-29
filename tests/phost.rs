@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::phost_2015;
 use margay::model::{
-    Fastpass, Flow, HostId, Link, LossModel, Network, Phost, Queue, Record, Speed, SwitchId,
-    Transport, fastpass, phost,
+    Fastpass, Flow, HostId, Link, LossModel, Network, Phost, Queue, Record, Speed, Transport,
+    fastpass, phost,
 };
 use std::fmt::Debug;
 
@@ -53,10 +53,7 @@ where
         (network.host(switch, link, (&queues, &own), transport(number), ())).unwrap();
     }
     let first = network.address(HostId(0), 0).unwrap();
-    (network
-        .link_from((SwitchId(first.switch()), first.port()))
-        .unwrap())
-    .loss = loss;
+    network.link_from(first).unwrap().loss = loss;
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * MSS);
         (network.start(*at, HostId(*from), Flow { dst, id, size })).unwrap();
@@ -134,8 +131,8 @@ fn a_receiver_serves_the_flow_with_the_fewest_packets_left() {
 fn a_token_not_used_in_time_is_void() {
     let flows = [(us(0), 0, 1, 100), (us(0), 0, 2, 300)];
     let (fcts, _) = phost(1 << 30, &flows);
-    // one packet of the other goes when both of the first two tokens are there
-    assert_eq!(fcts[0], alone(100) + FULL);
+    // the first two tokens come together
+    assert_eq!(fcts[0], alone(100));
     let least = alone(100) + FULL * 299;
     assert!(fcts[1] > least + FULL * 25 && fcts[1] < least + FULL * 50);
 }
@@ -174,6 +171,18 @@ fn a_flow_waits_for_its_first_epoch() {
         let done = allocated(start) + after_allocation(packets);
         assert_eq!(fcts, [done - start], "{packets} packets");
     }
+}
+
+/// a request that comes as an epoch begins is one of that epoch, and begins no other beside it
+#[test]
+fn a_request_at_the_begin_of_an_epoch_is_in_time() {
+    let epoch = TIMESLOT * 8;
+    let start = Time::ZERO + (epoch * 5 - crosses(CONTROL));
+    let fcts = fastpass(LossModel::None, &[(us(0), 1, 0, 100), (start, 2, 3, 1)]);
+    let long = allocated(us(0)) + after_allocation(100) - Time::ZERO;
+    // its allocation leaves the arbiter behind that of the first flow
+    let short = crosses(CONTROL) + CONTROL + after_allocation(1);
+    assert_eq!(fcts, [long, short]);
 }
 
 /// senders with one receiver share its timeslots, and no queue forms

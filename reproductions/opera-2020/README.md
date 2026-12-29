@@ -15,19 +15,19 @@ The table shows the FCT in µs of the flows that completed in both simulators. T
 | Load | Flow size | Flows | Mean, opera-sim | margay | 99th percentile, opera-sim | margay | Median ratio |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1% | up to 10 kB | 136 | 16.6 | 16.6 | 48.0 | 40.1 | 1.000 |
-| | to 100 kB | 325 | 53.0 | 52.7 | 133.6 | 125.9 | 1.000 |
-| | to 1 MB | 148 | 403.7 | 403.3 | 675.3 | 671.3 | 1.000 |
-| | above | 266 | 5,045.9 | 5,046.0 | 26,197.6 | 26,275.1 | 1.000 |
-| 5% | up to 10 kB | 304 | 25.2 | 25.1 | 100.0 | 87.6 | 1.000 |
-| | to 100 kB | 827 | 78.6 | 78.3 | 215.8 | 234.2 | 1.000 |
-| | to 1 MB | 358 | 573.2 | 570.3 | 1,503.6 | 1,486.3 | 0.998 |
-| | above | 635 | 6,575.9 | 6,512.2 | 35,132.8 | 34,756.4 | 0.996 |
-| 10% | up to 10 kB | 667 | 47.7 | 46.3 | 172.7 | 220.3 | 0.998 |
-| | to 100 kB | 1,772 | 135.4 | 133.9 | 403.7 | 412.5 | 0.998 |
-| | to 1 MB | 718 | 1,008.2 | 975.0 | 2,958.4 | 2,731.0 | 0.990 |
-| | above | 1,178 | 10,181.9 | 9,885.2 | 52,002.5 | 51,479.7 | 0.986 |
+| | to 100 kB | 325 | 53.0 | 52.8 | 133.6 | 125.9 | 1.000 |
+| | to 1 MB | 148 | 403.7 | 403.3 | 675.3 | 677.3 | 1.000 |
+| | above | 266 | 5,045.9 | 5,046.7 | 26,197.6 | 26,183.9 | 1.000 |
+| 5% | up to 10 kB | 304 | 25.2 | 25.6 | 100.0 | 86.7 | 1.000 |
+| | to 100 kB | 827 | 78.6 | 78.0 | 215.8 | 242.4 | 1.000 |
+| | to 1 MB | 358 | 573.2 | 570.3 | 1,503.6 | 1,522.1 | 0.998 |
+| | above | 635 | 6,575.9 | 6,511.0 | 35,132.8 | 34,823.4 | 0.996 |
+| 10% | up to 10 kB | 667 | 47.7 | 46.0 | 172.7 | 186.1 | 0.998 |
+| | to 100 kB | 1,772 | 135.4 | 134.6 | 403.7 | 421.3 | 0.999 |
+| | to 1 MB | 718 | 1,008.2 | 978.4 | 2,958.4 | 2,717.5 | 0.992 |
+| | above | 1,177 | 10,173.2 | 9,879.3 | 52,002.5 | 51,609.0 | 0.985 |
 
-At 1% load 449 of 875 flows have an identical FCT to the last digit that opera-sim prints, so paths, circuits and packet timing agree.
+At 1% load 454 of 875 flows have an identical FCT to the last digit that opera-sim prints, so paths, circuits and packet timing agree.
 
 Without `paths=1` margay sprays packets over all shortest paths of the current slice. At 10% load this lowers the mean FCT by 13% compared with opera-sim on a single path.
 
@@ -38,7 +38,7 @@ For Figure 8 every host sends 100 kB to every host of the other 107 racks, all f
 | | Shortest | 10th percentile | Median | Mean | 90th | 99th | Longest |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | opera-sim, published | 43.36 | 54.83 | 59.14 | 59.08 | 63.44 | 64.43 | 64.58 |
-| margay | 43.39 | 54.64 | 58.90 | 58.90 | 63.17 | 64.14 | 64.28 |
+| margay | 43.40 | 54.64 | 58.90 | 58.90 | 63.17 | 64.14 | 64.28 |
 
 The paper reports 60 ms for the 99th percentile in Opera, and 223 and 227 ms for an expander and a folded Clos of the same cost.
 

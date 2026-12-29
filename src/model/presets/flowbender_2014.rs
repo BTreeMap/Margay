@@ -3,7 +3,7 @@
 use super::{Source, dctcp_2010};
 use crate::kernel::Duration;
 use crate::model::port::{Link, MarkAt, Marking, Speed};
-use crate::model::tcp::{Config, Dctcp, Repathing};
+use crate::model::tcp::{Config, Dctcp, EcnMode, Repathing};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -24,13 +24,11 @@ pub const FLOWBENDER: Repathing = Repathing {
 pub const TCP: Config = Config {
     repathing: Some(FLOWBENDER),
     protective_reroute: true,
-    ..Config::new(
-        Duration::from_ms(10),
-        Some(Dctcp {
-            shift_g: 4,
-            ..dctcp_2010::DCTCP
-        }),
-    )
+    ecn: EcnMode::Dctcp(Dctcp {
+        shift_g: 4,
+        ..dctcp_2010::DCTCP
+    }),
+    ..Config::new(Duration::from_ms(10))
 };
 
 pub const MARKING: Marking = Marking {

@@ -150,23 +150,23 @@ impl Routes {
         entropy: &mut u32,
         turn: &mut u16,
     ) -> Option<u32> {
-        if dst.switch() == self.number {
+        if dst.switch().0 == self.number {
             return Some(dst.port());
         }
-        let (first, count) = *self.table.next_hops.get(dst.switch() as usize)?;
+        let (first, count) = *self.table.next_hops.get(dst.switch().0 as usize)?;
         if count < 2 {
             return (count == 1).then_some(first);
         }
         let pick = match self.multipath {
             Multipath::Ecmp => {
                 let address =
-                    |host: Address| u64::from(host.switch()) << 32 | u64::from(host.port());
+                    |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
                 let flow = [address(src), address(dst), (*entropy).into()];
                 let hash = self.seed.hash(&flow);
                 ((u128::from(hash) * u128::from(count)) >> 64) as u32
             }
             Multipath::SourceRouting => {
-                let (pick, path) = self.follow(dst.switch(), *entropy);
+                let (pick, path) = self.follow(dst.switch().0, *entropy);
                 *entropy = path;
                 pick as u32
             }

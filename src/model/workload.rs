@@ -4,6 +4,7 @@
 
 use super::FormatError;
 use super::random::Random;
+use super::rate::Rate;
 use crate::kernel::{Duration, Time};
 
 /// probabilities are in parts of this
@@ -155,22 +156,22 @@ const ARRIVALS: u32 = u32::MAX - 1;
 
 /// flows that start before `until`, in order of time. every one of `hosts` hosts is a
 /// Poisson source of flows with sizes from `sizes`, each to a host drawn evenly from the
-/// others. together a host's flows ask for `load` of every 1,000 bits its link of
-/// `bits_per_second` can carry, by `FlowSizeCdf::mean`. nothing with one host, or no load
+/// others. `offered` is what a host's flows ask for together, in payload. nothing with one
+/// host, or no load
 pub fn poisson(
     seed: u64,
     hosts: u32,
     sizes: FlowSizeCdf,
-    (bits_per_second, load): (u64, u32),
+    offered: Rate,
     until: Time,
 ) -> Vec<Arrival> {
-    // 20,000 mean sizes, times 8 bits, 10^12 ps and 1,000 parts, over 20,000 times the
-    // bits a second asked for: the mean time between two flows of a host
-    let asked = u128::from(2 * WHOLE) * u128::from(bits_per_second) * u128::from(load);
+    // 20,000 mean sizes, times 8 bits and 10^12 ps, over 20,000 times the bits a second
+    // asked for: the mean time between two flows of a host
+    let asked = u128::from(2 * WHOLE) * u128::from(offered.0);
     if hosts < 2 || asked == 0 {
         return Vec::new();
     }
-    let between = sizes.weight() * 8_000_000_000_000_000 / asked;
+    let between = sizes.weight() * 8_000_000_000_000 / asked;
     let between = Duration::from_ps(u64::try_from(between).unwrap_or(u64::MAX).max(1));
     let mut arrivals = Vec::new();
     for from in 0..hosts {

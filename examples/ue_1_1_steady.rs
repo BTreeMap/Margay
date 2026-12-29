@@ -7,10 +7,13 @@
 //! mean. prints in what share of the windows a flow is, all flows to one receiver are, and
 //! all flows are
 
+mod options;
+
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1;
 use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::{FatTree, Flow, Link, Marking, Network, Queue, Random, Speed, Trimming, Uet};
+use options::numbers;
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(800);
@@ -47,13 +50,18 @@ fn arrivals(
     let queues = [Queue::new(2 * bdp), data];
     let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
     let mut network = Network::new(1);
-    let tree = FatTree::new(
-        &mut network,
-        8,
-        (Duration::ZERO, link),
-        (&queues, &[Queue::new(u64::MAX); 2]),
-        |host| (Uet::new(config, Random::new(1, host, 0)), ()),
-    )?;
+    let tree = FatTree {
+        k: 8,
+        hosts_per_edge: 4,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &queues,
+        host_queues: &[Queue::new(u64::MAX); 2],
+    };
+    let tree = tree.build(&mut network, |host| {
+        (Uet::new(config, Random::new(1, host, 0)), ())
+    })?;
     let senders = if per_receiver == 1 { HOSTS } else { HOSTS / 2 };
     let flows: Vec<_> = (0..senders)
         .map(|from| (from, (HOSTS / 2 + from / per_receiver) % HOSTS))
@@ -84,9 +92,8 @@ fn arrivals(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let windows = std::env::args()
-        .nth(1)
-        .map_or(Ok(100), |count| count.parse())?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let [windows] = numbers(&words, [100])?.map(|count| count as usize);
     for per_receiver in [1, 2, 8] {
         for window in [1, 4, 10] {
             let rows = arrivals(per_receiver, window, windows)?;

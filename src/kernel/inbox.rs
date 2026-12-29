@@ -2,14 +2,14 @@
 
 use super::bounds::END;
 use super::checksum::Checksums;
-use super::node::InEdge;
+use super::node::{InEdge, NodeId};
 use super::store::{Slot, Store};
 use super::time::Time;
 use std::collections::VecDeque;
 use std::hash::Hash;
 
-/// inputs and messages. at one time inputs come first, and then messages by the edge that
-/// brought them, those over one edge as they were sent
+/// inputs and messages. at one time inputs come first, and then messages in an order of their
+/// edges that is drawn for each time and node. those over one edge come as they were sent
 pub struct Inbox<'a, M, I> {
     /// that the visit is for
     part: u32,
@@ -23,8 +23,7 @@ pub struct Inbox<'a, M, I> {
     items: &'a mut Vec<Item<M>>,
     count: usize,
     base: u64,
-    /// as many as lead to the node
-    edges: u32,
+    ties: Ties,
     order: &'a mut Order,
     /// `items` are in order
     plain: bool,
@@ -89,11 +88,56 @@ impl<M: Copy> Item<M> {
     }
 }
 
+/// the order of what reaches a node at one time over several edges. packets that arrive in the same
+/// picosecond are a little apart in reality, in one order as often as in another. with a fixed
+/// order the first edge would win every tie, and behind a full queue, where all packets keep the
+/// beat of its port, one sender would never lose any and another nearly all
+#[derive(Clone, Copy)]
+pub(super) struct Ties {
+    salt: u64,
+    /// the bits of a draw that count, of 32. of two draws that are equal in these the lower edge
+    /// goes first
+    mask: u64,
+    /// how many of 32 are left beside a draw and an edge
+    left: u32,
+}
+
+impl Ties {
+    /// at a node that so many edges lead to
+    #[inline(always)]
+    pub(super) fn new(seed: u64, node: NodeId, edges: u32) -> Ties {
+        let edge = bits(edges.saturating_sub(1).into());
+        let draw = 16u32.saturating_sub(edge).clamp(4, 8);
+        Ties {
+            salt: seed.wrapping_add(u64::from(node.0).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            mask: (u32::MAX << (u32::BITS - draw)).into(),
+            left: (u32::BITS - draw).saturating_sub(edge),
+        }
+    }
+
+    /// for times that count from `base`
+    #[inline(always)]
+    fn since(self, base: u64) -> Ties {
+        Ties {
+            salt: self.salt.wrapping_add(base),
+            ..self
+        }
+    }
+
+    /// what comes over `from` at `time`. the least goes first
+    #[inline(always)]
+    pub(super) fn draw(self, time: u64, from: InEdge) -> u64 {
+        let edge = u64::from(from.0).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mixed = self.salt.wrapping_add(time).wrapping_add(edge);
+        ((mixed ^ mixed >> 25).wrapping_mul(0x94D0_49BB_1331_11EB) >> 32) & self.mask
+    }
+}
+
 /// the order in which a node gets its messages. kept from visit to visit for its memory
 #[derive(Default)]
 pub(super) struct Order {
-    /// for each message its time in ps after the base, and in the lower 32 bits its edge and its
-    /// place among `Inbox::items`
+    /// for each message its time in ps after the base, and in the lower 32 bits its draw, its edge
+    /// and its place among `Inbox::items`
     keys: Vec<u64>,
     /// the bits that are the place
     places: u64,
@@ -161,6 +205,12 @@ impl<M: Copy> Group<'_, M> {
     #[inline(always)]
     pub fn places(&self) -> impl Iterator<Item = (Time, Place)> {
         self.keys.iter().map(|key| self.at(*key))
+    }
+
+    /// the place of message `nth` among all that the node gets at that time, in any group
+    #[inline(always)]
+    pub(crate) fn rank(&self, nth: usize) -> u32 {
+        self.keys[nth] as u32
     }
 
     #[inline(always)]
@@ -233,7 +283,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         (from, until): (u64, u64),
         (inputs, input): (&'a mut VecDeque<(u64, I)>, u64),
         (base, items, edges): (u64, &'a mut Vec<Item<M>>, u32),
-        order: &'a mut Order,
+        (ties, order): (Ties, &'a mut Order),
     ) -> Inbox<'a, M, I> {
         Inbox {
             part,
@@ -246,7 +296,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             count: items.len(),
             items,
             base,
-            edges,
+            ties,
             order,
             taken: 0,
         }
@@ -260,7 +310,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// the first time of the visit
     #[inline(always)]
-    pub fn from(&self) -> Time {
+    pub fn since(&self) -> Time {
         Time::from_ps(self.from)
     }
 
@@ -295,28 +345,34 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.next = self.time(self.taken);
     }
 
-    /// the bits of a key above its place, so that it has room for the edge as well
+    /// the bits of a key that are the place, if the draw and the edge have room above it
     #[inline(always)]
-    fn above_place(&self) -> Option<u32> {
+    fn place_bits(&self) -> Option<u32> {
         let place = bits(self.items.len() as u64);
-        (place + bits(self.edges.into()) <= u32::BITS).then_some(place)
+        (place <= self.ties.left).then_some(place)
     }
 
     fn make_keys(&mut self) {
-        let above = self.above_place();
+        let (known, ties) = (self.place_bits(), self.ties.since(self.base));
         let Order { keys, places, .. } = &mut *self.order;
         keys.clear();
-        if let Some(above) = above {
-            *places = (1 << above) - 1;
-            let items = (0..).zip(self.items.iter());
-            keys.extend(items.map(|(place, item)| key(1 << above, place, item)));
+        let items = (0..).zip(self.items.iter());
+        if let Some(known) = known {
+            *places = (1 << known) - 1;
+            keys.extend(items.map(|(place, item)| key(ties, 1 << known, place, item)));
             keys.sort_unstable();
         } else {
             *places = u32::MAX.into();
-            let items = (0..).zip(self.items.iter());
-            keys.extend(items.map(|(place, item)| key(0, place, item)));
-            let from = |key: &u64| self.items[*key as u32 as usize].from;
-            keys.sort_unstable_by_key(|key| (key >> 32, from(key), *key));
+            keys.extend(items.map(|(place, item)| u64::from(item.after) << 32 | place));
+            keys.sort_unstable_by_key(|key| {
+                let item = &self.items[*key as u32 as usize];
+                (
+                    key >> 32,
+                    ties.draw(item.after.into(), item.from),
+                    item.from,
+                    *key,
+                )
+            });
         }
     }
 
@@ -367,7 +423,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// with what it does here
     #[inline(always)]
     pub fn can_divide(&self) -> bool {
-        self.from < self.until && self.input == END && self.above_place().is_some()
+        self.from < self.until && self.input == END && self.place_bits().is_some()
     }
 
     /// how many messages the visit has
@@ -381,7 +437,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// change a message. it gets those over one edge as they were sent
     #[inline(always)]
     pub fn divide(&mut self, count: u32, mut which: impl FnMut(InEdge, &mut M) -> Sort) {
-        let above = self.above_place().expect("`can_divide`");
+        let place_bits = self.place_bits().expect("`can_divide`");
+        let ties = self.ties.since(self.base);
         let Order {
             keys,
             places,
@@ -412,13 +469,13 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
                 left &= left - 1;
             }
         }
-        *places = (1 << above) - 1;
+        *places = (1 << place_bits) - 1;
         if keys.len() < self.items.len() {
             keys.resize(self.items.len(), 0);
         }
         for (place, (item, sort)) in self.items.iter().zip(sorts.iter()).enumerate() {
             let end = &mut ends[sort.group as usize];
-            keys[*end as usize] = key(1 << above, place as u64, item);
+            keys[*end as usize] = key(ties, 1 << place_bits, place as u64, item);
             *end += 1;
         }
     }
@@ -512,8 +569,9 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     }
 }
 
-/// not 0. `edge`: what the number of an edge counts in it, which begins with 1
+/// `ties`: for times that count from the base. `edge`: what the number of an edge counts in a key
 #[inline(always)]
-fn key<M>(edge: u64, place: u64, item: &Item<M>) -> u64 {
-    u64::from(item.after) << 32 | (u64::from(item.from.0 + 1) * edge + place)
+fn key<M>(ties: Ties, edge: u64, place: u64, item: &Item<M>) -> u64 {
+    let draw = ties.draw(item.after.into(), item.from);
+    u64::from(item.after) << 32 | draw | (u64::from(item.from.0) * edge + place)
 }

@@ -2,7 +2,9 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno, Vegas, vegas};
+use crate::model::tcp::{
+    Algorithm, Config, Dctcp, EcnMode, Increase, Reduction, Reno, Vegas, vegas,
+};
 
 /// the release
 pub const SOURCE: Source = Source {
@@ -18,19 +20,25 @@ pub const DCTCP: Dctcp = Dctcp {
     initial_alpha: 1_024,
     reduction: Reduction::Prr,
     min_cwnd: 1,
+    whole_segments: false,
 };
 
 /// the timers and the first window of a TCP socket
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(200)),
-    ..Config::new(Duration::from_s(1), None)
+    ..Config::new(Duration::from_s(1))
 };
 
 /// `TcpLinuxReno`: growth by every segment acknowledged, and in congestion avoidance by one
 /// once cwnd is, the count kept when cwnd is reduced
-pub const RENO: Algorithm =
-    Algorithm::Reno(Reno::new(Increase::PerWindow { restart: false }, u32::MAX));
+pub const RENO: Algorithm = Algorithm::Reno(Reno::new(
+    Increase::PerWindow {
+        restart: false,
+        round_up: false,
+    },
+    u32::MAX,
+));
 
 /// `TcpVegas`
 pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
@@ -42,6 +50,6 @@ pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {
-    dctcp: Some(DCTCP),
+    ecn: EcnMode::Dctcp(DCTCP),
     ..TCP
 };

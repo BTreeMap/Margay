@@ -225,7 +225,7 @@ impl Credits {
             port.hold(class, !self.allows(to, class, bytes));
         }
         let before = port.counters().packets;
-        let admission = port.admit(now, (packet, headers), limit, out);
+        let admission = port.admit(now, class, (packet, headers), limit, out);
         if port.counters().packets > before {
             self.sent(now, to, port, out);
         } else if lossless && admission == Admission::Accepted {

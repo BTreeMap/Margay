@@ -22,7 +22,7 @@ pub const RENO: Config = Config {
     mss: 960,
     header: 40,
     receive_window: Some(32),
-    ..Config::new(Duration::from_s(1), None)
+    ..Config::new(Duration::from_s(1))
 };
 
 /// the same, a window evenly over an RTT

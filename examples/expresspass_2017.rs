@@ -27,7 +27,9 @@ mod options;
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::expresspass::Config;
 use margay::model::presets::hpcc_2019::WEB_SEARCH;
-use margay::model::presets::ns2_xpass_f4e38bc::{LINK, SHAPE, expresspass, queues};
+use margay::model::presets::ns2_xpass_f4e38bc::{
+    AGGREGATIONS, CORES, HOSTS_PER_TOR, LINK, PODS, TORS, expresspass, queues,
+};
 use margay::model::workload::{self, Arrival, FlowSizeCdf};
 use margay::model::{
     Address, Device, ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NodeMap, Queue,
@@ -232,55 +234,52 @@ fn read_sizes(text: &str) -> Result<Vec<(u64, u32)>, Fail> {
 }
 
 fn write_flows(options: &Options) -> Result<(), Fail> {
-    let (pods, _, _, tors, rack) = SHAPE;
     let sizes = match options.word("sizes") {
         Some(file) => read_sizes(&std::fs::read_to_string(file)?)?,
         None => WEB_SEARCH.points().to_vec(),
     };
     let sizes = FlowSizeCdf::new(&sizes).map_err(|error| format!("sizes: {error:?}"))?;
     // 6 hosts share 2 links up, which carry headers too
-    let load = options.number("load", 60)? as u32 * 10 / 3;
+    let load = options.number("load", 60)? * 10 / 3;
     let packet = u64::from(EXPRESSPASS.mss + EXPRESSPASS.header);
-    let speed = Rate::of(LINK.speed).0 / packet * u64::from(EXPRESSPASS.mss);
+    let payload = Rate::of(LINK.speed).0 / packet * u64::from(EXPRESSPASS.mss);
+    let offered = Rate(payload * load / 1_000);
     let until = Time::ZERO + Duration::from_us(options.number("us", 5_000)?);
-    let (seed, hosts) = (options.number("seed", 1)?, pods * tors * rack);
-    for Arrival { at, src, dst, size } in
-        workload::poisson(seed, hosts, sizes, (speed, load), until)
-    {
+    let (seed, hosts) = (options.number("seed", 1)?, PODS * TORS * HOSTS_PER_TOR);
+    for Arrival { at, src, dst, size } in workload::poisson(seed, hosts, sizes, offered, until) {
         println!("{src} {dst} {size} {:.6}", at.as_ps() as f64 / 1e6);
     }
     Ok(())
 }
 
 fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
-    let (pods, cores, aggregation, tors, rack) = SHAPE;
     let (config, seed) = (config(options)?, options.number("seed", 1)?);
     let queues = &queues_with(options)?;
     let mut network = Network::new(seed);
     // half of the cores are linked to the first aggregation switch of each pod, and half to
     // the second. bit 0 of a flow's id picks one, and the next 2 the core
     network.multipath(Multipath::SourceRouting);
-    let cores: Vec<_> = (0..cores).map(|_| network.switch(Duration::ZERO)).collect();
+    let cores: Vec<_> = (0..CORES).map(|_| network.switch(Duration::ZERO)).collect();
     let from_host = Link {
         delay: Duration::from_us(5),
         ..LINK
     };
     let mut hosts = Vec::new();
-    for _pod in 0..pods {
-        let above: Vec<_> = (0..aggregation)
+    for _pod in 0..PODS {
+        let above: Vec<_> = (0..AGGREGATIONS)
             .map(|_| network.switch(Duration::ZERO))
             .collect();
         for (at, up) in above.iter().enumerate() {
-            for core in cores.iter().skip(at).step_by(aggregation as usize) {
+            for core in cores.iter().skip(at).step_by(AGGREGATIONS as usize) {
                 network.link(*up, *core, LINK, queues)?;
             }
         }
-        for _tor in 0..tors {
+        for _tor in 0..TORS {
             let tor = network.switch(Duration::ZERO);
             for up in &above {
                 network.link(tor, *up, LINK, queues)?;
             }
-            for _ in 0..rack {
+            for _ in 0..HOSTS_PER_TOR {
                 let random = Random::new(seed, hosts.len() as u32, 9);
                 let transport = ExpressPass::new(config, random);
                 let links = [from_host, LINK];
@@ -311,7 +310,7 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
     let (inputs, nodes) = network.build()?;
     let mut trace = Vec::new();
     let mut run = Parallel::new(inputs, 1);
-    let (mut now, mut samples, mut queued, mut longest) = (Time::ZERO, 0, 0, 0);
+    let (mut now, mut samples, mut queued, mut longest) = (Time::ZERO, 0u64, 0, 0);
     let sampled = options.number("queues", 0)? > 0;
     let mut done = 0;
     // while flows arrive and end

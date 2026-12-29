@@ -226,13 +226,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             Starts { waiting },
         )
     };
-    let tree = FatTree::new(
-        &mut network,
+    let tree = FatTree {
         k,
-        (Duration::ZERO, link),
-        (&queues, &HOST),
-        host,
-    )?;
+        hosts_per_edge: k / 2,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &queues,
+        host_queues: &HOST,
+    };
+    let tree = tree.build(&mut network, host)?;
     // from the first core switches down to the first pod
     for core in tree.cores.iter().take(options.number("slow", 0)? as usize) {
         network.link_from((*core, 0))?.speed = Speed::per_byte(speed.time(4));

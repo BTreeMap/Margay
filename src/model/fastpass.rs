@@ -63,8 +63,10 @@ pub enum Segment {
 
 /// written by the sender of a flow when the last ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub flow: u32,
+    pub dst: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` to the last ACK
     pub fct: Duration,
@@ -118,8 +120,8 @@ struct Arbiter {
     flows: BTreeMap<(HostId, u32), (HostId, u32)>,
     /// those that need any: how many, sender, `Flow::id`
     waiting: BTreeSet<(u32, HostId, u32)>,
-    /// the epoch that has begun ends then
-    ends: Time,
+    /// an epoch is to begin: `Timer::Epoch` is pending
+    waits: bool,
 }
 
 impl Arbiter {
@@ -302,13 +304,11 @@ impl Transport for Fastpass {
                 Role::Arbiter(arbiter),
             ) => {
                 arbiter.request(src, dst, flow, timeslots);
-                let now = nic.now();
-                if arbiter.ends <= now && !arbiter.waiting.is_empty() {
+                if !arbiter.waits && !arbiter.waiting.is_empty() {
+                    arbiter.waits = true;
                     // epochs run from time zero on
-                    let since = now - Time::ZERO;
-                    let epochs = since.as_ps() / epoch.as_ps() + 1;
-                    arbiter.ends = Time::ZERO + epoch * epochs;
-                    nic.timer(arbiter.ends - now, Timer::Epoch);
+                    let since = (nic.now() - Time::ZERO).as_ps() % epoch.as_ps();
+                    nic.timer(epoch - Duration::from_ps(since), Timer::Epoch);
                 }
             }
             (Segment::Allocation(flows), Role::Endpoint { .. }) => {
@@ -362,6 +362,7 @@ impl Transport for Fastpass {
                 self.request(state.flow, 0, nic);
                 let done = Done {
                     flow,
+                    dst: state.flow.dst,
                     size: state.flow.size,
                     fct: nic.now() - state.began,
                 };
@@ -385,8 +386,8 @@ impl Transport for Fastpass {
             }
             (Timer::Epoch, Role::Arbiter(arbiter)) => {
                 let allocations = arbiter.allocate(self.config.batch);
-                if !allocations.is_empty() {
-                    arbiter.ends = nic.now() + epoch;
+                arbiter.waits = !allocations.is_empty();
+                if arbiter.waits {
                     nic.timer(epoch, Timer::Epoch);
                 }
                 for (host, allocation) in allocations {

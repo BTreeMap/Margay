@@ -7,6 +7,7 @@ use std::hash::Hash;
 
 /// what an ACK tells the sender
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Feedback<'a, T> {
     pub now: Time,
     /// bytes acknowledged so far, and the next byte the flow will send
@@ -18,6 +19,20 @@ pub struct Feedback<'a, T> {
     pub rtt: Duration,
     /// what switches wrote into the data packet
     pub telemetry: &'a T,
+}
+
+impl<'a, T> Feedback<'a, T> {
+    /// zero but for these: a test of an algorithm sets what it looks at
+    pub fn new(now: Time, telemetry: &'a T) -> Feedback<'a, T> {
+        Feedback {
+            now,
+            acknowledged: 0,
+            next: 0,
+            marked: false,
+            rtt: Duration::ZERO,
+            telemetry,
+        }
+    }
 }
 
 /// of a flow, as a packet leaves

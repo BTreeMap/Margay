@@ -95,7 +95,7 @@ pub(super) struct Shared {
     pub(super) longest: u32,
     /// of a visit that serves ports one after the other: when what the buffer holds changed,
     /// the place of that among all of its time, and the change
-    changes: Vec<(Time, u32, i64)>,
+    changes: Vec<(Time, u64, i64)>,
     /// the sum of the most that each port has held in it, above what was there before
     above: u64,
     /// per port and lossless class
@@ -103,6 +103,10 @@ pub(super) struct Shared {
     /// per port and lossless class, the packets queued: place in `ingress`, bytes
     queued: Vec<VecDeque<(u32, u32)>>,
 }
+
+/// the place in `Shared::changes` of what a port sends as its wire is free: after all that comes
+/// at that time
+pub(super) const SENT: u64 = u64::MAX;
 
 /// no place in `Shared::ingress`, for a packet that came in at no port or without PFC
 const NOWHERE: u32 = u32::MAX;
@@ -214,7 +218,7 @@ impl Shared {
 
     /// `changed`, in such a visit
     #[inline(always)]
-    pub(super) fn count(&mut self, (now, place): (Time, u32), before: u64, after: u64) {
+    pub(super) fn count(&mut self, (now, place): (Time, u64), before: u64, after: u64) {
         if after != before {
             self.used = self.used + after - before;
             self.changes

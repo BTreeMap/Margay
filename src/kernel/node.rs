@@ -236,10 +236,10 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         }
     }
 
-    /// the node does something at `now` of its own: a timer has gone off, or the like. for
-    /// `now()` and `events()` of the run, which count what comes in by themselves
+    /// for `now()` and `events()` of the run: something that did not come in, as a timer that
+    /// has gone off. what comes in is counted without this
     #[inline(always)]
-    pub fn did(&mut self, now: Time) {
+    pub fn count_event(&mut self, now: Time) {
         self.came(now.as_ps(), 1);
     }
 
@@ -274,8 +274,8 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.from = u64::MAX;
     }
 
-    /// whether a rule is broken, so that nothing the node does later counts any more
-    pub fn is_over(&self) -> bool {
+    /// the node has broken a rule: nothing it does later counts
+    pub fn has_violation(&self) -> bool {
         self.broken.is_some()
     }
 

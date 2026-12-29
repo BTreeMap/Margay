@@ -3,7 +3,8 @@
 use super::{Source, hpcc_2019};
 use crate::kernel::Duration;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
-use crate::model::port::{Link, Speed};
+use crate::model::fat_tree::FatTree;
+use crate::model::port::{Link, Queue, Speed};
 use crate::model::roce::{Config, Irn};
 use crate::model::workload::FlowSizeCdf;
 
@@ -15,9 +16,17 @@ pub const SOURCE: Source = Source {
     notes: include_str!("irn-2018.md"),
 };
 
-/// ports of a switch of the fat tree
-pub const K: u32 = 6;
 pub const LINK: Link = Link::new(Speed::gbps(40), Duration::from_us(2));
+/// class 0 is for ACKs. a switch has a shared buffer besides
+pub const FABRIC: FatTree = FatTree {
+    k: 6,
+    hosts_per_edge: 3,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &[Queue::new(u64::MAX); 2],
+    host_queues: &[Queue::new(u64::MAX); 2],
+};
 pub const BDP: u64 = 120_000;
 
 /// RoCEv2 for a lossless class
@@ -36,7 +45,7 @@ pub const IRN: Config = Config {
 /// two BDPs for each of a switch's ports, as one buffer
 pub const LOSSY: Buffer = Buffer {
     alpha: Some(Alpha(1, 1)),
-    ..Buffer::new(2 * BDP * K as u64)
+    ..Buffer::new(2 * BDP * FABRIC.k as u64)
 };
 
 /// the same, with a pause for the port whose packets hold all but the BDP of its link, and
@@ -47,7 +56,7 @@ pub const LOSSLESS: Buffer = Buffer {
         xoff: Xoff::Bytes(2 * BDP - BDP / 6),
         resume: 0,
     }),
-    ..Buffer::new((2 * BDP + 5_000) * K as u64)
+    ..Buffer::new((2 * BDP + 5_000) * FABRIC.k as u64)
 };
 
 pub const FLOW_SIZES: FlowSizeCdf<'static> = FlowSizeCdf::read(&[

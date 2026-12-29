@@ -6,10 +6,10 @@
 //! each switch on the way.
 //! simplified: packets that are held take no room in the buffer that the queues share
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
 use crate::model::host::{MessageHandler, Transport};
-use crate::model::packet::{Address, Ecn, Headers, Packet};
+use crate::model::packet::{Address, Ecn, Headers, Packet, SwitchId};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -153,7 +153,7 @@ pub struct ConWeave<H> {
     sending: Flows<Sending>,
     receiving: Flows<Receiving<H>>,
     /// by the ToR it leads to, until when a path is busy
-    busy: BTreeMap<(u32, u32), Time>,
+    busy: BTreeMap<(SwitchId, u32), Time>,
     counts: Counts,
 }
 
@@ -390,12 +390,11 @@ impl<H: Clone> Program<H> for ConWeave<H> {
     type Timer = FlowKey;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const PICKS_NEXT_HOPS: bool = true;
-    const FLOWS_BY_ENTROPY: bool = true;
+    const STAGES: Stages = Stages::Pipelines;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let here = asic.switch();
         let tag = packet.header.transport().and_then(|(_, tag)| *tag);
         match tag {

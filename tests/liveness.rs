@@ -9,12 +9,13 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::{
     bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
     draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000, ns2_xpass_f4e38bc as ns2_xpass,
-    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, ue_1_1, uet_htsim_65ea315 as htsim,
+    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, rfc_9438, ue_1_1,
+    uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
-use margay::model::tcp::{self, Algorithm, CongestionControl, Recovery, Tcp};
+use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
     Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
@@ -99,7 +100,7 @@ impl Case {
     where
         T: Transport<Header: Send, Timer: Send> + Clone + Send,
         T: Transport<Record: Copy + PartialEq + Debug + Send>,
-        S: Program<T::Header, Shim: Send, Message: Send, Timer: Send, Egress: Send> + Send,
+        S: Program<T::Header, Shim: Send, Message: Send, Timer: Send, PortState: Send> + Send,
         S: Program<T::Header, Input = Infallible, Record = Infallible>,
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
@@ -198,7 +199,7 @@ fn tcp_ends_every_flow() {
             ..linux_6_18::TCP
         };
         tcp("Reno", config, &linux_6_18::RENO);
-        let bare = tcp::Config::new(Duration::from_ms(1), None);
+        let bare = tcp::Config::new(Duration::from_ms(1));
         let small = tcp::Config {
             recovery,
             receive_window: Some(3),
@@ -207,13 +208,13 @@ fn tcp_ends_every_flow() {
             ..bare
         };
         tcp("a small window", small, &Algorithm::RENO);
-        let cubic = margay::model::presets::rfc_9438::CUBIC;
         let kept = tcp::Config {
             recovery,
-            persistent_connections: true,
+            persistent_connections: Some(IdleRestart::Rfc5681),
             ..linux_6_18::TCP_DCTCP
         };
-        tcp("CUBIC with DCTCP", kept, &cubic);
+        tcp("CUBIC with DCTCP", kept, &rfc_9438::CUBIC);
+        tcp("Linux's CUBIC with DCTCP", kept, &linux_6_18::CUBIC);
     }
     let probes = tcp::Config {
         max_rto: Duration::from_ms(1),
@@ -229,7 +230,7 @@ fn tcp_ends_every_flow() {
 fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
 where
     C: RateControl<Telemetry: Send> + Send,
-    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible, Egress: Send>,
+    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible, PortState: Send>,
     S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
 {
@@ -346,7 +347,7 @@ fn both_end_every_flow_in_one_buffer() {
                 let roce = Roce::new(config, roce::control::FixedRate(line));
                 let tcp = tcp::Config {
                     class: 1,
-                    ..tcp::Config::new(Duration::from_ms(1), None)
+                    ..tcp::Config::new(Duration::from_ms(1))
                 };
                 let tcp = Tcp::new(tcp, Algorithm::RENO);
                 Transports::new(roce, tcp, |flow| flow.id.is_multiple_of(3))

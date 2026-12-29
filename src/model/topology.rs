@@ -5,7 +5,8 @@ use super::FormatError;
 use super::app::Application;
 use super::directory::HostId;
 use super::host::{MessageHandler, Transport};
-use super::network::{Network, NetworkError, SwitchId};
+use super::network::{Network, NetworkError};
+use super::packet::SwitchId;
 use super::port::{Link, Queue, Speed};
 use super::program::Program;
 use crate::kernel::Duration;
@@ -28,6 +29,7 @@ pub struct Cable {
 
 /// of a path with the fewest cables
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Path {
     pub cables: u32,
     /// one way, for the first bit

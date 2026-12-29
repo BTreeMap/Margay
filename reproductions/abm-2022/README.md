@@ -1,6 +1,6 @@
 # ABM
 
-[ABM](https://doi.org/10.1145/3544216.3544252) (Addanki et al., SIGCOMM 2022) manages the shared buffer of a switch. The threshold of a queue is α times the free buffer, as with dynamic thresholds, divided by the number of congested queues of the same class and multiplied by the share of its link at which the queue drains. The paper compares ABM with dynamic thresholds (DT), flow-aware buffers (FAB) and complete sharing (CS) under web search traffic and incast. With 256 hosts in margay, ABM lowers the 99th percentile FCT of incast flows by 90% at 40% load and by 94% at 80% load. The paper reports 90% and 94%.
+[ABM](https://doi.org/10.1145/3544216.3544252) (Addanki et al., SIGCOMM 2022) manages the shared buffer of a switch. The threshold of a queue is α times the free buffer, as with dynamic thresholds, divided by the number of congested queues of the same class and multiplied by the share of its link at which the queue drains. The paper compares ABM with dynamic thresholds (DT), flow-aware buffers (FAB) and complete sharing (CS) under web search traffic and incast. With 256 hosts in margay, ABM lowers the 99th percentile FCT of incast flows by 90% at 40% load and by 93% at 80% load. The paper reports 90% and 94%.
 
 ## Setup
 
@@ -17,23 +17,23 @@ The authors' scripts have 64 hosts in 2 racks. The table shows FCT slowdowns for
 | Load | Buffer | Simulator | Incast flows, 99% | Flows up to 100 kB, 99% | Flows from 1 MB, median |
 | --- | --- | --- | --- | --- | --- |
 | 40% | DT | ns-3 | 115.8 | 9.6 | 1.62 |
-| | | margay | 105.5 to 119.3 | 8.9 to 11.5 | 1.46 to 1.64 |
+| | | margay | 105.6 to 113.5 | 8.5 to 11.6 | 1.61 to 1.77 |
 | | FAB | ns-3 | 117.7 | 9.7 | 1.62 |
-| | | margay | 105.7 to 116.1 | 9.0 to 10.9 | 1.46 to 1.63 |
+| | | margay | 106.4 to 112.4 | 8.7 to 11.5 | 1.62 to 1.77 |
 | | CS | ns-3 | 98.8 | 12.7 | 1.62 |
-| | | margay | 17.4 to 131.7 | 12.6 to 18.5 | 1.43 to 1.67 |
+| | | margay | 17.9 to 106.6 | 13.8 to 16.4 | 1.64 to 1.76 |
 | | ABM | ns-3 | 10.3 | 5.7 | 1.68 |
-| | | margay | 10.2 to 10.8 | 4.8 to 5.2 | 1.51 to 1.64 |
+| | | margay | 10.0 to 10.4 | 4.6 to 5.4 | 1.64 to 1.79 |
 | 80% | DT | ns-3 | 213.5 | 21.2 | 4.33 |
-| | | margay | 206.1 to 212.8 | 17.9 to 114.3 | 3.59 to 3.97 |
+| | | margay | 132.8 to 219.2 | 19.5 to 85.7 | 4.26 to 4.53 |
 | | FAB | ns-3 | 140.1 | 19.6 | 4.52 |
-| | | margay | 115.4 to 118.7 | 14.6 to 21.9 | 3.57 to 3.90 |
+| | | margay | 120.5 to 138.2 | 17.7 to 82.7 | 4.16 to 4.68 |
 | | CS | ns-3 | 148.1 | 21.7 | 4.55 |
-| | | margay | 133.0 to 188.4 | 18.4 to 19.9 | 3.65 to 3.89 |
+| | | margay | 127.5 to 135.1 | 18.0 to 22.9 | 4.22 to 4.65 |
 | | ABM | ns-3 | 10.1 | 5.8 | 4.78 |
-| | | margay | 10.0 to 10.2 | 3.9 to 4.5 | 3.91 to 4.29 |
+| | | margay | 10.1 to 10.5 | 4.1 to 5.7 | 4.23 to 4.64 |
 
-An incast flow that loses the end of its window waits for the RTO, and 10 ms is a slowdown of about 90. Under DT, FAB and CS more than 1% of the incast flows do, except for 1 seed of CS at 40% load. ABM admits the first RTT of every flow with a larger α and keeps the queues of the others short, so the 99th percentile stays near 9.4, the slowdown of the last of 32 answers on an idle link. At 20% load with arrivals over 3 s, the 99th percentile of incast flows is 103.2 in ns-3 and 101.9 to 103.6 in margay under DT, and 9.7 and 9.8 to 9.9 under ABM.
+An incast flow that loses the end of its window waits for the RTO, and 10 ms is a slowdown of about 90. Under DT, FAB and CS more than 1% of the incast flows do. ABM admits the first RTT of every flow with a larger α and keeps the queues of the others short, so the 99th percentile stays near 9.4, the slowdown of the last of 32 answers on an idle link. At 20% load with arrivals over 3 s, the 99th percentile of incast flows is 103.2 in ns-3 and 102.3 to 103.6 in margay under DT, and 9.7 and 9.8 to 10.0 under ABM.
 
 ## The paper's experiment
 
@@ -41,21 +41,21 @@ The table shows the 99th percentile of the FCT slowdown with 256 hosts in 8 rack
 
 | Flows | Load | DT | FAB | CS | ABM | Reduction | Paper |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Incast | 20% | 100.0 | 100.7 | 12.9 | 10.4 | 85% | 12.6% |
-| Incast | 40% | 112.6 | 114.7 | 103.1 | 10.5 | 90% | 90.1% |
-| Incast | 80% | 213.2 | 128.3 | 156.4 | 10.7 | 94% | 94% |
-| Up to 100 kB | 20% | 9.4 | 9.5 | 11.4 | 6.9 | 31% | 32% |
-| Up to 100 kB | 80% | 93.0 | 83.0 | 33.6 | 6.2 | 91% | 76% |
+| Incast | 20% | 34.5 | 99.8 | 12.7 | 10.4 | 79% | 12.6% |
+| Incast | 40% | 112.3 | 112.6 | 101.0 | 10.8 | 90% | 90.1% |
+| Incast | 80% | 195.7 | 134.5 | 153.3 | 10.8 | 93% | 94% |
+| Up to 100 kB | 20% | 9.4 | 9.5 | 11.3 | 6.9 | 31% | 32% |
+| Up to 100 kB | 80% | 47.1 | 29.5 | 33.6 | 6.7 | 82% | 76% |
 
-At 20% load about 1% of the incast flows under DT and FAB have a timeout, so the 99th percentile ranges from 21 to 102 between seeds, and the first row says little. The same holds for short flows at 80% load, where it ranges from 29 to 101. For short flows at 20% load the paper gives 30.7% against DT and FAB, 38.5% against CS and 28.9% against IB. margay has 27%, 27% and 39%.
+At 20% load about 1% of the incast flows under DT and FAB have a timeout, so the 99th percentile ranges from 12 to 102 between seeds, and the first row says little. For short flows at 80% load it ranges from 31 to 92 under DT. For short flows at 20% load the paper gives 30.7% against DT and FAB, 38.5% against CS and 28.9% against IB. margay has 26%, 27% and 39%.
 
 ## What counts as a congested queue
 
-The paper counts a queue as congested from 90% of its threshold on (Section 3.1). The authors' simulator counts every queue in proportion to its length, and in full from 28 kB on. The tables above use the simulator's rule. With the rule of the text (`buffer=abm`), the 99th percentile of short flows is 9.4 at 20% load and 13.7 at 80%, a reduction of 7% and 80%, and that of incast flows is 11.4 to 14.5. The paper's result for short flows at 20% load therefore needs the simulator's rule. The simulator also has α = 1,024 for the first RTT where the paper has 64, which makes no difference here.
+The paper counts a queue as congested from 90% of its threshold on (Section 3.1). The authors' simulator counts every queue in proportion to its length, and in full from 28 kB on. The tables above use the simulator's rule. With the rule of the text (`buffer=abm`), the 99th percentile of short flows is 9.4 at 20% load and 14.2 at 80%, a reduction of 7% and 61%, and that of incast flows is 11.2 to 14.1. The paper's result for short flows at 20% load therefore needs the simulator's rule. The simulator also has α = 1,024 for the first RTT where the paper has 64, which makes no difference here.
 
 ## Differences
 
-- Flows from 1 MB have a median from 12% lower to 3% higher in margay at 40% load, and 8% to 21% lower at 80% load. That is not traced.
+- Under ABM at 80% load the median for flows from 1 MB is 4.23 to 4.64 in margay and 4.78 in ns-3. Paths explain a part: on those that the flows take in ns-3, margay has 4.37 to 4.79. ns-3 with other hashes has 4.71 to 4.79.
 - We changed 2 settings of the released program, which has FQ-CoDel at the hosts, and 100 packets at each port below the shared buffer that the buffer management does not count. We use FIFO queues at the hosts and 1 packet. `AS_PUBLISHED=1` runs it as released, where the 99th percentile for incast flows is 108.6 under DT and 11.2 under ABM at 40% load.
 - In the released program the queues of a spine that lead to a leaf count in the buffer of that leaf. In margay every switch has a buffer of its own.
 - Not run: IB, DCTCP, TIMELY and PowerTCP under ABM, and other sizes of queries.

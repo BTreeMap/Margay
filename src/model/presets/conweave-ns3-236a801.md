@@ -4,7 +4,7 @@ The ns-3 of "Network Load Balancing with In-network Reordering Support for RDMA"
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `SHAPE` | 8 leaves, 8 spines, 16 hosts at a leaf | `leaf_spine_128_100G_OS2.txt` |
+| `FABRIC` | 8 leaves, 8 spines, 16 hosts at a leaf | `leaf_spine_128_100G_OS2.txt` |
 | `LINK` | 100 Gb/s, 1 µs | the same file |
 | `ROCE` | packets of 1,000 bytes and 48, ACKs of 60 ahead of data | `PACKET_PAYLOAD_SIZE`, and `AckHighPrio` in `network-load-balance.cc` |
 | `ROCE`, `nack_interval` and `rto` | 4 µs and 4 ms | `NACKGenerationInterval` and `L2Timeout` in `rdma-hw.cc` |

@@ -237,14 +237,11 @@ fn a_flow_drains_its_share_of_the_queue() {
 
     // a packet for each flag, and one an RTT
     let mut ack = |acknowledged, inc| {
-        bolt.on_ack(&Feedback {
-            now: left + base_rtt,
-            acknowledged,
-            next: 40 * 1_250,
-            marked: false,
-            rtt: base_rtt,
-            telemetry: &Header { inc, ..INC },
-        });
+        let telemetry = Header { inc, ..INC };
+        let mut feedback = Feedback::new(left + base_rtt, &telemetry);
+        (feedback.acknowledged, feedback.next) = (acknowledged, 40 * 1_250);
+        feedback.rtt = base_rtt;
+        bolt.on_ack(&feedback);
         packets(&bolt)
     };
     assert_eq!(ack(1_250, false), 37);

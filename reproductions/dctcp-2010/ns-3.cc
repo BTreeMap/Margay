@@ -12,6 +12,7 @@
 //   --flows=N --time=SECONDS  no tracing: the wall time of SECONDS of simulated time
 // --prr=0 cuts a window at once and holds it for a round trip. ns-3's default brings it
 // down over that round trip.
+// --tcp=reno or --tcp=cubic answers a mark as a loss (RFC 3168), in place of DCTCP.
 
 #include "ns3/applications-module.h"
 #include "ns3/core-module.h"
@@ -97,6 +98,7 @@ main(int argc, char* argv[])
     uint32_t buffer = 1 << 20;
     bool sack = true;
     bool prr = true;
+    std::string tcp = "dctcp";
     CommandLine cmd(__FILE__);
     cmd.AddValue("flows", "long flows through the one link", flows);
     cmd.AddValue("acks", "packets a receiver takes before it acknowledges", acks);
@@ -104,9 +106,15 @@ main(int argc, char* argv[])
     cmd.AddValue("buffer", "bytes a sender holds for the application", buffer);
     cmd.AddValue("sack", "selective acknowledgements, as ns-3 has them by default", sack);
     cmd.AddValue("prr", "proportional rate reduction, the default; 0 cuts the window at once", prr);
+    cmd.AddValue("tcp", "dctcp, or reno or cubic with the ECN of RFC 3168", tcp);
     cmd.Parse(argc, argv);
 
-    Config::SetDefault("ns3::TcpL4Protocol::SocketType", StringValue("ns3::TcpDctcp"));
+    const char* type = tcp == "reno" ? "ns3::TcpLinuxReno" : tcp == "cubic" ? "ns3::TcpCubic" : "ns3::TcpDctcp";
+    Config::SetDefault("ns3::TcpL4Protocol::SocketType", StringValue(type));
+    if (tcp != "dctcp")
+    {
+        Config::SetDefault("ns3::TcpSocketBase::UseEcn", StringValue("On"));
+    }
     Config::SetDefault("ns3::TcpSocket::SegmentSize", UintegerValue(1460));
     Config::SetDefault("ns3::TcpSocket::InitialCwnd", UintegerValue(2));
     Config::SetDefault("ns3::TcpSocket::DelAckCount", UintegerValue(acks));

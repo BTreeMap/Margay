@@ -10,14 +10,14 @@ Both simulate the authors' leaf-spine fabric: 128 hosts at 100 Gb/s, 8 leaves, 8
 
 | Metric | IRN, ns-3 | margay | RoCEv2 with PFC, ns-3 | margay |
 | --- | --- | --- | --- | --- |
-| Mean FCT, µs | 309 to 345 | 314 to 358 | 366 to 395 | 367 to 390 |
-| Mean slowdown | 1.93 to 2.13 | 2.05 to 2.34 | 3.71 to 3.84 | 3.74 to 3.84 |
-| Median slowdown | 1.55 to 1.60 | 1.56 to 1.62 | 2.04 to 2.16 | 2.11 to 2.24 |
-| 99th percentile slowdown | 6.6 to 8.3 | 8.3 to 12.4 | 21.1 to 22.2 | 19.3 to 21.0 |
-| Retransmissions | 4,040 to 5,896 | 5,263 to 6,275 | 0 to 11,762 | 0 |
-| Timeouts | 42 to 58 | 54 to 78 | 0 | 0 |
+| Mean FCT, µs | 309 to 345 | 313 to 359 | 366 to 395 | 368 to 390 |
+| Mean slowdown | 1.93 to 2.13 | 2.06 to 2.17 | 3.71 to 3.84 | 3.74 to 3.84 |
+| Median slowdown | 1.55 to 1.60 | 1.58 to 1.61 | 2.04 to 2.16 | 2.12 to 2.24 |
+| 99th percentile slowdown | 6.6 to 8.3 | 7.8 to 10.9 | 21.1 to 22.2 | 19.6 to 20.5 |
+| Retransmissions | 4,040 to 5,896 | 5,427 to 7,437 | 0 to 11,762 | 0 |
+| Timeouts | 42 to 58 | 52 to 73 | 0 | 0 |
 
-Between 65% and 75% of the flows have an FCT within 5% of that in ns-3. margay loses more packets because it gives a spine the buffer of a leaf, 847 kB after what is set aside, where a spine in ns-3 has 981 kB.
+Between 65% and 77% of the flows have an FCT within 5% of that in ns-3. margay loses more packets because it gives a spine the buffer of a leaf, 847 kB after what is set aside, where a spine in ns-3 has 981 kB.
 
 The patch changes 2 rules of the simulator:
 
@@ -32,14 +32,14 @@ Section 4.1 of the paper gives a fat tree of 54 hosts with 40 Gb/s links, 2 µs 
 | --- | --- | --- | --- | --- | --- | --- |
 | 30% | 1.85 | 1.69 to 1.72 | 0.2 ms | 0.18 to 0.19 ms | 2.4 ms | 1.8 to 1.9 ms |
 | 50% | 3.38 | 2.83 to 2.96 | 0.3 ms | 0.31 to 0.33 ms | 4.6 ms | 3.4 to 3.6 ms |
-| 70% | 8.24 | 5.88 to 6.44 | 0.9 ms | 0.68 to 0.78 ms | 15.3 ms | 8.3 to 9.9 ms |
-| 90% | 14.03 | 15.55 to 16.66 | 1.9 ms | 2.37 to 2.57 ms | 33.4 ms | 31.4 to 34.5 ms |
+| 70% | 8.24 | 5.90 to 6.43 | 0.9 ms | 0.69 to 0.78 ms | 15.3 ms | 8.3 to 9.8 ms |
+| 90% | 14.03 | 15.60 to 16.65 | 1.9 ms | 2.37 to 2.57 ms | 33.4 ms | 31.2 to 34.5 ms |
 
-The paper's main result is that IRN without PFC beats RoCEv2 with PFC. At 70% load it is 2.8x to 3.7x better in the 3 metrics, and in margay 2.8x to 4.1x. Over all loads the mean slowdown of RoCEv2 is 1.8x to 3.3x that of IRN.
+The paper's main result is that IRN without PFC beats RoCEv2 with PFC. At 70% load it is 2.8x to 3.7x better in the 3 metrics, and in margay 2.7x to 3.7x. Over all loads the mean slowdown of RoCEv2 is 1.9x to 3.3x that of IRN.
 
 - The paper's switches buffer at the input and serve inputs in turn. margay's have one buffer that all queues share, and serve a queue in order of arrival.
-- The FCT of RoCEv2 with PFC at 70% load grows with the length of the run: pauses spread, and the fabric carries less than is offered. After 20 ms its mean slowdown is 11, after 200 ms 24. That of IRN goes from 4.6 to 6.4.
-- The paper loses 8.5% of the packets at 70% load, and margay 3.2% to 4.0%.
+- The FCT of RoCEv2 with PFC at 70% load grows with the length of the run: pauses spread, and the fabric carries less than is offered. After 20 ms its mean slowdown is 11, after 200 ms 23. That of IRN goes from 4.5 to 6.4.
+- The paper loses 8.5% of the packets at 70% load, and margay 3.3% to 4.0%.
 
 ## How to run
 

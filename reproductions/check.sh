@@ -17,8 +17,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export root
 expected=$root/reproductions/expected.txt
 cd "$root"
-cargo build --release --locked --features mimalloc --examples
-PATH=$(cd "${CARGO_TARGET_DIR:-target}/release/examples" && pwd):$PATH
+cargo build --profile checked --locked --features mimalloc --examples
+PATH=$(cd "${CARGO_TARGET_DIR:-target}/checked/examples" && pwd):$PATH
 
 run() { sh -ec "$1" </dev/null; }
 # tried on a failure that is not the last of its command
