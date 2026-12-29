@@ -5,7 +5,7 @@ use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::inbox::{Inbox, Item, Items, Order};
+use super::inbox::{Inbox, Item, Order};
 use super::inputs::{Inputs, instant, own_parts};
 use super::node::{At, Node, NodeId, Outbox, OutboxOf, Part};
 use super::time::Time;
@@ -125,7 +125,8 @@ impl<N: Node> Sequential<N> {
         if let Some(queue) = &mut out.queue {
             queue.take(time, part, items);
         }
-        let given = (Items::new(time, items, &mut []), u32::MAX);
+        // in order, as from one edge
+        let given = (time, items, 1);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
         let (this, times) = (parts[at], (time, time));

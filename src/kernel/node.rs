@@ -69,7 +69,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Body, <N as Nod
 pub struct Outbox<M, B, R> {
     pub bodies: Store<B>,
     /// no message that leaves before this is one of the visit. `u64::MAX` once a rule is broken
-    from: u64,
+    pub(super) from: u64,
     pub(super) edges: Edges,
     /// what is to come, of `Parallel`, and of `Sequential`
     pub(super) cells: Cells<M, B>,
@@ -81,7 +81,7 @@ pub struct Outbox<M, B, R> {
     pub(super) last: u64,
     pub(super) events: u64,
     /// what is being visited, and the first time that it has not run to before
-    at: At,
+    pub(super) at: At,
     began: u64,
 }
 
@@ -142,7 +142,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         body: Option<Slot>,
     ) {
         let times = (now.as_ps(), arrival.as_ps());
-        if times.0 >= self.from
+        if self.allows(times.0)
             && let Some(edge) = self.edges.again(&self.at, edge, times)
             && let Some(list) = self.cells.list(edge.slot)
         {
@@ -159,9 +159,15 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.send_first((now, arrival), edge, message, body);
     }
 
+    /// whether what the node does at `now` counts
+    #[inline(always)]
+    pub(super) fn allows(&self, now: u64) -> bool {
+        now >= self.from
+    }
+
     /// a message that does not go where the last one over its edge went, or not at all
     #[inline(never)]
-    fn send_first(
+    pub(super) fn send_first(
         &mut self,
         (now, arrival): (Time, Time),
         edge: OutEdge,
@@ -169,7 +175,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         body: Option<Slot>,
     ) {
         let times = (now.as_ps(), arrival.as_ps());
-        if times.0 < self.from {
+        if !self.allows(times.0) {
             return self.refuse(times, edge);
         }
         let edge = match self.edges.send(&self.at, edge, times) {

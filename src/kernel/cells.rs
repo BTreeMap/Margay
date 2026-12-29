@@ -102,6 +102,14 @@ impl<T> Free<T> {
         *items = more;
     }
 
+    /// moves `items` to where `more` fit in as well
+    #[inline(never)]
+    fn widen_for(&mut self, items: &mut Vec<T>, more: usize) {
+        let mut to = self.take(bits(items.len() + more));
+        to.append(items);
+        self.give(std::mem::replace(items, to));
+    }
+
     #[inline(always)]
     fn give(&mut self, mut items: Vec<T>) {
         let size = items.capacity().checked_ilog2();
@@ -134,9 +142,8 @@ pub(super) struct Visit<M> {
     pub(super) times: (u64, u64),
     /// that of its messages
     pub(super) base: u64,
-    /// all messages of these times, those that other threads sent apart
+    /// all messages of these times
     pub(super) items: Vec<Item<M>>,
-    pub(super) others: Vec<Vec<Item<M>>>,
 }
 
 /// where a message goes: a pass and its slot, which is a place in `Cells::lists`, with the base of
@@ -191,8 +198,6 @@ pub(super) struct Cells<M, B> {
     begun: u64,
     free: Free<Item<M>>,
     free_bodies: Free<B>,
-    /// memory for `Visit::others`
-    others: Vec<Vec<Item<M>>>,
     /// each for the first pass in which its own is among those kept
     far: Wheel<(u32, Delivery<M>)>,
     /// what a run left in passes that the next cannot go back to
@@ -235,7 +240,6 @@ impl<M, B> Cells<M, B> {
             begun: 0,
             free: Free::new(ahead.len().max(64)),
             free_bodies: Free::new(ahead.len().max(64)),
-            others: Vec::new(),
             calendar,
             far: Wheel::default(),
             left: Vec::new(),
@@ -266,6 +270,19 @@ impl<M: Copy, B> Cells<M, B> {
     pub(super) fn list(&mut self, slot: u32) -> Option<&mut Vec<Item<M>>> {
         let list = self.lists.get_mut(slot as usize);
         list.filter(|list| list.len() < list.capacity())
+    }
+
+    /// the messages of a slot that has any, with memory for `more`
+    #[inline(always)]
+    pub(super) fn list_for(&mut self, slot: u32, more: usize) -> Option<&mut Vec<Item<M>>> {
+        let list = self.lists.get_mut(slot as usize)?;
+        if list.is_empty() {
+            return None;
+        }
+        if list.capacity() - list.len() < more {
+            self.free.widen_for(list, more);
+        }
+        Some(list)
     }
 
     /// where a message for this pass and slot of a part is written
@@ -346,28 +363,28 @@ impl<M: Copy, B> Cells<M, B> {
         }
     }
 
-    /// adds what other threads have for a part to `others`
+    /// puts what other threads have for a part with what the thread itself has, after that: if
+    /// some came over the same edge, that was in a run before
     #[inline(never)]
-    fn unpack(&mut self, place: u32, store: &mut Store<B>) {
-        let mut next = std::mem::replace(&mut self.cells[place as usize].handed, NOTHING);
+    fn join(&mut self, place: u32, store: &mut Store<B>) {
+        let cell = &mut self.cells[place as usize];
+        let list = cell.list(self.now.pass);
+        let mut own = std::mem::take(&mut self.lists[list]);
+        let mut next = std::mem::replace(&mut cell.handed, NOTHING);
         while next != NOTHING {
             let (mut items, mut bodies);
             ((items, bodies), next) = std::mem::take(&mut self.handed[next as usize]);
             store.unpack(items.iter_mut(), &mut bodies);
             self.free_bodies.give(bodies);
-            self.others.push(items);
-        }
-    }
-
-    /// puts it with what the thread itself has, after that: if some came over the same edge, that
-    /// was in a run before
-    fn join(&mut self, place: u32, store: &mut Store<B>) {
-        self.unpack(place, store);
-        let own = self.cells[place as usize].list(self.now.pass);
-        for mut items in self.others.drain(..) {
-            self.lists[own].append(&mut items);
+            if own.is_empty() {
+                std::mem::swap(&mut own, &mut items);
+            } else if own.len() + items.len() > own.capacity() {
+                self.free.widen_for(&mut own, items.len());
+            }
+            own.append(&mut items);
             self.free.give(items);
         }
+        self.lists[list] = own;
     }
 
     /// goes on to `pass`. there is nothing to do in the passes before it
@@ -403,11 +420,7 @@ impl<M: Copy, B> Cells<M, B> {
         store: &mut Store<B>,
     ) -> Option<Visit<M>> {
         if self.cells[place as usize].handed != NOTHING {
-            // a run that ends within the pass leaves some of them
-            match until < self.now.end {
-                true => self.join(place, store),
-                false => self.unpack(place, store),
-            }
+            self.join(place, store);
         }
         let (pass, cell) = (self.now.pass, &mut self.cells[place as usize]);
         let (from, last) = self.now.window(cell.lag);
@@ -418,7 +431,7 @@ impl<M: Copy, B> Cells<M, B> {
         let is_due = |item: &Item<M>| item.time(from) <= until;
         let gets_any = match until < last {
             true => kept.iter().any(is_due),
-            false => !kept.is_empty() || !self.others.is_empty(),
+            false => !kept.is_empty(),
         };
         if cell.next > last.min(until) && !gets_any {
             if !kept.is_empty() {
@@ -441,7 +454,6 @@ impl<M: Copy, B> Cells<M, B> {
             times: (from.max(self.begun), last.min(until)),
             base: from,
             items,
-            others: std::mem::take(&mut self.others),
         })
     }
 
@@ -457,21 +469,10 @@ impl<M: Copy, B> Cells<M, B> {
         self.free.give(items);
     }
 
-    /// ends it. `next`: when the part has something to do if no message comes. `items`, `others`:
-    /// from `open`, for their memory
+    /// ends it. `next`: when the part has something to do if no message comes. `items`: from
+    /// `open`, for their memory
     #[inline(always)]
-    pub(super) fn close(
-        &mut self,
-        place: u32,
-        next: u64,
-        items: Vec<Item<M>>,
-        mut others: Vec<Vec<Item<M>>>,
-    ) {
-        if !others.is_empty() {
-            others.drain(..).for_each(|items| self.free.give(items));
-        }
-        // it was empty since `open`
-        std::mem::forget(std::mem::replace(&mut self.others, others));
+    pub(super) fn close(&mut self, place: u32, next: u64, items: Vec<Item<M>>) {
         let cell = &mut self.cells[place as usize];
         if !items.is_empty() {
             cell.size = bits(items.len());

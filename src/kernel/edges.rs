@@ -14,9 +14,9 @@ pub(super) struct Edges {
 
 #[derive(Clone, Copy)]
 pub(super) struct EdgeState {
-    minimum: u64,
+    pub(super) minimum: u64,
     /// arrival of the last message
-    last: u64,
+    pub(super) last: u64,
     /// where the next message goes if it arrives before `until`: to where the last one went, with
     /// the same base
     pub(super) until: u64,
@@ -75,6 +75,13 @@ impl Edges {
         }
         edge.last = time;
         Some(edge)
+    }
+
+    /// an edge of the part `at`, if the last message over it went where the next one may go
+    #[inline(always)]
+    pub(super) fn open(&mut self, at: &At, number: OutEdge) -> Option<&mut EdgeState> {
+        let edge = (self.edges).get_mut(at.edges as usize + number.0 as usize)?;
+        (edge.from == at.place && edge.last < edge.until).then_some(edge)
     }
 
     /// checks a message from the part `at` that leaves and arrives at these times

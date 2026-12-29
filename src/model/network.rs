@@ -8,7 +8,9 @@ use super::directory::{Directory, HostId};
 use super::host::{HostNode, MessageHandler, Transport};
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL};
-use super::port::{Link, Outage, Port, Queue, QueueDiscipline, Speed, WhileDown};
+use super::port::{
+    Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown,
+};
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
@@ -1209,6 +1211,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
         // by switch: what `Multipath::RoundRobin` begins with for the packets of each link
         let mut turns: Vec<Vec<u16>> = vec![Vec::new(); self.switches.len()];
+        let mut profiles = Profiles::default();
         // per switch and then per host
         let mut ports: Vec<Vec<Port>> = Vec::new();
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
@@ -1284,13 +1287,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 let (from, minimum) = ((switch, number), link.delay + least);
                 edges.push((near, Way { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
-                let port = Port::new(number, link, queues, random);
-                let port = match (far, head) {
-                    (_, Some(bytes)) => port.cut_through(bytes),
-                    (End::Host(_), _) => port.facing_host(),
-                    _ => port,
+                let profile = Profile::new(link, queues);
+                let profile = match (far, head) {
+                    (_, Some(bytes)) => profile.cut_through(bytes),
+                    (End::Host(_), _) => profile.facing_host(),
+                    _ => profile,
                 };
-                ports[unit].push(port);
+                ports[unit].push(Port::new(number, profiles.of(profile), random));
             }
         }
 

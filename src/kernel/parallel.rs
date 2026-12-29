@@ -10,7 +10,7 @@ use super::cells::{Cells, Mail, NEVER, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
-use super::inbox::{Inbox, Items, Order as InOrder};
+use super::inbox::{Inbox, Order as InOrder};
 use super::inputs::{Inputs, instant, own_parts};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
@@ -549,9 +549,8 @@ impl<N: Node> Crew<N> {
             times: (from, limit),
             base,
             mut items,
-            mut others,
         } = visit;
-        let given = (Items::new(base, &mut items, &mut others), seat.fan_in);
+        let given = (base, &mut items, seat.fan_in);
         let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
@@ -572,7 +571,7 @@ impl<N: Node> Crew<N> {
         if seat.input <= limit {
             seat.input = seat.inputs.front().map_or(NEVER, |(time, _)| *time);
         }
-        (out.cells).close(place, next.min(seat.input), items, others);
+        out.cells.close(place, next.min(seat.input), items);
     }
 
     /// adds what this thread found in the passes before `pass`, and the first that it has

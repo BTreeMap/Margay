@@ -451,7 +451,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
                 let at = &mut calls.below.link.ports[port];
                 at.port.pause(now, class, paused, calls.below.out);
                 if at.notify != Notify::Never {
-                    at.port.arm(now, calls.below.out);
+                    at.port.call_back(now, calls.below.out);
                 }
                 (calls.transport).pause_changed(port, class, &mut calls.below);
             }
@@ -591,7 +591,7 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
     fn notify(&mut self, port: u32, when: Notify) {
         let at = &mut self.link.ports[port];
         at.notify = when;
-        at.port.arm(self.now, self.out);
+        at.port.call_back(self.now, self.out);
     }
 
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
@@ -604,7 +604,7 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
                 return;
             }
             // the last packet may have started just now
-            if at.port.arm(self.now, self.out) {
+            if at.port.call_back(self.now, self.out) {
                 return;
             }
         }

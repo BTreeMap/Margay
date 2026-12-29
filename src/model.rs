@@ -72,7 +72,7 @@ pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
-use crate::kernel::{Effects, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
+use crate::kernel::{Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
 use program::HeadersOf;
 use std::convert::Infallible;
 
@@ -151,9 +151,18 @@ trait Wire {
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
     fn free(&mut self, headers: Slot);
+    /// `departs`, or `waits` and `leaves`, do something
+    const DEPARTS: bool = false;
+    const SHARES: bool = false;
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
     fn departs(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
+    /// in `Port::sweep`, a packet of `class` that came in over an edge waits now, and one leaves
+    /// a queue: bytes in all queues of the port before and after
+    #[inline(always)]
+    fn waits(&mut self, _: (Time, InEdge), _class: u8, _queued: (u64, u64)) {}
+    #[inline(always)]
+    fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }
 
 /// a timer of a node that has ports
