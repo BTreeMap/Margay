@@ -16,10 +16,9 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. ECN of RFC 3168 for Reno and CUBIC, before 0.1.0.
-2. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-3. CSIG's delay signal, and a sender that reacts to CSIG.
-4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+2. CSIG's delay signal, and a sender that reacts to CSIG.
+3. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 

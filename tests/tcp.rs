@@ -4,16 +4,16 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::presets::{bbr_2016, dctcp_2010};
+use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
-    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, Increase, Pacing, Rank,
-    Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Increase, Pacing,
+    Rank, Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
-    Device, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, Queue, Rate, Record, Speed,
-    SwitchId, WhileDown,
+    Device, Ecn, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, Queue, Rate, Record,
+    Speed, SwitchId, WhileDown,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -27,8 +27,8 @@ const ACK: Duration = Duration::from_ps(800 * 40);
 const MIN_RTO: Duration = Duration::from_ms(10);
 
 /// the paper's DCTCP, with a window that shrinks as `shrink` says and keeps `least` segments
-fn sender(shrink: Reduction, least: u32) -> Option<Dctcp> {
-    Some(Dctcp {
+fn sender(shrink: Reduction, least: u32) -> EcnMode {
+    EcnMode::Dctcp(Dctcp {
         reduction: shrink,
         min_cwnd: least,
         ..dctcp_2010::DCTCP
@@ -85,6 +85,15 @@ struct Dumbbell {
 }
 
 fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -> Dumbbell {
+    dumbbell_of((config, growth(config)), fast, bottleneck, delay)
+}
+
+fn dumbbell_of(
+    (config, algorithm): (Config, Algorithm),
+    fast: Link,
+    bottleneck: &[Queue],
+    delay: Duration,
+) -> Dumbbell {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let slow = link(BYTE, delay);
@@ -92,7 +101,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
         switch,
         slow,
         (bottleneck, &ROOMY),
-        Tcp::new(config, growth(config)),
+        Tcp::new(config, algorithm),
         (),
     );
     let senders = (0..40).map(|_| {
@@ -100,7 +109,7 @@ fn dumbbell(config: Config, fast: Link, bottleneck: &[Queue], delay: Duration) -
             switch,
             fast,
             (&ROOMY, &ROOMY),
-            Tcp::new(config, growth(config)),
+            Tcp::new(config, algorithm),
             (),
         );
         host.unwrap()
@@ -173,7 +182,7 @@ fn a_window_doubles_every_round_trip() {
     let delay = Duration::from_us(5);
     // a packet out and its acknowledgement back, with nothing in the way
     let trip = DATA * 2 + ACK * 2 + delay * 4;
-    let config = Config::new(MIN_RTO, None);
+    let config = Config::new(MIN_RTO);
     // two segments fit the first window: the second follows the first
     let mut two = dumbbell(config, link(BYTE, delay), &ROOMY, delay);
     two.flow(0, Duration::ZERO, 2 * 1_460);
@@ -200,7 +209,7 @@ fn a_burst_limit_holds_a_large_window_back() {
     let config = Config {
         initial_window: 10,
         max_burst: Some(2),
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, link(BYTE, delay), &ROOMY, delay);
     network.flow(0, Duration::ZERO, 14 * 1_460);
@@ -218,7 +227,8 @@ fn an_echo_on_a_duplicate_ack_counts() {
     };
     let config = Config {
         initial_window: 10,
-        ..Config::new(MIN_RTO, sender(Reduction::Cwr, 1))
+        ecn: sender(Reduction::Cwr, 1),
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(100, Some(1)), delay);
     network.flow(0, Duration::ZERO, 10 * 1_460);
@@ -239,7 +249,7 @@ fn three_repeats_repair_a_loss_without_waiting() {
     // window doubles until the queue overflows
     let delay = Duration::from_us(5);
     let fast = link(Duration::from_ps(80), delay);
-    let mut network = dumbbell(Config::new(MIN_RTO, None), fast, &queue(20, None), delay);
+    let mut network = dumbbell(Config::new(MIN_RTO), fast, &queue(20, None), delay);
     network.flow(0, Duration::ZERO, 3_000 * 1_460);
     let (trace, dropped, _) = network.finish();
     let [(again, waits, took)] = done(&trace)[..] else {
@@ -265,7 +275,7 @@ fn a_lost_tail_waits_for_the_rto() {
     let fast = link(Duration::from_ps(80), delay);
     let config = Config {
         initial_window: 12,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(4, None), delay);
     network.flow(0, Duration::ZERO, 12 * 1_460);
@@ -282,7 +292,7 @@ fn a_lost_tail_waits_for_the_rto() {
 }
 
 /// what the bottleneck's queue did from 20 ms to 60 ms, in packets, with `flows`
-/// long DCTCP flows over a round trip of 100 us
+/// long flows over a round trip of 100 us
 struct Seen {
     most: u64,
     /// the 1st and the 99th percentile
@@ -300,9 +310,18 @@ fn a_tenth_of_a_millisecond() -> Duration {
 }
 
 fn dctcp(flows: u32, shrink: Reduction, least: u32) -> Seen {
+    marked(flows, sender(shrink, least), Algorithm::RENO, BYTE)
+}
+
+/// `byte`: of the links from the senders
+fn marked(flows: u32, ecn: EcnMode, algorithm: Algorithm, byte: Duration) -> Seen {
     let delay = a_tenth_of_a_millisecond();
-    let config = Config::new(MIN_RTO, sender(shrink, least));
-    let mut network = dumbbell(config, link(BYTE, delay), &queue(1_000, Some(40)), delay);
+    let config = Config {
+        ecn,
+        ..Config::new(MIN_RTO)
+    };
+    let (fast, queue) = (link(byte, delay), queue(1_000, Some(40)));
+    let mut network = dumbbell_of((config, algorithm), fast, &queue, delay);
     for flow in 0..flows {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
     }
@@ -363,12 +382,224 @@ fn the_queue_of_dctcp_follows_its_analysis() {
     }
 }
 
+/// a flow whose queue marks from K packets on has the 83 packets of the pipe and K in flight then.
+/// Reno halves that, grows by a segment per round trip, and does it again after as many. CUBIC
+/// keeps 0.7 of it, or 0.85 of its plateau as it comes to this from below (RFC 9438, 4.6 and 4.7)
+#[test]
+fn a_mark_is_answered_as_a_loss() {
+    let full = 100e-6 * 10e9 / (8.0 * PACKET as f64) + 41.0;
+    // with PRR the queue is above K for a moment after CWR, and the next window shrinks as well
+    for shrink in [Reduction::Immediate, Reduction::Cwr] {
+        let ecn = EcnMode::Classic(shrink);
+        // from a link as fast as the one behind the switch nothing would queue there
+        let byte = Duration::from_ps(80);
+        let reno = marked(1, ecn, Algorithm::RENO, byte);
+        let least = reno.least as f64 / 1_460.0;
+        assert_eq!((reno.dropped, reno.most.abs_diff(41) <= 1), (0, true));
+        assert!(
+            (least / (full / 2.0) - 1.0).abs() < 0.02,
+            "{shrink:?} {least}"
+        );
+        // six in 40 ms, and none ends with them
+        let period = reno.period / (full / 2.0);
+        assert!((period - 1.0).abs() < 0.17, "{shrink:?} {period}");
+        let cubic = marked(1, ecn, rfc_9438::CUBIC, byte);
+        let least = cubic.least as f64 / 1_460.0;
+        assert_eq!(cubic.dropped, 0);
+        assert!(
+            (least / (full * 0.7) - 1.0).abs() < 0.03,
+            "{shrink:?} {least}"
+        );
+    }
+}
+
+/// what a switch has seen of one flow: each segment by its number, with its ECN field as it came
+/// and CWR, and each ACK by the segments it acknowledges, with ECE
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wire {
+    Segment(u64, Ecn, bool),
+    Ack(u64, bool),
+}
+
+/// marks some segments and drops others as they come for the first time, and the first `deaf` ACKs
+/// with ECE
+#[derive(Clone)]
+struct Meddler {
+    marks: &'static [u64],
+    drops: &'static [u64],
+    deaf: u32,
+    next: u64,
+}
+
+impl Program<Segment> for Meddler {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Wire;
+    type PortState = ();
+
+    fn ingress<X: Asic<Segment, Self>>(
+        &mut self,
+        _: u32,
+        mut packet: PacketOf<Segment, Self>,
+        asic: &mut X,
+    ) {
+        let ecn = packet.ecn;
+        let Some((header, ())) = packet.header.transport() else {
+            return;
+        };
+        let (seen, drops) = match *header {
+            Segment::Data { seq, cwr, .. } => {
+                let number = seq / 1_460;
+                let first = number >= self.next;
+                self.next = self.next.max(number + 1);
+                if first && self.marks.contains(&number) {
+                    packet.ecn = Ecn::Ce;
+                }
+                let drops = first && self.drops.contains(&number);
+                (Wire::Segment(number, ecn, cwr), drops)
+            }
+            Segment::Ack { ack, ece, .. } => {
+                let drops = ece && self.deaf > 0;
+                self.deaf -= u32::from(drops);
+                (Wire::Ack(ack / 1_460, ece), drops)
+            }
+            _ => return,
+        };
+        asic.record(|| seen);
+        match drops {
+            true => asic.drop(packet),
+            false => asic.forward(packet),
+        }
+    }
+}
+
+/// a flow of 40 segments with a first window of 10. what the switch saw, and each reduction
+fn meddled(ecn: EcnMode, recovery: Recovery, meddler: Meddler) -> (Vec<Wire>, Vec<(Cause, u64)>) {
+    let mut network = Network::with_program(1, meddler);
+    let switch = network.switch(Duration::ZERO);
+    let config = Config {
+        initial_window: 10,
+        ecn,
+        recovery,
+        ..Config::new(MIN_RTO)
+    };
+    for _ in 0..2 {
+        let there = link(BYTE, Duration::from_us(5));
+        let tcp = Tcp::new(config, Algorithm::RENO);
+        (network.host(switch, there, (&ROOMY, &ROOMY), tcp, ())).unwrap();
+    }
+    let flow = Flow {
+        dst: HostId(1),
+        id: 0,
+        size: 40 * 1_460,
+    };
+    network.start(Time::ZERO, HostId(0), flow).unwrap();
+    let mut trace = Vec::new();
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    run.run(Time::MAX, &mut trace).unwrap();
+    let (mut seen, mut cuts) = (Vec::new(), Vec::new());
+    for (_, _, record) in trace {
+        match record {
+            Record::Program(wire) => seen.push(wire),
+            Record::Transport(tcp::Record::CwndReduced { cause, cwnd, .. }) => {
+                cuts.push((cause, cwnd / 1_460));
+            }
+            _ => {}
+        }
+    }
+    (seen, cuts)
+}
+
+const QUIET: Meddler = Meddler {
+    marks: &[],
+    drops: &[],
+    deaf: 0,
+    next: 0,
+};
+
+/// segment 4 is marked, and the first 2 ACKs that say so are lost. all that follow say it as well,
+/// until the first new segment after the reduction, which has CWR. DCTCP says it once, so its
+/// sender never hears of the mark
+#[test]
+fn an_echo_lasts_until_the_sender_has_answered() {
+    let meddler = Meddler {
+        marks: &[4],
+        deaf: 2,
+        ..QUIET
+    };
+    for (recovery, shrink) in [
+        (Recovery::NewReno, Reduction::Immediate),
+        (Recovery::NewReno, Reduction::Cwr),
+        (Recovery::Rack, Reduction::Cwr),
+        (Recovery::Rack, Reduction::Prr),
+    ] {
+        let classic = EcnMode::Classic(shrink);
+        let (seen, cuts) = meddled(classic, recovery, meddler.clone());
+        let [(Cause::Ecn, _)] = cuts[..] else {
+            panic!("{cuts:?}");
+        };
+        let with_cwr = |wire: &Wire| match wire {
+            Wire::Segment(number, _, true) => Some(*number),
+            _ => None,
+        };
+        let cwr: Vec<u64> = seen.iter().filter_map(with_cwr).collect();
+        assert_eq!(cwr.len(), 1, "{seen:?}");
+        for wire in &seen {
+            if let Wire::Ack(ack, ece) = wire {
+                assert_eq!(*ece, *ack > 4 && *ack <= cwr[0], "{wire:?} {cwr:?}");
+            }
+        }
+        let dctcp = sender(Reduction::Cwr, 1);
+        let once = Meddler {
+            deaf: 1,
+            ..meddler.clone()
+        };
+        assert_eq!(meddled(dctcp, recovery, once).1, []);
+    }
+}
+
+/// a window of data that has a mark and a loss shrinks once. the segment that is sent again is not
+/// ECN-capable, and all others are
+#[test]
+fn a_loss_after_a_mark_is_no_second_reason() {
+    let meddler = Meddler {
+        marks: &[4],
+        drops: &[7],
+        ..QUIET
+    };
+    for recovery in [Recovery::NewReno, Recovery::Rack] {
+        let classic = EcnMode::Classic(Reduction::Cwr);
+        let (seen, cuts) = meddled(classic, recovery, meddler.clone());
+        let [(Cause::Ecn, marked), (_, lost)] = cuts[..] else {
+            panic!("{recovery:?} {cuts:?}");
+        };
+        assert_eq!(marked, lost);
+        for wire in &seen {
+            if let Wire::Segment(number, ecn, _) = wire {
+                let again = seen
+                    .iter()
+                    .filter(|other| matches!(other, Wire::Segment(n, ..) if n == number))
+                    .count()
+                    > 1;
+                assert!(*ecn == Ecn::Ect || again && *ecn == Ecn::NotEct, "{wire:?}");
+            }
+        }
+        let again = |wire: &&Wire| matches!(wire, Wire::Segment(7, Ecn::NotEct, _));
+        assert_eq!(seen.iter().filter(again).count(), 1);
+    }
+}
+
 /// one flow at its second reduction for marks, the first with a fraction marked to reduce by: what
 /// the reduction aims for, the window as the reduction is made, and the window 90 us later. that is
 /// less than the round trip, so no third reduction comes between
 fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     let delay = a_tenth_of_a_millisecond();
-    let config = Config::new(MIN_RTO, sender(shrink, kept(shrink)));
+    let config = Config {
+        ecn: sender(shrink, kept(shrink)),
+        ..Config::new(MIN_RTO)
+    };
     // a sender ten times as fast as the link behind the switch, or nothing would queue there
     let fast = link(Duration::from_ps(80), delay);
     let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
@@ -459,7 +690,10 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
         };
         // a sender ten times as fast as the link behind the switch
         let fast = link(Duration::from_ps(80), delay);
-        let config = Config::new(MIN_RTO, Some(dctcp));
+        let config = Config {
+            ecn: EcnMode::Dctcp(dctcp),
+            ..Config::new(MIN_RTO)
+        };
         let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
         network.flow(0, Duration::ZERO, 1 << 50);
         let (inputs, nodes) = network.network.build().unwrap();
@@ -493,7 +727,10 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
 #[test]
 fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
     let delay = a_tenth_of_a_millisecond();
-    let config = Config::new(MIN_RTO, sender(Reduction::Prr, 2));
+    let config = Config {
+        ecn: sender(Reduction::Prr, 2),
+        ..Config::new(MIN_RTO)
+    };
     let mut network = dumbbell(config, link(BYTE, delay), &queue(1_000, Some(40)), delay);
     for flow in 0..2 {
         network.flow(flow, Duration::from_us(7 * u64::from(flow)), 1 << 50);
@@ -547,7 +784,8 @@ fn a_run_repeats_on_every_executor() {
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
             initial_window: 12,
-            ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
+            ecn: sender(shrink, kept(shrink)),
+            ..Config::new(MIN_RTO)
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
         for flow in 0..3 {
@@ -574,7 +812,8 @@ fn marks_do_not_cut_a_window_under_repair() {
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
             initial_window: 30,
-            ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
+            ecn: sender(shrink, kept(shrink)),
+            ..Config::new(MIN_RTO)
         };
         let mut network = dumbbell(config, fast, &queue(30, Some(10)), delay);
         for flow in 0..3 {
@@ -616,7 +855,8 @@ fn a_wait_in_vain_ends_the_hold() {
         let fast = link(Duration::from_ps(80), delay);
         let config = Config {
             initial_window: 12,
-            ..Config::new(MIN_RTO, sender(shrink, kept(shrink)))
+            ecn: sender(shrink, kept(shrink)),
+            ..Config::new(MIN_RTO)
         };
         let mut network = dumbbell(config, fast, &queue(12, Some(3)), delay);
         for flow in 0..2 {
@@ -659,7 +899,8 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     let (slow, fast) = (queue(2_666, Some(20)), queue(2_666, Some(65)));
     let config = Config {
         delayed_ack: delayed,
-        ..Config::new(MIN_RTO, sender(shrink, least))
+        ecn: sender(shrink, least),
+        ..Config::new(MIN_RTO)
     };
     let mut network = Network::new(1);
     let (first, second) = (
@@ -743,7 +984,7 @@ fn a_receiver_answers_every_second_segment() {
     let trip = DATA * 2 + ACK * 2 + delay * 4;
     let config = Config {
         delayed_ack: Some(wait),
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let took = |segments: u64| {
         let mut network = dumbbell(config, link(BYTE, delay), &ROOMY, delay);
@@ -779,7 +1020,7 @@ fn delayed_answers_do_not_delay_repeats() {
     let fast = link(Duration::from_ps(80), delay);
     let config = Config {
         delayed_ack: Some(Duration::from_ms(1)),
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(20, None), delay);
     network.flow(0, Duration::ZERO, 3_000 * 1_460);
@@ -806,7 +1047,8 @@ fn an_answer_does_not_wait_when_the_mark_changes() {
     let config = Config {
         initial_window: 4,
         delayed_ack: Some(wait),
-        ..Config::new(MIN_RTO, Some(dctcp_2010::DCTCP))
+        ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
+        ..Config::new(MIN_RTO)
     };
     let four = || {
         let mut network = dumbbell(config, link(fast, delay), &queue(1_000, Some(0)), delay);
@@ -848,7 +1090,7 @@ fn a_second_wait_counts_from_the_last_answer() {
     // repairs through 2. then 3 passes and 4 is lost, 5 passes: one repeat, and a second wait
     let delay = Duration::from_us(5);
     let fast = link(Duration::from_ps(80), delay);
-    let mut network = dumbbell(Config::new(MIN_RTO, None), fast, &queue(1, None), delay);
+    let mut network = dumbbell(Config::new(MIN_RTO), fast, &queue(1, None), delay);
     network.flow(0, Duration::ZERO, 6 * 1_460);
     let (trace, dropped, _) = network.finish();
     // a packet out and its acknowledgement back: fast link, slow link, and back
@@ -873,7 +1115,7 @@ fn a_wait_sends_again_only_what_is_missing() {
     let fast = link(Duration::from_ps(400), delay);
     let config = Config {
         initial_window: 10,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(4, None), delay);
     network.flow(0, Duration::ZERO, 10 * 1_460);
@@ -887,7 +1129,7 @@ fn a_wait_sends_again_only_what_is_missing() {
 #[test]
 fn patience_doubles_while_nothing_answers() {
     let delay = Duration::from_us(5);
-    let mut network = dumbbell(Config::new(MIN_RTO, None), link(BYTE, delay), &ROOMY, delay);
+    let mut network = dumbbell(Config::new(MIN_RTO), link(BYTE, delay), &ROOMY, delay);
     // the switch drops what it has for the receiver
     let to_receiver = (SwitchId(0), 0);
     (network.network)
@@ -912,7 +1154,7 @@ fn repeats_after_a_wait_do_not_cut() {
     let fast = link(Duration::from_ps(80), delay);
     let config = Config {
         initial_window: 12,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(2, None), delay);
     network.flow(0, Duration::ZERO, 20 * 1_460);
@@ -986,7 +1228,7 @@ fn sawtooth(config: Config, growth: Algorithm, one_in: u64) -> ((f64, f64), u64,
 /// sqrt(1,000), or 1.170 against 1.225
 #[test]
 fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
-    let config = Config::new(Duration::from_s(1), None);
+    let config = Config::new(Duration::from_s(1));
     let ((least, most), left, every) = sawtooth(config, Algorithm::RENO, 1_000);
     assert!((least - 27.0).abs() < 1e-3 && (most - 27.0).abs() < 1e-3);
     assert_eq!(left, 25 * 1_460);
@@ -1022,7 +1264,7 @@ fn a_loss_every_thousand_packets_gives_the_sawtooth_of_the_square_root_law() {
 #[test]
 fn cubic_follows_its_window_function_from_loss_to_loss() {
     use margay::model::presets::rfc_9438;
-    let config = Config::new(Duration::from_s(1), None);
+    let config = Config::new(Duration::from_s(1));
     let reductions = reductions(config, rfc_9438::CUBIC_ALONE, 30_000);
     assert!(reductions.len() > 40, "{}", reductions.len());
     let rtt = 0.06 + 80e-12 * (2.0 * 1_500.0 + 2.0 * 40.0);
@@ -1063,7 +1305,7 @@ fn cubic_follows_its_window_function_from_loss_to_loss() {
 #[test]
 fn cubic_is_no_slower_than_reno_where_reno_is_faster() {
     use margay::model::presets::rfc_9438;
-    let config = Config::new(Duration::from_s(1), None);
+    let config = Config::new(Duration::from_s(1));
     let delayed = Config {
         delayed_ack: Some(Duration::from_ms(40)),
         ..config
@@ -1093,7 +1335,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
     let short = Duration::from_ms(1);
     let fast = Duration::from_ps(8_000);
     let queue = [Queue::new((buffer + 1) * PACKET)];
-    let config = Config::new(MIN_RTO, None);
+    let config = Config::new(MIN_RTO);
     let mut network = Network::new(1);
     let (near, far) = (
         network.switch(Duration::ZERO),
@@ -1172,7 +1414,7 @@ fn repaired(recovery: Recovery, segments: u32, nth: u64) -> (u32, u32, Duration)
     let config = Config {
         initial_window: segments,
         recovery,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let fast = link(BYTE, Duration::from_us(25));
     let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
@@ -1224,7 +1466,7 @@ fn a_short_probe_shows_the_losses_before_it() {
     let config = Config {
         initial_window: 20,
         recovery: Recovery::Rack,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let even = link(BYTE, Duration::from_us(25));
     let mut tcp = dumbbell(config, even, &ROOMY, Duration::from_us(25));
@@ -1384,7 +1626,7 @@ fn a_paced_window_does_not_queue() {
         let config = Config {
             initial_window: 10,
             pacing,
-            ..Config::new(MIN_RTO, None)
+            ..Config::new(MIN_RTO)
         };
         let fast = link(Duration::from_ps(200), Duration::from_us(100));
         let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(100));
@@ -1538,7 +1780,7 @@ fn a_flow_goes_down_the_classes_as_it_sends() {
     let config = Config {
         class: 1,
         demotion: &[2 * 1_460, 5 * 1_460],
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     for _ in 0..2 {
         let tcp = Tcp::new(config, Algorithm::RENO);
@@ -1646,7 +1888,7 @@ fn a_sender_that_hears_nothing_probes() {
 fn a_connection_keeps_its_window() {
     let config = Config {
         persistent_connections: true,
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let second = |rest: Duration| {
         let fast = link(Duration::from_ps(80), Duration::from_us(20));
@@ -1727,7 +1969,7 @@ fn a_switch_tells_a_sender_with_an_ack() {
         let switch = network.switch(Duration::ZERO);
         let config = Config {
             initial_window: 1,
-            ..Config::new(MIN_RTO, None)
+            ..Config::new(MIN_RTO)
         };
         for _ in 0..2 {
             let tcp = Tcp::new(config, Told(None));
@@ -1848,7 +2090,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
         let config = Config {
             initial_window: 16,
             recovery: Recovery::Rack,
-            ..Config::new(MIN_RTO, None)
+            ..Config::new(MIN_RTO)
         };
         for _ in 0..2 {
             let queues = (&ROOMY[..], &ROOMY[..]);
@@ -1916,7 +2158,7 @@ fn a_loss_is_not_taken_for_a_late_segment() {
         let config = Config {
             initial_window: 100,
             recovery: Recovery::Rack,
-            ..Config::new(MIN_RTO, None)
+            ..Config::new(MIN_RTO)
         };
         for _ in 0..2 {
             let queues = (&ROOMY[..], &ROOMY[..]);
@@ -1977,7 +2219,7 @@ fn a_sender_has_a_window_and_losses_for_each_tdn() {
             tdns,
             initial_window: 16,
             recovery: Recovery::Rack,
-            ..Config::new(MIN_RTO, None)
+            ..Config::new(MIN_RTO)
         };
         let mut network = Network::with_program(1, Turns(Tdn(0)));
         let switches = [(); 2].map(|()| network.switch(Duration::ZERO));

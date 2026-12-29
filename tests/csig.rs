@@ -169,7 +169,7 @@ fn a_congestion_control_hears_where_its_way_is_full() {
     network.link(switches[0], switches[1], slow, &ROOM).unwrap();
     let config = Config {
         initial_window: 100,
-        ..Config::new(Duration::from_ms(100), None)
+        ..Config::new(Duration::from_ms(100))
     };
     for switch in switches {
         let tcp = Tcp::new(config, Told(None));

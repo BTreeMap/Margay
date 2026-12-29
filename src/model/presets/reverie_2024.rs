@@ -99,5 +99,5 @@ pub const TCP: tcp::Config = tcp::Config {
     handshake_rtt: Some(BASE_RTT),
     recovery: Recovery::Sack,
     class: TCP_CLASS,
-    ..tcp::Config::new(Duration::from_ms(1), None)
+    ..tcp::Config::new(Duration::from_ms(1))
 };

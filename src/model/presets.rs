@@ -115,6 +115,7 @@ pub const ALL: [&Source; 43] = [
 mod tests {
     use super::*;
     use crate::model::MarkAt;
+    use crate::model::tcp::EcnMode;
     use crate::model::workload::FlowSizeCdf;
 
     /// the published sizes are distributions, and their means by hand: each stretch has
@@ -152,8 +153,8 @@ mod tests {
             linux.delayed_ack.map(|wait| wait.as_ps()),
             Some(40_000_000_000)
         );
-        assert_eq!(linux.dctcp, Some(linux_6_18::DCTCP));
-        assert_eq!(linux_6_18::TCP.dctcp, None);
+        assert_eq!(linux.ecn, EcnMode::Dctcp(linux_6_18::DCTCP));
+        assert_eq!(linux_6_18::TCP.ecn, EcnMode::Off);
         assert_eq!(ns_3_49::TCP_DCTCP.min_rto.as_ps(), 1_000_000_000_000);
         assert_eq!(
             ndp_2017::ndp(crate::model::Speed::gbps(10)).initial_window,

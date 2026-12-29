@@ -47,7 +47,7 @@ struct Fabric<T: Transport> {
 
 fn open_loop() -> OpenLoop {
     OpenLoop::new(open_loop::Config {
-        mss: 1_000,
+        mss: 900,
         header: 100,
         class: 1,
         spray: false,

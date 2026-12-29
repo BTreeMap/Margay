@@ -19,7 +19,7 @@ use margay::model::presets::retcp_2020::{
     RACKS, SMALL, TCP,
 };
 use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49, rfc_9438};
-use margay::model::tcp::{Algorithm, Config};
+use margay::model::tcp::{Algorithm, Config, EcnMode};
 use std::error::Error;
 
 const TESTBED: Testbed = Testbed {
@@ -51,9 +51,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         "bbr" => with(bbr_2016::bbr(1), tor),
         "vegas" => with(ns_3_49::VEGAS, tor),
         "dctcp" => {
-            let dctcp = Some(linux_6_18::DCTCP);
+            let ecn = EcnMode::Dctcp(linux_6_18::DCTCP);
             tor.room = [(small, MARKS[0]), (large, MARKS[1])];
-            let tcp = Config { dctcp, ..TCP };
+            let tcp = Config { ecn, ..TCP };
             etalon::run(TESTBED, (tcp, linux_6_18::RENO), tor, weeks)
         }
         "retcp" => {

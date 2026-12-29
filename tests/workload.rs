@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::hpcc_2019::{HADOOP, WEB_SEARCH};
 use margay::model::presets::{dctcp_2010, pfabric_2013};
-use margay::model::tcp::{self, Algorithm, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, EcnMode, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
     Directory, Flow, HostId, LeafSpine, Link, MarkAt, Marking, Network, Queue, Rate, Record, Speed,
@@ -97,7 +97,10 @@ type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 
 /// pFabric's leaves and spines with TCP at every host, and the flows of `arrivals`
 fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Directory>) {
-    let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+    let config = Config {
+        ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
+        ..Config::new(dctcp_2010::MIN_RTO)
+    };
     let mut network = Network::new(1);
     let fabric = LeafSpine {
         host_link: ACCESS,

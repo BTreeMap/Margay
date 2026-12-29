@@ -50,7 +50,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
         mss: SEGMENT,
         header: HEADER,
         initial_window: 10,
-        ..Config::new(Duration::from_s(1), None)
+        ..Config::new(Duration::from_s(1))
     };
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);

@@ -75,7 +75,7 @@ fn a_run_that_stops_often_is_the_same_run() {
             .unwrap();
         let hosts = [0, 0, 1, 1].map(|at| {
             let nic = OpenLoop::new(open_loop::Config {
-                mss: 1_500,
+                mss: 1_440,
                 header: 60,
                 class: 0,
                 spray: false,

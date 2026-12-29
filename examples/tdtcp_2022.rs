@@ -19,7 +19,7 @@ use margay::model::presets::tdtcp_2022::{
     SLOTS, SMALL, TCP,
 };
 use margay::model::presets::{linux_6_18, rfc_9438};
-use margay::model::tcp::Config;
+use margay::model::tcp::{Config, EcnMode};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -57,9 +57,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             etalon::run(testbed, (Config { tdns: 2, ..TCP }, cubic), tor, weeks)
         }
         "dctcp" => {
-            let dctcp = Some(linux_6_18::DCTCP);
+            let ecn = EcnMode::Dctcp(linux_6_18::DCTCP);
             tor.room = [(SMALL, MARK); 2];
-            let tcp = Config { dctcp, ..TCP };
+            let tcp = Config { ecn, ..TCP };
             etalon::run(testbed, (tcp, linux_6_18::RENO), tor, weeks)
         }
         "retcp" | "retcpdyn" => {

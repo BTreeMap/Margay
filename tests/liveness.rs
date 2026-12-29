@@ -198,7 +198,7 @@ fn tcp_ends_every_flow() {
             ..linux_6_18::TCP
         };
         tcp("Reno", config, &linux_6_18::RENO);
-        let bare = tcp::Config::new(Duration::from_ms(1), None);
+        let bare = tcp::Config::new(Duration::from_ms(1));
         let small = tcp::Config {
             recovery,
             receive_window: Some(3),
@@ -346,7 +346,7 @@ fn both_end_every_flow_in_one_buffer() {
                 let roce = Roce::new(config, roce::control::FixedRate(line));
                 let tcp = tcp::Config {
                     class: 1,
-                    ..tcp::Config::new(Duration::from_ms(1), None)
+                    ..tcp::Config::new(Duration::from_ms(1))
                 };
                 let tcp = Tcp::new(tcp, Algorithm::RENO);
                 Transports::new(roce, tcp, |flow| flow.id.is_multiple_of(3))

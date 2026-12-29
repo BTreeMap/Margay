@@ -189,7 +189,10 @@ fn ndp_on_a_fat_tree() {
 fn dctcp_on_a_leaf_spine() {
     fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
         let mut network = Network::with_program(4, program);
-        let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+        let config = tcp::Config {
+            ecn: tcp::EcnMode::Dctcp(dctcp_2010::DCTCP),
+            ..tcp::Config::new(dctcp_2010::MIN_RTO)
+        };
         let marks = [Queue {
             marking: Some(dctcp_2010::MARKING_10G),
             ..Queue::new(300_000)
@@ -312,7 +315,10 @@ fn expresspass_on_a_fat_tree() {
 fn dctcp_down_and_up_again() {
     fn network<S: Program<<Tcp as Transport>::Header>>(program: S) -> Network<Tcp, (), S> {
         let mut network = Network::with_program(6, program);
-        let config = tcp::Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+        let config = tcp::Config {
+            ecn: tcp::EcnMode::Dctcp(dctcp_2010::DCTCP),
+            ..tcp::Config::new(dctcp_2010::MIN_RTO)
+        };
         let queues = [Queue {
             marking: Some(dctcp_2010::MARKING_10G),
             ..Queue::new(100_000)
@@ -555,7 +561,7 @@ impl Dice {
             for _ in 0..3 {
                 let (bytes, class) = (self.between(200, 4_000), self.between(0, classes - 1));
                 let host = OpenLoop::new(open_loop::Config {
-                    mss: bytes as u32,
+                    mss: bytes as u32 - 64,
                     header: 64,
                     class: class as u8,
                     spray: self.is(50),

@@ -339,12 +339,7 @@ fn a_ttl_lasts_for_63_switches() {
         let middle = row[(count - 1) / 2];
         network.link(middle, row[count], LINK, &ROOMY).unwrap();
         let hosts = [row[0], row[count - 1]].map(|switch| {
-            let transport = OpenLoop::new(open_loop::Config {
-                mss: 1_000,
-                header: 64,
-                class: 0,
-                spray: false,
-            });
+            let transport = OpenLoop::new(OPEN_LOOP);
             let host = network.host(switch, far, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
@@ -377,12 +372,7 @@ fn a_loop_of_circuits_ends() {
         .link(switches[0], switches[2], LINK, &ROOMY)
         .unwrap();
     let hosts = [switches[0], switches[1]].map(|switch| {
-        let transport = OpenLoop::new(open_loop::Config {
-            mss: 1_000,
-            header: 64,
-            class: 0,
-            spray: false,
-        });
+        let transport = OpenLoop::new(OPEN_LOOP);
         network
             .host(switch, LINK, (&ROOMY, &ROOMY), transport, ())
             .unwrap()

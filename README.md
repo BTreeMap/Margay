@@ -80,13 +80,14 @@ In this example 4 DCTCP flows cross a leaf-spine fabric at 10 Gb/s. [usage.md](h
 use margay::kernel::{Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{dctcp_2010, tomahawk_ultra_bcm78920};
-use margay::model::tcp::{self, Algorithm, Config, Tcp};
+use margay::model::tcp::{self, Algorithm, Config, EcnMode, Tcp};
 use margay::model::{Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let queue = [Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(1 << 20) }];
-    let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
+    let ecn = EcnMode::Dctcp(dctcp_2010::DCTCP);
+    let dctcp = Config { ecn, ..Config::new(dctcp_2010::MIN_RTO) };
     let mut network = Network::new(1);
     let fabric = LeafSpine {
         leaves: 2,

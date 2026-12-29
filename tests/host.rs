@@ -219,12 +219,7 @@ fn packets_take_a_port_that_leads_to_their_receiver() {
             let planes = [(); 3].map(|()| network.switch(LATENCY));
             let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
             let hosts = [from, to].map(|ports| {
-                let transport = OpenLoop::new(open_loop::Config {
-                    mss: PACKET,
-                    header: 64,
-                    class: 1,
-                    spray,
-                });
+                let transport = OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP });
                 let host = network.host(planes[ports[0]], LINK, queues, transport, ());
                 for port in &ports[1..] {
                     (network.attach(host.unwrap(), planes[*port], LINK, queues)).unwrap();
@@ -379,7 +374,7 @@ fn heard<R>(trace: &[(Time, NodeId, Record<R, Heard>)]) -> Vec<(Duration, NodeId
 }
 
 fn tcp() -> Tcp {
-    let config = tcp::Config::new(Duration::from_ms(1), None);
+    let config = tcp::Config::new(Duration::from_ms(1));
     Tcp::new(config, Algorithm::RENO)
 }
 
@@ -615,7 +610,7 @@ fn a_ring_waits_for_each_chunk_before_the_next_step() {
 /// a window of 1 a step lasts until then, but for the last
 #[test]
 fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
-    let config = tcp::Config::new(Duration::from_ms(10), None);
+    let config = tcp::Config::new(Duration::from_ms(10));
     let (data, ack, ifg) = (8 + 1_500, 8 + 40, 12);
     let way = |bytes| BYTE * (2 * bytes) + CABLE * 2 + LATENCY;
     // the ACK of a chunk leaves just before the next chunk
@@ -742,12 +737,7 @@ fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
     let switch = network.switch(LATENCY);
     for member in 0..4 {
         let app = RingAllReduce::new(beside(member, 4), PAYLOAD, 4, Duration::ZERO);
-        let transport = OpenLoop::new(open_loop::Config {
-            mss: PACKET,
-            header: 64,
-            class: 1,
-            spray: false,
-        });
+        let transport = OpenLoop::new(OPEN_LOOP);
         let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, app);
         network.start(Time::ZERO, host.unwrap(), ()).unwrap();
     }

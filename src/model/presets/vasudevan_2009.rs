@@ -27,6 +27,6 @@ pub const JITTER: Duration = Duration::from_us(20);
 pub const fn tcp(min_rto: Duration) -> Config {
     Config {
         persistent_connections: true,
-        ..Config::new(min_rto, None)
+        ..Config::new(min_rto)
     }
 }

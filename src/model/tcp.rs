@@ -61,7 +61,7 @@ pub struct Config {
     pub min_rto: Duration,
     /// where the RTO stops growing. at `min_rto` it is always that
     pub max_rto: Duration,
-    pub dctcp: Option<Dctcp>,
+    pub ecn: EcnMode,
     pub recovery: Recovery,
     /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
     /// byte at each, and goes on with the next ACK. needs `Recovery::Timeout`.
@@ -143,6 +143,20 @@ pub struct Pacing {
     pub avoidance: u32,
 }
 
+/// what a sender and a receiver make of marks
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum EcnMode {
+    /// segments are not ECN-capable: no switch marks them
+    Off,
+    /// RFC 3168. from a mark on every ACK has ECE, until a segment with CWR comes. on ECE the
+    /// algorithm reduces cwnd as for a loss, once per window of data. a segment that is sent again
+    /// is not ECN-capable. BBR takes no notice of ECE
+    Classic(Reduction),
+    /// RFC 8257. an ACK has ECE if its segment was marked, and cwnd shrinks by the share of marks
+    Dctcp(Dctcp),
+}
+
 /// `presets` has the values of the paper, of Linux and of ns-3
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Dctcp {
@@ -155,7 +169,7 @@ pub struct Dctcp {
     pub min_cwnd: u32,
 }
 
-/// how a DCTCP sender reduces cwnd on ECN
+/// how a sender reduces cwnd on ECE
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Reduction {
@@ -182,6 +196,8 @@ pub enum Segment {
         ts: Time,
         /// it carries the last byte of the flow
         fin: bool,
+        /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
+        cwr: bool,
     },
     Ack {
         flow: u32,
@@ -193,7 +209,7 @@ pub enum Segment {
         sack: (u32, u32),
         /// `ts` of the segment it acknowledges
         ts_echo: Time,
-        /// that segment came with CE
+        /// that segment came with CE, or one before it (`EcnMode::Classic`)
         ece: bool,
         /// in use at the receiver
         tdn: Tdn,
@@ -298,6 +314,8 @@ struct Receiver {
     delayed: Option<Delayed>,
     /// where the flow ends, once the segment that says so has come
     fin: Option<u64>,
+    /// `EcnMode::Classic`: a mark has come, and no CWR since
+    ece: bool,
     acks: AckEntropy,
 }
 
@@ -309,9 +327,20 @@ struct Delayed {
     due: Time,
 }
 
+impl EcnMode {
+    /// of cwnd, if a mark brings one
+    const fn reduction(self) -> Option<Reduction> {
+        match self {
+            EcnMode::Off => None,
+            EcnMode::Classic(reduction) => Some(reduction),
+            EcnMode::Dctcp(dctcp) => Some(dctcp.reduction),
+        }
+    }
+}
+
 impl Config {
-    /// 1,500 byte packets, an initial window of 2 segments, no delayed ACK
-    pub const fn new(min_rto: Duration, dctcp: Option<Dctcp>) -> Config {
+    /// 1,500 byte packets, an initial window of 2 segments, no ECN, no delayed ACK
+    pub const fn new(min_rto: Duration) -> Config {
         Config {
             mss: 1_460,
             header: 40,
@@ -321,7 +350,7 @@ impl Config {
             receive_window: None,
             min_rto,
             max_rto: Duration::from_s(60),
-            dctcp,
+            ecn: EcnMode::Off,
             recovery: Recovery::NewReno,
             probe_after: None,
             pacing: None,
@@ -422,6 +451,7 @@ impl Receiver {
             ooo: BTreeMap::new(),
             delayed: None,
             fin: None,
+            ece: false,
             acks: AckEntropy::new(entropy),
         }
     }
@@ -508,11 +538,15 @@ impl Receiver {
             len,
             ts,
             fin,
+            cwr,
         } = packet.header
         else {
             return false;
         };
-        let (ce, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let (marked, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
+        let is_classic = matches!(config.ecn, EcnMode::Classic(_));
+        self.ece = is_classic && (marked || self.ece && !cwr);
+        let ce = marked || self.ece;
         let before = self.rcv_nxt;
         let duplicate = self.has(seq, end);
         if duplicate {
@@ -550,7 +584,7 @@ impl Receiver {
         };
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
         let first = match self.delayed.take() {
-            Some(delayed) if delayed.ce != ce => {
+            Some(delayed) if delayed.ce != ce && !is_classic => {
                 send_ack(nic, (before, (0, 0)), delayed.ts, delayed.ce);
                 None
             }
@@ -745,7 +779,7 @@ mod tests {
             let queue = [Queue::new(1 << 20)];
             let config = Config {
                 delayed_ack,
-                ..Config::new(Duration::from_ms(1), None)
+                ..Config::new(Duration::from_ms(1))
             };
             let mut network = Network::new(1);
             let switch = network.switch(Duration::ZERO);

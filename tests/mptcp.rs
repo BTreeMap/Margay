@@ -21,7 +21,7 @@ const fn config(subflows: u8) -> Config {
     let tcp = tcp::Config {
         recovery: Recovery::Rack,
         initial_window: 10,
-        ..tcp::Config::new(Duration::from_ms(5), None)
+        ..tcp::Config::new(Duration::from_ms(5))
     };
     Config::new(tcp, subflows)
 }

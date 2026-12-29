@@ -31,5 +31,5 @@ pub const TCP: Config = Config {
     header: 52,
     initial_window: 10,
     recovery: Recovery::Rack,
-    ..Config::new(Duration::from_ms(200), None)
+    ..Config::new(Duration::from_ms(200))
 };

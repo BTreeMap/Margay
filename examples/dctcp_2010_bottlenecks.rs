@@ -12,7 +12,7 @@
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::{dctcp_2010, linux_6_18};
-use margay::model::tcp::{Algorithm, Config, Dctcp, Increase, Reno, Tcp};
+use margay::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Increase, Reno, Tcp};
 use margay::model::{Device, Flow, HostId, Link, Marking, Network, Queue, Speed};
 use std::error::Error;
 
@@ -129,7 +129,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             min_cwnd,
             ..dctcp_2010::DCTCP
         };
-        Config::new(timers.1, Some(dctcp))
+        Config {
+            ecn: EcnMode::Dctcp(dctcp),
+            ..Config::new(timers.1)
+        }
     };
     let senders = [
         ((paper(1), pairs), "dctcp-2010"),

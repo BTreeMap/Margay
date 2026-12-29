@@ -363,10 +363,8 @@ fn a_buffer_fares_the_same_in_both_orders() {
     let switch = network.switch(LATENCY);
     for host in 0..HOSTS {
         let host = OpenLoop::new(open_loop::Config {
-            mss: PACKET as u32,
-            header: 64,
             class: host as u8 % 2,
-            spray: false,
+            ..OPEN_LOOP
         });
         let queues = (&QUEUES[..], &QUEUES[..]);
         network.host(switch, LINK, queues, host, ()).unwrap();
@@ -428,10 +426,9 @@ fn a_packet_on_the_wire_takes_room_in_a_later_visit() {
     let slow = ethernet(10, Duration::from_ns(10));
     for link in [slow, LINK, LINK, LINK] {
         let host = OpenLoop::new(open_loop::Config {
-            mss: 4_000,
-            header: 64,
+            mss: 3_936,
             class: 0,
-            spray: false,
+            ..OPEN_LOOP
         });
         let queues = (&queues[..], &queues[..]);
         network.host(switch, link, queues, host, ()).unwrap();
@@ -473,10 +470,8 @@ fn a_port_without_light_gives_its_buffer_back() {
         let lock = Duration::ZERO;
         network.fiber(switch, ocs, fiber, &queues, lock).unwrap();
         let host = OpenLoop::new(open_loop::Config {
-            mss: PACKET as u32,
-            header: 64,
             class: 0,
-            spray: false,
+            ..OPEN_LOOP
         });
         let link = ethernet(100, ten);
         let queues = (&queues[..], &queues[..]);

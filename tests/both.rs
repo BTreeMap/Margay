@@ -41,7 +41,7 @@ fn tcp() -> Tcp {
         mss: 1_008,
         initial_window: 64,
         class: 2,
-        ..tcp::Config::new(Duration::from_ms(1), None)
+        ..tcp::Config::new(Duration::from_ms(1))
     };
     Tcp::new(config, Algorithm::RENO)
 }

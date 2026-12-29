@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Config, Dctcp, Increase, Reduction, Reno, Repathing};
+use crate::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Increase, Reduction, Reno, Repathing};
 
 /// the kernel
 pub const SOURCE: Source = Source {
@@ -26,7 +26,7 @@ pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
     protective_reroute: true,
-    ..Config::new(Duration::from_ms(200), None)
+    ..Config::new(Duration::from_ms(200))
 };
 
 /// `tcp_reno_cong_avoid`: growth by every segment acknowledged, and in congestion avoidance
@@ -36,7 +36,7 @@ pub const RENO: Algorithm =
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {
-    dctcp: Some(DCTCP),
+    ecn: EcnMode::Dctcp(DCTCP),
     ..TCP
 };
 

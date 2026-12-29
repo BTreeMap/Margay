@@ -62,7 +62,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         mss: case.segment,
         header: HEADER,
         delayed_ack: (case.answers == 2).then_some(WAIT),
-        ..Config::new(MIN_RTO, None)
+        ..Config::new(MIN_RTO)
     };
     let growth = Algorithm::Reno(Reno::new(Increase::PerAck, case.abc));
     let mut network = Network::new(1);

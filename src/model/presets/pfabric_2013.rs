@@ -4,7 +4,7 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, MarkAt, Marking, Queue, QueueDiscipline, Speed};
-use crate::model::tcp::{Config, Dctcp, Rank, Recovery, Reduction};
+use crate::model::tcp::{Config, Dctcp, EcnMode, Rank, Recovery, Reduction};
 use crate::model::workload::FlowSizeCdf;
 
 /// the paper
@@ -46,7 +46,7 @@ pub const PFABRIC: Config = Config {
     recovery: Recovery::Timeout,
     probe_after: Some(5),
     rank: Rank::Srpt,
-    ..Config::new(RTO, None)
+    ..Config::new(RTO)
 };
 const RTO: Duration = Duration::from_us(45);
 
@@ -68,15 +68,13 @@ pub const DCTCP: Config = Config {
     receive_window: Some(149),
     max_rto: Duration::from_us(200),
     recovery: Recovery::Timeout,
-    ..Config::new(
-        Duration::from_us(200),
-        Some(Dctcp {
-            shift_g: 4,
-            initial_alpha: 0,
-            reduction: Reduction::Immediate,
-            min_cwnd: 1,
-        }),
-    )
+    ecn: EcnMode::Dctcp(Dctcp {
+        shift_g: 4,
+        initial_alpha: 0,
+        reduction: Reduction::Immediate,
+        min_cwnd: 1,
+    }),
+    ..Config::new(Duration::from_us(200))
 };
 
 /// payload of a full packet, in which the two distributions count

@@ -61,7 +61,7 @@ fn main() -> Result<(), Fail> {
     let tcp = |rto| {
         let config = Config {
             protective_reroute: true,
-            ..Config::new(rto, None)
+            ..Config::new(rto)
         };
         Tcp::new(config, Algorithm::RENO)
     };
