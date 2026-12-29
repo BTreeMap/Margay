@@ -9,13 +9,13 @@ The setup is that of [CONGA](../conga-2014/README.md): 32 hosts, 4 leaves, 4 spi
 | Links | Load | Scheme | Mean, ns-3 | margay | Mean up to 100 kB, ns-3 | margay | 99th percentile, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Symmetric | 40% | ECMP | 4.29 | 4.18 to 4.59 | 0.48 | 0.45 to 0.49 | 50.6 | 45.0 to 58.4 |
-| | | FlowBender | 4.36 | 4.29 to 4.48 | 0.40 | 0.39 to 0.41 | 51.6 | 52.2 to 58.8 |
+| | | FlowBender | 4.36 | 4.27 to 4.43 | 0.40 | 0.39 to 0.42 | 51.6 | 49.9 to 55.5 |
 | | 70% | ECMP | 9.18 | 8.40 to 10.16 | 0.73 | 0.72 to 0.77 | 97.7 | 90.6 to 123.6 |
-| | | FlowBender | 11.15 | 10.49 to 10.76 | 0.60 | 0.60 to 0.63 | 138.9 | 125.4 to 139.3 |
+| | | FlowBender | 11.15 | 10.53 to 10.84 | 0.60 | 0.59 to 0.63 | 138.9 | 125.9 to 134.1 |
 | Asymmetric | 40% | ECMP | 10.33 | 8.92 to 17.53 | 0.94 | 0.84 to 1.03 | 233.9 | 211.7 to 461.9 |
-| | | FlowBender | 5.29 | 5.12 to 5.61 | 0.61 | 0.58 to 0.66 | 58.2 | 53.3 to 64.4 |
-| | 70% | ECMP | 11.14 | 11.42 to 13.58 | 1.39 | 1.39 to 1.61 | 190.5 | 215.2 to 330.3 |
-| | | FlowBender | 9.69 | 8.54 to 9.86 | 1.33 | 1.23 to 1.63 | 143.4 | 122.5 to 143.7 |
+| | | FlowBender | 5.29 | 5.10 to 5.61 | 0.61 | 0.57 to 0.64 | 58.2 | 53.2 to 62.1 |
+| | 70% | ECMP | 11.15 | 11.42 to 13.59 | 1.39 | 1.39 to 1.61 | 190.5 | 215.2 to 330.3 |
+| | | FlowBender | 9.70 | 8.76 to 9.77 | 1.33 | 1.28 to 1.60 | 143.4 | 113.9 to 141.9 |
 
 Both simulators show the same gains and costs:
 
@@ -30,18 +30,18 @@ In Section 4.2.2 of the paper 8, 16 or 24 flows of 250 MB go from one ToR to ano
 
 | Flows | Scheme | Mean FCT, paper | margay | Longest FCT, paper | margay |
 | --- | --- | --- | --- | --- | --- |
-| 8 | FlowBender | 294 | 312 | 367 | 325 |
+| 8 | FlowBender | 294 | 315 | 367 | 330 |
 | | ECMP | 588 | 375 | 1,950 | 535 |
-| 16 | FlowBender | 580 | 573 | 740 | 596 |
-| | ECMP | 1,468 | 543 | 5,220 | 843 |
-| 24 | FlowBender | 897 | 803 | 1,144 | 838 |
+| 16 | FlowBender | 580 | 579 | 740 | 610 |
+| | ECMP | 1,468 | 542 | 5,220 | 843 |
+| 24 | FlowBender | 897 | 802 | 1,144 | 830 |
 | | ECMP | 2,515 | 741 | 9,238 | 1,192 |
 
-FlowBender's mean is within 6%, 1% and 11% of the paper's. The longest flow takes at most 1.04x the mean in margay and 1.3x in the paper.
+FlowBender's mean is within 7%, 1% and 11% of the paper's. The longest flow takes at most 1.05x the mean in margay and 1.3x in the paper.
 
-ECMP does not agree. If each flow had 1 of the 8 routes at random, 8 flows could take at most 1,650 ms, with all of them on one route, and the paper has 1,950. So its ECMP spreads flows worse than a random hash, and the paper does not say how it hashes. Against random hashing, FlowBender lowers the longest FCT by 29% to 39%, where the paper finds 5x to 8x. It lowers the mean by 17% with 8 flows and raises it by 6% and 8% with 16 and 24.
+ECMP does not agree. If each flow had 1 of the 8 routes at random, 8 flows could take at most 1,650 ms, with all of them on one route, and the paper has 1,950. So its ECMP spreads flows worse than a random hash, and the paper does not say how it hashes. Against random hashing, FlowBender lowers the longest FCT by 28% to 38%, where the paper finds 5x to 8x. It lowers the mean by 16% with 8 flows and raises it by 7% and 8% with 16 and 24.
 
-The paper does not say how its TCP finds losses either. The table has RACK. With NewReno (`recovery=newreno`) the means are 320, 609 and 853 ms.
+The paper does not say how its TCP finds losses either. The table has RACK. With NewReno (`recovery=newreno`) the means are 334, 607 and 855 ms.
 
 ## PLB
 

@@ -55,7 +55,7 @@ The paper counts a queue as congested from 90% of its threshold on (Section 3.1)
 
 ## Differences
 
-- Flows from 1 MB have a median from 12% lower to 1% higher in margay at 40% load, and 10% to 21% lower at 80% load. That is not traced.
+- Under ABM at 80% load the median for flows from 1 MB is 4.23 to 4.64 in margay and 4.78 in ns-3. Paths explain a part: on those that the flows take in ns-3, margay has 4.37 to 4.79. ns-3 with other hashes has 4.71 to 4.79.
 - We changed 2 settings of the released program, which has FQ-CoDel at the hosts, and 100 packets at each port below the shared buffer that the buffer management does not count. We use FIFO queues at the hosts and 1 packet. `AS_PUBLISHED=1` runs it as released, where the 99th percentile for incast flows is 108.6 under DT and 11.2 under ABM at 40% load.
 - In the released program the queues of a spine that lead to a leaf count in the buffer of that leaf. In margay every switch has a buffer of its own.
 - Not run: IB, DCTCP, TIMELY and PowerTCP under ABM, and other sizes of queries.

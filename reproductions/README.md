@@ -36,10 +36,10 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Homa](homa-2018/README.md), SIGCOMM 2018 | the authors' simulator on OMNeT++, 144 hosts | mean completion time within 0.5% for 3 workloads and 1.2% for 2 |
 | | the paper | 13 of 15 mean queue lengths identical |
 | [ExpressPass](expresspass-2017/README.md), SIGCOMM 2017 | the authors' ns-2, 192 hosts | mean FCT within 0.5%. Data rate of a link shared by 4 to 1,024 flows within 0.1 points |
-| [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | the authors' ns-2, 144 hosts | mean FCT within 0.3% for pFabric and 0.4% for DCTCP |
-| | the paper, 10% to 80% load | mean FCT 1.1% to 17.7% above the ideal, and 0.7% to 17.8% in the paper |
-| [PIAS](pias-2015/README.md), NSDI 2015 | the authors' ns-2, 144 hosts | mean FCT within 1.7% for PIAS, DCTCP and LAS |
-| | the paper, 90% load | mean FCT 40% below that of LAS, and 37% in the paper |
+| [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | the authors' ns-2, 144 hosts | mean FCT within 0.6% for pFabric and 0.3% for DCTCP |
+| | the paper, 10% to 80% load | mean FCT 1.1% to 17.2% above the ideal, and 0.7% to 17.8% in the paper |
+| [PIAS](pias-2015/README.md), NSDI 2015 | the authors' ns-2, 144 hosts | mean FCT within 1.7% for PIAS, DCTCP and LAS, and the 99th percentile for flows up to 100 kB within 1.2% |
+| | the paper, 90% load | mean FCT 42% below that of LAS, and 37% in the paper |
 | [pHost](phost-2015/README.md), CoNEXT 2015, and Fastpass | YAPS, the authors' simulator, 144 hosts | mean FCT within 1% for 3 workloads |
 | [dcPIM](dcpim-2022/README.md), SIGCOMM 2022 | the authors' simulator, 144 hosts | mean FCT within 0.3% for 3 workloads |
 
@@ -52,7 +52,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 3 of 4 cases, 2.8% above it in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 11% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
-| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.1 to 10.8, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
+| [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.5, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
 | | the paper, 256 hosts | ABM lowers it by 90% and 93% at 40% and 80% load, and by 90% and 94% in the paper |
 | [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 43% to 57% fewer PFC pauses than SONiC, and 43% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
 
@@ -73,6 +73,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | --- | --- | --- |
 | [DCTCP](dctcp-2010/README.md), SIGCOMM 2010 | the paper's analysis, 2 to 40 flows | max queue within 1 packet |
 | | ns-3.49 | max queue within 1 packet, period within 1.4% |
+| | ns-2.35 with the first author's DCTCP | max queue within 2 packets, period within 2.2% |
 | | testbed with 2 bottlenecks | throughput within 2.4% |
 | [BBRv3](draft-ietf-ccwg-bbr-07/README.md) beside CUBIC | testbed with Linux (Zeynali et al., PAM 2024) | Jain's index within 0.04 for 5 buffer sizes and 0.12 for 2 |
 | [BBRv1](bbr-2016/README.md), ACM Queue 2016 | ns-3.49 with a bug fixed | mean queue of 4.0 packets, and 3.1 in ns-3 |

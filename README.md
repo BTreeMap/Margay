@@ -39,7 +39,7 @@ The first compares margay with the simulators that the papers used or their auth
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 38x to 49x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 134x |
-| State in switches | ConWeave beside ECMP and LetFlow, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 37x to 81x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.6% | 37x to 81x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.6x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
@@ -123,10 +123,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ```console
 $ cargo run --release --features mimalloc --example dctcp_leaf_spine
-flow to host 4: FCT 16.452 ms
-flow to host 5: FCT 16.452 ms
-flow to host 6: FCT 16.667 ms
+flow to host 4: FCT 16.438 ms
+flow to host 5: FCT 16.450 ms
 flow to host 7: FCT 16.667 ms
+flow to host 6: FCT 16.667 ms
 ```
 
 ECMP maps 2 flows to each uplink, so each gets 5 Gb/s.

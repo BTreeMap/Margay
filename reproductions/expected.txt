@@ -1,86 +1,86 @@
 $ dctcp_leaf_spine
-flow to host 4: FCT 16.452 ms
-flow to host 5: FCT 16.452 ms
-flow to host 6: FCT 16.667 ms
+flow to host 4: FCT 16.438 ms
+flow to host 5: FCT 16.450 ms
 flow to host 7: FCT 16.667 ms
+flow to host 6: FCT 16.667 ms
 $ awk 'BEGIN { print "Nodes 16\nConnections 15"; for (i = 1; i < 16; i++) printf "%d->0 start 0 size 200000\n", i }' >incast.cm
 $ ue_1_1 4 incast.cm >nscc && tail -n 2 nscc
-uet::Flow uet_8_0 finished at 278.008 retransmissions 54 trimmed 54 missed 0 timeouts 0
-flows 15 trimmed 762 dropped 0 marked 835 events 18214
+uet::Flow uet_10_0 finished at 273.565 retransmissions 55 trimmed 55 missed 0 timeouts 0
+flows 15 trimmed 756 dropped 0 marked 846 events 18133
 $ ue_1_1 4 incast.cm cc=rccc >rccc && tail -n 2 rccc
-uet::Flow uet_15_0 finished at 258.178 retransmissions 55 trimmed 55 missed 0 timeouts 0
-flows 15 trimmed 607 dropped 0 marked 375 events 22535
+uet::Flow uet_10_0 finished at 258.152 retransmissions 46 trimmed 46 missed 0 timeouts 0
+flows 15 trimmed 607 dropped 0 marked 376 events 22613
 $ ue_1_1 4 incast.cm trim=0 reordering=18 spraying=reps >reps && tail -n 2 reps
-uet::Flow uet_5_0 finished at 305.270 retransmissions 13 trimmed 0 missed 13 timeouts 0
-flows 15 trimmed 0 dropped 170 marked 739 events 11496
+uet::Flow uet_7_0 finished at 331.284 retransmissions 16 trimmed 0 missed 16 timeouts 0
+flows 15 trimmed 0 dropped 170 marked 725 events 11485
 $ ue_1_1 4 all-to-all peers=2 >all-to-all && tail -n 1 all-to-all
-flows 240 trimmed 492 dropped 0 marked 13683 events 541566
+flows 240 trimmed 416 dropped 0 marked 13119 events 536695
 $ ue_1_1_core
-permutation of 100 kB: 128 flows, mean FCT -1.25%, 99th percentile -2.67%, 90% of flows -2.32% to -0.49%, 0.49 of the packet-hops
-permutation of 2 MB: 128 flows, mean FCT -10.85%, 99th percentile -16.33%, 90% of flows -14.74% to -6.04%, 0.50 of the packet-hops
-permutation of 20 MB: 128 flows, mean FCT -4.94%, 99th percentile -8.52%, 90% of flows -6.75% to -3.61%, 0.47 of the packet-hops
-8 to 1 of 1 MB: 64 flows, mean FCT -8.54%, 99th percentile -4.31%, 90% of flows -31.44% to +1.60%, 0.58 of the packet-hops
-web search at 40%: 1486 flows, mean FCT +0.04%, 99th percentile +0.02%, 90% of flows -2.26% to +1.62%, 0.52 of the packet-hops
-web search at 80%: 3026 flows, mean FCT -0.32%, 99th percentile +1.59%, 90% of flows -12.00% to +8.55%, 0.53 of the packet-hops
+permutation of 100 kB: 128 flows, mean FCT -1.28%, 99th percentile -2.67%, 90% of flows -2.38% to -0.42%, 0.49 of the packet-hops
+permutation of 2 MB: 128 flows, mean FCT -11.24%, 99th percentile -16.43%, 90% of flows -15.60% to -6.32%, 0.50 of the packet-hops
+permutation of 20 MB: 128 flows, mean FCT -4.94%, 99th percentile -8.32%, 90% of flows -7.23% to -3.45%, 0.47 of the packet-hops
+8 to 1 of 1 MB: 64 flows, mean FCT -2.70%, 99th percentile -2.96%, 90% of flows -7.87% to +2.44%, 0.59 of the packet-hops
+web search at 40%: 1486 flows, mean FCT +0.10%, 99th percentile +0.94%, 90% of flows -2.21% to +1.63%, 0.52 of the packet-hops
+web search at 80%: 3026 flows, mean FCT -0.17%, 99th percentile -0.76%, 90% of flows -13.54% to +10.62%, 0.52 of the packet-hops
 $ ue_1_1_cbfc
 meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1
      2         100.0%             0          100.0%             0
     50         100.0%             0          100.0%             0
    100         100.0%             0          100.0%             0
    150         100.0%             0          100.0%             0
-   200         100.0%            22          100.0%             0
-   300         100.0%        113593           73.7%             0
-   500         100.0%        174204           45.8%             0
+   200         100.0%            33          100.0%             0
+   300         100.0%         31285           73.7%             0
+   500         100.0%         81273           45.8%             0
 $ mrc_2026 ports >ports && tail -n 6 ports
-2.1 ms   381.1  382.1  EVs retired 0
-2.2 ms   381.7  381.1  EVs retired 0
-2.3 ms   742.5  720.9  EVs retired 0
+2.1 ms   381.7  381.7  EVs retired 0
+2.2 ms   381.4  381.7  EVs retired 0
+2.3 ms   742.5  718.9  EVs retired 0
 2.4 ms   763.2  763.2  EVs retired 0
-2.5 ms   763.5  763.2  EVs retired 0
-2.6 ms   762.8  763.2  EVs retired 0
+2.5 ms   763.2  763.2  EVs retired 0
+2.6 ms   763.2  762.8  EVs retired 0
 $ mrc_2026 ring megabytes=4 permille=10
-4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.697 ms, 828274 events
+4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.585 ms, 827685 events
 $ mrc_2026 ring megabytes=4 permille=10 window=2
-4 MB, 10 in 1,000 lost: 7.1 Gb/s, 9.349 ms, 817232 events
+4 MB, 10 in 1,000 lost: 7.1 Gb/s, 9.302 ms, 818662 events
 $ mrc_2026_roce 1 2
 balance, 1 queue pairs, PFC alone:
   194 389 389 194 194 194 389 389
 balance, 1 queue pairs, DCQCN:
-  200 389 389 188 195 194 389 389
+  222 389 389 167 161 227 389 389
 balance, 8 queue pairs, PFC alone:
   298 298 298 292 196 136 378 267
 balance, 8 queue pairs, DCQCN:
-  389 389 389 384 373 348 382 388
+  389 389 385 385 384 343 389 389
 victim, 1 queue pairs, PFC alone:
   26 38 130 38 65 26 26 65
 victim, 1 queue pairs, DCQCN:
-  123 49 24 69 30 77 72 26
+  92 43 15 53 18 131 70 23
 victim, 8 queue pairs, PFC alone:
-  65 52 58 52 50 51 59 67
+  65 52 58 52 50 51 59 68
 victim, 8 queue pairs, DCQCN:
-  36 46 52 53 50 59 60 71
+  38 50 48 51 50 57 63 68
 $ for t in roce mrc; do mrc_2026_collectives ring mb=4 transport=$t permille=1; done
-4 MB, 1 in 1,000 lost: 1.1 Gb/s, 57.554 ms
-4 MB, 1 in 1,000 lost: 15.3 Gb/s, 4.325 ms
+4 MB, 1 in 1,000 lost: 1.3 Gb/s, 50.566 ms
+4 MB, 1 in 1,000 lost: 15.8 Gb/s, 4.194 ms
 $ mrc_2026_collectives all-to-all mb=16 qps=16
 16 MB, 0 in 1,000 lost: 365.3 Gb/s, 0.362 ms
 $ ndp_2017 4 incast.cm gbps=10 queue=8 window=30 >ndp && tail -n 2 ndp
-ndp::Flow ndp_15_0 finished at 2568.935 retransmissions 25
-flows 15 trimmed 336 dropped 0 events 10198
+ndp::Flow ndp_4_0 finished at 2576.259 retransmissions 26
+flows 15 trimmed 336 dropped 0 events 10212
 $ swift_2020 4 incast.cm >swift && tail -n 2 swift
-swift::Flow swift_12_0 finished at 248.339
+swift::Flow swift_15_0 finished at 248.339
 flows 15 events 8965
 $ swift_2020_incast near=1 far=1 flows=1
 50.00 Gb/s, RTT 37.1 us, lost 0.0000%, intra-rack 24.19, inter-rack 25.81 Gb/s
 $ hpcc_2019 $root/bindings/astra-sim/8-hosts-400g.txt flows load=50 >flows.txt
 $ for cc in hpcc dctcp dcqcn timely; do hpcc_2019 $root/bindings/astra-sim/8-hosts-400g.txt flows.txt $cc until=4000 >$cc; awk '{ sum += $5 } END { print NR, sum }' $cc; done
-225 25178506
-225 23848388
-224 27061783
-225 24678345
+225 25715378
+225 23848259
+223 24616223
+225 24259348
 $ for cc in powertcp theta-powertcp; do powertcp_2022 $cc >$cc; awk -F , '{ sum += $3; if ($3 + 0 > max) max = $3 } END { print NR, sum, max }' $cc; done
-291 6870270 315010
-291 2400180 210370
+291 6936760 318280
+291 2411080 211460
 $ dcqcn_2015 1
 unfairness: min, median and max throughput in Gb/s
       PFC alone           with DCQCN
@@ -89,32 +89,32 @@ unfairness: min, median and max throughput in Gb/s
   H3    6.2   6.2   6.2     9.7   9.7   9.7
   H4   12.3  12.3  12.3     9.6   9.6   9.6
 victim flow: the same, by the number of senders in rack 3
-  0     9.3   9.3   9.3    29.0  29.0  29.0
-  1     6.2   6.2   6.2    30.1  30.1  30.1
-  2     6.2   6.2   6.2    30.5  30.5  30.5
+  0     9.3   9.3   9.3    28.8  28.8  28.8
+  1     6.2   6.2   6.2    30.0  30.0  30.0
+  2     6.2   6.2   6.2    31.2  31.2  31.2
 $ printf '2929\n36 0.1\n110 0.3\n313 0.6\n1755 0.9\n100000 1\n' >Google_AllRPC.txt
 $ homa_2018 . workload=3 ms=2 warm=1
 W3: mean 10646 bytes, 0.890 of the load is payload, cutoffs [313, 1755, 100000]
-utilization of the links to hosts 74.4%, 532 of 24045 messages in flight
+utilization of the links to hosts 74.6%, 531 of 24045 messages in flight
 24045 of 24045 messages completed
 slowdown up to bytes   median     99%
-                 110     1.44    2.20
-                 110     1.40    2.10
-                 313     1.42    2.13
-                 313     1.34    1.96
+                 110     1.43    2.16
+                 110     1.40    2.11
+                 313     1.43    2.11
+                 313     1.35    1.99
                  313     1.38    1.98
-                1755     1.37    1.96
-                1755     1.19    1.60
-                1755     1.19    1.58
-                1755     1.19    1.57
+                1755     1.36    1.98
+                1755     1.19    1.59
+                1755     1.19    1.62
+                1755     1.20    1.58
               100000     3.34   11.49
 queues, KiB       mean     max
-rack to spine       1.4    26.4
-spine to rack       1.4    22.2
-rack to host       10.9    61.0
+rack to spine       1.5    20.9
+spine to rack       1.5    22.9
+rack to host       11.0    60.6
 $ for flows in 4 16; do expresspass_2017 dumbbell $flows ms=4; done
-4 flows: data take 95.0% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.933
-16 flows: data take 93.1% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.906
+4 flows: data take 95.1% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.978
+16 flows: data take 92.9% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.749
 $ expresspass_2017 parking-lot 3 ms=4
 4 flows: data take 94.8% 94.1% 92.5% of the link, queue 6.15 KB at most, sampled every us, Jain's index 0.909
 $ expresspass_2017 convergence >joins && sed -n '4p;14p;54p' joins
@@ -127,219 +127,223 @@ $ expresspass_2017 fat-tree flows.txt queues=1 2>&1 >fcts && awk '{ sum += $5 } 
 queues of switches, sampled every us, hold 0.00 KB on average and 9.23 KB at most
 56 145794
 $ pfabric_2013 ms=5
-dropped 724 packets (0.15% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 489 packets (0.10% of all bytes) at the last hop
-318 of 318 flows completed, the last at 36.960 ms, normalized FCT: mean 1.106, up to 100 kB mean 1.038 and 99th 1.217, above 10 MB mean 1.267
+dropped 693 packets (0.15% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 640 packets (0.10% of all bytes) at the last hop
+318 of 318 flows completed, the last at 36.945 ms, normalized FCT: mean 1.106, up to 100 kB mean 1.037 and 99th 1.217, above 10 MB mean 1.265
 $ pfabric_2013 incast=50,200000 scheme=dctcp
-dropped 0 packets (0.00% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 583 packets (7.66% of all bytes) at the last hop
-50 of 50 flows completed, the last at 8.234 ms, normalized FCT: mean 41.078, up to 100 kB mean NaN and 99th NaN, above 10 MB mean NaN
+dropped 0 packets (0.00% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 501 packets (6.65% of all bytes) at the last hop
+50 of 50 flows completed, the last at 8.237 ms, normalized FCT: mean 44.223, up to 100 kB mean NaN and 99th NaN, above 10 MB mean NaN
 $ for scheme in phost fastpass; do pfabric_2013 ms=5 scheme=$scheme; done
 dropped 0 packets (0.00% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 0 packets (0.00% of all bytes) at the last hop
-318 of 318 flows completed, the last at 89.733 ms, normalized FCT: mean 2.716, up to 100 kB mean 2.257 and 99th 3.636, above 10 MB mean 3.065
+318 of 318 flows completed, the last at 89.733 ms, normalized FCT: mean 2.711, up to 100 kB mean 2.256 and 99th 3.704, above 10 MB mean 3.070
 dropped 0 packets (0.00% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 0 packets (0.00% of all bytes) at the last hop
-318 of 318 flows completed, the last at 38.976 ms, normalized FCT: mean 1.434, up to 100 kB mean 1.572 and 99th 2.118, above 10 MB mean 1.325
+318 of 318 flows completed, the last at 38.971 ms, normalized FCT: mean 1.434, up to 100 kB mean 1.572 and 99th 2.118, above 10 MB mean 1.325
 $ pfabric_2013 paper=dcpim-2022 ms=1 scheme=dcpim
 dropped 0 packets (0.00% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 0 packets (0.00% of all bytes) at the last hop
-629 of 629 flows completed, the last at 3.961 ms, normalized FCT: mean 1.614, up to 100 kB mean 1.305 and 99th 7.759, above 10 MB mean 1.467
+629 of 629 flows completed, the last at 3.961 ms, normalized FCT: mean 1.610, up to 100 kB mean 1.304 and 99th 7.745, above 10 MB mean 1.464
 $ for scheme in pias dctcp las; do pfabric_2013 paper=pias-2015 ms=5 load=800 scheme=$scheme; done
-dropped 131 packets (0.03% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 60 packets (0.01% of all bytes) at the last hop
-422 of 422 flows completed, the last at 37.520 ms, normalized FCT: mean 1.575, up to 100 kB mean 1.372 and 99th 3.620, above 10 MB mean 1.578
-dropped 150 packets (0.03% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 78 packets (0.02% of all bytes) at the last hop
-422 of 422 flows completed, the last at 37.168 ms, normalized FCT: mean 1.695, up to 100 kB mean 1.519 and 99th 3.812, above 10 MB mean 1.575
-dropped 3412 packets (0.72% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 2906 packets (0.62% of all bytes) at the last hop
-422 of 422 flows completed, the last at 38.495 ms, normalized FCT: mean 1.322, up to 100 kB mean 1.019 and 99th 1.305, above 10 MB mean 1.699
+dropped 85 packets (0.02% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 20 packets (0.00% of all bytes) at the last hop
+422 of 422 flows completed, the last at 37.842 ms, normalized FCT: mean 1.534, up to 100 kB mean 1.346 and 99th 3.448, above 10 MB mean 1.563
+dropped 80 packets (0.02% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 31 packets (0.01% of all bytes) at the last hop
+422 of 422 flows completed, the last at 37.501 ms, normalized FCT: mean 1.690, up to 100 kB mean 1.499 and 99th 3.666, above 10 MB mean 1.568
+dropped 3419 packets (0.73% of all bytes) in hosts, 0 packets (0.00% of all bytes) in the fabric and 2825 packets (0.60% of all bytes) at the last hop
+422 of 422 flows completed, the last at 38.503 ms, normalized FCT: mean 1.325, up to 100 kB mean 1.019 and 99th 1.301, above 10 MB mean 1.698
 $ awk 'BEGIN { for (i = 0; i < 200; i++) print "FLOW", i * 7 % 32, (i * 7 + 8 + i % 16) % 32, 1000 * 2 ^ (i % 11), i * 10000 }' >flows.txt
 $ for lb in ecmp letflow conga drill flowbender; do conga_2014 flows.txt lb=$lb >$lb; awk '{ sum += $6 } END { print NR, sum }' $lb; done
-200 351200048
-200 354831430
-200 352306233
-200 361048821
-200 356182396
+200 351538807
+200 348595663
+200 350820448
+200 370731154
+200 359743222
 $ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
-4033 packets dropped, 187 timeouts
+3792 packets dropped, 178 timeouts
 FCT slowdown       flows  median    mean     99%
-answers             1280    7.81   20.74  109.75
-up to 100 kB         121    1.01    2.51    9.43
-from 1 MB             62    1.99    2.59    7.68
-3585 packets dropped, 211 timeouts
+answers             1280    8.16   20.56  111.39
+up to 100 kB         121    1.04    1.68    7.77
+from 1 MB             62    2.54    2.81    9.44
+3611 packets dropped, 211 timeouts
 FCT slowdown       flows  median    mean     99%
-answers             1280    7.82   22.60  109.82
-up to 100 kB         121    1.00    2.52    9.49
-from 1 MB             62    2.07    2.73   11.96
-6009 packets dropped, 231 timeouts
+answers             1280    8.08   23.04  115.36
+up to 100 kB         121    1.00    1.82    8.33
+from 1 MB             62    2.54    3.00   12.03
+2083 packets dropped, 81 timeouts
 FCT slowdown       flows  median    mean     99%
-answers             1280    8.20   23.45  131.31
-up to 100 kB         121    1.10    3.09   26.62
-from 1 MB             62    2.42    3.42   13.19
-5594 packets dropped, 44 timeouts
+answers             1280    7.86   13.47  112.39
+up to 100 kB         121    1.06    2.55   10.21
+from 1 MB             62    2.37    2.98    9.80
+5321 packets dropped, 43 timeouts
 FCT slowdown       flows  median    mean     99%
-answers             1280    8.39    7.69    9.98
-up to 100 kB         121    0.82    1.08    3.52
-from 1 MB             62    2.75    4.14   14.66
-4325 packets dropped, 11 timeouts
+answers             1280    8.27    7.68    9.71
+up to 100 kB         121    0.86    1.08    3.47
+from 1 MB             62    2.77    4.28   17.19
+4171 packets dropped, 18 timeouts
 FCT slowdown       flows  median    mean     99%
-answers             1280    7.69    7.30   10.36
-up to 100 kB         121    0.96    1.67    6.22
-from 1 MB             62    2.37    2.76    9.35
+answers             1280    7.87    7.68   10.69
+up to 100 kB         121    0.98    1.56    7.55
+from 1 MB             62    2.52    2.85    8.87
 $ retcp_2020 cubic 16 16 0 100
-circuit utilization 45.8%, goodput 10.89 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 6 (90th percentile 9, max 13), 0 met no circuit
+circuit utilization 46.5%, goodput 10.91 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 10, max 13), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
-circuit utilization 87.6%, goodput 12.12 Gb/s, latency 123 us and 99th percentile 160 us, retransmissions per circuit 2 (90th percentile 8, max 13), 0 met no circuit
+circuit utilization 85.2%, goodput 12.04 Gb/s, latency 125 us and 99th percentile 160 us, retransmissions per circuit 2 (90th percentile 10, max 17), 0 met no circuit
 $ tdtcp_2022 tdtcp both 100
-circuit utilization 70.7%, goodput 16.98 Gb/s, latency 54 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 14, max 72), 0 met no circuit
+circuit utilization 73.3%, goodput 17.39 Gb/s, latency 54 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 16, max 90), 0 met no circuit
 $ tdtcp_2022 cubic both 100
-circuit utilization 39.9%, goodput 13.54 Gb/s, latency 145 us and 99th percentile 166 us, retransmissions per circuit 7 (90th percentile 10, max 34), 0 met no circuit
+circuit utilization 40.8%, goodput 13.67 Gb/s, latency 145 us and 99th percentile 167 us, retransmissions per circuit 7 (90th percentile 11, max 24), 0 met no circuit
 $ c_through_2010 128 500 3 10 >voq && tail -n 1 voq
-10 ms to 900 Mb/s, 270 ms back to 90 Mb/s, 1938 packets dropped
+10 ms to 900 Mb/s, 250 ms back to 90 Mb/s, 1656 packets dropped
 $ dctcp_2010
 flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)
 dctcp-2010:
-    2         43 ( 42)              10 (11.1)           5.32 (5.55)
-   10         51 ( 50)              23 (24.8)           2.49 (2.48)
-   40         81 ( 80)              43 (49.7)           1.44 (1.24)
+    2         43 ( 42)               9 (11.1)           5.39 (5.55)
+   10         51 ( 50)              23 (24.8)           2.54 (2.48)
+   40         81 ( 80)              43 (49.7)           1.47 (1.24)
+dctcp-2010, growth as in the authors' ns-2:
+    2         43 ( 42)              11 (11.1)           5.72 (5.55)
+   10         51 ( 50)              22 (24.8)           2.83 (2.48)
+   40         80 ( 80)              56 (49.7)           1.79 (1.24)
 ns-3.49, immediate reduction:
-    2         43 ( 42)               9 (11.1)           5.80 (5.55)
-   10         51 ( 50)              30 (24.8)           3.05 (2.48)
-   40         82 ( 80)              74 (49.7)           1.96 (1.24)
+    2         43 ( 42)               9 (11.1)           5.86 (5.55)
+   10         51 ( 50)              29 (24.8)           3.04 (2.48)
+   40         82 ( 80)              75 (49.7)           1.97 (1.24)
 ns-3.49:
-    2         43 ( 42)              16 (11.1)           4.82 (5.55)
-   10         50 ( 50)              33 (24.8)           2.91 (2.48)
-   40         82 ( 80)              79 (49.7)           1.94 (1.24)
+    2         43 ( 42)              17 (11.1)           4.91 (5.55)
+   10         50 ( 50)              35 (24.8)           2.85 (2.48)
+   40         81 ( 80)              78 (49.7)           1.93 (1.24)
 linux-6.18:
-    2         41 ( 42)              12 (11.1)           4.51 (5.55)
-   10         51 ( 50)              31 (24.8)           2.56 (2.48)
-   40         81 ( 80)              58 (49.7)           1.52 (1.24)
+    2         42 ( 42)              17 (11.1)           4.75 (5.55)
+   10         51 ( 50)              30 (24.8)           2.51 (2.48)
+   40         81 ( 80)              49 (49.7)           1.53 (1.24)
 dctcp-2010, no growth for an RTT after a reduction:
-    2         43 ( 42)               9 (11.1)           5.85 (5.55)
-   10         51 ( 50)              30 (24.8)           3.12 (2.48)
-   40         46 ( 80)              45 (49.7)           2.01 (1.24)
+    2         43 ( 42)               9 (11.1)           5.86 (5.55)
+   10         51 ( 50)              29 (24.8)           3.12 (2.48)
+   40         80 ( 80)              76 (49.7)           2.08 (1.24)
 $ dctcp_2010 classic
 flows  max queue  amplitude   mean  period in RTTs
 Reno, immediate reduction:
-    2         42         41   15.4           32.45
-   10         50         49   20.6            7.61
-   40         80         79   37.2            2.37
+    2         43         42   15.9           33.59
+   10         51         50   19.9            7.61
+   40         81         79   37.1            2.37
 Reno, PRR:
-    2         43         41   10.7           24.63
-   10         51         50   19.3            6.79
-   40         81         80   37.3            2.29
+    2         43         41   11.3           25.53
+   10         51         50   18.0            6.75
+   40         81         80   37.5            2.25
 CUBIC of Linux, immediate reduction:
-    2         41         38   22.5           37.48
-   10         42         40   23.3            9.77
-   40         77         77   33.9            3.84
+    2         41         38   22.4           37.53
+   10         43         40   24.1            9.70
+   40         77         77   33.7            3.81
 CUBIC of Linux, PRR:
-    2         42         41   14.4           30.44
-   10         50         47   21.0            9.44
-   40         77         74   32.3            3.67
+    2         42         41   15.6           31.80
+   10         50         47   19.7            9.06
+   40         77         75   29.0            3.36
 CUBIC of RFC 9438, immediate reduction:
-    2         41         38   22.5           37.50
-   10         45         44   23.6            8.97
-   40         69         64   27.9            3.63
+    2         42         38   22.9           37.37
+   10         49         46   24.2            9.06
+   40         67         62   27.3            3.71
 CUBIC of RFC 9438, PRR:
-    2         43         42   12.1           22.98
-   10         51         48   21.5            8.29
-   40         67         62   25.8            3.62
+    2         43         42   12.7           23.78
+   10         51         49   19.9            7.61
+   40         67         61   26.1            3.59
 $ dctcp_2010_bottlenecks
 Mb/s per sender: mean (min to max)         S1 (paper 46)     S3 (paper 54)    S2 (paper 475)
-dctcp-2010                                44.8 (44.8 to 44.9)  55.2 (55.1 to 55.2) 477.6 (455.4 to 502.4)
-dctcp-2010, minimum window of 2           44.9 (44.9 to 44.9)  55.1 (55.1 to 55.1) 477.6 (453.8 to 502.2)
-linux-6.18                                45.4 (45.3 to 45.4)  54.6 (54.6 to 54.6) 477.4 (469.1 to 495.0)
+dctcp-2010                                44.9 (44.9 to 44.9)  55.1 (55.1 to 55.2) 477.6 (471.5 to 483.1)
+dctcp-2010, minimum window of 2           44.9 (44.9 to 44.9)  55.1 (55.1 to 55.1) 477.5 (468.8 to 484.0)
+linux-6.18                                45.4 (45.3 to 45.4)  54.6 (54.6 to 54.6) 477.3 (468.6 to 487.3)
 $ bbr_2016 loss=10000 queue=5000 seconds=20
 flow 0: 88.325 Mb/s
 Jain's index: 1.000
 dropped: 0.000%
 $ bbr_2016 cc=bbr3 queue=833 others=1 seconds=60
-flow 0: 73.276 Mb/s
-flow 1: 21.671 Mb/s
-Jain's index: 0.772
-dropped: 0.475%
+flow 0: 75.545 Mb/s
+flow 1: 19.004 Mb/s
+Jain's index: 0.737
+dropped: 0.485%
 $ bbr_2016 cc=vegas mbps=10 rtt=40 queue=1000 flows=4 seconds=60 from=20
-flow 0: 2.212 Mb/s
-flow 1: 2.414 Mb/s
-flow 2: 2.413 Mb/s
-flow 3: 2.614 Mb/s
-Jain's index: 0.997
+flow 0: 2.054 Mb/s
+flow 1: 1.848 Mb/s
+flow 2: 3.902 Mb/s
+flow 3: 1.849 Mb/s
+Jain's index: 0.886
 dropped: 0.000%
 $ rfc_9438 100 1000
 average window 37.9 segments, 38.8 derived, loss rate 1 in 1001, 0 timeouts
 $ low_2000 40
-propagation delay 15.34 ms, RTT 17.2 ms, 1194 KB/s, window 20.6 packets
-propagation delay 15.34 ms, RTT 17.2 ms, 1168 KB/s, window 20.1 packets
-propagation delay 20.34 ms, RTT 22.5 ms, 1165 KB/s, window 26.3 packets
-propagation delay 30.34 ms, RTT 32.8 ms, 1183 KB/s, window 38.8 packets
-propagation delay 40.34 ms, RTT 42.0 ms, 1290 KB/s, window 54.2 packets
-mean queue 9.9 packets
+propagation delay 15.34 ms, RTT 17.2 ms, 1171 KB/s, window 20.2 packets
+propagation delay 15.34 ms, RTT 17.2 ms, 1176 KB/s, window 20.3 packets
+propagation delay 20.34 ms, RTT 22.5 ms, 1176 KB/s, window 26.5 packets
+propagation delay 30.34 ms, RTT 32.8 ms, 1208 KB/s, window 39.6 packets
+propagation delay 40.34 ms, RTT 42.0 ms, 1269 KB/s, window 53.3 packets
+mean queue 10.0 packets
 $ mathis_1997 chance 1000 2 1460 30 1
 C 0.878, loss rate 1 in 991, 2 timeouts
 $ appenzeller_2004 100 64 80 120 1
-utilization 90.33%, 60398 dropped
+utilization 90.17%, 61223 dropped
 $ enachescu_2006 paced 40 100 10 1000 32 100 300 1
-0.924
+0.922
 $ vasudevan_2009 16 1000 50 33000 1
-916
+897
 $ awk 'BEGIN { print "Nodes 16"; for (s = 0; s < 16; s++) printf "%d->%d start 0 size 1\n", s, (s * 5 + 3) % 16 }' >permutation.cm
 $ for n in 1 2 4; do mptcp_2011 permutation 4 permutation.cm subflows=$n from=200 until=600; done
-goodput, % of a link: mean 88.1, min 0.0, 10% 32.2, median 97.4
-of 16 flows 13 get 90% or more, and 2 less than 50%
-goodput, % of a link: mean 95.7, min 71.0, 10% 90.7, median 97.4
-of 16 flows 15 get 90% or more, and 0 less than 50%
-goodput, % of a link: mean 95.9, min 84.2, 10% 92.4, median 96.9
-of 16 flows 15 get 90% or more, and 0 less than 50%
+goodput, % of a link: mean 83.3, min 0.0, 10% 24.4, median 97.4
+of 16 flows 12 get 90% or more, and 2 less than 50%
+goodput, % of a link: mean 96.0, min 66.2, 10% 75.1, median 97.4
+of 16 flows 14 get 90% or more, and 0 less than 50%
+goodput, % of a link: mean 92.2, min 45.8, 10% 79.0, median 96.9
+of 16 flows 13 get 90% or more, and 1 less than 50%
 $ mptcp_2011 short until=400
-457 of 674 short flows completed, FCT 55 ms on average, standard deviation 59 ms
-core utilization 67%
+458 of 674 short flows completed, FCT 55 ms on average, standard deviation 62 ms
+core utilization 68%
 $ irn_2018 flows us=400 load=70 >flows.txt
 $ for t in irn roce; do irn_2018 leaf-spine $t flows.txt >$t 2>&1; tail -1 $t; awk '{ sum += $5 } END { print NR, sum }' $t; done
-211 packets lost, 211 sent again, 3 timeouts
-251 61033691
+176 packets lost, 176 sent again, 1 timeouts
+251 60346363
 0 packets lost, 0 sent again, 0 timeouts
-251 66036273
+251 66096681
 $ for t in irn irn-pfc roce; do irn_2018 fat-tree $t ms=4 load=90; done
-3436 of 3436 flows: mean slowdown 3.52, FCT 0.38 ms, 99th percentile 4.0 ms, 0.8% of the packets lost
+3436 of 3436 flows: mean slowdown 3.56, FCT 0.38 ms, 99th percentile 4.0 ms, 0.7% of the packets lost
 3436 of 3436 flows: mean slowdown 3.74, FCT 0.39 ms, 99th percentile 4.0 ms, 0.0% of the packets lost
-3436 of 3436 flows: mean slowdown 8.09, FCT 0.64 ms, 99th percentile 5.9 ms, 0.0% of the packets lost
+3436 of 3436 flows: mean slowdown 8.08, FCT 0.63 ms, 99th percentile 5.9 ms, 0.0% of the packets lost
 $ bolt_2023 incast
 5000 flows: 99th percentile of the queueing delay 12.01 ms, of the slowdown 4704
 $ bolt_2023 completions runs=5
-proactive ramp-up false, supply matching false: 88.5% (85.3% to 92.2%)
-proactive ramp-up true , supply matching false: 91.5% (89.4% to 94.4%)
-proactive ramp-up false, supply matching true : 89.8% (87.6% to 92.3%)
-proactive ramp-up true , supply matching true : 91.3% (89.3% to 93.4%)
+proactive ramp-up false, supply matching false: 89.8% (87.7% to 94.5%)
+proactive ramp-up true , supply matching false: 92.4% (89.8% to 93.6%)
+proactive ramp-up false, supply matching true : 92.3% (90.0% to 94.6%)
+proactive ramp-up true , supply matching true : 93.3% (91.4% to 94.6%)
 $ for e in join leave; do for cc in bolt hpcc; do bolt_2023 $e cc=$cc runs=5; done; done
-queue 63.0 (63.0 to 64.5) KB at most, gone 17.2 (16.9 to 17.4) us after the flow joins and 10.7 (10.6 to 11.1) us after that, 3.8 (3.5 to 3.9) us of the next 400 idle
+queue 63.0 (61.5 to 63.0) KB at most, gone 17.0 (16.2 to 17.2) us after the flow joins and 10.5 (10.0 to 10.7) us after that, 2.9 (2.3 to 4.1) us of the next 400 idle
 queue 99.0 (99.0 to 99.0) KB at most, gone 26.2 (25.7 to 27.5) us after the flow joins and 16.8 (15.9 to 18.1) us after that, 21.9 (21.2 to 21.9) us of the next 400 idle
-95% busy after 7.8 (6.1 to 7.8) us, 3.0 (2.3 to 3.1) us of the next 400 idle
-95% busy after 14.6 (13.9 to 16.0) us, 25.3 (25.2 to 25.5) us of the next 400 idle
+95% busy after 7.8 (7.0 to 8.1) us, 3.0 (2.6 to 3.3) us of the next 400 idle
+95% busy after 14.8 (14.1 to 15.4) us, 25.6 (25.2 to 25.7) us of the next 400 idle
 $ for sm in 1 0; do bolt_2023 reroute sm=$sm runs=5; done
-95% busy after 15.2 (14.3 to 15.6) us, 6.4 (5.8 to 6.8) us of the next 400 idle
-95% busy after 220.7 (212.9 to 226.0) us, 60.2 (56.6 to 63.0) us of the next 400 idle
+95% busy after 16.0 (13.8 to 16.7) us, 6.5 (6.2 to 6.5) us of the next 400 idle
+95% busy after 220.7 (217.5 to 226.5) us, 60.4 (58.8 to 63.0) us of the next 400 idle
 $ bfc_2022 link ms=30
-the long flow has 64.8% of the link, and the others leave 70.8%. 99th percentile of the queueing delay 0.4 us
+the long flow has 64.9% of the link, and the others leave 70.8%. 99th percentile of the queueing delay 0.3 us
 $ bfc_2022 flows load=55 incast=1 us=200 >flows.txt
 $ for cc in bfc bfc-2022 hpcc; do bfc_2022 fabric flows.txt cc=$cc >$cc 2>lost; cat lost; bfc_2022 table $cc warm=0; done
 0 packets lost, 2.1 MB at most in a switch
-up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
+up to 3 kB     303 flows: slowdown   1.05 on average, 95%   1.03, 99%   1.06
   to 30 kB       8 flows: slowdown   1.03 on average, 95%   1.07, 99%   1.07
- to 300 kB      77 flows: slowdown   1.40 on average, 95%   1.79, 99%   2.19
-   to 3 MB      36 flows: slowdown   1.59 on average, 95%   2.67, 99%   2.78
-     above       5 flows: slowdown   1.46 on average, 95%   1.92, 99%   1.92
-    incast     100 flows: slowdown  55.67 on average, 95%  65.99, 99%  66.41
-0 packets lost, 1.8 MB at most in a switch
-up to 3 kB     303 flows: slowdown   1.03 on average, 95%   1.02, 99%   1.04
-  to 30 kB       8 flows: slowdown   1.04 on average, 95%   1.12, 99%   1.12
- to 300 kB      77 flows: slowdown   1.51 on average, 95%   1.80, 99%   2.05
-   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.65, 99%   2.79
-     above       5 flows: slowdown   1.46 on average, 95%   1.91, 99%   1.91
-    incast     100 flows: slowdown  54.67 on average, 95%  66.04, 99%  66.33
+ to 300 kB      77 flows: slowdown   1.47 on average, 95%   1.79, 99%   2.14
+   to 3 MB      36 flows: slowdown   1.59 on average, 95%   2.57, 99%   2.78
+     above       5 flows: slowdown   1.46 on average, 95%   1.90, 99%   1.90
+    incast     100 flows: slowdown  54.86 on average, 95%  66.29, 99%  66.47
+0 packets lost, 1.9 MB at most in a switch
+up to 3 kB     303 flows: slowdown   1.04 on average, 95%   1.03, 99%   1.04
+  to 30 kB       8 flows: slowdown   1.04 on average, 95%   1.07, 99%   1.07
+ to 300 kB      77 flows: slowdown   2.11 on average, 95%   1.86, 99%   2.00
+   to 3 MB      36 flows: slowdown   1.62 on average, 95%   2.72, 99%   2.97
+     above       5 flows: slowdown   1.45 on average, 95%   1.90, 99%   1.90
+    incast     100 flows: slowdown  54.57 on average, 95%  66.18, 99%  66.60
 0 packets lost, 6.3 MB at most in a switch
-up to 3 kB     303 flows: slowdown   7.13 on average, 95%  39.33, 99%  66.13
+up to 3 kB     303 flows: slowdown   7.14 on average, 95%  39.42, 99%  66.01
   to 30 kB       8 flows: slowdown   1.27 on average, 95%   1.84, 99%   1.84
- to 300 kB      77 flows: slowdown   3.81 on average, 95%  15.67, 99%  36.60
-   to 3 MB      36 flows: slowdown   2.87 on average, 95%   7.73, 99%   8.11
-     above       5 flows: slowdown   1.60 on average, 95%   1.92, 99%   1.92
-    incast     100 flows: slowdown  68.67 on average, 95%  92.31, 99%  92.56
+ to 300 kB      77 flows: slowdown   3.81 on average, 95%  15.76, 99%  36.56
+   to 3 MB      36 flows: slowdown   2.87 on average, 95%   7.74, 99%   8.00
+     above       5 flows: slowdown   1.60 on average, 95%   1.93, 99%   1.93
+    incast     100 flows: slowdown  68.34 on average, 95%  92.18, 99%  93.11
 $ for lb in ecmp flowbender; do flowbender_2014 flows=16 mb=10 lb=$lb runs=3; done
-16 flows: mean FCT 23 ms (21 to 25), longest 34 ms (33 to 34)
-16 flows: mean FCT 23 ms (22 to 23), longest 28 ms (26 to 29)
+16 flows: mean FCT 23 ms (21 to 25), longest 33 ms (33 to 34)
+16 flows: mean FCT 23 ms (23 to 23), longest 28 ms (28 to 29)
 $ protective_reroute_2023 connections=2000 rto=1000 jitter=0
   2 s: 25.45%
   5 s: 14.20%
@@ -354,28 +358,28 @@ $ protective_reroute_2023 connections=2000 rto=1000 jitter=0
 $ conweave_2023 flows load=80 us=200 >flows.txt
 $ for lb in ecmp letflow conga drill conweave; do conweave_2023 fabric flows.txt lb=$lb >$lb 2>held; cat held; conweave_2023 table $lb; done
 0 packets lost, 0 sent again, 0 timeouts
-        all    3084 flows: slowdown   1.34 on average, 50%   1.08, 95%   2.59, 99%   4.27
+        all    3084 flows: slowdown   1.34 on average, 50%   1.08, 95%   2.60, 99%   4.40
 up to 1 BDP    2960 flows: slowdown   1.28 on average, 50%   1.07, 95%   2.36, 99%   3.63
-      above     124 flows: slowdown   2.64 on average, 50%   1.77, 95%   5.65, 99%   7.69
+      above     124 flows: slowdown   2.67 on average, 50%   1.77, 95%   5.79, 99%   7.70
 0 packets lost, 0 sent again, 0 timeouts
-        all    3084 flows: slowdown   1.34 on average, 50%   1.06, 95%   2.72, 99%   4.87
-up to 1 BDP    2960 flows: slowdown   1.28 on average, 50%   1.06, 95%   2.47, 99%   4.09
-      above     124 flows: slowdown   2.88 on average, 50%   1.83, 95%   6.81, 99%  10.91
+        all    3084 flows: slowdown   1.32 on average, 50%   1.06, 95%   2.58, 99%   4.47
+up to 1 BDP    2960 flows: slowdown   1.26 on average, 50%   1.06, 95%   2.36, 99%   3.64
+      above     124 flows: slowdown   2.73 on average, 50%   1.89, 95%   5.71, 99%   9.11
 0 packets lost, 0 sent again, 0 timeouts
-        all    3084 flows: slowdown   1.27 on average, 50%   1.08, 95%   2.26, 99%   3.20
-up to 1 BDP    2960 flows: slowdown   1.24 on average, 50%   1.07, 95%   2.13, 99%   2.73
-      above     124 flows: slowdown   2.17 on average, 50%   1.70, 95%   4.52, 99%   5.28
-0 packets lost, 7352 sent again, 0 timeouts
-        all    3084 flows: slowdown   1.20 on average, 50%   1.03, 95%   1.54, 99%   5.64
-up to 1 BDP    2960 flows: slowdown   1.08 on average, 50%   1.03, 95%   1.31, 99%   1.94
-      above     124 flows: slowdown   4.11 on average, 50%   4.30, 95%   7.98, 99%  11.27
+        all    3084 flows: slowdown   1.29 on average, 50%   1.07, 95%   2.20, 99%   4.43
+up to 1 BDP    2960 flows: slowdown   1.23 on average, 50%   1.06, 95%   1.98, 99%   3.45
+      above     124 flows: slowdown   2.71 on average, 50%   1.82, 95%   6.88, 99%  10.96
+0 packets lost, 6462 sent again, 0 timeouts
+        all    3084 flows: slowdown   1.20 on average, 50%   1.03, 95%   1.56, 99%   5.78
+up to 1 BDP    2960 flows: slowdown   1.08 on average, 50%   1.03, 95%   1.31, 99%   1.99
+      above     124 flows: slowdown   4.11 on average, 50%   4.23, 95%   8.22, 99%  11.25
 0 packets lost, 0 sent again, 0 timeouts
-166 times on another path, 4857 packets held, until the TAIL 158 times and too long 0 times
+155 times on another path, 4868 packets held, until the TAIL 148 times and too long 0 times
 flows held at a port with any: median 1, 99% 2, most 2
-kB held at a leaf: 99% 56, 99.9% 86, most 100
-        all    3084 flows: slowdown   1.27 on average, 50%   1.08, 95%   2.13, 99%   3.01
-up to 1 BDP    2960 flows: slowdown   1.23 on average, 50%   1.07, 95%   2.03, 99%   2.70
-      above     124 flows: slowdown   2.13 on average, 50%   1.72, 95%   4.97, 99%   6.12
+kB held at a leaf: 99% 47, 99.9% 89, most 92
+        all    3084 flows: slowdown   1.28 on average, 50%   1.08, 95%   2.21, 99%   3.31
+up to 1 BDP    2960 flows: slowdown   1.24 on average, 50%   1.07, 95%   2.11, 99%   2.90
+      above     124 flows: slowdown   2.21 on average, 50%   1.74, 95%   4.89, 99%   5.70
 $ conweave_2023 fabric flows.txt loss=roce >roce 2>held && cat held && conweave_2023 table roce
 0 packets lost, 0 sent again, 0 timeouts
 150 times on another path, 6906 packets held, until the TAIL 131 times and too long 0 times
@@ -387,30 +391,30 @@ up to 1 BDP    2960 flows: slowdown   1.33 on average, 50%   1.08, 95%   2.48, 9
 $ awk 'BEGIN { print "32 4 4 8\n24 48800000 1700000 10000000"; for (t = 0; t < 24; t++) for (r = 0; r < 8; r++) for (u = 0; u < 4; u++) printf "%d%s", t % 3 == 2 && int(t / 3) % 4 == u ? -1 : (int((int(t / 3) + 3 - u) / 4) % 2 * 4 + u - r + 8) % 8, r == 7 && u == 3 ? "\n" : " " }' >circuits.txt
 $ awk 'BEGIN { for (i = 0; i < 200; i++) print i * 7 % 32, (i * 7 + 8 + i % 16) % 32, 1000 * 2 ^ (i % 11), i * 10000 }' >flows.txt
 $ for how in bulk=0 bulk=1 "bulk=1 indirect=1"; do opera_2020 circuits.txt flows.txt until=20 $how >fcts; awk '{ sum += $5 } END { print NR, sum }' fcts; done
-200 333.128
-188 957.78
-200 541.332
+200 332.862
+188 958.292
+200 563.76
 $ rotornet_2017 cycles=6
 pairs 0-10 0-11 1-5 2-13 4-14 5-12 5-14 6-9 6-14 8-7 11-1 12-15 13-4 13-8 14-7 15-8
 one hop 5.50%
-RotorLB 33.52%
+RotorLB 33.55%
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
-193 pauses, 822 packets dropped, 2 timeouts of TCP
-99th percentile in the buffer of a leaf: 1596 kB of RDMA, 325 kB of TCP
+187 pauses, 816 packets dropped, 2 timeouts of TCP
+99th percentile in the buffer of a leaf: 1596 kB of RDMA, 315 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.68   26.61
-TCP, up to 100 kB           76    0.76    1.03    5.81
-TCP, from 1 MB              34    1.48    1.88    6.99
+RDMA, bursts               288   11.50   11.68   26.96
+TCP, up to 100 kB           76    0.76    1.03    5.72
+TCP, from 1 MB              34    1.48    1.90    6.99
 $ for sharing in reverie-ns3 sonic; do reverie_2024 flows=flows.txt sharing=$sharing; done
-191 pauses, 754 packets dropped, 1 timeouts of TCP
-99th percentile in the buffer of a leaf: 1596 kB of RDMA, 329 kB of TCP
+182 pauses, 752 packets dropped, 1 timeouts of TCP
+99th percentile in the buffer of a leaf: 1594 kB of RDMA, 317 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.67   26.61
-TCP, up to 100 kB           76    0.77    1.04    5.81
+RDMA, bursts               288   11.50   11.71   26.79
+TCP, up to 100 kB           76    0.76    1.03    5.72
 TCP, from 1 MB              34    1.48    1.88    6.55
-249 pauses, 71 packets dropped, 0 timeouts of TCP
-99th percentile in the buffer of a leaf: 1583 kB of RDMA, 468 kB of TCP
+231 pauses, 71 packets dropped, 0 timeouts of TCP
+99th percentile in the buffer of a leaf: 1584 kB of RDMA, 468 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.48   11.70   27.69
-TCP, up to 100 kB           76    0.76    1.05    8.13
+RDMA, bursts               288   11.49   11.70   27.70
+TCP, up to 100 kB           76    0.76    1.06    8.13
 TCP, from 1 MB              34    1.48    1.82    5.44

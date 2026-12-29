@@ -19,10 +19,10 @@ The analysis predicts a maximum queue of K + N, an amplitude of the queue oscill
 | Flows | Max queue, analysis | margay | Amplitude, analysis | margay | Period, analysis | margay |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2 | 42 | 43 | 11.1 | 9 | 5.55 | 5.39 |
-| 10 | 50 | 51 | 24.8 | 23 | 2.48 | 2.52 |
-| 40 | 80 | 81 | 49.7 | 43 | 1.24 | 1.44 |
+| 10 | 50 | 51 | 24.8 | 23 | 2.48 | 2.54 |
+| 40 | 80 | 81 | 49.7 | 43 | 1.24 | 1.47 |
 
-No packet is dropped and the queue never empties, so the link is fully utilized. With 40 flows a window is 3 packets. The amplitude is then 13% below the analysis and the period 16% above. The paper says the same of its ns-2 runs: the analysis is best below 10 flows, and at 40 flows the queue varies less because the flows desynchronize.
+No packet is dropped and the queue never empties, so the link is fully utilized. With 40 flows a window is 3 packets. The amplitude is then 13% below the analysis and the period 18% above. The paper says the same of its ns-2 runs: the analysis is best below 10 flows, and at 40 flows the queue varies less because the flows desynchronize.
 
 ## The authors' ns-2
 
@@ -68,7 +68,7 @@ With the ECN of RFC 3168 the receiver sets ECE on every ACK from a mark on until
 
 With an immediate reduction all 6 periods are within 2.8%. For 40 CUBIC flows with PRR the queue settles into one of several patterns, by when the flows start. With 60 values from 0.2 to 12 µs between 2 starts, margay's period is 3.09 to 3.64 RTTs. With 8 values from 1 to 8 µs, that of ns-3 is 3.07 to 3.10.
 
-ns-3 has its CUBIC from Linux, and margay's here is the preset `linux-6.18`. It differs from RFC 9438 once a window is as large again as before its reduction. From then on the RFC adds 1 segment per RTT, and Linux 0.53 as before. With 2 flows the RFC's rule has a period of 23 RTTs.
+ns-3 has its CUBIC from Linux, and margay's here is the preset `linux-6.18`. It differs from RFC 9438 once a window is as large again as before its reduction. From then on the RFC adds 1 segment per RTT, and Linux 0.53 as before. With 2 flows the RFC's rule has a period of 24 RTTs.
 
 ## Two bottlenecks on the testbed
 
@@ -82,7 +82,7 @@ The table shows the mean throughput per sender in Mb/s. The receivers of the tes
 | margay, `dctcp-2010`, every packet acknowledged | 44.9 | 55.1 | 477.6 |
 | margay, `linux-6.18`, delayed ACKs | 45.1 | 54.9 | 477.5 |
 | margay, `dctcp-2010`, delayed ACKs | 0.1 | 99.9 | 499.9 |
-| margay, `dctcp-2010` with a minimum window of 2, delayed ACKs | 44.9 | 55.1 | 477.6 |
+| margay, `dctcp-2010` with a minimum window of 2, delayed ACKs | 44.9 | 55.1 | 477.5 |
 | ns-3.49, its example for this figure | 21.7 | 78.3 | 489.0 |
 | ns-3.49 with the paper's thresholds | 0.5 | 99.5 | 499.6 |
 | the same, every packet acknowledged | 37.8 | 62.2 | 480.9 |
