@@ -6,7 +6,7 @@
 //! fits into its wait. all that one leaves behind, but for the last of these, is gone by the time
 //! that the last leaves, which was there already: that fits into the wait of the last. beside
 //! these there is one packet on the wire. so if none waits for longer than the bytes of the least
-//! limit take, less those of 2 packets, then none is marked, cut or dropped
+//! limit take, less those of 2 packets, then none is marked, cut or dropped. `short` has the proof
 
 use super::sweep::{Serialization, packet_at};
 use super::{Limits, Port, Queued};
@@ -113,9 +113,7 @@ impl Port {
         let packets = arrivals.places();
         let packets = packets.map(|(time, place)| (time, place, arrivals.note(place)));
         turns = turns.plan(packets, onward);
-        // each time is rounded down, by less than 1 ps
-        let rounded = onward.len() as u64 + 1;
-        if turns.wait + wire.time(2 * u64::from(most)) + rounded > *calm {
+        if !wire.is_short(turns.wait, most, onward.len(), *calm) {
             return false;
         }
         // what cannot begin by the end stays

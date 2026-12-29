@@ -2,6 +2,7 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
+use super::short::is_short;
 use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Queued, Transmitter};
 use crate::kernel::{Group, OutEdge, Place, Slot, Time};
 use crate::model::Wire;
@@ -37,6 +38,12 @@ impl Serialization {
     #[inline(always)]
     pub(super) fn time(&self, bytes: u64) -> u64 {
         bytes * self.eight_bytes / 8
+    }
+
+    /// `short::is_short`
+    #[inline(always)]
+    pub(super) fn is_short(&self, wait: u64, most: u32, count: usize, limit: u64) -> bool {
+        is_short(self.eight_bytes, wait, most.into(), count as u64, limit)
     }
 
     /// until the next packet may begin
