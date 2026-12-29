@@ -45,19 +45,30 @@ pub enum Feedback {
 pub struct Paths {
     spraying: Spraying,
     evs: Evs,
-    /// how many to use at a time
-    wanted: usize,
     in_use: Vec<u16>,
-    /// place in the round over `in_use`, and what the places of this round are xored with
-    at: usize,
-    xor: usize,
     /// per EV: times it is still to be passed over
     skip: Box<[u8]>,
-    /// to use again first, oldest first. `Recycle` only
-    good: VecDeque<u16>,
-    /// `Reps` only
-    ring: Ring,
-    /// `Retire` only
+    /// how many to use at a time
+    wanted: u16,
+    /// place in the round over `in_use`, and what the places of this round are xored with
+    at: u32,
+    xor: u32,
+    kept: Kept,
+}
+
+/// what only one way to spray keeps
+#[derive(Clone, Debug)]
+enum Kept {
+    Nothing,
+    /// `Recycle`: to use again first, oldest first
+    Good(VecDeque<u16>),
+    Ring(Box<Ring>),
+    Retired(Box<Retired>),
+}
+
+/// `Spraying::Retire`
+#[derive(Clone, Debug)]
+struct Retired {
     spare: VecDeque<u16>,
     bad: Vec<Bad>,
 }
@@ -122,28 +133,35 @@ impl Paths {
             _ => (Evs::From(random.next() as u32), count),
         };
         let wanted = evs.min(count);
+        let kept = match spraying {
+            Spraying::Oblivious | Spraying::Bitmap => Kept::Nothing,
+            Spraying::Recycle => Kept::Good(VecDeque::new()),
+            Spraying::Reps { .. } => Kept::Ring(Box::default()),
+            Spraying::Retire { .. } => Kept::Retired(Box::new(Retired {
+                spare: (wanted..count).collect(),
+                bad: Vec::new(),
+            })),
+        };
         Paths {
             spraying,
             evs: known,
-            wanted: wanted.into(),
+            wanted,
             in_use: (0..wanted).collect(),
             at: 0,
-            xor: random.below(u64::from(wanted).next_power_of_two()) as usize,
+            xor: random.below(u64::from(wanted).next_power_of_two()) as u32,
             skip: vec![0; count.into()].into(),
-            good: VecDeque::new(),
-            ring: Ring::default(),
-            spare: (wanted..count).collect(),
-            bad: Vec::new(),
+            kept,
         }
     }
 
     /// the EV of the next packet: its index and its value. only while `usable`
     pub fn next(&mut self, random: &mut Random) -> (u16, u32) {
-        let index = match self.spraying {
-            Spraying::Reps { .. } => {
-                (self.ring.next()).unwrap_or_else(|| random.below(self.in_use.len() as u64) as u16)
+        let index = match &mut self.kept {
+            Kept::Ring(ring) => {
+                (ring.next()).unwrap_or_else(|| random.below(self.in_use.len() as u64) as u16)
             }
-            _ => (self.good.pop_front()).unwrap_or_else(|| self.in_turn(random)),
+            Kept::Good(good) => good.pop_front().unwrap_or_else(|| self.in_turn(random)),
+            Kept::Nothing | Kept::Retired(_) => self.in_turn(random),
         };
         (index, self.value(index))
     }
@@ -171,14 +189,14 @@ impl Paths {
 
     /// the next EV of the round. after the last, a new round in another order
     fn step(&mut self, random: &mut Random) -> u16 {
-        let places = self.in_use.len().next_power_of_two();
+        let places = (self.in_use.len() as u32).next_power_of_two();
         loop {
             if self.at >= places {
-                (self.at, self.xor) = (0, random.below(places as u64) as usize);
+                (self.at, self.xor) = (0, random.below(places.into()) as u32);
             }
             let place = (self.at ^ self.xor) & (places - 1);
             self.at += 1;
-            if let Some(index) = self.in_use.get(place) {
+            if let Some(index) = self.in_use.get(place as usize) {
                 return *index;
             }
         }
@@ -186,21 +204,21 @@ impl Paths {
 
     /// what became of a packet on EV `index`. true if the EV has just been given up
     pub fn feedback(&mut self, now: Time, index: u16, feedback: Feedback) -> bool {
-        if let Spraying::Reps { kept, freeze } = self.spraying {
-            self.ring.feedback(now, (index, feedback), kept, freeze);
-            return false;
-        }
         let retire = matches!(self.spraying, Spraying::Retire { .. });
-        let times = match (feedback, self.spraying) {
-            (Feedback::Good, Spraying::Recycle) => {
-                self.good.push_back(index);
+        let times = match (feedback, self.spraying, &mut self.kept) {
+            (_, Spraying::Reps { kept, freeze }, Kept::Ring(ring)) => {
+                ring.feedback(now, (index, feedback), kept, freeze);
                 return false;
             }
-            (Feedback::Good, _) | (_, Spraying::Oblivious) => return false,
-            (Feedback::Lost, _) if retire => return self.give_up(index),
-            (Feedback::Marked, _) => 1,
-            (Feedback::Trimmed, _) => 4,
-            (Feedback::Lost, _) => 15,
+            (Feedback::Good, _, Kept::Good(good)) => {
+                good.push_back(index);
+                return false;
+            }
+            (Feedback::Good, ..) | (_, Spraying::Oblivious, _) => return false,
+            (Feedback::Lost, ..) if retire => return self.give_up(index),
+            (Feedback::Marked, ..) => 1,
+            (Feedback::Trimmed, ..) => 4,
+            (Feedback::Lost, ..) => 15,
         };
         let skip = &mut self.skip[usize::from(index)];
         *skip = match retire {
@@ -214,13 +232,16 @@ impl Paths {
         let Some(place) = self.in_use.iter().position(|used| *used == index) else {
             return false;
         };
-        self.bad.push(Bad {
+        let Kept::Retired(retired) = &mut self.kept else {
+            return false;
+        };
+        retired.bad.push(Bad {
             index,
             passed: 0,
             out: false,
         });
         self.skip[usize::from(index)] = 0;
-        match self.spare.pop_front() {
+        match retired.spare.pop_front() {
             Some(spare) => self.in_use[place] = spare,
             None => {
                 self.in_use.swap_remove(place);
@@ -236,39 +257,48 @@ impl Paths {
 
     /// EVs given up and not back
     pub fn bad(&self) -> usize {
-        self.bad.len()
+        match &self.kept {
+            Kept::Retired(retired) => retired.bad.len(),
+            _ => 0,
+        }
     }
 
     /// the EVs to probe now, each by index and value. one whose last probe is not back
     /// starts to count again
     pub fn probe(&mut self) -> Vec<(u16, u32)> {
-        for bad in &mut self.bad {
+        let Kept::Retired(retired) = &mut self.kept else {
+            return Vec::new();
+        };
+        for bad in &mut retired.bad {
             if std::mem::replace(&mut bad.out, true) {
                 bad.passed = 0;
             }
         }
-        let bad = self.bad.iter().map(|bad| bad.index);
-        bad.map(|index| (index, self.value(index))).collect()
+        let bad: Vec<u16> = retired.bad.iter().map(|bad| bad.index).collect();
+        bad.iter()
+            .map(|index| (*index, self.value(*index)))
+            .collect()
     }
 
     /// a probe on EV `index` came back
     pub fn passed(&mut self, index: u16) {
-        let Spraying::Retire { probes } = self.spraying else {
+        let (Spraying::Retire { probes }, Kept::Retired(retired)) = (self.spraying, &mut self.kept)
+        else {
             return;
         };
-        let Some(place) = self.bad.iter().position(|bad| bad.index == index) else {
+        let Some(place) = retired.bad.iter().position(|bad| bad.index == index) else {
             return;
         };
-        let bad = &mut self.bad[place];
+        let bad = &mut retired.bad[place];
         // two answers to one probe count once
         bad.passed += u32::from(std::mem::take(&mut bad.out));
         if bad.passed < probes {
             return;
         }
-        self.bad.remove(place);
-        match self.in_use.len() < self.wanted {
+        retired.bad.remove(place);
+        match self.in_use.len() < self.wanted.into() {
             true => self.in_use.push(index),
-            false => self.spare.push_back(index),
+            false => retired.spare.push_back(index),
         }
     }
 }

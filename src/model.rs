@@ -18,6 +18,7 @@ mod network;
 mod ocs;
 pub mod open_loop;
 mod packet;
+mod peers;
 pub mod phost;
 mod port;
 pub mod presets;

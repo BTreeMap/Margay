@@ -1170,7 +1170,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
     /// nodes: switches by number, then hosts by `HostId`, then optical circuit switches
     /// by number
-    pub fn build(self) -> Result<(NetworkInputs<T, A, S>, NodeMap), NetworkError>
+    pub fn build(mut self) -> Result<(NetworkInputs<T, A, S>, NodeMap), NetworkError>
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
@@ -1356,6 +1356,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             let node = inputs.node(Device::Switch(Box::new(switch)))?;
             inputs.divide(node, parts)?;
             switches.push(node);
+        }
+        for host in 1..self.hosts.len() {
+            if let [(_, before, _), (_, transport, _)] = &mut self.hosts[host - 1..=host] {
+                transport.share(before);
+            }
         }
         let mut hosts = Vec::new();
         for (id, ((addresses, transport, app), ports)) in

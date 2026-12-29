@@ -48,6 +48,9 @@ pub trait Transport: Sized {
     /// the same entropy value. a network where they do not is not built
     const SYMMETRIC_ROUTING: bool = false;
 
+    /// `other` is that of the host before. parameters that are the same can be one copy for both,
+    /// which stays in the cache
+    fn share(&mut self, _other: &Self) {}
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`

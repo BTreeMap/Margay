@@ -20,6 +20,7 @@ pub use spray::Spraying;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
+use super::peers::Peers;
 use super::psn::PsnSet;
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -27,9 +28,10 @@ use ccc::Ccc;
 use rccc::Pacer;
 use spray::{Feedback, Paths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// `presets::ue_1_1` has the standard's defaults
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
@@ -209,12 +211,12 @@ pub struct Done {
 /// UET at one host
 #[derive(Clone)]
 pub struct Uet {
-    config: Config,
+    config: Arc<Config>,
     random: Random,
     /// the PDCs it sends on, by receiver
-    senders: BTreeMap<HostId, Box<Sender>>,
+    senders: Peers<Sender>,
     /// the PDCs it receives on, by sender
-    receivers: BTreeMap<HostId, Box<Receiver>>,
+    receivers: Peers<Receiver>,
     /// the credit for them
     pacer: Pacer,
     /// a `Timer::Credit` is pending
@@ -232,10 +234,10 @@ pub struct Uet {
 #[derive(Clone)]
 struct Sender {
     dst: HostId,
-    /// flows not acknowledged in full, by `Flow::id`
-    flows: BTreeMap<u32, Sending>,
-    /// those with packets never sent, the one in progress first
-    unsent: VecDeque<u32>,
+    /// flows not acknowledged in full, in the order of their ids
+    flows: VecDeque<Sending>,
+    /// so many of these have sent each packet once. the next is in progress
+    begun: usize,
     acked: PsnSet,
     /// lowest PSN not acknowledged: the packet of `sent[0]`
     una: u32,
@@ -243,8 +245,11 @@ struct Sender {
     sent: VecDeque<Sent>,
     /// to send again, lowest first
     rtx: BTreeSet<u32>,
-    /// every transmission, oldest first: when, and which PSN
-    log: VecDeque<(Time, u32)>,
+    /// of the packets that left once the lowest PSN that may be in flight. they left in the
+    /// order of their PSNs
+    fresh: u32,
+    /// the transmissions of those sent again, oldest first: when, and which PSN
+    again: VecDeque<(Time, u32)>,
     /// when the last packet or probe left
     last: Time,
     /// the number of the latest probes, and when they left
@@ -303,7 +308,9 @@ struct Sent {
 #[derive(Clone, Default)]
 struct Receiver {
     arrived: PsnSet,
-    /// per flow with packets still to come: how many have arrived
+    /// the flow of the last packet, and how many of its packets have arrived. and the others with
+    /// packets still to come
+    flow: (u32, u32),
     flows: BTreeMap<u32, u32>,
     /// nominal bytes of the packets accepted
     rcvd_bytes: u64,
@@ -354,13 +361,14 @@ impl Sender {
         assert!(!planes.is_empty(), "no host {} to send to", dst.0);
         Sender {
             dst,
-            flows: BTreeMap::new(),
-            unsent: VecDeque::new(),
+            flows: VecDeque::new(),
+            begun: 0,
             acked: PsnSet::default(),
             una: 0,
             sent: VecDeque::new(),
             rtx: BTreeSet::new(),
-            log: VecDeque::new(),
+            fresh: 0,
+            again: VecDeque::new(),
             last: Time::ZERO,
             asked: (0, Time::ZERO),
             timer: None,
@@ -401,13 +409,25 @@ impl Sender {
 
     /// the oldest transmission in flight. forgets what is older
     fn oldest(&mut self) -> Option<(Time, u32)> {
-        while let Some((at, psn)) = self.log.front().copied() {
-            if self.in_flight(psn).is_some_and(|sent| sent.at == at) {
-                return Some((at, psn));
+        self.fresh = self.fresh.max(self.una);
+        let fresh = loop {
+            let Some(sent) = self.sent.get((self.fresh - self.una) as usize) else {
+                break None;
+            };
+            if sent.again == 0 && !sent.lost && !self.acked.has(self.fresh) {
+                break Some((sent.at, self.fresh));
             }
-            self.log.pop_front();
+            self.fresh += 1;
+        };
+        while let Some((at, psn)) = self.again.front().copied() {
+            if self.in_flight(psn).is_some_and(|sent| sent.at == at) {
+                // at one time those sent again go first
+                let is_first = fresh.is_none_or(|(first, _)| at <= first);
+                return is_first.then_some((at, psn)).or(fresh);
+            }
+            self.again.pop_front();
         }
-        None
+        fresh
     }
 
     /// may send on plane `port`: its link is up at both ends, and an EV is left there
@@ -443,16 +463,14 @@ impl Sender {
             None => {
                 let psn = (self.una.checked_add(self.sent.len() as u32))
                     .expect("each of the 2^32 PSNs of a PDC is used once");
-                let flow = *self.unsent.front().expect("asked by `may_send`");
-                let sending = self.flows.get_mut(&flow).expect("it has packets left");
+                let sending = (self.flows.get_mut(self.begun)).expect("asked by `may_send`");
+                let flow = sending.flow.id;
                 let before = u64::from(sending.sent) * u64::from(config.mss);
                 let payload = (sending.flow.size - before).min(config.mss.into());
                 let bytes = config.header + payload as u32;
                 sending.sent += 1;
                 let last = sending.sent == sending.packets;
-                if last {
-                    self.unsent.pop_front();
-                }
+                self.begun += usize::from(last);
                 self.sent.push_back(Sent {
                     at: now,
                     path,
@@ -464,7 +482,9 @@ impl Sender {
                 (psn, flow, bytes, last)
             }
         };
-        self.log.push_back((now, psn));
+        if retx {
+            self.again.push_back((now, psn));
+        }
         self.last = now;
         let due = now + self.timeout(config);
         if self.timer.is_none_or(|timer| due < timer) {
@@ -497,7 +517,15 @@ impl Sender {
 
     /// a flow one of whose packets is not acknowledged
     fn sending(&mut self, flow: u32) -> &mut Sending {
-        self.flows.get_mut(&flow).expect("it is not done")
+        let place = self.place(flow);
+        &mut self.flows[place]
+    }
+
+    fn place(&self, flow: u32) -> usize {
+        let place = self
+            .flows
+            .binary_search_by_key(&flow, |sending| sending.flow.id);
+        place.expect("it is not done")
     }
 
     /// what the ACK says has arrived. returns the flows that have now arrived in full
@@ -527,12 +555,14 @@ impl Sender {
             self.ccc.remove(sent.bytes.into());
             self.ccc.on_spurious_loss(sent.bytes.into());
         }
-        let sending = self.sending(sent.flow);
+        let place = self.place(sent.flow);
+        let sending = &mut self.flows[place];
         sending.acked += 1;
-        match sending.acked == sending.packets {
-            true => self.flows.remove(&sent.flow),
-            false => None,
+        if sending.acked < sending.packets {
+            return None;
         }
+        self.begun -= 1;
+        self.flows.remove(place)
     }
 
     /// `psn`, sent and not acknowledged, is to be sent again. returns its flow
@@ -732,10 +762,10 @@ impl Uet {
     pub fn new(config: Config, random: Random) -> Uet {
         assert!(config.evs > 0, "a sender uses one EV at least");
         Uet {
-            config,
+            config: Arc::new(config),
             random,
-            senders: BTreeMap::new(),
-            receivers: BTreeMap::new(),
+            senders: Peers::default(),
+            receivers: Peers::default(),
             pacer: Pacer::default(),
             pacing: false,
             ready: VecDeque::new(),
@@ -747,27 +777,27 @@ impl Uet {
 
     /// cwnd of NSCC toward `dst` in bytes, once a flow has started there
     pub fn cwnd(&self, dst: HostId) -> Option<u64> {
-        self.senders.get(&dst)?.ccc.cwnd()
+        self.senders.get(dst)?.ccc.cwnd()
     }
 
     /// bytes of the packets that have arrived from `src`, headers included, none twice
     pub fn rcvd_bytes(&self, src: HostId) -> u64 {
         self.receivers
-            .get(&src)
+            .get(src)
             .map_or(0, |receiver| receiver.rcvd_bytes)
     }
 
     /// per plane: EVs that lost a packet toward `dst` and are not used now.
     /// `Spraying::Retire` only
     pub fn given_up(&self, dst: HostId) -> impl Iterator<Item = usize> {
-        let planes = self.senders.get(&dst).map(|sender| sender.planes.iter());
+        let planes = self.senders.get(dst).map(|sender| sender.planes.iter());
         planes.into_iter().flatten().map(|plane| plane.paths.bad())
     }
 
     /// puts the PDC to `dst` in line for a port if it may send and is not in line, and
     /// gives each idle port the next packet of the PDC whose turn it is
     fn wake<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
-        if let Some(sender) = self.senders.get_mut(&dst)
+        if let Some(sender) = self.senders.get_mut(dst)
             && !sender.queued
         {
             if sender.ccc.can_send(&self.config) {
@@ -788,7 +818,7 @@ impl Uet {
             }
             for _ in 0..self.ready.len() {
                 let Some(sender) =
-                    (self.ready.pop_front()).and_then(|dst| self.senders.get_mut(&dst))
+                    (self.ready.pop_front()).and_then(|dst| self.senders.get_mut(dst))
                 else {
                     break;
                 };
@@ -851,7 +881,7 @@ impl Uet {
             retx: request.retx,
             p: false,
         };
-        let receiver = self.receivers.entry(request.src).or_default();
+        let receiver = self.receivers.get_or_make(request.src, Receiver::default);
         let first = receiver.rcvd_bytes == 0;
         let duplicate = receiver.arrived.has(request.psn);
         if packet.trim.trimmed() && !duplicate {
@@ -881,7 +911,7 @@ impl Uet {
 
     fn ack<N: Nic<Uet>>(&mut self, ack: Ack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(&ack.src) else {
+        let Some(sender) = self.senders.get_mut(ack.src) else {
             return;
         };
         let Cause { path, m, p, .. } = ack.cause;
@@ -927,7 +957,7 @@ impl Uet {
 
     fn nack<N: Nic<Uet>>(&mut self, nack: Nack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(&nack.src) else {
+        let Some(sender) = self.senders.get_mut(nack.src) else {
             return;
         };
         // acknowledged meanwhile, or taken for lost already: nothing in flight to take back
@@ -952,7 +982,7 @@ impl Uet {
     /// last one left a tail loss time ago, asks for what has arrived
     fn overdue<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(&dst) else {
+        let Some(sender) = self.senders.get_mut(dst) else {
             return;
         };
         if sender.timer != Some(now) {
@@ -1022,7 +1052,7 @@ impl Uet {
     }
 
     fn retry<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
-        let Some(sender) = self.senders.get_mut(&dst) else {
+        let Some(sender) = self.senders.get_mut(dst) else {
             return;
         };
         sender.probing = false;
@@ -1040,7 +1070,7 @@ impl Uet {
             retx: false,
             p: true,
         };
-        let receiver = self.receivers.entry(probe.src).or_default();
+        let receiver = self.receivers.get_or_make(probe.src, Receiver::default);
         let ack = receiver.ack(probe.psn / 64, cause, (nic.host(), self.down));
         self.reply((probe.src, port, from), probe.entropy, Pds::Ack(ack), nic);
     }
@@ -1052,11 +1082,17 @@ impl Receiver {
         self.arrived.insert(request.psn);
         self.rcvd_bytes += u64::from(bytes);
         self.ack_gen_count += request.payload.max(config.ack_gen_min_pkt_add);
-        let arrived = self.flows.entry(request.flow).or_insert(0);
+        let (flow, arrived) = &mut self.flow;
+        if *flow != request.flow {
+            if *arrived > 0 {
+                self.flows.insert(*flow, *arrived);
+            }
+            (*flow, *arrived) = (request.flow, self.flows.remove(&request.flow).unwrap_or(0));
+        }
         *arrived += 1;
         let complete = *arrived == request.packets;
         if complete {
-            self.flows.remove(&request.flow);
+            *arrived = 0;
         }
         complete
     }
@@ -1093,11 +1129,16 @@ impl Transport for Uet {
     type Timer = Timer;
     type Record = Done;
 
+    fn share(&mut self, other: &Uet) {
+        if self.config == other.config {
+            self.config = other.config.clone();
+        }
+    }
+
     fn start<N: Nic<Uet>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
-        let sender = (self.senders.entry(flow.dst)).or_insert_with(|| {
-            Box::new(Sender::new(flow.dst, &self.config, &mut self.random, nic))
-        });
+        let make = || Sender::new(flow.dst, &self.config, &mut self.random, nic);
+        let sender = self.senders.get_or_make(flow.dst, make);
         if sender.flows.is_empty() {
             sender.ccc.restart();
         }
@@ -1113,8 +1154,7 @@ impl Transport for Uet {
             timeouts: 0,
             missed: 0,
         };
-        sender.flows.insert(flow.id, sending);
-        sender.unsent.push_back(flow.id);
+        sender.flows.push_back(sending);
         sender.keep_probing(&self.config, nic);
         self.wake(flow.dst, nic);
     }
@@ -1130,7 +1170,7 @@ impl Transport for Uet {
             Pds::Nack(nack) => self.nack(nack, nic),
             Pds::Probe(probe) => self.probed((port, packet.src), probe, nic),
             Pds::Credit(credit) => {
-                if let Some(sender) = self.senders.get_mut(&credit.src) {
+                if let Some(sender) = self.senders.get_mut(credit.src) {
                     sender.ccc.on_credit(credit.given);
                     self.wake(credit.src, nic);
                 }
