@@ -120,8 +120,8 @@ impl Node for Groups {
         }
     }
 
-    fn part(&self, token: &Token) -> u32 {
-        self.part_of(token.group)
+    fn part(&self, token: &Token) -> Option<u32> {
+        Some(self.part_of(token.group))
     }
 }
 
@@ -235,6 +235,64 @@ fn a_part_has_its_own_edges() {
     let time = Time::ZERO;
     let node = leaf;
     assert_eq!(broken, Err(Violation { time, node, rule }));
+}
+
+/// each part writes down when it is given something
+#[derive(Clone)]
+struct Parts;
+
+impl Node for Parts {
+    type Message = ();
+    type Body = Infallible;
+    /// the part it is for, or none
+    type Input = Option<u32>;
+    type Record = u32;
+
+    fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
+        let part = inbox.part();
+        while let Some((now, _)) = inbox.input() {
+            out.record(now, part, || part);
+        }
+        Time::MAX
+    }
+
+    fn part(&self, part: &Option<u32>) -> Option<u32> {
+        *part
+    }
+}
+
+#[test]
+fn an_input_is_for_one_part_or_for_all() {
+    let at = |ps| Time::ZERO + Duration::from_ps(ps);
+    let mut inputs = Inputs::new();
+    let node = inputs.node(Parts).unwrap();
+    inputs.divide(node, 3).unwrap();
+    inputs.event(at(1), node, Some(1)).unwrap();
+    inputs.event(at(2), node, None).unwrap();
+    let part = Part { node, number: 3 };
+    let refused = Err(InputError::NoSuchPart(part));
+    assert_eq!(inputs.event(at(2), node, Some(3)), refused);
+    let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+    run.run(at(2), &mut trace).unwrap();
+    assert_eq!(run.event(at(4), node, Some(3)), refused);
+    run.event(at(3), node, None).unwrap();
+    run.event(at(4), node, Some(2)).unwrap();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let heard: Vec<_> = trace
+        .iter()
+        .map(|(time, _, part)| (time.as_ps(), *part))
+        .collect();
+    let all = [
+        (1, 1),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (3, 0),
+        (3, 1),
+        (3, 2),
+        (4, 2),
+    ];
+    assert_eq!((heard, run.events()), (all.to_vec(), 8));
 }
 
 /// sends what it gets on over its only edge, all of a visit at once where it can. the last of

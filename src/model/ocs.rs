@@ -231,7 +231,7 @@ impl Ocs {
     ) -> Time
     where
         Headers<H, G, M>: Hash,
-        Input<I, J>: Hash,
+        Input<I, J>: Hash + Clone,
         for<'a> Effects<'a, Frame, Headers<H, G, M>, Rotate, R>: Wire,
     {
         let mut circuits = In(&mut self.circuits, PhantomData);
@@ -247,7 +247,7 @@ type OutOf<'a, H, R> = Effects<'a, Frame, H, Rotate, R>;
 impl<H, G, M, I, J, R> Handler for In<'_, Headers<H, G, M>, Input<I, J>, R>
 where
     Headers<H, G, M>: Hash,
-    Input<I, J>: Hash,
+    Input<I, J>: Hash + Clone,
     for<'a> OutOf<'a, Headers<H, G, M>, R>: Wire,
 {
     type Message = Frame;

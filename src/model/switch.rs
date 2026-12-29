@@ -4,6 +4,7 @@
 
 use super::buffer::Shared;
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
+use super::cuts::Cuts;
 use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet};
 use super::port::{Admission, NO_PACKET, Outage, Port, Room, note};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
@@ -35,6 +36,8 @@ struct Side {
     dues: Dues,
     /// the ports that are not of this part. none: all are
     beyond: Option<Ports>,
+    /// of the cables whose packets it hears: those of the other's ports, if there is another part
+    cuts: Cuts,
 }
 
 /// `S`: of the program
@@ -235,6 +238,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 until: Time::ZERO,
             },
             beyond,
+            cuts: Cuts::default(),
         };
         let down = up
             .as_ref()
@@ -307,7 +311,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
-        if !S::PORT_BY_PORT || !inbox.can_divide() {
+        let cuts = &self.sides[inbox.part() as usize].cuts;
+        if !S::PORT_BY_PORT || !inbox.can_divide() || cuts.matter(inbox.from()) {
             return self.in_order(inbox, out);
         }
         // ports that share nothing need no common order of events
@@ -344,7 +349,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let until = inbox.until();
-        let Side { dues, beyond } = &mut self.sides[inbox.part() as usize];
+        let Side { dues, beyond, .. } = &mut self.sides[inbox.part() as usize];
         let chassis = &mut self.pipeline.chassis;
         let ports = chassis.ports.len() as u32;
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
@@ -417,7 +422,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             timers,
             sides,
         } = self;
-        let Side { dues, beyond } = &mut sides[inbox.part() as usize];
+        let Side { dues, beyond, cuts } = &mut sides[inbox.part() as usize];
         let until = inbox.until();
         inbox.sort();
         dues.begin(until, &pipeline.chassis.ports);
@@ -436,7 +441,18 @@ impl<H, S: Program<H>> Switch<H, S> {
                 match inbox.input() {
                     Some((_, Input::Program(input))) => pipeline.input(now, input, bus),
                     Some((_, Input::LinkDown { port, outage })) => {
-                        pipeline.link_down(now, port, outage, bus);
+                        let Some(at) = pipeline.chassis.ports.get(port as usize) else {
+                            continue;
+                        };
+                        let sends = beyond.as_ref().is_none_or(|beyond| !has(beyond, port));
+                        // in a switch of two parts the other hears what comes in there
+                        let hears = beyond.is_none() || !sends;
+                        if let (Outage::CableCut { until }, true) = (outage, hears) {
+                            cuts.begin(now, at, port, until);
+                        }
+                        if sends {
+                            pipeline.link_down(now, port, outage, bus);
+                        }
                     }
                     _ => {}
                 }
@@ -462,6 +478,17 @@ impl<H, S: Program<H>> Switch<H, S> {
                     None => {}
                 }
             } else if let Some(delivery) = inbox.message() {
+                if cuts.matter(now)
+                    && let (Frame::Packet(packet), Some(headers)) =
+                        (&delivery.message, delivery.body)
+                    && let port = delivery.from.0
+                    && let Some(at) = pipeline.chassis.ports.get(port as usize)
+                    && cuts.hit(now, at, port, packet.bytes())
+                {
+                    out.bodies.take(headers);
+                    out.record(now, 0, || Record::Loss(Loss::corrupted(packet)));
+                    continue;
+                }
                 if let Some(beyond) = beyond
                     && pipeline.chassis.leaves_by(&delivery, beyond)
                 {
@@ -849,9 +876,6 @@ impl<H, S: Program<H>> Pipeline<H, S> {
     }
 
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut impl Out<H, S>) {
-        if port as usize >= self.chassis.ports.len() {
-            return;
-        }
         let freed = self.chassis.link_down(now, port, outage, out);
         self.freed(now, port, freed || outage.drops(now), out);
         let (program, mut asic) = self.parts(now, NOWHERE, out);

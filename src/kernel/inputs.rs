@@ -44,6 +44,22 @@ pub(super) fn own_parts(
     Ok(start as usize..end)
 }
 
+/// of the parts of `node` those that an input is for: what `Node::part` says of it
+pub(super) fn meant(
+    parts: Range<usize>,
+    node: NodeId,
+    number: Option<u32>,
+) -> Result<Range<usize>, InputError> {
+    let Some(number) = number else {
+        return Ok(parts);
+    };
+    let part = parts.start + number as usize;
+    match part < parts.end {
+        true => Ok(part..part + 1),
+        false => Err(InputError::NoSuchPart(Part { node, number })),
+    }
+}
+
 pub(super) struct Sealed<N: Node> {
     pub(super) nodes: Vec<N>,
     /// those of a node next to each other, in order
@@ -181,10 +197,13 @@ impl<N: Node> Inputs<N> {
     /// simultaneous input events of a node keep the order given
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         self.known(node)?;
-        let number = self.nodes[node.0 as usize].part(&input);
-        let part = Part { node, number };
-        self.has(part)?;
-        self.events.push((instant(time)?, part, input));
+        let (at, time) = (node.0 as usize, instant(time)?);
+        let parts = 0..self.parts[at] as usize;
+        for number in meant(parts, node, self.nodes[at].part(&input))? {
+            let number = number as u32;
+            let part = Part { node, number };
+            self.events.push((time, part, input.clone()));
+        }
         Ok(())
     }
 

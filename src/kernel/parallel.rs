@@ -11,7 +11,7 @@ use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
 use super::inbox::{Inbox, Order as InOrder};
-use super::inputs::{Inputs, instant, own_parts};
+use super::inputs::{Inputs, instant, meant, own_parts};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
 use super::time::{Duration, Time};
@@ -253,20 +253,20 @@ impl<N: Node> Parallel<N> {
     /// ```
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.home.len(), node)?;
-        let number = self.node(node).part(&input);
-        let part = parts.clone().nth(number as usize);
-        let part = part.ok_or(InputError::NoSuchPart(Part { node, number }))?;
-        let (thread, place) = self.home[part];
+        let parts = meant(parts, node, self.node(node).part(&input))?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }
         let time = instant(time)?;
-        if self.crews[thread as usize].out.cells.is_early(place, time) {
-            self.rearrange(time);
+        for part in parts {
+            let (thread, place) = self.home[part];
+            if self.crews[thread as usize].out.cells.is_early(place, time) {
+                self.rearrange(time);
+            }
+            let crew = &mut self.crews[thread as usize];
+            crew.seats[place as usize].expect(time, input.clone());
+            crew.out.cells.expect(place, time);
         }
-        let crew = &mut self.crews[thread as usize];
-        crew.seats[place as usize].expect(time, input);
-        crew.out.cells.expect(place, time);
         self.begun = self.begun.min(time);
         Ok(())
     }

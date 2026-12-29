@@ -32,12 +32,12 @@ meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1
    300         100.0%        113593           73.7%             0
    500         100.0%        174204           45.8%             0
 $ mrc_2026 ports >ports && tail -n 6 ports
-2.1 ms   381.4  381.4  EVs retired 0
-2.2 ms   381.4  382.1  EVs retired 0
-2.3 ms   742.5  720.6  EVs retired 0
-2.4 ms   763.2  762.2  EVs retired 0
-2.5 ms   763.2  763.8  EVs retired 0
-2.6 ms   763.2  763.2  EVs retired 0
+2.1 ms   381.1  382.1  EVs retired 0
+2.2 ms   381.7  381.1  EVs retired 0
+2.3 ms   742.5  720.9  EVs retired 0
+2.4 ms   763.2  763.2  EVs retired 0
+2.5 ms   763.5  763.2  EVs retired 0
+2.6 ms   762.8  763.2  EVs retired 0
 $ mrc_2026 ring megabytes=4 permille=10
 4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.704 ms, 828274 events
 $ mrc_2026 ring megabytes=4 permille=10 window=8
@@ -284,7 +284,7 @@ queue 99.0 (99.0 to 99.0) KB at most, gone 26.2 (25.7 to 27.5) us after the flow
 95% busy after 7.8 (6.1 to 7.8) us, 3.0 (2.3 to 3.1) us of the next 400 idle
 95% busy after 14.6 (13.9 to 16.0) us, 25.3 (25.2 to 25.5) us of the next 400 idle
 $ for sm in 1 0; do bolt_2023 reroute sm=$sm runs=5; done
-95% busy after 15.2 (14.4 to 15.8) us, 6.4 (5.8 to 6.8) us of the next 400 idle
+95% busy after 15.2 (14.3 to 15.6) us, 6.4 (5.8 to 6.8) us of the next 400 idle
 95% busy after 220.7 (212.9 to 226.0) us, 60.2 (56.6 to 63.0) us of the next 400 idle
 $ bfc_2022 link ms=30
 the long flow has 64.8% of the link, and the others leave 70.8%. 99th percentile of the queueing delay 0.4 us

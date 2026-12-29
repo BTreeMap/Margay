@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, OpenLoop, Pfc, Queue, Random,
-    Record, SwitchId, Xoff,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Loss, LossModel, Network, OpenLoop,
+    Pfc, Queue, Random, Record, SwitchId, Xoff,
 };
 use std::collections::BTreeSet;
 
@@ -28,11 +28,13 @@ fn host(network: &mut Network<OpenLoop>, at: SwitchId) -> HostId {
     host.unwrap()
 }
 
-/// two hosts, each on a switch of its own. cables and switches fail at random and together.
-/// every packet is alone, and arrives if each cable is whole as it starts on it
+/// two hosts, each on a switch of its own. cables and switches fail at random and together, half
+/// of them as a packet goes by. every packet is alone, and arrives if each cable is whole from
+/// its first bit there to its last
 #[test]
-fn a_cable_is_whole_once_every_cut_of_it_has_ended() {
+fn a_packet_needs_its_cables_whole() {
     let us = |time| Duration::from_us(time).as_ps();
+    let (hop, mut hit) = (WIRE + CABLE + LATENCY, 0);
     for seed in 0..100 {
         let mut dice = Random::new(seed, 0, 7);
         let mut network = Network::new(seed);
@@ -41,38 +43,43 @@ fn a_cable_is_whole_once_every_cut_of_it_has_ended() {
         let hosts = switches.map(|switch| host(&mut network, switch));
         // cable, from, until. cable 1 is the one between the switches
         let mut cuts: Vec<(usize, u64, u64)> = Vec::new();
-        for _ in 0..12 {
-            let from = dice.below(us(300));
-            let until = from + dice.below(us(30));
-            let (time, end) = (Time::from_ps(from), Time::from_ps(until));
-            let cables: &[usize] = match dice.below(5) as usize {
-                0 => network
-                    .cable_down(time, (hosts[0], 0), end)
-                    .map(|()| &[0][..]),
-                1 => network
-                    .cable_down(time, (switches[0], 0), end)
-                    .map(|()| &[1][..]),
-                2 => network
-                    .cable_down(time, (switches[1], 1), end)
-                    .map(|()| &[2][..]),
-                3 => network
-                    .switch_down(time, switches[0], end)
-                    .map(|()| &[0, 1][..]),
-                _ => network
-                    .switch_down(time, switches[1], end)
-                    .map(|()| &[1, 2][..]),
+        for nth in 0..12 {
+            let (wire, any) = (WIRE.as_ps(), dice.below(us(300)));
+            let first = any / us(1) * us(1) + hop.as_ps() * dice.below(3);
+            let before = first.saturating_sub(dice.below(wire));
+            let mut bit = || {
+                let within = dice.below(wire);
+                first + [0, wire - 1, wire, within][dice.below(4) as usize]
+            };
+            let (from, until) = match any % 3 {
+                0 if nth == 11 => (us(200) + bit() % us(100), u64::MAX),
+                0 => (any, any + bit() % us(30)),
+                1 => (before, bit()),
+                _ => (bit(), bit()),
+            };
+            let which = dice.below(5) as usize;
+            // the second one changes nothing
+            for from in [from, from + 1] {
+                let (from, until) = (Time::from_ps(from), Time::from_ps(until));
+                match which {
+                    0 => network.cable_down(from, (hosts[0], 0), until),
+                    1 => network.cable_down(from, (switches[0], 0), until),
+                    2 => network.cable_down(from, (switches[1], 1), until),
+                    3 => network.switch_down(from, switches[0], until),
+                    _ => network.switch_down(from, switches[1], until),
+                }
+                .unwrap();
             }
-            .unwrap();
+            let cables = [&[0][..], &[1], &[2], &[0, 1], &[1, 2]][which];
             cuts.extend(cables.iter().map(|cable| (*cable, from, until)));
         }
-        let whole = |cable: usize, time: Time| {
-            let time = time.as_ps();
+        let whole = |cable: usize, first: Time| {
+            let (first, last) = (first.as_ps(), (first + WIRE).as_ps());
             let cut = |(at, from, until): &(usize, u64, u64)| {
-                *at == cable && *from <= time && time < *until
+                *at == cable && from < until && *from < last && first < *until
             };
             !cuts.iter().any(cut)
         };
-        let hop = WIRE + CABLE + LATENCY;
         let mut want = BTreeSet::new();
         for id in 0..350 {
             let at = Time::ZERO + Duration::from_us(id.into());
@@ -87,13 +94,19 @@ fn a_cable_is_whole_once_every_cut_of_it_has_ended() {
             }
         }
         assert!(
-            (50..300).contains(&want.len()),
+            (50..350).contains(&want.len()),
             "seed {seed}: {}",
             want.len()
         );
         let mut run = Both::with_checksum(network.build().unwrap().0);
         let mut trace = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
+        let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+        let gone = trace.iter().filter(|(_, _, record)| gone(record)).count();
+        let ports = run.nodes().flat_map(Device::ports);
+        let counted: u64 = ports.map(|port| port.counters().corrupted).sum();
+        assert_eq!(gone as u64, counted, "seed {seed}: {cuts:?}");
+        hit += gone;
         let mut arrived = BTreeSet::new();
         for (_, _, record) in trace {
             if let Record::Transport(done) = record {
@@ -103,11 +116,69 @@ fn a_cable_is_whole_once_every_cut_of_it_has_ended() {
         }
         assert_eq!(arrived, want, "seed {seed}: {cuts:?}");
     }
+    assert!(hit > 30, "{hit}");
 }
 
-/// two hosts fill the link of a third, in a class that is lossless by PFC or by credits. the
-/// cable of one is cut at some moment, paused or not, and is whole again once the buffer is
-/// empty. what the host starts after that arrives
+/// one packet over a cable with link layer retry, which is cut once. it is lost if that is so as
+/// it goes for the last time
+#[test]
+fn a_retry_needs_its_cable_whole() {
+    let turnaround = Duration::from_ns(30);
+    let run = |seed, cut: Option<(u64, u64)>| {
+        let mut network = Network::new(seed);
+        let switch = network.switch(LATENCY);
+        let hosts = [(); 2].map(|()| host(&mut network, switch));
+        let port = (hosts[0], 0);
+        network.link_from(port).unwrap().loss = LossModel::LinkLayerRetry {
+            chance: 1 << 31,
+            turnaround,
+        };
+        let flow = Flow {
+            dst: hosts[1],
+            id: 0,
+            size: PAYLOAD,
+        };
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        if let Some((from, until)) = cut {
+            let [from, until] = [from, until].map(Time::from_ps);
+            network.cable_down(from, port, until).unwrap();
+        }
+        let (inputs, nodes) = network.build().unwrap();
+        let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+        run.run(Time::MAX, &mut trace).unwrap();
+        let sender = run.node(nodes.hosts[0]).host().unwrap();
+        let fct = trace.iter().find_map(|(_, _, record)| match record {
+            Record::Transport(done) => Some(done.fct),
+            _ => None,
+        });
+        (fct, sender.port(0).counters().corrupted)
+    };
+    let mut most = 0;
+    for seed in 0..60 {
+        let (whole, tries) = run(seed, None);
+        let first = ((WIRE + turnaround) * tries).as_ps();
+        let last = first + WIRE.as_ps();
+        let alone = LATENCY + (CABLE + WIRE) * 2;
+        assert_eq!(whole, Some(Duration::from_ps(first) + alone));
+        // the port has the packet before the cable is cut
+        let ends = [1, first.max(1), first + 1, last - 1, last, u64::MAX];
+        for (nth, from) in ends[..5].iter().enumerate() {
+            for until in &ends[nth..] {
+                let is_lost = from < until && *from < last && first < *until;
+                let fct = whole.filter(|_| !is_lost);
+                let ran = run(seed, Some((*from, *until)));
+                assert_eq!(ran, (fct, tries + u64::from(is_lost)), "{from} {until}");
+            }
+        }
+        most = most.max(tries);
+    }
+    assert!(most > 3);
+}
+
+/// two hosts fill the link of a third, in a class that is lossless by PFC or by credits, with link
+/// layer retry or without. the cable of one is cut at some moment, paused or not, and is whole
+/// again once the buffer is empty. what the host starts after that arrives. the credits of a
+/// packet that was on the cable come back
 #[test]
 fn a_lossless_class_goes_on_after_a_cut() {
     let xoff = 100_000;
@@ -116,8 +187,17 @@ fn a_lossless_class_goes_on_after_a_cut() {
         xoff: Xoff::Bytes(xoff),
         resume: xoff,
     };
-    let cbfc = ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000));
-    for (pfc, cbfc) in [(Some(pfc), None), (None, Some(cbfc))] {
+    let cbfc = Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000)));
+    let retry = LossModel::LinkLayerRetry {
+        chance: 1,
+        turnaround: CABLE * 3,
+    };
+    let mut hit = 0;
+    for (pfc, cbfc, loss) in [
+        (Some(pfc), None, LossModel::None),
+        (None, cbfc, LossModel::None),
+        (None, cbfc, retry),
+    ] {
         for moment in 0..40 {
             let mut network = Network::new(1);
             network.buffer(Buffer {
@@ -128,6 +208,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             });
             let switch = network.switch(LATENCY);
             let hosts = [(); 3].map(|()| host(&mut network, switch));
+            network.link_from((hosts[1], 0)).unwrap().loss = loss;
             let mut start = |at, from: usize, id, packets| {
                 let flow = Flow {
                     dst: hosts[0],
@@ -136,7 +217,8 @@ fn a_lossless_class_goes_on_after_a_cut() {
                 };
                 network.start(at, hosts[from], flow).unwrap();
             };
-            let after = Time::ZERO + Duration::from_us(50);
+            // no CC_Update is due then
+            let after = Time::ZERO + Duration::from_us(52);
             start(Time::ZERO, 1, 0, 1_000);
             start(Time::ZERO, 2, 0, 1_000);
             start(after, 1, 1, 100);
@@ -156,6 +238,13 @@ fn a_lossless_class_goes_on_after_a_cut() {
             assert_eq!(last, Some((hosts[1], 1, alone)), "cut at {cut:?}");
             let device: &Device<OpenLoop> = run.node(nodes.switches[0]);
             assert_eq!(device.port(0).queue_length(), 0);
+            let sender = run.node(nodes.hosts[1]).host().unwrap();
+            assert_eq!(sender.credits_used(0, 1).unwrap_or(0), 0);
+            hit += sender.port(0).counters().corrupted;
+            let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+            let gone = trace.iter().filter(|(_, _, record)| gone(record)).count();
+            assert_eq!(gone as u64, sender.port(0).counters().corrupted);
         }
     }
+    assert!((40..80).contains(&hit), "{hit}");
 }

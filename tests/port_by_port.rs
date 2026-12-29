@@ -117,9 +117,10 @@ where
     (step, run.events(), outcome)
 }
 
-fn alike<R: PartialEq + Debug>(far: bool, apart: Ran<R>, whole: Ran<R>) {
+/// `cuts`: of cables at a switch in two parts, an event of each part
+fn alike<R: PartialEq + Debug>(far: bool, cuts: u64, apart: Ran<R>, whole: Ran<R>) {
     assert_eq!(apart.0 > whole.0, far, "{:?} and {:?}", apart.0, whole.0);
-    assert_eq!(apart.1, whole.1, "events");
+    assert_eq!(apart.1, whole.1 + cuts, "events");
     assert!(apart.2.done.len() > 10 && !apart.2.losses.is_empty());
     assert_eq!(apart.2, whole.2);
 }
@@ -154,8 +155,8 @@ fn ndp_on_a_fat_tree() {
             .unwrap();
         network
     }
-    for far in [false, true] {
-        alike(far, run(network(()), far), run(network(Whole), far));
+    for (far, cuts) in [(false, 0), (true, 2)] {
+        alike(far, cuts, run(network(()), far), run(network(Whole), far));
     }
 }
 
@@ -191,7 +192,7 @@ fn dctcp_on_a_leaf_spine() {
         network
     }
     for far in [false, true] {
-        alike(far, run(network(()), far), run(network(Whole), far));
+        alike(far, 0, run(network(()), far), run(network(Whole), far));
     }
 }
 
@@ -226,8 +227,8 @@ fn uet_on_two_planes() {
             .unwrap();
         network
     }
-    for far in [false, true] {
-        alike(far, run(network(()), far), run(network(Whole), far));
+    for (far, cuts) in [(false, 0), (true, 3)] {
+        alike(far, cuts, run(network(()), far), run(network(Whole), far));
     }
 }
 
@@ -265,7 +266,7 @@ fn expresspass_on_a_fat_tree() {
         network
     }
     for far in [false, true] {
-        alike(far, run(network(()), far), run(network(Whole), far));
+        alike(far, 0, run(network(()), far), run(network(Whole), far));
     }
 }
 
@@ -305,7 +306,7 @@ fn dctcp_down_and_up_again() {
     let step = |far| {
         let (apart, whole) = (run(network(()), far), run(network(Whole), far));
         let step = apart.0;
-        alike(false, apart, whole);
+        alike(false, 0, apart, whole);
         step
     };
     assert_eq!(step(false), step(true));

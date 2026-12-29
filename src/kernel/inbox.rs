@@ -258,6 +258,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.part
     }
 
+    /// the first time of the visit
+    #[inline(always)]
+    pub fn from(&self) -> Time {
+        Time::from_ps(self.from)
+    }
+
     /// the last time of the visit
     #[inline(always)]
     pub fn until(&self) -> Time {

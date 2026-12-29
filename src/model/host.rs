@@ -2,6 +2,7 @@
 
 use super::app::{Application, Host};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
+use super::cuts::Cuts;
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Control, Frame, Headers, Packet};
 use super::port::{Admission, Outage, Port};
@@ -159,6 +160,8 @@ struct LinkLayer {
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
+    /// none until a cable is cut
+    cuts: Option<Box<Cuts>>,
 }
 
 /// the flows the application has started
@@ -282,6 +285,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                     credits,
                     directory,
                     notices: Vec::new(),
+                    cuts: None,
                 },
                 transport,
                 app,
@@ -424,6 +428,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
             return self.receive_control(delivery, out);
         };
         let headers = out.bodies().take(headers);
+        let LinkLayer { cuts, ports, .. } = &self.0.link;
+        if let Some(cuts) = cuts
+            && cuts.matter(now)
+            && cuts.hit(now, &ports[port].port, port, packet.bytes())
+        {
+            return out.lost(now, || Loss::corrupted(packet));
+        }
         let (_, mut calls) = self.parts(now, out);
         calls.below.arrives(port, packet.class(), packet.bytes());
         match headers {
@@ -497,6 +508,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         let (_, mut calls) = self.parts(now, out);
         if port >= calls.below.ports() {
             return;
+        }
+        if let Outage::CableCut { until } = outage {
+            let LinkLayer { cuts, ports, .. } = &mut *calls.below.link;
+            let cuts = cuts.get_or_insert_default();
+            cuts.begin(now, &ports[port].port, port, until);
         }
         if let (true, Some(credits)) = (outage.drops(now), &mut calls.below.link.credits) {
             while credits.emptied(port).is_some() {}

@@ -552,8 +552,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         Ok(side)
     }
 
-    /// at `time` the cable at `port` is cut, and what waits at its ends is lost. it is
-    /// whole again at `until`, or once every other cut of it has ended too
+    /// at `time` the cable at `port` is cut. a packet that is leaving either end is lost, and so is
+    /// what waits there. the cable is whole again at `until`, or once every other cut of it has
+    /// ended too
     pub fn cable_down(
         &mut self,
         time: Time,
@@ -1296,6 +1297,22 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                     _ => profile,
                 };
                 ports[unit].push(Port::new(number, profiles.of(profile), random));
+            }
+        }
+
+        // what comes in at one end of a cable is what the other sends
+        let unit = |end: End| match end {
+            End::Switch(switch) => Some(switch as usize),
+            End::Host(host) => Some(hosts + host),
+            End::Ocs(..) => None,
+        };
+        for [(a, there), (b, back)] in edges.as_chunks::<2>().0 {
+            if let (Some(a), Some(b)) = (unit(*a), unit(*b)) {
+                let (a, b) = ((a, there.from.1 as usize), (b, back.from.1 as usize));
+                let sent = [a, b].map(|(unit, port)| ports[unit][port].profile().clone());
+                for ((unit, port), sent) in [b, a].into_iter().zip(sent) {
+                    ports[unit][port].hear(sent);
+                }
             }
         }
 

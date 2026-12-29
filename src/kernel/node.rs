@@ -46,7 +46,7 @@ pub trait Node {
     /// the part of a message that stays in one place while it moves from node to node
     type Body: Hash;
     /// what a run is given before it starts, or between two calls of `run`
-    type Input: Hash;
+    type Input: Hash + Clone;
     /// entry of the trace
     type Record;
 
@@ -55,9 +55,9 @@ pub trait Node {
     /// `Time::MAX` for never
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time;
 
-    /// the part that an input is for
-    fn part(&self, _input: &Self::Input) -> u32 {
-        0
+    /// the part that an input is for. with none each part gets a copy, which is an event
+    fn part(&self, _input: &Self::Input) -> Option<u32> {
+        Some(0)
     }
 }
 

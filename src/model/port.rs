@@ -109,6 +109,11 @@ impl Link {
             loss: LossModel::None,
         }
     }
+
+    /// what a packet of `bytes` takes from its first bit to its last
+    fn wire(&self, bytes: u32) -> Duration {
+        self.speed.time((self.preamble + bytes).into())
+    }
 }
 
 /// packets a link loses. simplified: by packet, whatever its length, where bit errors
@@ -272,7 +277,8 @@ pub struct PortCounters {
     pub marked: u64,
     pub trimmed: u64,
     pub dropped: u64,
-    /// packets the link corrupted. with link layer retry they went again
+    /// packets the link corrupted, which link layer retry sends again, and those on it as it was
+    /// cut
     pub corrupted: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -282,7 +288,8 @@ pub struct PortCounters {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Outage {
-    /// a fault: packets are lost. where several overlap, the link is down until all have ended
+    /// a fault: the packet on the cable is lost, and all that waits or comes. where several
+    /// overlap, the link is down until all have ended
     CableCut { until: Time },
     /// a command, or loss of signal. each takes the place of the one before, and one that
     /// ends no later than now ends that. a cable that is cut stays so
@@ -326,6 +333,8 @@ struct Rare {
     scheduler: Option<Scheduler>,
     /// none if the link was never down
     down: Option<Down>,
+    /// packets that were on the cable as it was cut, and the last bit of the latest
+    cut: (u64, Time),
 }
 
 /// what the ports have in common that are set up alike. read for every packet, it stays in the
@@ -502,6 +511,9 @@ pub struct Port {
     tx: Transmitter,
     queues: Box<[Class]>,
     rare: Option<Box<Rare>>,
+    /// of the port at the far end. none for an optical circuit switch, which sees to its fibers
+    /// itself
+    inbound: Option<Arc<Profile>>,
 }
 
 impl Transmitter {
@@ -543,11 +555,7 @@ impl Transmitter {
         // a corrupted packet takes its time on the wire all the same
         if !whole {
             out.free(headers);
-            return out.lost(now, || Loss::Corrupted {
-                dst: packet.dst(),
-                src: packet.src(),
-                bytes: packet.bytes(),
-            });
+            return out.lost(now, || Loss::corrupted(packet));
         }
         let heard = match packet.bytes() > head {
             true => begins + link.speed.time(preamble + u64::from(head)),
@@ -636,6 +644,7 @@ impl Port {
             Box::new(Rare {
                 scheduler: Some(scheduler),
                 down: None,
+                cut: Default::default(),
             })
         });
         Port {
@@ -664,7 +673,39 @@ impl Port {
             },
             queues: vec![Class::default(); queues.len()].into(),
             rare,
+            inbound: None,
         }
+    }
+
+    pub(super) fn profile(&self) -> &Arc<Profile> {
+        &self.tx.profile
+    }
+
+    /// the port at the far end sends as this says
+    pub(super) fn hear(&mut self, inbound: Arc<Profile>) {
+        self.inbound = Some(inbound);
+    }
+
+    /// a packet of `bytes` comes in at `arrival`. when the far end sent its first bit, and its last
+    pub(super) fn sent_to_it(&self, arrival: Time, bytes: u32) -> Option<(Time, Time)> {
+        let Profile { link, head, .. } = self.inbound.as_deref()?;
+        let (heard, whole) = (link.wire(bytes.min(*head)), link.wire(bytes));
+        let last = arrival + (whole - heard);
+        let before = |time: Time, span: Duration| time.as_ps().saturating_sub(span.as_ps());
+        let last = Time::from_ps(before(last, link.delay));
+        Some((Time::from_ps(before(last, whole)), last))
+    }
+
+    /// the cable is cut from `now` to `until`. when a packet that was on it comes in at the latest
+    pub(super) fn heard_by(&self, now: Time, until: Time) -> Option<Time> {
+        let Profile { link, head, .. } = self.inbound.as_deref()?;
+        // one that is sent again on the link may begin at any time before `until`
+        let begins = match link.loss {
+            LossModel::LinkLayerRetry { .. } => until,
+            _ => now,
+        };
+        let takes = link.wire(u32::from(u16::MAX).min(*head)) + link.delay;
+        Some(begins.checked_add(takes).unwrap_or(Time::MAX))
     }
 
     /// whether `ports`, all of one node, have the numbers of their places
@@ -1106,12 +1147,26 @@ impl Port {
         }
     }
 
-    /// the packet on the wire goes on. true if the port sends from now, as on
-    /// `Timer::TxDone`
+    /// the packet on the wire goes on, but for a cable that is cut (`Cuts`). true if the port
+    /// sends from now, as on `Timer::TxDone`
     pub(super) fn link_down<W: Wire>(&mut self, now: Time, outage: Outage, out: &mut W) -> bool {
         let wire = self.tx.free_at;
         self.tx.is_rare = true;
         let rare = self.rare.get_or_insert_default();
+        // an optical circuit switch counts what it loses
+        if let (Outage::CableCut { until }, Some(_)) = (outage, &self.inbound)
+            && outage.drops(now)
+        {
+            let (count, latest) = &mut rare.cut;
+            let last = self.tx.until;
+            let takes = self.tx.profile.link.wire(self.tx.on_wire.into());
+            let begins = Time::from_ps(last.as_ps().saturating_sub(takes.as_ps()));
+            // several cuts lose it once
+            if now < last && begins < until && *latest < last {
+                (*count, *latest) = (*count + 1, last);
+                self.tx.corrupted += 1;
+            }
+        }
         let down = rare.down.get_or_insert(Down {
             wire,
             cut: Time::ZERO,
@@ -1193,7 +1248,7 @@ impl Port {
     /// packets sent and corrupted on the link, unless it sent them again
     pub(super) fn corrupted_for_good(&self) -> u64 {
         match self.tx.profile.link.loss {
-            LossModel::LinkLayerRetry { .. } => 0,
+            LossModel::LinkLayerRetry { .. } => self.rare.as_ref().map_or(0, |rare| rare.cut.0),
             _ => self.tx.corrupted,
         }
     }

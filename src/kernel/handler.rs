@@ -14,7 +14,7 @@ pub trait Handler {
     type Body: Hash;
     /// what it sets for itself
     type Timer;
-    type Input: Hash;
+    type Input: Hash + Clone;
     type Record;
 
     fn message(&mut self, delivery: &Delivery<Self::Message>, out: &mut EffectsOf<Self>);

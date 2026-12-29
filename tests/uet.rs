@@ -340,25 +340,26 @@ fn half_past(slot: u64) -> Time {
     Time::from_ps(slot * SLOT + SLOT / 2)
 }
 
-/// four planes, and the sender's cables to two of them are cut from slot 100.5 to slot
-/// 300.5. 101 packets a port have left by then, 200 leave on each of the other two
-/// meanwhile, and then 100 on each of the four. only ACKs were lost, and those that follow
-/// on other planes say the same, so nothing is sent twice
+/// four planes, and the sender's cables to two of them are cut for 200 slots. 101 packets a port
+/// have begun by then, 200 leave on each of the other two meanwhile, and then 100 on each of the
+/// four. a packet that is on a cable as it is cut is lost and sent again. between two packets only
+/// ACKs are lost, and those that follow on other planes say the same
 #[test]
 fn a_host_sends_on_the_ports_that_are_up() {
-    let packets = 4 * 101 + 2 * 200 + 4 * 100;
-    let (run, nodes, at, done) = planes(4, packets, |network, hosts| {
-        for port in [2, 3] {
-            let port = (hosts[0], port);
-            network
-                .cable_down(half_past(100), port, half_past(300))
-                .unwrap();
-        }
-    });
-    assert_eq!(at, 400 * SLOT + BASE_RTT.as_ps());
-    assert_eq!((done.retransmits, done.timeouts), (0, 0));
-    let sent = [0, 1, 2, 3].map(|port| host(&run, nodes[0]).port(port).counters().packets);
-    assert_eq!(sent, [401, 401, 201, 201]);
+    let between = Time::from_ps(101 * SLOT - 6 * BYTE);
+    for (cut, lost) in [(half_past(100), 2), (between, 0)] {
+        let packets = 4 * 101 + 2 * 200 + 4 * 100 - u64::from(lost);
+        let (run, nodes, at, done) = planes(4, packets, |network, hosts| {
+            for port in [2, 3] {
+                let whole = cut + Duration::from_ps(200 * SLOT);
+                network.cable_down(cut, (hosts[0], port), whole).unwrap();
+            }
+        });
+        assert_eq!(at, 400 * SLOT + BASE_RTT.as_ps());
+        assert_eq!((done.retransmits, done.timeouts), (lost, 0));
+        let sent = [0, 1, 2, 3].map(|port| host(&run, nodes[0]).port(port).counters().packets);
+        assert_eq!(sent, [401, 401, 201, 201]);
+    }
 }
 
 /// the same, with the receiver's cables cut. the sender hears of it in the next ACK, and

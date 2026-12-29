@@ -4,6 +4,7 @@ pub mod app;
 mod both;
 mod buffer;
 mod cbfc;
+mod cuts;
 pub mod dcpim;
 mod directory;
 pub mod expresspass;
@@ -108,7 +109,7 @@ pub enum Loss {
     },
     /// queue full: forwarded without its payload
     Trimmed { dst: Address, src: Address },
-    /// on a link, as its `LossModel` says
+    /// on a link, as its `LossModel` says, or because its cable was cut meanwhile
     Corrupted {
         dst: Address,
         src: Address,
@@ -124,6 +125,16 @@ pub enum Loss {
     Unroutable { dst: Address },
     /// at a switch, as `Packet::ttl` says
     TtlExceeded { dst: Address, src: Address },
+}
+
+impl Loss {
+    fn corrupted(packet: &packet::Descriptor) -> Loss {
+        Loss::Corrupted {
+            dst: packet.dst(),
+            src: packet.src(),
+            bytes: packet.bytes(),
+        }
+    }
 }
 
 /// `R` and `A`: the records of the transport and of the application at a host. `S`: of the
@@ -277,10 +288,13 @@ where
         }
     }
 
-    fn part(&self, input: &Self::Input) -> u32 {
+    fn part(&self, input: &Self::Input) -> Option<u32> {
+        let cut = |outage: &Outage| matches!(outage, Outage::CableCut { .. });
         match (self, input) {
-            (Device::Switch(switch), Input::LinkDown { port, .. }) => switch.part(*port),
-            _ => 0,
+            // one part sends over the cable and another hears what comes in
+            (Device::Switch(_), Input::LinkDown { outage, .. }) if cut(outage) => None,
+            (Device::Switch(switch), Input::LinkDown { port, .. }) => Some(switch.part(*port)),
+            _ => Some(0),
         }
     }
 }
