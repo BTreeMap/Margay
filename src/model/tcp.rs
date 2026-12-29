@@ -23,7 +23,7 @@ pub use congestion::{
     Ack, Algorithm, CaState, CongestionControl, Control, Delivery, LostSegment, RateSample,
     Subflow, Window,
 };
-pub use cubic::Cubic;
+pub use cubic::{Cubic, LinuxCubic};
 pub use lia::Lia;
 pub use mptcp::Mptcp;
 pub use reno::{Increase, Reno};
@@ -61,6 +61,7 @@ pub struct Config {
     pub min_rto: Duration,
     /// where the RTO stops growing. at `min_rto` it is always that
     pub max_rto: Duration,
+    pub rto_rule: RtoRule,
     pub ecn: EcnMode,
     pub recovery: Recovery,
     /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
@@ -101,6 +102,19 @@ pub struct Config {
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
     /// at every RTO, and its ACKs do each time a segment arrives again, from the second on
     pub protective_reroute: bool,
+}
+
+/// what the RTO is, and when it starts again
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum RtoRule {
+    /// SRTT + 4 RTTVAR, and `min_rto` at least. it starts again when new data is acknowledged
+    /// (RFC 6298)
+    Rfc6298,
+    /// the same with 4 RTTVAR of `min_rto` at least, so that the RTO is always so much more than
+    /// the RTT. it also starts again when the first segment leaves again, so that few expire in
+    /// a recovery
+    Linux,
 }
 
 /// how a sender finds losses and repairs them
@@ -167,6 +181,9 @@ pub struct Dctcp {
     pub reduction: Reduction,
     /// in segments, 1 at least
     pub min_cwnd: u32,
+    /// cwnd shrinks by whole segments, rounded down: a cwnd of 10 stays at an alpha of 0.1, where
+    /// it is 9.5 without this
+    pub whole_segments: bool,
 }
 
 /// how a sender reduces cwnd on ECE
@@ -350,6 +367,7 @@ impl Config {
             receive_window: None,
             min_rto,
             max_rto: Duration::from_s(60),
+            rto_rule: RtoRule::Rfc6298,
             ecn: EcnMode::Off,
             recovery: Recovery::NewReno,
             probe_after: None,

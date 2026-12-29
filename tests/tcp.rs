@@ -8,7 +8,7 @@ use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
 use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{
     self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Increase, Pacing,
-    Rank, Recovery, Reduction, Reno, Segment, Tcp, Tdn, Window, bbr,
+    Rank, Recovery, Reduction, Reno, RtoRule, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
@@ -17,6 +17,7 @@ use margay::model::{
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 /// a packet: 1,460 bytes of payload and 40 of headers
 const PACKET: u64 = 1_500;
@@ -592,7 +593,7 @@ fn a_loss_after_a_mark_is_no_second_reason() {
 }
 
 /// one flow at its second reduction for marks, the first with a fraction marked to reduce by: what
-/// the reduction aims for, the window as the reduction is made, and the window 90 us later. that is
+/// the reduction aims for, the window as the reduction is made, and the window 120 us later. that is
 /// less than the round trip, so no third reduction comes between
 fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     let delay = a_tenth_of_a_millisecond();
@@ -629,7 +630,7 @@ fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     };
     assert_eq!((at, cause), (now, Cause::Ecn));
     let as_cut = window(&run);
-    run.run(at + Duration::from_us(90), &mut trace).unwrap();
+    run.run(at + Duration::from_us(120), &mut trace).unwrap();
     assert_eq!(trace.len(), 2);
     (aim, as_cut, window(&run))
 }
@@ -677,38 +678,42 @@ fn a_spread_cut_comes_down_over_the_round_trip() {
     assert!(sooner > 0.7 && sooner < 0.9, "{sooner}");
 }
 
+/// cwnd of a lone flow before its first reduction for marks, in slow start, and after
+fn first_cut(dctcp: Dctcp) -> (u64, u64) {
+    let delay = a_tenth_of_a_millisecond();
+    // a sender ten times as fast as the link behind the switch
+    let fast = link(Duration::from_ps(80), delay);
+    let config = Config {
+        ecn: EcnMode::Dctcp(dctcp),
+        ..Config::new(MIN_RTO)
+    };
+    let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
+    network.flow(0, Duration::ZERO, 1 << 50);
+    let (inputs, nodes) = network.network.build().unwrap();
+    let mut run = Sequential::new(inputs);
+    loop {
+        let sender: &Device<Tcp> = run.node(nodes.hosts[1]);
+        let before = sender.host().unwrap().transport().cwnd(0).unwrap_or(0);
+        let mut trace = Trace::new();
+        run.run(run.next_event().unwrap(), &mut trace).unwrap();
+        if let Some((_, _, Record::Transport(tcp::Record::CwndReduced { cwnd, .. }))) =
+            trace.first()
+        {
+            return (before, *cwnd);
+        }
+    }
+}
+
 /// the alpha a sender starts from decides its first reduction. from none, the first
 /// reduction changes nothing. from all, as Linux, the share has shrunk by 1/16 with every window
 /// before the first mark, and the reduction takes between a fifth and two fifths of the window
 #[test]
 fn the_first_cut_takes_the_share_a_sender_starts_from() {
-    let first = |start: u32| {
-        let delay = a_tenth_of_a_millisecond();
-        let dctcp = Dctcp {
-            initial_alpha: start,
+    let first = |initial_alpha| {
+        first_cut(Dctcp {
+            initial_alpha,
             ..dctcp_2010::DCTCP
-        };
-        // a sender ten times as fast as the link behind the switch
-        let fast = link(Duration::from_ps(80), delay);
-        let config = Config {
-            ecn: EcnMode::Dctcp(dctcp),
-            ..Config::new(MIN_RTO)
-        };
-        let mut network = dumbbell(config, fast, &queue(1_000, Some(40)), delay);
-        network.flow(0, Duration::ZERO, 1 << 50);
-        let (inputs, nodes) = network.network.build().unwrap();
-        let mut run = Sequential::new(inputs);
-        loop {
-            let sender: &Device<Tcp> = run.node(nodes.hosts[1]);
-            let before = sender.host().unwrap().transport().cwnd(0).unwrap_or(0);
-            let mut trace = Trace::new();
-            run.run(run.next_event().unwrap(), &mut trace).unwrap();
-            if let Some((_, _, Record::Transport(tcp::Record::CwndReduced { cwnd, .. }))) =
-                trace.first()
-            {
-                break (before, *cwnd);
-            }
-        }
+        })
     };
     // the acknowledgement that brings the reduction first opens the window by a segment
     let (before, after) = first(0);
@@ -720,6 +725,22 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
     );
     // more than all is all
     assert_eq!(first(5_000), (before, after));
+}
+
+/// what a reduction takes off a cwnd in whole segments is rounded down, so that cwnd is the next
+/// whole number above what it is without that
+#[test]
+fn a_window_can_be_a_number_of_segments() {
+    let [part, whole] = [false, true].map(|whole_segments| {
+        first_cut(Dctcp {
+            initial_alpha: 1_024,
+            whole_segments,
+            ..dctcp_2010::DCTCP
+        })
+    });
+    assert_eq!(part.0, whole.0);
+    assert_ne!(part.1 % 1_460, 0);
+    assert_eq!(whole.1, part.1.next_multiple_of(1_460));
 }
 
 /// the acknowledgement that starts a spread reduction lets one segment out for the one it
@@ -799,8 +820,8 @@ fn a_run_repeats_on_every_executor() {
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
     assert_eq!(checksum, "087e1aed81802df6");
-    assert_eq!(run(Reduction::Cwr).2, "01ef69cff12b01fa");
-    assert_eq!(run(Reduction::Prr).2, "74d950739287597c");
+    assert_eq!(run(Reduction::Cwr).2, "12393306f53f8fe2");
+    assert_eq!(run(Reduction::Prr).2, "2def18195f37262c");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -834,7 +855,8 @@ fn marks_do_not_cut_a_window_under_repair() {
                 match cause {
                     Cause::DupAcks | Cause::Rack => repairs += 1,
                     Cause::Ecn => {
-                        assert_eq!(repairing, Some(false), "{next:?} {flow}");
+                        // or done, with this ACK
+                        assert_ne!(repairing, Some(true), "{next:?} {flow}");
                         marks += 1;
                     }
                     _ => {}
@@ -1145,6 +1167,33 @@ fn patience_doubles_while_nothing_answers() {
     assert_eq!(causes(&trace, 0), [at(10), at(30), at(70)]);
 }
 
+/// a link is down as 32 segments leave, and at the first RTO. the window doubles every RTT after the
+/// second one, up to 16: that RTO does not halve it again (RFC 5681, 3.1)
+#[test]
+fn one_rto_after_another_halves_once() {
+    let config = Config {
+        initial_window: 32,
+        ..Config::new(MIN_RTO)
+    };
+    let even = link(BYTE, Duration::from_us(25));
+    let mut tcp = dumbbell(config, even, &ROOMY, Duration::from_us(25));
+    let port = (tcp.senders[0], 0);
+    let up = Time::ZERO + MIN_RTO * 2;
+    (tcp.network.link_down(Time::ZERO, port, up, WhileDown::Drop)).unwrap();
+    tcp.flow(0, Duration::ZERO, 1 << 50);
+    let (inputs, nodes) = tcp.network.build().unwrap();
+    let (mut run, mut trace) = (Both::new(inputs), Trace::new());
+    let rtt = Duration::from_us(100) + (DATA + ACK) * 2;
+    let windows = [1, 2, 3, 4].map(|trips| {
+        let at = Time::ZERO + MIN_RTO * 3 + rtt * trips;
+        run.run(at + DATA * 16, &mut trace).unwrap();
+        let sender = run.node(nodes.hosts[1]).host().unwrap().transport();
+        sender.cwnd(0).unwrap() / 1_460
+    });
+    assert_eq!(cuts(&trace, Cause::Timeout), 2);
+    assert_eq!(windows, [2, 4, 8, 16]);
+}
+
 #[test]
 fn repeats_after_a_wait_do_not_cut() {
     // RFC 6582: after an RTO, three duplicate ACKs start no recovery until all that was sent
@@ -1436,10 +1485,55 @@ fn sack_repairs_a_window_in_one_rtt() {
         rack + Duration::from_us(90) < newreno,
         "{rack:?} {newreno:?}"
     );
-    // the count has nothing new to send, and sends 6 again of which 2 were lost. so the second
+    // the count has nothing new to send, and sends 7 again of which 2 were lost. so the second
     // goes before anything shows its loss
     let sack = rack - BYTE * (2 * 1_500);
-    assert_eq!(repaired(Recovery::Sack, 25, 10), (6, 0, sack));
+    assert_eq!(repaired(Recovery::Sack, 25, 10), (7, 0, sack));
+}
+
+/// Linux's RTO is `min_rto` more than the RTT, and that of RFC 6298 is `min_rto` where the RTT is
+/// shorter. the second of two segments is lost, and waits so much longer: two packets and two
+/// ACKs on the wire, and four cables of 25 us
+#[test]
+fn an_rto_of_linux_is_longer_by_the_rtt() {
+    let [rfc, linux] = [RtoRule::Rfc6298, RtoRule::Linux].map(|rto_rule| {
+        let config = Config {
+            rto_rule,
+            ..Config::new(MIN_RTO)
+        };
+        let fast = link(BYTE, Duration::from_us(25));
+        let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
+        let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
+        from.loss = LossModel::Every(NonZeroU64::new(2).unwrap());
+        tcp.flow(0, Duration::ZERO, 2 * 1_460);
+        let (again, timeouts, fct) = ended(tcp);
+        assert_eq!((again, timeouts), (1, 1));
+        fct
+    });
+    assert_eq!(linux - rfc, Duration::from_us(100) + (DATA + ACK) * 2);
+}
+
+/// 20 segments are on their way at any time, too few for a queue, so that the RTT is always the
+/// same and the RTO little more. segment 200 is lost. that is known 3 packets later, and its copy
+/// takes an RTT: too long for an RTO from the ACK of segment 199 on. Linux counts from the copy
+#[test]
+fn a_repair_starts_the_rto_of_linux_again() {
+    for (rto_rule, timeouts) in [(RtoRule::Rfc6298, 1), (RtoRule::Linux, 0)] {
+        let config = Config {
+            initial_window: 20,
+            receive_window: Some(20),
+            handshake_rtt: Some(Duration::from_us(100)),
+            recovery: Recovery::Rack,
+            rto_rule,
+            ..Config::new(Duration::from_us(1))
+        };
+        let fast = link(BYTE, Duration::from_us(25));
+        let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
+        let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
+        from.loss = LossModel::Every(NonZeroU64::new(200).unwrap());
+        tcp.flow(0, Duration::ZERO, 210 * 1_460);
+        assert_eq!(ended(tcp).1, timeouts, "{rto_rule:?}");
+    }
 }
 
 /// the last of 20 segments is lost, and no later one can show it. NewReno and SACK wait for
@@ -2019,22 +2113,27 @@ impl Program<Segment> for Turns {
     }
 }
 
-/// a window that stays, and that a loss halves
+/// a window that stays, and that a loss halves. how many losses there were
 #[derive(Clone)]
-struct Halves;
+struct Halves(u32);
 
 impl CongestionControl for Halves {
     fn on_ack(&mut self, _: &mut Window, _: &Ack) {}
 
     fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
+        self.0 += 1;
         window.cwnd / 2
+    }
+
+    fn undo(&mut self, before: &Halves) {
+        self.0 = before.0;
     }
 }
 
-/// holds the segment that begins at byte `seq` back for `by`, the first time it comes
+/// holds the segments that begin at a byte of `seq` back for `by`, the first time they come
 #[derive(Clone)]
 struct Holds {
-    seq: u64,
+    seq: Range<u64>,
     by: Duration,
     held: Vec<PacketOf<Segment, Holds>>,
 }
@@ -2053,7 +2152,7 @@ impl Program<Segment> for Holds {
         packet: PacketOf<Segment, Self>,
         asic: &mut X,
     ) {
-        let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if *seq == self.seq && *ts == Time::ZERO);
+        let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if self.seq.contains(seq) && *ts == Time::ZERO);
         match packet.header.clone().transport() {
             Some((header, ())) if first(header) => {
                 self.held.push(packet);
@@ -2064,8 +2163,49 @@ impl Program<Segment> for Holds {
     }
 
     fn timer<X: Asic<Segment, Self>>(&mut self, (): (), asic: &mut X) {
-        self.held.drain(..).for_each(|packet| asic.forward(packet));
+        asic.forward(self.held.remove(0));
     }
+}
+
+/// 16 segments leave at once, and a switch holds the first 12 back until the others have passed.
+/// three duplicate ACKs start a recovery, and in it each of the 12 brings a partial ACK, for which
+/// NewReno sends the next again. when all have arrived 12 copies are on their way, the first four
+/// with no new segment between them. their ACKs are duplicates at the end of the recovery, and
+/// start no second one (RFC 6582)
+#[test]
+fn repeats_after_a_recovery_do_not_cut() {
+    let mut network = Network::with_program(
+        1,
+        Holds {
+            seq: 0..12 * 1_460,
+            by: Duration::from_us(25),
+            held: Vec::new(),
+        },
+    );
+    let switch = network.switch(Duration::ZERO);
+    let config = Config {
+        initial_window: 16,
+        ..Config::new(MIN_RTO)
+    };
+    for _ in 0..2 {
+        let queues = (&ROOMY[..], &ROOMY[..]);
+        let tcp = Tcp::new(config, Algorithm::RENO);
+        (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
+    }
+    let flow = Flow {
+        dst: HostId(1),
+        id: 0,
+        size: 100 * 1_460,
+    };
+    network.start(Time::ZERO, HostId(0), flow).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Trace::new();
+    Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+    assert_eq!(cuts(&trace, Cause::DupAcks), 1);
+    let [(again, waits, _)] = done(&trace)[..] else {
+        panic!("one flow, done once");
+    };
+    assert_eq!((again, waits), (12, 0));
 }
 
 /// 16 segments leave at once, and a switch holds the fifth back. the ACK of the eighth, the
@@ -2081,7 +2221,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
         let mut network = Network::with_program(
             1,
             Holds {
-                seq: 4 * 1_460,
+                seq: 4 * 1_460..5 * 1_460,
                 by,
                 held: Vec::new(),
             },
@@ -2094,7 +2234,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
         };
         for _ in 0..2 {
             let queues = (&ROOMY[..], &ROOMY[..]);
-            let tcp = Tcp::new(config, Halves);
+            let tcp = Tcp::new(config, Halves(0));
             (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
         }
         let flow = Flow {
@@ -2103,9 +2243,17 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
             size: 100 * 1_460,
         };
         network.start(Time::ZERO, HostId(0), flow).unwrap();
-        let (inputs, _) = network.build().unwrap();
+        let (inputs, nodes) = network.build().unwrap();
         let mut trace = Trace::new();
-        Both::new(inputs).run(Time::MAX, &mut trace).unwrap();
+        let mut run = Both::new(inputs);
+        let losses = [40_000, 80_000].map(|ns| {
+            run.run(Time::ZERO + Duration::from_ns(ns), &mut trace)
+                .unwrap();
+            let sender = run.node(nodes.hosts[0]).host().unwrap().transport();
+            sender.congestion(0).unwrap().0
+        });
+        assert_eq!(losses, [1, 0]);
+        run.run(Time::MAX, &mut trace).unwrap();
         let windows = trace.iter().filter_map(|(at, _, record)| match record {
             Record::Transport(tcp::Record::CwndReduced { cwnd, .. }) => {
                 Some((*at, "reduced", *cwnd))

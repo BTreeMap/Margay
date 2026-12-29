@@ -6,7 +6,7 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 | --- | --- | --- |
 | `DCTCP.shift_g` | 4, a gain of 1/16 | `DctcpShiftG` is 0.0625 in `tcp-dctcp.cc` |
 | `DCTCP.initial_alpha` | 1,024, all | `DctcpAlphaOnInit` is 1.0 |
-| `DCTCP.reduction` | `Prr` | `RecoveryType` is `TcpPrrRecovery` in `tcp-l4-protocol.cc`, and a socket does not grow its window while it reduces it |
+| `DCTCP.reduction` | `Prr` | `RecoveryType` is `TcpPrrRecovery` in `tcp-l4-protocol.cc`, and a socket does not grow its window while it reduces it. That class counts bytes and takes the first ACK twice, where margay counts whole segments |
 | `DCTCP.min_cwnd` | 1 | ns-3 has none: `TcpDctcp::GetSsThresh` sets no minimum window after a cut for marks. One segment is the least margay can say |
 | `TCP.initial_window` | 10 segments | `InitialCwnd` in `tcp-socket.cc` |
 | `TCP.min_rto` | 1 s | `MinRto` in `tcp-socket-base.cc` |

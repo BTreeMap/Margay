@@ -4,7 +4,7 @@
 use super::Cause;
 use super::bbr::Bbr;
 use super::bbr3::Bbr3;
-use super::cubic::Cubic;
+use super::cubic::{Cubic, LinuxCubic};
 use super::lia::Lia;
 use super::reno::{Increase, Reno};
 use super::vegas::Vegas;
@@ -146,6 +146,10 @@ pub trait CongestionControl: Clone {
     /// returns ssthresh. for `Cause::Ecn` DCTCP sets the window instead, and the call
     /// only says that cwnd is reduced
     fn reduce(&mut self, cause: Cause, window: &Window, flight: u64, mss: u64) -> u64;
+
+    /// the last reduction was for nothing: cwnd and ssthresh are again what they were. `before`:
+    /// what the algorithm was
+    fn undo(&mut self, _before: &Self) {}
 }
 
 /// the algorithms written here, so that hosts of one network may differ in theirs
@@ -154,6 +158,7 @@ pub trait CongestionControl: Clone {
 pub enum Algorithm {
     Reno(Reno),
     Cubic(Cubic),
+    LinuxCubic(LinuxCubic),
     Bbr(Bbr),
     Bbr3(Bbr3),
     Vegas(Vegas),
@@ -202,6 +207,7 @@ impl CongestionControl for Algorithm {
             Algorithm::Lia(lia) => lia.on_ack(window, ack),
             Algorithm::Reno(reno) => reno.on_ack(window, ack),
             Algorithm::Cubic(cubic) => cubic.on_ack(window, ack),
+            Algorithm::LinuxCubic(cubic) => cubic.on_ack(window, ack),
             Algorithm::Bbr(bbr) => bbr.on_ack(window, ack),
             Algorithm::Bbr3(bbr) => bbr.on_ack(window, ack),
             Algorithm::Vegas(vegas) => vegas.on_ack(window, ack),
@@ -212,10 +218,17 @@ impl CongestionControl for Algorithm {
         match self {
             Algorithm::Reno(reno) => reno.reduce(cause, window, flight, mss),
             Algorithm::Cubic(cubic) => cubic.reduce(cause, window, flight, mss),
+            Algorithm::LinuxCubic(cubic) => cubic.reduce(cause, window, flight, mss),
             Algorithm::Bbr(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Bbr3(bbr) => bbr.reduce(cause, window, flight, mss),
             Algorithm::Vegas(vegas) => vegas.reduce(cause, window, flight, mss),
             Algorithm::Lia(lia) => lia.reduce(cause, window, flight, mss),
+        }
+    }
+
+    fn undo(&mut self, before: &Algorithm) {
+        if let (Algorithm::Cubic(cubic), Algorithm::Cubic(before)) = (self, before) {
+            cubic.undo(before);
         }
     }
 }

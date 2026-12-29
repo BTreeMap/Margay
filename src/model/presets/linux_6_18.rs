@@ -1,8 +1,10 @@
 #![doc = include_str!("linux-6.18.md")]
 
-use super::Source;
+use super::{Source, rfc_9438};
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Increase, Reduction, Reno, Repathing};
+use crate::model::tcp::{
+    Algorithm, Config, Dctcp, EcnMode, Increase, LinuxCubic, Reduction, Reno, Repathing, RtoRule,
+};
 
 /// the kernel
 pub const SOURCE: Source = Source {
@@ -18,6 +20,7 @@ pub const DCTCP: Dctcp = Dctcp {
     initial_alpha: 1_024,
     reduction: Reduction::Prr,
     min_cwnd: 2,
+    whole_segments: true,
 };
 
 /// TCP without DCTCP: a first window of 10 segments, a minimum RTO of 200 ms, a
@@ -25,6 +28,7 @@ pub const DCTCP: Dctcp = Dctcp {
 pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
+    rto_rule: RtoRule::Linux,
     protective_reroute: true,
     ..Config::new(Duration::from_ms(200))
 };
@@ -33,6 +37,9 @@ pub const TCP: Config = Config {
 /// by one once cwnd is, the count starting again when cwnd is reduced
 pub const RENO: Algorithm =
     Algorithm::Reno(Reno::new(Increase::PerWindow { restart: true }, u32::MAX));
+
+/// `tcp_cubic.c`
+pub const CUBIC: Algorithm = Algorithm::LinuxCubic(LinuxCubic::new(rfc_9438::PARAMETERS, true));
 
 /// TCP with DCTCP
 pub const TCP_DCTCP: Config = Config {

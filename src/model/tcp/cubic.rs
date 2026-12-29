@@ -3,6 +3,10 @@
 //! below what Reno would have. in integers: bytes and microseconds.
 //! simplified: no HyStart++, and time in which a flow has nothing to send counts
 
+mod linux;
+
+pub use linux::LinuxCubic;
+
 use super::Cause;
 use super::congestion::{Ack, CongestionControl, Window};
 use crate::kernel::Time;
@@ -139,6 +143,11 @@ impl CongestionControl for Cubic {
         (self.cwnd_prior, self.epoch) = (cwnd, None);
         ((u128::from(flight) * beta / 1_000) as u64).max(2 * mss)
     }
+
+    /// 4.9
+    fn undo(&mut self, before: &Cubic) {
+        *self = *before;
+    }
 }
 
 /// the largest whole number whose cube is no more than `n`
@@ -159,8 +168,8 @@ mod tests {
     use super::*;
     use crate::kernel::Duration;
 
-    const MSS: u64 = 1_460;
-    const RTT: Duration = Duration::from_ms(100);
+    pub const MSS: u64 = 1_460;
+    pub const RTT: Duration = Duration::from_ms(100);
 
     /// as RFC 9438 has it
     fn made(fast_convergence: bool) -> Cubic {
@@ -186,7 +195,12 @@ mod tests {
     /// a flow whose cwnd was `before` segments when a loss was found, at the end of its
     /// recovery. then `rtts` round trips of 100 ms, each with ACKs of `covers` segments,
     /// evenly spread. returns cwnd in segments after each
-    fn after_a_loss(cubic: &mut Cubic, before: u64, rtts: u32, covers: u64) -> Vec<f64> {
+    pub fn after_a_loss<C: CongestionControl>(
+        cubic: &mut C,
+        before: u64,
+        rtts: u32,
+        covers: u64,
+    ) -> Vec<f64> {
         let mut window = Window {
             cwnd: before * MSS,
             ssthresh: u64::MAX,
@@ -293,6 +307,22 @@ mod tests {
             let ssthresh = cubic.reduce(Cause::DupAcks, &window, 700 * MSS, MSS);
             assert_eq!((cubic.w_max, ssthresh), (plateau, 490 * MSS));
         }
+    }
+
+    /// 4.9: what was no loss leaves no trace in the function
+    #[test]
+    fn a_reduction_for_nothing_is_taken_back() {
+        let mut cubic = made(true);
+        after_a_loss(&mut cubic, 1_000, 10, 1);
+        let before = cubic;
+        let window = Window {
+            cwnd: 800 * MSS,
+            ssthresh: 700 * MSS,
+        };
+        cubic.reduce(Cause::Timeout, &window, 800 * MSS, MSS);
+        assert_ne!(cubic, before);
+        cubic.undo(&before);
+        assert_eq!(cubic, before);
     }
 
     /// 4.8: after a timeout the stage has its plateau where it begins, and the window

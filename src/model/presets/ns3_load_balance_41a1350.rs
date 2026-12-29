@@ -49,6 +49,7 @@ pub const TCP: Config = Config {
         initial_alpha: 1_024,
         reduction: Reduction::Cwr,
         min_cwnd: 1,
+        whole_segments: false,
     }),
     ..Config::new(Duration::from_ms(5))
 };

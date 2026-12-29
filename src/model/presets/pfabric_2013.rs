@@ -73,6 +73,7 @@ pub const DCTCP: Config = Config {
         initial_alpha: 0,
         reduction: Reduction::Immediate,
         min_cwnd: 1,
+        whole_segments: false,
     }),
     ..Config::new(Duration::from_us(200))
 };

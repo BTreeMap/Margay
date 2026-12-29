@@ -153,15 +153,22 @@ fn time(flows: u32, seconds: u64) -> Result<(), Box<dyn Error>> {
 /// Reno and CUBIC with the ECN of RFC 3168, as ns-3 has them
 fn classic() -> Result<(), Box<dyn Error>> {
     println!("flows  max queue  amplitude   mean  period in RTTs");
+    use Reduction::{Cwr, Prr};
     for (growth, reduction, name) in [
-        (ns_3_49::RENO, Reduction::Cwr, "Reno, immediate reduction:"),
-        (ns_3_49::RENO, Reduction::Prr, "Reno, PRR:"),
+        (ns_3_49::RENO, Cwr, "Reno, immediate reduction:"),
+        (ns_3_49::RENO, Prr, "Reno, PRR:"),
+        (
+            linux_6_18::CUBIC,
+            Cwr,
+            "CUBIC of Linux, immediate reduction:",
+        ),
+        (linux_6_18::CUBIC, Prr, "CUBIC of Linux, PRR:"),
         (
             rfc_9438::CUBIC,
-            Reduction::Cwr,
-            "CUBIC, immediate reduction:",
+            Cwr,
+            "CUBIC of RFC 9438, immediate reduction:",
         ),
-        (rfc_9438::CUBIC, Reduction::Prr, "CUBIC, PRR:"),
+        (rfc_9438::CUBIC, Prr, "CUBIC of RFC 9438, PRR:"),
     ] {
         println!("{name}");
         let config = sender(Config {

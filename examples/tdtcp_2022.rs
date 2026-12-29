@@ -14,11 +14,11 @@ mod etalon;
 
 use etalon::{Retcp, Testbed, Tor};
 use margay::kernel::Duration;
+use margay::model::presets::linux_6_18;
 use margay::model::presets::tdtcp_2022::{
     AHEAD, BANDWIDTH, BOTH, DAY, DELAY_FAST, DELAY_SLOW, HOST, HOSTS_PER_RACK, LARGE, MARK, NIGHT,
     SLOTS, SMALL, TCP,
 };
-use margay::model::presets::{linux_6_18, rfc_9438};
 use margay::model::tcp::{Config, EcnMode};
 use std::error::Error;
 
@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         echo: false,
         tells: false,
     };
-    let cubic = rfc_9438::CUBIC;
+    let cubic = linux_6_18::CUBIC;
     let outcome = match congestion.as_str() {
         "cubic" => etalon::run(testbed, (TCP, cubic), tor, weeks),
         "tdtcp" => {

@@ -18,7 +18,7 @@ use margay::model::presets::retcp_2020::{
     CIRCUIT, CIRCUIT_DELAY, DAY, HOST, HOSTS_PER_RACK, LARGE, MARKS, NIGHT, PACKET, PACKET_DELAY,
     RACKS, SMALL, TCP,
 };
-use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49, rfc_9438};
+use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49};
 use margay::model::tcp::{Algorithm, Config, EcnMode};
 use std::error::Error;
 
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let with = |algorithm: Algorithm, tor| etalon::run(TESTBED, (TCP, algorithm), tor, weeks);
     let outcome = match congestion.as_str() {
-        "cubic" => with(rfc_9438::CUBIC, tor),
+        "cubic" => with(linux_6_18::CUBIC, tor),
         "reno" => with(linux_6_18::RENO, tor),
         "bbr" => with(bbr_2016::bbr(1), tor),
         "vegas" => with(ns_3_49::VEGAS, tor),

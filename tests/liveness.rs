@@ -9,7 +9,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::{
     bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
     draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000, ns2_xpass_f4e38bc as ns2_xpass,
-    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, ue_1_1, uet_htsim_65ea315 as htsim,
+    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, rfc_9438, ue_1_1,
+    uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
@@ -207,13 +208,13 @@ fn tcp_ends_every_flow() {
             ..bare
         };
         tcp("a small window", small, &Algorithm::RENO);
-        let cubic = margay::model::presets::rfc_9438::CUBIC;
         let kept = tcp::Config {
             recovery,
             persistent_connections: true,
             ..linux_6_18::TCP_DCTCP
         };
-        tcp("CUBIC with DCTCP", kept, &cubic);
+        tcp("CUBIC with DCTCP", kept, &rfc_9438::CUBIC);
+        tcp("Linux's CUBIC with DCTCP", kept, &linux_6_18::CUBIC);
     }
     let probes = tcp::Config {
         max_rto: Duration::from_ms(1),

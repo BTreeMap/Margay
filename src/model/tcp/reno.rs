@@ -10,7 +10,8 @@ pub enum Increase {
     /// per ACK, by mss * acked / cwnd: that RFC's equation 3 without its rounding, as
     /// ns-2 computes it
     PerAck,
-    /// one segment once cwnd bytes are acknowledged, as that RFC recommends
+    /// one segment once as many are acknowledged as cwnd has whole ones, as Linux and ns-3
+    /// count what that RFC recommends
     PerWindow {
         /// the count starts again when cwnd is reduced. Linux's does, ns-3's does not
         restart: bool,
@@ -48,31 +49,36 @@ impl CongestionControl for Reno {
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         let Window { cwnd, ssthresh } = window;
         let mss = ack.mss;
-        let acked = ack.acked.min(mss.saturating_mul(self.abc_limit.into()));
-        let (above, per) = match self.increase {
-            Increase::PerAck if *cwnd < *ssthresh => {
+        let mut acked = ack.acked.min(mss.saturating_mul(self.abc_limit.into()));
+        if self.increase == Increase::PerAck {
+            if *cwnd < *ssthresh {
                 *cwnd += acked;
                 return;
             }
-            Increase::PerAck => (acked.saturating_mul(mss), 1),
-            Increase::PerWindow { .. } => {
-                let below = acked.min(ssthresh.saturating_sub(*cwnd));
-                *cwnd += below;
-                if acked == below {
-                    return;
-                }
-                // counted at a larger cwnd: no more than a segment for it
-                if self.cwnd_cnt >= *cwnd {
-                    self.cwnd_cnt = 0;
-                    *cwnd += mss;
-                }
-                (acked - below, mss)
-            }
-        };
-        self.cwnd_cnt = self.cwnd_cnt.saturating_add(above);
-        let windows = self.cwnd_cnt / *cwnd;
-        self.cwnd_cnt -= windows * *cwnd;
-        *cwnd += windows * per;
+            self.cwnd_cnt += acked.saturating_mul(mss);
+            let more = self.cwnd_cnt / *cwnd;
+            self.cwnd_cnt -= more * *cwnd;
+            *cwnd += more;
+            return;
+        }
+        let below = acked.min(ssthresh.saturating_sub(*cwnd));
+        *cwnd += below;
+        acked -= below;
+        // most ACKs, without a division: less than the whole segments of cwnd
+        if self.cwnd_cnt + acked + mss <= *cwnd {
+            self.cwnd_cnt += acked;
+            return;
+        }
+        let whole = (*cwnd / mss).max(1) * mss;
+        // counted at a larger cwnd: no more than a segment for it
+        if self.cwnd_cnt >= whole {
+            self.cwnd_cnt = 0;
+            *cwnd += mss;
+        }
+        self.cwnd_cnt += acked;
+        let windows = self.cwnd_cnt / whole;
+        self.cwnd_cnt -= windows * whole;
+        *cwnd += windows * mss;
     }
 
     fn reduce(&mut self, _: Cause, _: &Window, flight: u64, mss: u64) -> u64 {
@@ -126,6 +132,18 @@ mod tests {
         window.ssthresh = window.cwnd + 1;
         acknowledge(&mut reno, &mut window);
         assert_eq!(window.cwnd, 1_001 * SEGMENT + 145);
+    }
+
+    /// a window of 3.5 segments has 3 in flight, and grows by one when these are acknowledged
+    #[test]
+    fn a_part_of_a_segment_does_not_slow_growth() {
+        let stepped = Reno::new(Increase::PerWindow { restart: false }, u32::MAX);
+        let (mut reno, mut window) = (stepped, avoiding(3));
+        window.cwnd += SEGMENT / 2;
+        for grown in [0, 0, 1, 1, 1, 1, 2] {
+            acknowledge(&mut reno, &mut window);
+            assert_eq!(window.cwnd, (3 + grown) * SEGMENT + SEGMENT / 2);
+        }
     }
 
     /// Linux's way: a segment once a window is acknowledged, ten acknowledgements at ten

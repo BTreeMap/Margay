@@ -2,7 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
-use crate::model::tcp::{Algorithm, Bbr, Config, Recovery, bbr};
+use crate::model::tcp::{Algorithm, Bbr, Config, Recovery, RtoRule, bbr};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -31,5 +31,6 @@ pub const TCP: Config = Config {
     header: 52,
     initial_window: 10,
     recovery: Recovery::Rack,
+    rto_rule: RtoRule::Linux,
     ..Config::new(Duration::from_ms(200))
 };

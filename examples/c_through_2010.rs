@@ -10,7 +10,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016;
 use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATION};
-use margay::model::presets::rfc_9438::CUBIC;
+use margay::model::presets::linux_6_18::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
 use margay::model::tcp::{self, Segment, Tcp};
 use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, SwitchId, WhileDown};

@@ -1,5 +1,5 @@
 //! BBR (Cardwell et al., ACM Queue 2016) and its version 3 (draft-ietf-ccwg-bbr) over one
-//! bottleneck, alone, beside their own kind and beside CUBIC or Reno:
+//! bottleneck, alone, beside their own kind and beside Linux's CUBIC or Reno:
 //!   cargo run --release --features mimalloc --example bbr_2016 -- [cc=bbr] [mbps=100] [rtt=100] [queue=2000] [loss=0] [flows=1] [apart=0] [others=0] [other=cubic] [seconds=60] [from=0] [every=0] [seed=1]
 //! `rtt` is the propagation delay both ways in milliseconds and `queue` the room at the
 //! bottleneck in packets. `loss` packets in a million are lost on it at random. there are
@@ -15,8 +15,8 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016::{TCP, bbr};
 use margay::model::presets::draft_ietf_ccwg_bbr_07::bbr3;
+use margay::model::presets::linux_6_18::CUBIC;
 use margay::model::presets::ns_3_49::VEGAS;
-use margay::model::presets::rfc_9438::CUBIC;
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Device, Flow, HostId, Link, LossModel, Network, Queue, Speed};
 use options::Options;

@@ -20,6 +20,7 @@ pub const DCTCP: Dctcp = Dctcp {
     initial_alpha: 1_024,
     reduction: Reduction::Prr,
     min_cwnd: 1,
+    whole_segments: false,
 };
 
 /// the timers and the first window of a TCP socket
