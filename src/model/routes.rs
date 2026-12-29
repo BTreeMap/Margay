@@ -2,7 +2,7 @@
 //! which of them a packet takes
 
 use super::packet::Address;
-use crate::rapid::Seed;
+use crate::rapid::{Seed, hash};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -38,6 +38,8 @@ pub(super) struct Routes {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(super) struct Table {
+    /// of `next_hops`, and compared first: tables are long, and those of a Clos differ late
+    hash: u64,
     /// per switch a packet may be for, its next hops: `ports[first..first + count]`. or
     /// `(port, 1)`
     next_hops: Vec<(u32, u32)>,
@@ -104,6 +106,9 @@ impl Draft {
         if let Some(beside) = next_hops.get(beside as usize).copied() {
             next_hops[number as usize] = beside;
         }
+        let word = |(first, count): &(u32, u32)| u64::from(*first) << 32 | u64::from(*count);
+        let words: Vec<u64> = self.table.next_hops.iter().map(word).collect();
+        self.table.hash = hash(&words, 0);
         self.table
     }
 }
