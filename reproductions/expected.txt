@@ -39,9 +39,9 @@ $ mrc_2026 ports >ports && tail -n 6 ports
 2.5 ms   763.5  763.2  EVs retired 0
 2.6 ms   762.8  763.2  EVs retired 0
 $ mrc_2026 ring megabytes=4 permille=10
-4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.704 ms, 828274 events
-$ mrc_2026 ring megabytes=4 permille=10 window=8
-4 MB, 10 in 1,000 lost: 8.4 Gb/s, 7.866 ms, 819936 events
+4 MB, 10 in 1,000 lost: 6.2 Gb/s, 10.697 ms, 828274 events
+$ mrc_2026 ring megabytes=4 permille=10 window=2
+4 MB, 10 in 1,000 lost: 7.1 Gb/s, 9.349 ms, 817232 events
 $ mrc_2026_roce 1 2
 balance, 1 queue pairs, PFC alone:
   194 389 389 194 194 194 389 389

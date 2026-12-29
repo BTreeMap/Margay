@@ -70,7 +70,7 @@ pub struct RingAllReduce {
     computing: bool,
 }
 
-/// written by a member when its last step ends
+/// written by a member when its last step ends. what it sent in that may still be on its way
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Done {
     pub steps: u32,
@@ -101,9 +101,10 @@ impl RingAllReduce {
         }
     }
 
-    /// a step also has to wait until fewer than `chunks` are on their way to `next`:
-    /// `Application::sent` has not come for them, or for one before them. NCCL has room for 8
-    /// (`NCCL_STEPS`), and a program that waits for its own send in every step for 1
+    /// a step that another follows also has to wait until fewer than `chunks` are on their way to
+    /// `next`: `Application::sent` has not come for them, or for one before them. a program that
+    /// waits for its own send in every step has room for 1. NCCL has room for 2: a chunk of an
+    /// all-reduce takes 4 of its 8 buffers (`NCCL_STEPS`)
     pub fn window(mut self, chunks: u32) -> RingAllReduce {
         assert!(chunks > 0, "a window of no chunk");
         self.window = chunks;
@@ -125,7 +126,8 @@ impl RingAllReduce {
 
     fn can_end(&self) -> bool {
         let on_the_way = self.step + 1 - self.acknowledged.next();
-        self.arrived.next() > self.step && on_the_way < self.window
+        let is_last = self.step + 1 == self.steps;
+        self.arrived.next() > self.step && (is_last || on_the_way < self.window)
     }
 
     /// ends all steps that can end now
@@ -283,8 +285,9 @@ mod tests {
                 free[at].push(last.max(sent[at] + there + back));
             }
             for at in 0..count {
-                // the ACK of the chunk `window` steps before the next one
-                let needed = (step as u64 + 2).saturating_sub(window.into());
+                // the ACK of the chunk `window` steps before the next one, if there is one
+                let next = [0, step as u64 + 2][usize::from(step + 1 < steps)];
+                let needed = next.saturating_sub(window.into());
                 ended[at] = sent[at].max(here[at]).max(free[at][needed as usize]);
                 sent[at] = ended[at] + compute;
             }

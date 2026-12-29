@@ -561,7 +561,7 @@ fn a_ring_waits_for_each_chunk_before_the_next_step() {
 
 /// two members, a chunk of one segment, no compute. a chunk is sent on when it has arrived, over
 /// two links and a switch. TCP is done with it when its ACK is back, by the same way, and with
-/// a window of 1 a step lasts until then
+/// a window of 1 a step lasts until then, but for the last
 #[test]
 fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
     let config = tcp::Config::new(Duration::from_ms(10), None);
@@ -569,7 +569,8 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
     let way = |bytes| BYTE * (2 * bytes) + CABLE * 2 + LATENCY;
     // the ACK of a chunk leaves just before the next chunk
     let one_way = way(data) * 3 + BYTE * (2 * (ack + ifg));
-    for (window, took) in [(1, (way(data) + way(ack)) * 3), (2, one_way), (3, one_way)] {
+    let waits = way(data) * 3 + way(ack) * 2;
+    for (window, took) in [(1, waits), (2, one_way), (3, one_way)] {
         let (_, _, trace) = ring(2, (1_460, 3, Duration::ZERO, window), |_| {
             Tcp::new(config, Algorithm::RENO)
         });
