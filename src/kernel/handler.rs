@@ -7,8 +7,8 @@ use super::time::{Duration, Time};
 use super::timers::Timers;
 use std::hash::Hash;
 
-/// what happens at one time comes in the order: inputs, timers, then messages by incoming edge.
-/// each method must depend on `self` and its arguments alone
+/// what happens at one time comes in the order: inputs, messages, timers. so what comes in as
+/// something ends still finds it. each method must depend on `self` and its arguments alone
 pub trait Handler {
     type Message: Copy + Hash;
     type Body: Hash;
@@ -133,13 +133,15 @@ pub fn handle<H: Handler>(
             if let Some((_, input)) = inbox.input() {
                 handler.input(now, input, &mut Effects { now, timers, out });
             }
-        } else if now == timer {
+        } else if now == message {
+            if let Some(delivery) = inbox.message() {
+                handler.message(&delivery, &mut Effects { now, timers, out });
+            }
+        } else {
             out.count_event(now);
             if let Some(timer) = timers.pop() {
                 handler.timer(now, timer, &mut Effects { now, timers, out });
             }
-        } else if let Some(delivery) = inbox.message() {
-            handler.message(&delivery, &mut Effects { now, timers, out });
         }
     }
     timers.next()

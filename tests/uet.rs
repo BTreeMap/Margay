@@ -228,7 +228,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "c5e73fb2dfc62b4f");
+    assert_eq!(checksum(), "a9add5d17aa4b9bc");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -513,7 +513,7 @@ const PACED_ACROSS: u64 = BYTE * (8 + 4_096) + 1_000_000;
 
 /// 48 packets: eight at once, which ask for as many more, and so on. the receiver gives
 /// credit for what it has been asked for, each time when what it gave before has had two
-/// slots a packet: for the last two when 38 have
+/// slots a packet: for the last one when 39 have
 #[test]
 fn a_receiver_paces_its_sender() {
     let mut network = Network::new(1);
@@ -533,7 +533,7 @@ fn a_receiver_paces_its_sender() {
     let (_, _, trace) = run(network);
     let done = done(&trace);
     let rtt = 2 * PACED_ACROSS + 2 * ACK_ACROSS;
-    let last = 2 * PACED_ACROSS + 2 * 38 * PACED + 2 * ACK_ACROSS + PACED;
+    let last = 2 * PACED_ACROSS + 2 * 39 * PACED + 2 * ACK_ACROSS;
     assert_eq!(done[0].1.fct.as_ps(), last + rtt);
     // the sender was given as much as it starts with while it was idle
     assert_eq!(done[1].1.fct.as_ps(), 7 * PACED + rtt);

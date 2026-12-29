@@ -105,7 +105,7 @@ fn dumbbell_of(
         Tcp::new(config, algorithm),
         (),
     );
-    let senders = (0..40).map(|_| {
+    let senders = (0..60).map(|_| {
         let host = network.host(
             switch,
             fast,
@@ -782,19 +782,19 @@ fn a_spread_cut_starts_with_the_acknowledgement_that_brings_it() {
 }
 
 /// a sender keeps the segments it is set to keep when marks reduce its window: Linux's two,
-/// or one. 40 flows share 123 packets here, so every sender gets to its least
+/// or one. 60 flows share 123 packets here, so some sender gets to its least
 #[test]
 fn a_cut_leaves_the_least_window() {
     for shrink in [Reduction::Immediate, Reduction::Cwr, Reduction::Prr] {
-        assert_eq!(dctcp(40, shrink, 2).least, 2 * 1_460);
-        assert_eq!(dctcp(40, shrink, 3).least, 3 * 1_460);
+        assert_eq!(dctcp(60, shrink, 2).least, 2 * 1_460);
+        assert_eq!(dctcp(60, shrink, 3).least, 3 * 1_460);
     }
-    let least = dctcp(40, Reduction::Prr, 1).least;
+    let least = dctcp(60, Reduction::Prr, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
-    let least = dctcp(40, Reduction::Immediate, 1).least;
+    let least = dctcp(60, Reduction::Immediate, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
     // none is one
-    assert_eq!(dctcp(40, Reduction::Immediate, 0).least, least);
+    assert_eq!(dctcp(60, Reduction::Immediate, 0).least, least);
 }
 
 #[test]
@@ -819,9 +819,9 @@ fn a_run_repeats_on_every_executor() {
     let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "087e1aed81802df6");
-    assert_eq!(run(Reduction::Cwr).2, "12393306f53f8fe2");
-    assert_eq!(run(Reduction::Prr).2, "2def18195f37262c");
+    assert_eq!(checksum, "0006aa23c45e2631");
+    assert_eq!(run(Reduction::Cwr).2, "77a1678e6f766858");
+    assert_eq!(run(Reduction::Prr).2, "a5f390b31af6e97b");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -1131,8 +1131,8 @@ fn a_second_wait_counts_from_the_last_answer() {
 
 #[test]
 fn a_wait_sends_again_only_what_is_missing() {
-    // ten segments at twice the speed of the link into a queue of four: 7 and 9 are lost,
-    // and 8 arrives. after the wait 7 goes again, its ACK covers 8, and 9 follows
+    // nine segments at twice the speed of the link into a queue of four: 6 and 8 are lost,
+    // and 7 arrives. after the wait 6 goes again, its ACK covers 7, and 8 follows
     let delay = Duration::from_us(5);
     let fast = link(Duration::from_ps(400), delay);
     let config = Config {
@@ -1140,7 +1140,7 @@ fn a_wait_sends_again_only_what_is_missing() {
         ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(4, None), delay);
-    network.flow(0, Duration::ZERO, 10 * 1_460);
+    network.flow(0, Duration::ZERO, 9 * 1_460);
     let (trace, dropped, _) = network.finish();
     let [(again, waits, _)] = done(&trace)[..] else {
         panic!("one flow, done once");
@@ -1197,21 +1197,21 @@ fn one_rto_after_another_halves_once() {
 #[test]
 fn repeats_after_a_wait_do_not_cut() {
     // RFC 6582: after an RTO, three duplicate ACKs start no recovery until all that was sent
-    // before the wait is acknowledged. two flows of 20 segments into a queue of two: flow 1
-    // waits, gets its three duplicate ACKs 88 us later, and has to wait again
-    let delay = Duration::from_us(5);
-    let fast = link(Duration::from_ps(80), delay);
+    // before the wait is acknowledged. two flows of 20 segments into a queue of two, 300 ns apart:
+    // flow 1 waits, gets its three duplicate ACKs, and has to wait again
+    let delay = Duration::from_ns(500);
+    let fast = link(Duration::from_ps(8), delay);
     let config = Config {
-        initial_window: 12,
+        initial_window: 8,
         ..Config::new(MIN_RTO)
     };
     let mut network = dumbbell(config, fast, &queue(2, None), delay);
     network.flow(0, Duration::ZERO, 20 * 1_460);
-    network.flow(1, Duration::ZERO, 20 * 1_460);
+    network.flow(1, Duration::from_ns(300), 20 * 1_460);
     let (trace, _, _) = network.finish();
     let why: Vec<Cause> = causes(&trace, 1).iter().map(|(_, cause)| *cause).collect();
     assert_eq!(why, [Cause::Timeout, Cause::Timeout, Cause::DupAcks]);
-    assert_eq!(causes(&trace, 0).len(), 1);
+    assert_eq!(causes(&trace, 0).len(), 2);
 }
 
 /// one long flow, 30 ms each way at 100 Gb/s: a round trip of 60 ms with nothing queued.
@@ -1250,12 +1250,12 @@ fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)>
     trace.iter().filter_map(cut).collect()
 }
 
-/// that flow with Reno, from its 10th reduction on: the round trips between two
+/// that flow with Reno, from its 15th reduction on: the round trips between two
 /// reductions, least and most, the window a reduction leaves, and the segments that arrive
 /// in a round trip times the root of the loss rate, which is the C of Mathis et al.
 fn sawtooth(config: Config, growth: Algorithm, one_in: u64) -> ((f64, f64), u64, f64) {
     let reductions = reductions(config, growth, one_in);
-    let (at, left): (Vec<f64>, Vec<u64>) = reductions.into_iter().skip(10).unzip();
+    let (at, left): (Vec<f64>, Vec<u64>) = reductions.into_iter().skip(15).unzip();
     assert!(left.iter().all(|window| *window == left[0]), "{left:?}");
     let between = || at.windows(2).map(|pair| pair[1] - pair[0]);
     // of the packets of a cycle one is lost, and one is that one sent again

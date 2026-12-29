@@ -282,6 +282,8 @@ const SALT: u32 = u32::MAX;
 const PROGRAM: u32 = u32::MAX - 1;
 /// what fibers lose, by the number of the optical circuit switch
 const FIBER: u32 = u32::MAX - 2;
+/// the order of packets that reach a node at one time
+const TIES: u32 = u32::MAX - 3;
 /// with the number of a port
 const TURN: u32 = 1 << 31;
 
@@ -1353,6 +1355,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         }
 
         let mut inputs = Inputs::new();
+        inputs.seed(Random::new(self.seed, 0, TIES).next());
         let mut switches = Vec::new();
         let mut sets = sets.into_iter();
         let mut credits = |ports: &[Port]| {

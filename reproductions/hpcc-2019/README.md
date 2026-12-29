@@ -16,35 +16,35 @@ The first table has all flows together.
 
 | Load | Algorithm | Mean, ns-3 | margay | 95th percentile, ns-3 | margay | 99th percentile, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 30% | HPCC | 1.38 | 1.37 | 2.51 | 2.45 to 2.50 | 3.73 | 3.50 to 3.61 |
+| 30% | HPCC | 1.38 | 1.37 | 2.51 | 2.43 to 2.50 | 3.73 | 3.38 to 3.54 |
 | | DCTCP | 1.36 | 1.38 | 2.47 | 2.53 | 3.20 | 3.19 |
-| | DCQCN | 1.52 | 1.53 to 1.54 | 3.63 | 3.58 to 3.72 | 5.56 | 5.27 to 5.40 |
+| | DCQCN | 1.52 | 1.53 to 1.54 | 3.63 | 3.57 to 3.72 | 5.56 | 5.14 to 5.40 |
 | | TIMELY | 1.66 | 1.67 to 1.68 | 4.63 | 4.45 to 4.63 | 8.26 | 8.16 to 8.55 |
-| 50% | HPCC | 1.57 | 1.56 to 1.57 | 3.16 | 3.05 to 3.17 | 4.78 | 4.59 to 4.80 |
-| | DCTCP | 1.61 | 1.63 | 3.13 | 3.19 to 3.22 | 4.55 | 4.50 to 4.59 |
-| | DCQCN | 1.88 | 1.90 to 1.93 | 4.95 | 4.90 to 5.13 | 7.23 | 7.28 to 7.81 |
-| | TIMELY | 2.06 | 2.08 to 2.09 | 6.03 | 6.13 to 6.18 | 10.61 | 10.25 to 11.72 |
+| 50% | HPCC | 1.57 | 1.56 to 1.58 | 3.16 | 3.09 to 3.16 | 4.78 | 4.60 to 4.90 |
+| | DCTCP | 1.61 | 1.63 | 3.13 | 3.19 to 3.20 | 4.55 | 4.53 to 4.60 |
+| | DCQCN | 1.88 | 1.91 to 1.92 | 4.95 | 4.87 to 5.09 | 7.23 | 7.31 to 7.83 |
+| | TIMELY | 2.06 | 2.08 to 2.09 | 6.03 | 6.13 to 6.19 | 10.61 | 10.25 to 11.85 |
 
 The second breaks the flows at 50% load down by size.
 
 | Algorithm | Flow size | Mean, ns-3 | margay | 99th percentile, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- |
-| HPCC | up to 10 kB | 1.06 | 1.06 to 1.07 | 1.66 | 1.72 to 1.84 |
-| | to 100 kB | 1.23 | 1.23 | 2.32 | 2.25 to 2.42 |
-| | to 1 MB | 1.76 | 1.75 to 1.76 | 4.56 | 4.39 to 4.57 |
-| | above | 2.20 | 2.17 to 2.21 | 6.28 | 6.19 to 6.60 |
-| DCTCP | up to 10 kB | 1.31 | 1.32 to 1.33 | 3.87 | 3.88 to 3.91 |
+| HPCC | up to 10 kB | 1.06 | 1.06 to 1.07 | 1.66 | 1.73 to 1.92 |
+| | to 100 kB | 1.23 | 1.23 | 2.32 | 2.23 to 2.39 |
+| | to 1 MB | 1.76 | 1.75 to 1.77 | 4.56 | 4.34 to 4.57 |
+| | above | 2.20 | 2.17 to 2.21 | 6.28 | 6.55 to 6.71 |
+| DCTCP | up to 10 kB | 1.31 | 1.33 | 3.87 | 3.90 to 3.91 |
 | | to 100 kB | 1.38 | 1.40 | 3.46 | 3.33 to 3.49 |
 | | to 1 MB | 1.76 | 1.79 | 4.44 | 4.38 to 4.56 |
-| | above | 1.98 | 2.02 | 6.34 | 6.11 to 6.39 |
-| DCQCN | up to 10 kB | 1.57 | 1.61 to 1.69 | 7.74 | 7.97 to 10.25 |
-| | to 100 kB | 1.59 | 1.60 to 1.63 | 7.01 | 7.33 to 8.09 |
-| | to 1 MB | 1.79 | 1.80 to 1.85 | 6.58 | 6.27 to 6.78 |
-| | above | 2.48 | 2.49 to 2.52 | 6.92 | 6.68 to 6.89 |
-| TIMELY | up to 10 kB | 1.96 | 1.92 to 2.00 | 13.52 | 12.92 to 14.22 |
-| | to 100 kB | 1.79 | 1.78 to 1.83 | 14.15 | 12.62 to 14.41 |
-| | to 1 MB | 1.75 | 1.74 to 1.78 | 7.16 | 5.50 to 7.12 |
-| | above | 2.65 | 2.70 to 2.73 | 8.70 | 8.66 to 9.49 |
+| | above | 1.98 | 2.01 to 2.02 | 6.34 | 5.74 to 6.36 |
+| DCQCN | up to 10 kB | 1.57 | 1.60 to 1.67 | 7.74 | 8.88 to 10.34 |
+| | to 100 kB | 1.59 | 1.61 to 1.64 | 7.01 | 7.71 to 8.03 |
+| | to 1 MB | 1.79 | 1.81 to 1.83 | 6.58 | 6.49 to 7.23 |
+| | above | 2.48 | 2.49 to 2.51 | 6.92 | 7.04 to 7.49 |
+| TIMELY | up to 10 kB | 1.96 | 1.92 to 1.99 | 13.52 | 12.92 to 14.19 |
+| | to 100 kB | 1.79 | 1.78 to 1.83 | 14.15 | 12.63 to 14.41 |
+| | to 1 MB | 1.75 | 1.74 to 1.78 | 7.16 | 5.97 to 7.12 |
+| | above | 2.65 | 2.69 to 2.72 | 8.70 | 8.67 to 9.46 |
 
 As in the paper, HPCC gains most in the tail of short flows. For flows up to 10 kB its 99th percentile is 79% below DCQCN and 88% below TIMELY in ns-3, and 78% to 83% and 86% to 88% below in margay. The paper reports up to 95%.
 

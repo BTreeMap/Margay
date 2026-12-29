@@ -96,13 +96,15 @@ fn a_long_flow_waits_for_a_matching() {
     }
 }
 
-/// a sender has flows to two receivers. in the first round it grants the shorter flow what it
-/// needs, two channels, and the other what is left
+/// a sender has flows to two receivers. in the first round of a matching it grants the shorter flow
+/// what it needs, two channels, and the other what is left. both RTSs come in the last round of
+/// the matching before. in a later round it would choose at random
 #[test]
 fn a_sender_grants_the_flow_with_the_fewest_packets_left_first() {
-    let flows = [(ns(0), 0, 1, 1_000), (ns(0), 0, 2, 100)];
+    let start = ns(21_000);
+    let flows = [(start, 0, 1, 1_000), (start, 0, 2, 100)];
     let done = run(&flows);
-    let begin = matched(ns(0));
+    let begin = matched(start);
     // it waits for a packet of the other at most
     let alone = after_tokens(begin, 100, 2);
     assert!(done[1] >= alone && done[1] < alone + FULL * 2);

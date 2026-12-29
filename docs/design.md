@@ -23,9 +23,12 @@ Most nodes do not need that freedom. The trait `Handler` has a method for a mess
 
 Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact. At 3.2 Tb/s it takes 2.5 ps, and a packet with an odd number of bytes is sent half a picosecond too fast.
 
-Events of one time at one node have a fixed order: inputs first, then what the node has set for itself, then messages by the number of the edge that brings them, and over one edge as they were sent. This order depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout.
+Events of one time at one node have an order that depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout. Inputs come first, then messages, then what the node has set for itself, such as the end of a transmission.
 
-For example, hosts A and B each connect to switch S with 2 m of cable, and both send a packet that arrives in the same picosecond. S handles A's packet first in every run, because A's edge has the lower number. The rule is repeatable but biased, since the lower edge wins every tie. Traffic that would start many flows in the same picosecond should spread its start times with the seed.
+This order matters because such ties are common. Behind a full queue every departure brings an ACK and every ACK a new packet, so the packets of all hosts keep the beat of that port ([Floyd and Jacobson](https://doi.org/10.1145/122419.122421), 1991).
+
+- A packet that arrives in the moment in which another has left still finds that one in the queue. In a switch a packet needs some time from the buffer to the wire, so the other leaves a little after the arrival. With the opposite order a host that sends at line rate would take every place that gets free, and packets that arrive 1 µs later would all be dropped. If nothing waits, the packet is sent at once and needs no room.
+- Of 2 packets from different edges, the first is drawn anew for every time, from a hash of the time, the edge, the node and the seed. If the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 99.2 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
 
 ### Messages
 

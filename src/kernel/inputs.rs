@@ -14,6 +14,7 @@ pub struct Inputs<N: Node> {
     fan_out: Vec<u32>,
     fan_in: Vec<u32>,
     events: Vec<(u64, Part, N::Input)>,
+    seed: u64,
 }
 
 /// between two parts, by their places among all
@@ -71,6 +72,7 @@ pub(super) struct Sealed<N: Node> {
     pub(super) fan_in: Vec<u32>,
     /// in order of time and part, and as given
     pub(super) events: Vec<(u64, u32, N::Input)>,
+    pub(super) seed: u64,
 }
 
 impl<N: Node> Sealed<N> {
@@ -109,6 +111,7 @@ where
             fan_out: self.fan_out.clone(),
             fan_in: self.fan_in.clone(),
             events: self.events.clone(),
+            seed: self.seed,
         }
     }
 }
@@ -122,6 +125,7 @@ impl<N: Node> Default for Inputs<N> {
             fan_out: Vec::new(),
             fan_in: Vec::new(),
             events: Vec::new(),
+            seed: 0,
         }
     }
 }
@@ -129,6 +133,12 @@ impl<N: Node> Default for Inputs<N> {
 impl<N: Node> Inputs<N> {
     pub fn new() -> Inputs<N> {
         Inputs::default()
+    }
+
+    /// what the order is drawn from in which a node gets messages of one time from several edges.
+    /// 0 unless given
+    pub fn seed(&mut self, seed: u64) {
+        self.seed = seed;
     }
 
     pub fn node(&mut self, node: N) -> Result<NodeId, InputError> {
@@ -247,6 +257,7 @@ impl<N: Node> Inputs<N> {
             edges,
             fan_in: self.fan_in,
             events,
+            seed: self.seed,
         }
     }
 }

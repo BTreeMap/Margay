@@ -176,10 +176,10 @@ trait Wire {
     /// `packet` goes on the wire, as soon as this returns
     #[inline(always)]
     fn egress(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
-    /// in `Port::sweep`, a packet of `class` that came in over an edge waits now, and one leaves
-    /// a queue: bytes in all queues of the port before and after
+    /// in `Port::sweep`, a packet that came in over an edge, with its class and `Group::rank`,
+    /// waits now, and one leaves a queue: bytes in all queues of the port before and after
     #[inline(always)]
-    fn waits(&mut self, _: (Time, InEdge), _class: u8, _queued: (u64, u64)) {}
+    fn waits(&mut self, _: (Time, u32), _: (InEdge, u8), _queued: (u64, u64)) {}
     #[inline(always)]
     fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }

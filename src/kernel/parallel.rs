@@ -10,7 +10,7 @@ use super::cells::{Cells, Mail, NEVER, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
-use super::inbox::{Inbox, Order as InOrder};
+use super::inbox::{Inbox, Order as InOrder, Ties};
 use super::inputs::{Inputs, instant, meant, own_parts};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
@@ -46,6 +46,7 @@ struct Crew<N: Node> {
     away: Vec<(u32, u32)>,
     out: OutboxOf<N>,
     checksums: Option<Checksums>,
+    seed: u64,
     /// for its memory
     order: InOrder,
     /// the first here
@@ -198,6 +199,7 @@ impl<N: Node> Parallel<N> {
                 seats,
                 away: away.map(|part| home[*part as usize]).collect(),
                 out: Outbox::new(edges, cells, None),
+                seed: sealed.seed,
                 order: InOrder::default(),
                 broken: None,
             }
@@ -403,6 +405,7 @@ where
             away: crew.away.clone(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
+            seed: crew.seed,
             order: InOrder::default(),
             broken: crew.broken,
         };
@@ -537,6 +540,7 @@ impl<N: Node> Crew<N> {
             seats,
             out,
             checksums,
+            seed,
             order,
             broken,
             ..
@@ -553,6 +557,7 @@ impl<N: Node> Crew<N> {
         } = visit;
         let given = (base, &mut items, seat.fan_in);
         let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
+        let order = (Ties::new(*seed, seat.at.part.node, seat.fan_in), order);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
         let (came, last) = inbox.note((checksums, at), &out.bodies);
         out.came(last, came);

@@ -173,7 +173,7 @@ impl Port {
         if links.len() < arrivals.end() {
             links.resize(arrivals.end(), Place::default());
         }
-        let (wire, until) = (profile.wire, until.as_ps());
+        let (wire, after) = (profile.wire, until.as_ps().saturating_add(1));
         let (mut free_at, mut left_at) = (port_free_at.as_ps(), port_left_at.as_ps());
         // of the last packet that left
         let mut noted_last = u32::from(*on_wire) | u32::from(*port_class) << 16;
@@ -185,8 +185,7 @@ impl Port {
             let ready = waiting & !held;
             let (now, noted);
             let (mut packet, headers): (Descriptor, Slot);
-            if ready != 0 && free_at <= time.min(until) {
-                // a port that is due as a packet comes in is served first
+            if ready != 0 && free_at < time.min(after) {
                 let class = ready.trailing_zeros() as usize;
                 let line = &mut lines[class];
                 now = free_at;
@@ -227,7 +226,7 @@ impl Port {
                 };
                 if ready != 0 || free_at > now || held >> class & 1 != 0 {
                     let (line, bytes) = (&mut lines[class], u64::from(noted & 0xffff));
-                    let on_wire = match now < left_at {
+                    let on_wire = match now <= left_at {
                         true => noted_last,
                         false => 0,
                     };
@@ -259,8 +258,9 @@ impl Port {
                     queued += bytes;
                     waiting |= 1 << class;
                     if W::SHARES {
-                        let when = (Time::from_ps(now), arrivals.from(place));
-                        out.waits(when, class as u8, (queued - bytes, queued));
+                        let when = (Time::from_ps(now), arrivals.rank(next));
+                        let came = (arrivals.from(place), class as u8);
+                        out.waits(when, came, (queued - bytes, queued));
                     }
                     next += 1;
                     continue;

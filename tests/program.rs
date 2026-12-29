@@ -203,7 +203,7 @@ fn a_program_picks_the_port_and_writes_for_the_next() {
 }
 
 /// two hosts send to two others over one link between switches: a packet that leaves the
-/// first leaf leaves behind what is queued there, at most half of what was sent less itself
+/// first leaf leaves behind what is queued there, at most half of what was sent
 #[test]
 fn a_program_sees_the_queue_a_packet_leaves_behind() {
     let (trace, _) = run(&[(0, 4, 50), (2, 5, 50)], &[]);
@@ -211,7 +211,7 @@ fn a_program_sees_the_queue_a_packet_leaves_behind() {
         Record::Program(Seen::Trail(trail)) => Some(trail.queue),
         _ => None,
     });
-    assert_eq!(most.max(), Some(49_000));
+    assert_eq!(most.max(), Some(50_000));
 }
 
 /// a message is a packet of its own: it takes its bytes on the link, the cable and the

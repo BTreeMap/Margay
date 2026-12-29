@@ -2,7 +2,7 @@
 //! simplified: switch latency is part of the delay of the links into it, so a packet
 //! is enqueued the instant it arrives here
 
-use super::buffer::Shared;
+use super::buffer::{SENT, Shared};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
 use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet, SwitchId};
@@ -450,28 +450,10 @@ impl<H, S: Program<H>> Switch<H, S> {
                     }
                     _ => {}
                 }
-            } else if now == due {
-                let port = dues.take();
-                let bus = &mut Bus {
-                    effects: Effects::new(now, timers, out),
-                    dues,
+            } else if now == message {
+                let Some(delivery) = inbox.message() else {
+                    continue;
                 };
-                pipeline.tx_done(now, port, bus);
-            } else if now == timer {
-                out.count_event(now);
-                let set = timers.pop();
-                let bus = &mut Bus {
-                    effects: Effects::new(now, timers, out),
-                    dues,
-                };
-                match set {
-                    Some(Timer::Credits(port, update)) => {
-                        pipeline.chassis.due(now, port, update, bus);
-                    }
-                    Some(Timer::Program(timer)) => pipeline.timer(now, timer, bus),
-                    None => {}
-                }
-            } else if let Some(delivery) = inbox.message() {
                 if cuts.matter(now)
                     && let (Frame::Packet(packet), Some(headers)) =
                         (&delivery.message, delivery.body)
@@ -494,6 +476,27 @@ impl<H, S: Program<H>> Switch<H, S> {
                     dues,
                 };
                 pipeline.receive(&delivery, bus);
+            } else if now == due {
+                let port = dues.take();
+                let bus = &mut Bus {
+                    effects: Effects::new(now, timers, out),
+                    dues,
+                };
+                pipeline.tx_done(now, port, bus);
+            } else {
+                out.count_event(now);
+                let set = timers.pop();
+                let bus = &mut Bus {
+                    effects: Effects::new(now, timers, out),
+                    dues,
+                };
+                match set {
+                    Some(Timer::Credits(port, update)) => {
+                        pipeline.chassis.due(now, port, update, bus);
+                    }
+                    Some(Timer::Program(timer)) => pipeline.timer(now, timer, bus),
+                    None => {}
+                }
             }
         }
         dues.end(&pipeline.chassis.ports).min(timers.next())
@@ -610,41 +613,43 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
             let Some((time, place)) = arrivals.get(next) else {
                 break;
             };
-            let from = arrivals.from(place);
+            let (from, rank) = (arrivals.from(place), arrivals.rank(next).into());
             let (message, body) = arrivals.message(place);
             let message = *message;
-            self.catch_up(time);
-            self.receive(&Delivery {
+            self.catch_up(time.as_ps());
+            let delivery = Delivery {
                 time,
                 from,
                 body,
                 message,
-            });
+            };
+            self.receive(&delivery, rank);
             next += 1;
         }
-        self.catch_up(until);
+        self.catch_up(until.as_ps().saturating_add(1));
         if SHARED && let Some(shared) = &mut self.lane.shared {
             shared.rose(self.lane.most - before);
         }
         self.at.due()
     }
 
-    /// sends all that is due by `until`
+    /// sends all that is due before `end`, in ps
     #[inline(always)]
-    fn catch_up(&mut self, until: Time) {
+    fn catch_up(&mut self, end: u64) {
         loop {
             let due = self.at.due();
-            if due > until {
+            if due.as_ps() >= end {
                 return;
             }
             let before = self.at.queue_length();
             self.at.tx_done(due, &mut self.lane);
-            self.sent((due, 0), before);
+            self.sent((due, SENT), before);
         }
     }
 
+    /// `rank`: `Group::rank`
     #[inline(always)]
-    fn receive(&mut self, delivery: &Delivery<Frame>) {
+    fn receive(&mut self, delivery: &Delivery<Frame>, rank: u64) {
         let (now, from) = (delivery.time, delivery.from.0);
         let (at, lane) = (&mut *self.at, &mut self.lane);
         let before = at.queue_length();
@@ -654,7 +659,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
                 if SHARED && let Some(shared) = &mut lane.shared {
                     let (class, bytes) = (packet.class(), packet.bytes());
                     let after = at.queue_length();
-                    shared.count((now, 1 + from), before, after);
+                    shared.count((now, rank), before, after);
                     lane.most = lane.most.max(after);
                     if admission == Admission::Accepted && after > before {
                         shared.stored((from, class), (lane.port, class), bytes);
@@ -663,7 +668,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
             }
             (&Frame::Control(Control::Pause { class, paused }), _) => {
                 at.pause(now, class, paused, lane);
-                self.sent((now, 1 + from), before);
+                self.sent((now, rank), before);
             }
             (&Frame::Control(Control::LossOfSignal { until, packets }), _) => {
                 let until = until.into();
@@ -676,7 +681,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
 
     /// the queues held `before` bytes. a packet may have left them since
     #[inline(always)]
-    fn sent(&mut self, when: (Time, u32), before: u64) {
+    fn sent(&mut self, when: (Time, u64), before: u64) {
         let after = self.at.queue_length();
         if SHARED
             && after < before
@@ -728,9 +733,14 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for Lane<'_, SHARED, H, S,
     }
 
     #[inline(always)]
-    fn waits(&mut self, (now, from): (Time, InEdge), class: u8, (before, after): (u64, u64)) {
+    fn waits(
+        &mut self,
+        (now, rank): (Time, u32),
+        (from, class): (InEdge, u8),
+        (before, after): (u64, u64),
+    ) {
         if SHARED && let Some(shared) = &mut self.shared {
-            shared.count((now, 1 + from.0), before, after);
+            shared.count((now, rank.into()), before, after);
             self.most = self.most.max(after);
             let bytes = (after - before) as u32;
             shared.stored((from.0, class), (self.port, class), bytes);
@@ -740,7 +750,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for Lane<'_, SHARED, H, S,
     #[inline(always)]
     fn leaves(&mut self, now: Time, class: u8, (before, after): (u64, u64)) {
         if SHARED && let Some(shared) = &mut self.shared {
-            shared.count((now, 0), before, after);
+            shared.count((now, SENT), before, after);
             shared.released(self.port, class);
         }
     }

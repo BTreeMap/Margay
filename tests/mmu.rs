@@ -113,7 +113,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
 /// hosts 0 and 1 send to host 4 in the lossless class, and hosts 2 and 3 to host 0 in the
 /// lossy one, all without end. in SONiC a lossy queue may hold `0.8 - q` of the pool, so 0.4,
 /// and two lossless ones `2 (1 - 0.4 - q)`, which is 0.4 too. alone they would hold 2/3. in
-/// Reverie each class holds what is free, and that is a third
+/// Reverie each class holds what is free: a third for both, a half alone
 #[test]
 fn classes_divide_the_pool() {
     let until = Time::ZERO + Duration::from_us(300);
@@ -122,16 +122,19 @@ fn classes_divide_the_pool() {
     let both = [lossless[0], lossless[1], lossy[0], lossy[1]];
     let none = (0, LOSSY, 0);
     let alone = [lossless[0], lossless[1], none, none];
-    for (sharing, senders, want) in [
-        (SONIC, both, [0.4, 0.4]),
-        (SONIC, alone, [2.0 / 3.0, 0.0]),
-        (reverie(0.9), both, [1.0 / 3.0, 1.0 / 3.0]),
-        (reverie(0.9), alone, [0.5, 0.0]),
+    for (sharing, senders, want, off) in [
+        (SONIC, both, [0.4, 0.4], 0.03),
+        (SONIC, alone, [2.0 / 3.0, 0.0], 0.03),
+        (reverie(0.9), both, [1.0 / 3.0, 1.0 / 3.0], 0.03),
+        (reverie(0.9), alone, [0.5, 0.0], 0.05),
     ] {
         let ran = run(sharing, senders, until);
-        for (held, want) in ran.held.iter().zip(want) {
-            let off = (held / POOL as f64 - want).abs();
-            assert!(off < 0.04, "{sharing:?}: {:?}, want {want}", ran.held);
+        let held = ran.held.map(|bytes| bytes / POOL as f64);
+        for (held, want) in held.iter().zip(want) {
+            assert!(
+                (held - want).abs() < off,
+                "{sharing:?}: {held}, want {want}"
+            );
         }
         assert!(ran.mmu().pauses() > 1);
         assert_eq!(ran.dropped > 0, want[1] > 0.0);

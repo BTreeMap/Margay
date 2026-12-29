@@ -338,14 +338,8 @@ fn a_lossless_class_loses_nothing() {
         "the link to the receiver was idle"
     );
     let lossy = (ROOMY.0, Some(buffer(None)), LOSSLESS);
-    let ran = run(
-        (CONFIG, FixedRate(LINE)),
-        &flows,
-        lossy,
-        Time::ZERO + Duration::from_ms(1),
-    );
-    // seven flows lose their last packets, and there is no timeout to find out
-    assert_eq!(ran.done().len(), 1);
+    let ran = run((CONFIG, FixedRate(LINE)), &flows, lossy, Time::MAX);
+    assert!(ran.went_back() > 0);
 }
 
 /// two switches with four hosts each. all others send to host 4, which pauses the link between

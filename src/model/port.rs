@@ -157,7 +157,8 @@ impl From<Link> for [Link; 2] {
 /// queue of one traffic class at a port
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Queue {
-    /// buffer size in bytes. the packet on the wire counts until its last bit has left
+    /// buffer size in bytes. the packet on the wire counts, and one that comes as its last bit
+    /// leaves still finds it
     pub size: u64,
     pub marking: Option<Marking>,
     /// without it a packet that does not fit is dropped
@@ -1337,7 +1338,7 @@ impl Port {
     /// bytes of `class` here now: queued, and on the wire until the last bit has left
     #[inline(always)]
     fn found(&self, now: Time, class: u8) -> u64 {
-        let on_wire = now < self.tx.until && self.tx.class == class;
+        let on_wire = now <= self.tx.until && self.tx.class == class;
         let queue = self.queues.get(usize::from(class));
         let queued = queue.map_or(0, |queue| queue.bytes);
         queued
@@ -1359,7 +1360,7 @@ impl Port {
             bytes
         } else if marking.at == MarkAt::Port && at == MarkAt::Enqueue {
             self.queued
-                + if now < self.tx.until {
+                + if now <= self.tx.until {
                     self.tx.on_wire.into()
                 } else {
                     0

@@ -314,25 +314,39 @@ fn arrived(packets: u64, trimmed: u64, latest: Duration) -> open_loop::Received 
 }
 
 #[test]
-fn a_full_queue_drops_and_the_lower_edge_wins_the_room() {
+fn a_full_queue_drops_and_neither_sender_wins_the_room() {
     // room for five packets, the one on the wire counted. slot 0: one on the wire, one
-    // queued. each slot one more, five at slot 3. from slot 4 the first sender's packet
-    // takes the freed place
-    let (ran, hosts) = incast(20, data(5_000));
+    // queued. each slot one more, five at slot 3. from slot 4 on two packets come in the same
+    // picosecond, and one of them takes the freed place
+    let packets = 1_000;
+    let (ran, hosts) = incast(packets, data(5_000));
     let port = ran.port(SwitchId(0), 2);
-    assert_eq!((port.packets, port.dropped, port.trimmed), (24, 16, 0));
-    // the port sends without pause: the two senders in turn four times, then the first
-    let first = arrived(20, 0, ACROSS + SLOT * 23);
-    assert_eq!(ran.host(2).received(hosts[0], 0), first);
-    let second = arrived(4, 0, ACROSS + SLOT * 7);
-    assert_eq!(ran.host(2).received(hosts[1], 0), second);
+    let most = packets + 4;
+    assert_eq!((port.packets, port.dropped, port.trimmed), (most, 996, 0));
+    let [first, second] = [0, 1].map(|sender| ran.host(2).received(hosts[sender], 0));
+    // the port sends without pause
+    assert_eq!(
+        first.latest.max(second.latest),
+        Time::ZERO + ACROSS + SLOT * (most - 1)
+    );
+    assert_eq!(first.packets + second.packets, most);
+    // each sender takes half of the places, within four standard deviations of 996 draws
+    assert!(
+        first.packets.abs_diff(second.packets) < 4 * 32,
+        "{first:?} {second:?}"
+    );
     // a flow that lost packets never completes
-    let took = ACROSS + SLOT * 23;
-    assert_eq!(ran.received(), [(first.latest, hosts[0], 0, took)]);
-    // the second sender, by where it attaches
-    let from = Address::new(SwitchId(0), 1);
-    let dropped = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
-    assert_eq!(dropped.count(), 16);
+    assert_eq!(ran.received(), []);
+    // by where the senders attach
+    let dropped = |sender| {
+        let from = Address::new(SwitchId(0), sender);
+        let lost = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
+        lost.count() as u64
+    };
+    assert_eq!(
+        [0, 1].map(dropped),
+        [packets - first.packets, packets - second.packets]
+    );
 }
 
 #[test]
@@ -361,21 +375,20 @@ fn a_full_queue_trims_what_may_be_trimmed() {
         port.bytes,
         (first.packets + second.packets) * 1_000 + port.trimmed * 64
     );
-    // the 16 packets the test above drops are trimmed. two more of the first sender
-    // are: the headers leave first, 840 ps each, and data falls behind by as much
-    let counts = |arrived: open_loop::Received| (arrived.packets, arrived.trimmed);
-    assert_eq!((counts(first), counts(second)), ((18, 2), (4, 16)));
-    assert_eq!(first.bytes, 18 * PAYLOAD);
-    // the last packet of the second sender is trimmed, and passes the queue it did not fit in
-    assert!(second.latest < first.latest);
+    // without trimming 16 packets would be dropped. two more are trimmed: the headers leave
+    // first, 840 ps each, and data falls behind by as much
+    assert_eq!(port.trimmed, 18);
+    let whole = |arrived: open_loop::Received| arrived.packets * PAYLOAD;
+    assert_eq!([first, second].map(whole), [first.bytes, second.bytes]);
     // every packet came, but not whole: neither flow completes
     assert_eq!(ran.received(), []);
 }
 
 #[test]
 fn a_frame_is_marked_by_what_it_leaves_behind() {
-    // marked when more than two packets stay. ten slots fill: the packet leaving in
-    // slot j leaves j - 1, so slots 4 to 9 mark. ten slots drain: 9, 8, .. 0 stay, 9 to 3 mark.
+    // marked when more than two packets stay. ten slots fill: two packets come as one leaves, so
+    // that of slot j leaves j from slot 2 on, and slots 3 to 10 mark. ten slots drain: 9, 8, .. 0
+    // stay, 9 to 3 mark.
     // the same from a ramp that never marks: with a Pmax of 0 only what is above Kmax does
     for (kmin, pmax) in [(2_000, Marking::ALWAYS), (0, 0)] {
         let class = Queue {
@@ -390,7 +403,7 @@ fn a_frame_is_marked_by_what_it_leaves_behind() {
         };
         let (ran, _) = incast(10, class);
         let port = ran.port(SwitchId(0), 2);
-        assert_eq!((port.packets, port.marked, port.dropped), (20, 6 + 7, 0));
+        assert_eq!((port.packets, port.marked, port.dropped), (20, 8 + 7, 0));
     }
 }
 
@@ -677,7 +690,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "51d93680a5592526");
+    assert_eq!(checksum(5).to_string(), "bc3f6459b876a7c0");
 }
 
 #[test]

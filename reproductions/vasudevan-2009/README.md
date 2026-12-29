@@ -15,13 +15,13 @@ The table shows the goodput in Mb/s, over 200 blocks in margay and 50 in ns-2 (5
 | Servers | Minimum RTO of 200 ms, ns-2.35 | margay | 1 ms, ns-2.35 | margay | 200 µs, margay |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 956 | 962 | 956 | 962 | 962 |
-| 2 | 396 to 956 | 66 to 72 | 943 to 955 | 934 to 941 | 922 to 926 |
-| 4 | 168 to 495 | 40 to 41 | 950 to 951 | 923 to 934 | 935 to 936 |
-| 8 | 36 to 37 | 31 to 32 | 935 to 946 | 922 to 926 | 921 to 924 |
-| 16 | 14 to 15 | 17 | 904 to 910 | 907 to 913 | 871 |
-| 32 | 9 | 10 to 11 | 812 to 837 | 857 to 862 | 794 to 803 |
-| 64 | 5 | 6 | 622 to 686 | 710 to 722 | 744 to 749 |
-| 128 | 2 | 2 | 154 to 166 | 271 to 274 | 669 to 690 |
+| 2 | 396 to 956 | 116 to 153 | 943 to 955 | 939 to 941 | 932 to 936 |
+| 4 | 168 to 495 | 57 to 66 | 950 to 951 | 952 to 954 | 932 to 934 |
+| 8 | 36 to 37 | 36 to 37 | 935 to 946 | 928 to 935 | 913 to 915 |
+| 16 | 14 to 15 | 16 | 904 to 910 | 896 to 909 | 862 to 869 |
+| 32 | 9 | 10 | 812 to 837 | 874 to 886 | 780 to 797 |
+| 64 | 5 | 6 | 622 to 686 | 657 to 687 | 740 to 742 |
+| 128 | 2 | 2 | 154 to 166 | 269 to 276 | 684 to 708 |
 
 In the paper goodput with 200 ms drops by nearly 1 order of magnitude at 8 servers and by nearly 2 at 64 and 128. In margay it drops by 1.5 orders at 8 servers and by more than 2 at 64. With 1 ms the paper's client link is full for 8 to 16 servers, as here, and half utilized at 128, where margay has 28% and ns-2.35 16%.
 

@@ -131,8 +131,8 @@ fn a_receiver_serves_the_flow_with_the_fewest_packets_left() {
 fn a_token_not_used_in_time_is_void() {
     let flows = [(us(0), 0, 1, 100), (us(0), 0, 2, 300)];
     let (fcts, _) = phost(1 << 30, &flows);
-    // one packet of the other goes when both of the first two tokens are there
-    assert_eq!(fcts[0], alone(100) + FULL);
+    // the first two tokens come together
+    assert_eq!(fcts[0], alone(100));
     let least = alone(100) + FULL * 299;
     assert!(fcts[1] > least + FULL * 25 && fcts[1] < least + FULL * 50);
 }
