@@ -1,6 +1,6 @@
 # TDTCP
 
-In a hybrid network the packet network and the circuits take turns. [TDTCP](https://doi.org/10.1145/3544216.3544254) (Chen et al., SIGCOMM 2022) treats each of them as a time-division network (TDN) and keeps a congestion window, an RTT and a loss recovery per TDN. The ToR notifies its hosts of a TDN change, and a segment is only declared lost by ACKs for its own TDN. On the paper's testbed TDTCP has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with dynamic buffer resizing. In margay it has 28% more than CUBIC, 29% more than DCTCP, and 3% more than that reTCP.
+In a hybrid network the packet network and the circuits take turns. [TDTCP](https://doi.org/10.1145/3544216.3544254) (Chen et al., SIGCOMM 2022) treats each of them as a time-division network (TDN) and keeps a congestion window, an RTT and a loss recovery per TDN. The ToR notifies its hosts of a TDN change, and a segment is only declared lost by ACKs for its own TDN. On the paper's testbed TDTCP has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with dynamic buffer resizing. In margay it has 28% more than CUBIC, 29% more than DCTCP, and 2% more than that reTCP.
 
 ## Setup
 
@@ -21,16 +21,16 @@ The table shows the total goodput in Gb/s. reTCPdyn is reTCP with a queue that i
 
 | Scenario | CUBIC | DCTCP | reTCP | reTCPdyn | TDTCP | Capacity |
 | --- | --- | --- | --- | --- | --- | --- |
-| Bandwidth and latency differ | 13.6 | 13.5 | 16.3 | 16.9 | 17.5 | 21.3 |
+| Bandwidth and latency differ | 13.6 | 13.5 | 16.3 | 17.2 | 17.5 | 21.3 |
 | Bandwidth differs | 17.8 | 18.9 | 20.2 | 21.2 | 20.5 | 21.3 |
-| Latency differs, fast | 82.3 | 82.3 | 83.6 | 86.4 | 78.2 | 98.0 |
+| Latency differs, fast | 82.3 | 82.3 | 83.6 | 86.9 | 78.2 | 98.0 |
 | Latency differs, slow | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 |
 
 The paper mostly has figures. margay agrees with these statements in its text:
 
 - If only bandwidth differs, CUBIC and DCTCP are slightly below TDTCP, and reTCPdyn is close to the capacity. In margay they are 13% and 8% below, and reTCPdyn has 99.6% of the capacity.
 - If only latency differs, TDTCP equals CUBIC. In margay it is 5% below.
-- TDTCP keeps the shortest ToR queue. If both differ, the median latency between the ToRs is 54 µs in margay, against 145 µs with CUBIC, 138 with DCTCP and 108 with reTCPdyn.
+- TDTCP keeps the shortest ToR queue. If both differ, the median latency between the ToRs is 54 µs in margay, against 145 µs with CUBIC, 138 with DCTCP and 105 with reTCPdyn.
 
 ## What the gain depends on
 

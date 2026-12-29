@@ -183,7 +183,7 @@ from 1 MB             62    2.52    2.85    8.87
 $ retcp_2020 cubic 16 16 0 100
 circuit utilization 46.5%, goodput 10.91 Gb/s, latency 132 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 10, max 13), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
-circuit utilization 85.2%, goodput 12.04 Gb/s, latency 125 us and 99th percentile 160 us, retransmissions per circuit 2 (90th percentile 10, max 17), 0 met no circuit
+circuit utilization 85.9%, goodput 12.06 Gb/s, latency 124 us and 99th percentile 159 us, retransmissions per circuit 2 (90th percentile 7, max 11), 0 met no circuit
 $ tdtcp_2022 tdtcp both 100
 circuit utilization 73.3%, goodput 17.39 Gb/s, latency 54 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 16, max 90), 0 met no circuit
 $ tdtcp_2022 cubic both 100

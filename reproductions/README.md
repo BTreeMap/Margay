@@ -64,7 +64,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 28% more throughput than CUBIC, and 24% on the testbed |
-| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.89x the circuit utilization of CUBIC, and 1.91x on the testbed |
+| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.88x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
 ## TCP
@@ -91,6 +91,6 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 Every page ends with its commands. The scripts fetch the other simulator at a fixed commit into `target/`, apply the patch beside them and build it. `reproductions/ns-3.sh` does this for a program or a patch against ns-3.49 and needs git, cmake, ninja, patch and a C++23 compiler. Patches are under the license of the code they change.
 
-`check.sh` runs a short case of nearly every example and compares the output with [expected.txt](expected.txt). It takes about 30 s. CI runs it on every commit, so a change to a model shows which pages have to be run again.
+`check.sh` runs a short case of nearly every example and compares the output with [expected.txt](expected.txt). It takes about 40 s, with programs that end at a sum that overflows or an invariant that is broken. CI runs it on every commit, so a change to a model shows which pages have to be run again.
 
 A directory has the name of the preset with its parameters, such as [`hpcc-2019`](../src/model/presets/hpcc-2019.md). [performance.md](../docs/performance.md#beside-other-simulators) has the run time of every simulator beside margay's.

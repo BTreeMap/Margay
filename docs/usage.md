@@ -124,6 +124,16 @@ A flow has a destination, an id and a size. What else a transport has to know of
 
 `Network::with_program` gives every switch a program. Draw random numbers only from the streams that the interface provides, and keep state in types with a fixed order such as `BTreeMap`. Then the result does not depend on the number of threads.
 
+In an optimized build a sum that overflows wraps around without a message. With this profile a run ends at such a sum in your own code and takes 2% to 3% longer. The sums of margay are checked in its tests.
+
+```toml
+[profile.release]
+overflow-checks = true
+
+[profile.release.package.margay]
+overflow-checks = false
+```
+
 C, C++ and ASTRA-sim use margay through its [bindings](../bindings/README.md).
 
 ## Conventions
