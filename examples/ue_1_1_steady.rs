@@ -47,13 +47,18 @@ fn arrivals(
     let queues = [Queue::new(2 * bdp), data];
     let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
     let mut network = Network::new(1);
-    let tree = FatTree::new(
-        &mut network,
-        8,
-        (Duration::ZERO, link),
-        (&queues, &[Queue::new(u64::MAX); 2]),
-        |host| (Uet::new(config, Random::new(1, host, 0)), ()),
-    )?;
+    let tree = FatTree {
+        k: 8,
+        hosts_per_edge: 4,
+        latency: Duration::ZERO,
+        host_link: link,
+        fabric_link: link,
+        switch_queues: &queues,
+        host_queues: &[Queue::new(u64::MAX); 2],
+    };
+    let tree = tree.build(&mut network, |host| {
+        (Uet::new(config, Random::new(1, host, 0)), ())
+    })?;
     let senders = if per_receiver == 1 { HOSTS } else { HOSTS / 2 };
     let flows: Vec<_> = (0..senders)
         .map(|from| (from, (HOSTS / 2 + from / per_receiver) % HOSTS))

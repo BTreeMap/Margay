@@ -55,9 +55,9 @@ impl Program<Header> for Bolt {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<Header, Self>>(
+    fn ingress<X: Asic<Header, Self>>(
         &mut self,
         _: u32,
         mut packet: PacketOf<Header, Self>,

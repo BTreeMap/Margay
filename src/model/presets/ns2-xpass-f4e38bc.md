@@ -4,7 +4,7 @@ The ns-2.35 of "Credit-Scheduled Delay-Bounded Congestion Control for Datacenter
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `SHAPE` | 8 cores, 16 aggregation switches, 32 ToRs, 192 hosts | `large-scale-fattree.tcl` |
+| `PODS`, `CORES`, `AGGREGATIONS`, `TORS`, `HOSTS_PER_TOR` | 8 cores, 16 aggregation switches, 32 ToRs, 192 hosts | `large-scale-fattree.tcl` |
 | `LINK` | 10 Gb/s, 4 µs | the same script: `linkRate`, `linkDelayAggrCore` |
 | `queues(..)`, shaper | 84 of every 1,622 bytes, 64,734,895 bytes/s at 10 Gb/s, in bursts of 2 credits | `creditBW`, `maxCreditBurst` |
 | `queues(..)`, sizes | 8 credits, 250 packets | `creditBuffer`, `dataBufferFromTorToHost` |

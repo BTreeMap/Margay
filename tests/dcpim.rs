@@ -4,15 +4,16 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::presets::dcpim_2022::{DCPIM, DELAY, SPEEDS};
+use margay::model::presets::dcpim_2022::{DCPIM, FABRIC};
 use margay::model::{Dcpim, Flow, HostId, Link, Network, Queue, Random, Record};
 
 const MSS: u64 = 1_460;
 const HOSTS: u32 = 4;
+const LINK: Link = FABRIC.host_link;
 
 /// of a full packet, and of a packet without data
-const FULL: Duration = SPEEDS.0.time(1_500);
-const CONTROL: Duration = SPEEDS.0.time(40);
+const FULL: Duration = LINK.speed.time(1_500);
+const CONTROL: Duration = LINK.speed.time(40);
 
 fn ns(ns: u64) -> Time {
     Time::ZERO + Duration::from_ns(ns)
@@ -20,7 +21,7 @@ fn ns(ns: u64) -> Time {
 
 /// from a host through the switch to another
 fn crosses(packet: Duration) -> Duration {
-    (packet + DELAY) * 2
+    (packet + LINK.delay) * 2
 }
 
 /// flows as (start, from, to, packets), and when the ACK of each came
@@ -28,10 +29,9 @@ fn run(flows: &[(Time, u32, u32, u64)]) -> Vec<Time> {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let queues = [Queue::new(1 << 30); 7];
-    let link = Link::new(SPEEDS.0, DELAY);
     for number in 0..HOSTS {
         let dcpim = Dcpim::new(DCPIM, Random::new(1, number, 0));
-        (network.host(switch, link, (&queues, &queues), dcpim, ())).unwrap();
+        (network.host(switch, LINK, (&queues, &queues), dcpim, ())).unwrap();
     }
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * MSS);

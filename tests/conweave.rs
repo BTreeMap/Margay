@@ -10,7 +10,7 @@ use margay::model::roce::control::FixedRate;
 use margay::model::roce::{self, Roce};
 use margay::model::{
     Device, Flow, Link, LossModel, MarkAt, Marking, Network, OpenLoop, Queue, Rate, Record, Speed,
-    Transport,
+    Transport, open_loop,
 };
 use std::fmt::Debug;
 use std::num::NonZeroU64;
@@ -46,7 +46,12 @@ struct Fabric<T: Transport> {
 }
 
 fn open_loop() -> OpenLoop {
-    OpenLoop::new(1_000, 100, 1, false)
+    OpenLoop::new(open_loop::Config {
+        mss: 1_000,
+        header: 100,
+        class: 1,
+        spray: false,
+    })
 }
 
 /// go-back-N at line rate, with ACKs in class 0

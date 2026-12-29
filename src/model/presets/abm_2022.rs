@@ -3,7 +3,8 @@
 use super::Source;
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
-use crate::model::port::{Link, Speed};
+use crate::model::leaf_spine::LeafSpine;
+use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::abm::Config;
 use crate::model::tcp::Segment;
 use std::sync::Arc;
@@ -16,9 +17,23 @@ pub const SOURCE: Source = Source {
     notes: include_str!("abm-2022.md"),
 };
 
-/// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (8, 8, 32);
 pub const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(10));
+/// 2 classes that take turns, ACKs and data. a switch has a shared buffer besides
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 8,
+    spines: 8,
+    hosts_per_leaf: 32,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &QUEUES,
+    host_queues: &QUEUES,
+};
+const QUEUES: [Queue; 2] = [Queue {
+    round_robin: Some(RoundRobin::Deficit(1_466)),
+    ..Queue::new(u64::MAX)
+}; 2];
 pub const RTT: Duration = Duration::from_us(80);
 /// of a switch
 pub const BUFFER: u64 = 3_932_160;

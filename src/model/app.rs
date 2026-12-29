@@ -72,6 +72,7 @@ pub struct RingAllReduce {
 
 /// written by a member when its last step ends. what it sent in that may still be on its way
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub steps: u32,
     /// from the start to the end of the last step

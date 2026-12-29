@@ -8,7 +8,7 @@ pub mod bbr;
 pub mod bbr3;
 mod board;
 mod congestion;
-mod cubic;
+pub mod cubic;
 mod filter;
 mod lia;
 pub mod mptcp;
@@ -226,6 +226,7 @@ pub enum Timer {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Record {
+    #[non_exhaustive]
     CwndReduced {
         flow: u32,
         cause: Cause,
@@ -233,17 +234,20 @@ pub enum Record {
         cwnd: u64,
     },
     /// what was taken for lost was only late, so cwnd is what it was
+    #[non_exhaustive]
     CwndRestored { flow: u32, cwnd: u64 },
     /// the last byte of a flow is acknowledged
+    #[non_exhaustive]
     Done {
-        dst: HostId,
         flow: u32,
+        dst: HostId,
+        size: u64,
+        /// flow completion time: from `Transport::start` to the last ACK at the sender
+        fct: Duration,
         /// segments sent again
         retransmits: u32,
         /// RTO expirations
         timeouts: u32,
-        /// flow completion time: from `Transport::start` to the last ACK at the sender
-        fct: Duration,
     },
 }
 
@@ -663,11 +667,12 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                 sender.use_tdn(self.tdn);
                 if sender.on_ack(&self.config, ack, nic) {
                     let done = Record::Done {
-                        dst: sender.flow.dst,
                         flow,
+                        dst: sender.flow.dst,
+                        size: sender.flow.size,
+                        fct: nic.now() - sender.began,
                         retransmits: sender.retransmits,
                         timeouts: sender.timeouts,
-                        fct: nic.now() - sender.began,
                     };
                     nic.record(|| done);
                     nic.sent(sender.flow);

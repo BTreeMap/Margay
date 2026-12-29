@@ -31,6 +31,26 @@ pub struct Signal {
     pub port: u32,
 }
 
+/// where in a switch a program runs
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stages {
+    None,
+    /// it does nothing but `Program::egress`. the ports of a switch then run each on its own,
+    /// which is faster
+    Egress,
+    All,
+}
+
+impl Stages {
+    pub(super) const fn port_by_port(self) -> bool {
+        !matches!(self, Stages::All)
+    }
+
+    pub(super) const fn has_egress(self) -> bool {
+        !matches!(self, Stages::None)
+    }
+}
+
 /// every switch of a network runs a clone. what a switch knows goes to others in four ways:
 /// in the `Shim` of each packet of a transport, to the switches after it. in `signal`, which
 /// any transport can read. in a `Message` of its own, to the far end of a port. and where the
@@ -42,16 +62,12 @@ pub trait Program<H>: Clone {
     /// what it is given from outside the run
     type Input: Hash + Clone;
     type Record;
-    /// state per port on the sending side, which `departs` keeps
-    type Egress: Clone + Default;
+    /// of a port on the sending side, which `egress` keeps
+    type PortState: Clone + Default;
 
-    /// it does nothing but `departs`. a switch may then serve one port after the other, which
-    /// is faster
-    const PORT_BY_PORT: bool = false;
-    /// `departs` does something
-    const DEPARTS: bool = true;
-    /// `departed` is to be called
-    const DEPARTURES: bool = false;
+    const STAGES: Stages = Stages::All;
+    /// `dequeued` is to be called
+    const DEQUEUED: bool = false;
     /// it picks next hops itself, in place of `Asic::forward`. a transport with
     /// `Transport::SYMMETRIC_ROUTING` cannot go with it
     const PICKS_NEXT_HOPS: bool = false;
@@ -60,7 +76,7 @@ pub trait Program<H>: Clone {
 
     /// a packet of a transport to forward, from port `from`
     #[inline(always)]
-    fn packet<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         asic.forward(packet);
     }
     /// a message from the far end of port `from`
@@ -70,18 +86,18 @@ pub trait Program<H>: Clone {
     /// a packet of `class` has left the queues of `port`, for the wire or lost with its link.
     /// those of a class come in the order in which they were sent to the port. a queue by rank
     /// has no such order, and does not tell what it drops for another packet
-    fn departed<X: Asic<H, Self>>(&mut self, _port: u32, _class: u8, _asic: &mut X) {}
+    fn dequeued<X: Asic<H, Self>>(&mut self, _port: u32, _class: u8, _asic: &mut X) {}
     /// `port` is idle, after `Asic::notify_idle`
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// the link of `port` has gone down, or up before its time
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
-    /// what `departs` starts with at `port` of `switch`
-    fn egress(&self, _switch: u32, _port: u32) -> Self::Egress {
-        Self::Egress::default()
+    /// what `egress` starts with at `port` of `switch`
+    fn port_state(&self, _switch: u32, _port: u32) -> Self::PortState {
+        Self::PortState::default()
     }
     /// a packet goes on the wire
     #[inline(always)]
-    fn departs(_: &mut Self::Egress, _hop: &Hop, _header: &mut H, _shim: &mut Self::Shim) {}
+    fn egress(_: &mut Self::PortState, _hop: &Hop, _header: &mut H, _shim: &mut Self::Shim) {}
     /// `Nic::signal` at a host, for a packet that came with `shim`
     #[inline(always)]
     fn signal(_shim: &Self::Shim) -> Option<Signal> {
@@ -100,6 +116,7 @@ pub type PacketOf<H, S> = Packet<HeadersOf<H, S>>;
 
 /// a port as a packet leaves it
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Hop {
     pub now: Time,
     pub port: u32,
@@ -115,6 +132,22 @@ pub struct Hop {
     pub tx_bytes: u64,
 }
 
+impl Hop {
+    /// zero but for these: a test of a program sets what it looks at
+    pub fn new(now: Time, port: u32, speed: Speed) -> Hop {
+        Hop {
+            now,
+            port,
+            speed,
+            class: 0,
+            bytes: 0,
+            trimmed: false,
+            queue_length: 0,
+            tx_bytes: 0,
+        }
+    }
+}
+
 /// what a program may do during one call. a port number the switch does not have panics
 pub trait Asic<H, S: Program<H>> {
     fn now(&self) -> Time;
@@ -123,7 +156,7 @@ pub trait Asic<H, S: Program<H>> {
     /// the ports on the shortest paths to `dst`. where it attaches here, that port
     fn next_hops(&self, dst: Address) -> &[u32];
     fn ports(&self) -> &[Port];
-    fn egress(&self, port: u32) -> &S::Egress;
+    fn port_state(&self, port: u32) -> &S::PortState;
     /// sends `packet` on as a switch without a program does
     fn forward(&mut self, packet: PacketOf<H, S>);
     /// the port that `forward` picks for `packet`. a source route loses a step by it
@@ -161,8 +194,7 @@ impl<H> Program<H> for () {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const PORT_BY_PORT: bool = true;
-    const DEPARTS: bool = false;
+    const STAGES: Stages = Stages::None;
 }

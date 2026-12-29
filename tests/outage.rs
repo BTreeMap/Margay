@@ -8,7 +8,7 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
     Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Loss, LossModel, Network, OpenLoop,
-    Pfc, Queue, Random, Record, SwitchId, Xoff,
+    Pfc, Queue, Random, Record, SwitchId, Xoff, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -18,12 +18,18 @@ const CABLE: Duration = Duration::from_ns(10);
 const LATENCY: Duration = Duration::from_ns(250);
 /// a packet of 1,000 bytes, 936 of them payload, and from one to the next
 const PAYLOAD: u64 = 936;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PAYLOAD as u32,
+    header: 64,
+    class: 1,
+    spray: false,
+};
 const WIRE: Duration = Duration::from_ps(10 * 1_008);
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 const QUEUES: [Queue; 2] = [Queue::new(1 << 30); 2];
 
 fn host(network: &mut Network<OpenLoop>, at: SwitchId) -> HostId {
-    let transport = OpenLoop::new(1_000, 64, 1, false);
+    let transport = OpenLoop::new(OPEN_LOOP);
     let host = network.host(at, LINK, (&QUEUES, &QUEUES), transport, ());
     host.unwrap()
 }

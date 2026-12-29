@@ -92,11 +92,11 @@ impl<H> Program<H> for Routing {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, now, dst) = (asic.switch(), asic.now(), packet.dst);
         if dst.switch() == here {
             asic.send(dst.port(), packet);
@@ -336,7 +336,7 @@ fn run<T, S>(
 where
     T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
     S: Program<T::Header, Message = Infallible, Record = Infallible> + Send,
-    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, Egress: Send>,
+    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, PortState: Send>,
 {
     let text = std::fs::read_to_string(flows)?;
     let flow = |line: &str| -> Result<[u64; 4], Fail> {

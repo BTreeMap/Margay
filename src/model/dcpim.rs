@@ -106,8 +106,10 @@ pub struct Offer {
 
 /// written by the sender of a flow when its ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub flow: u32,
+    pub dst: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` to the ACK
     pub fct: Duration,
@@ -678,6 +680,7 @@ impl Transport for Dcpim {
                 if let Some(Sending { flow, began, .. }) = self.sending.remove(&flow) {
                     let done = Done {
                         flow: flow.id,
+                        dst: flow.dst,
                         size: flow.size,
                         fct: now - began,
                     };

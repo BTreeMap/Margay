@@ -61,14 +61,17 @@ pub enum Segment {
 
 /// a data packet of a flow
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Piece {
     pub from: HostId,
     pub to: HostId,
-    /// `Flow::id`, and how many packets it has
+    /// `Flow::id`, how many packets and how many bytes it has, and `Transport::start` of it
     pub flow: u32,
     pub packets: u32,
-    /// payload
-    pub bytes: u32,
+    pub size: u64,
+    pub began: Time,
+    /// bytes that this packet carries
+    pub payload: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -82,11 +85,15 @@ pub enum Timer {
     Pace,
 }
 
-/// a flow has arrived in full
+/// written by a receiver when every packet of a flow has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub src: HostId,
     pub flow: u32,
+    pub src: HostId,
+    pub size: u64,
+    /// flow completion time: from `Transport::start` at the sender to the last arrival
+    pub fct: Duration,
 }
 
 /// RotorLB at one host
@@ -111,23 +118,23 @@ pub struct RotorLb {
     wake: Option<Time>,
 }
 
-/// flows that go one after another, each with the packets that have left
+/// flows that go one after another, each with its start and the packets that have left
 #[derive(Clone, Default)]
 struct Backlog {
-    flows: VecDeque<(Flow, u32)>,
+    flows: VecDeque<(Flow, Time, u32)>,
     packets: u32,
 }
 
 impl Backlog {
-    fn add(&mut self, flow: Flow, packets: u32) {
-        self.flows.push_back((flow, 0));
+    fn add(&mut self, flow: Flow, began: Time, packets: u32) {
+        self.flows.push_back((flow, began, 0));
         self.packets += packets;
     }
 
     /// the next packet, and the flow if it is the last of it
     fn take(&mut self, mss: u32, from: HostId) -> Option<(Piece, Option<Flow>)> {
-        let (flow, sent) = self.flows.front_mut()?;
-        let flow = *flow;
+        let (flow, began, sent) = self.flows.front_mut()?;
+        let (flow, began) = (*flow, *began);
         let left = flow.size - u64::from(*sent) * u64::from(mss);
         *sent += 1;
         self.packets -= 1;
@@ -140,7 +147,9 @@ impl Backlog {
             to: flow.dst,
             flow: flow.id,
             packets: flow.packets(mss),
-            bytes: left.min(mss.into()) as u32,
+            size: flow.size,
+            began,
+            payload: left.min(mss.into()) as u32,
         };
         Some((piece, last.then_some(flow)))
     }
@@ -615,7 +624,7 @@ impl RotorLb {
         nic: &mut impl Nic<RotorLb>,
     ) {
         let dst = nic.directory().address(host, 0).expect("a host it knows");
-        let bytes = self.config.header + piece.bytes;
+        let bytes = self.config.header + piece.payload;
         let packet = Packet {
             entropy: uplink,
             class: self.config.class,
@@ -635,6 +644,8 @@ impl RotorLb {
             to,
             flow,
             packets,
+            size,
+            began,
             ..
         } = piece;
         if to != nic.host() {
@@ -645,7 +656,13 @@ impl RotorLb {
         *came += 1;
         if *came == packets {
             self.incoming.remove(&(from, flow));
-            nic.record(|| Done { src: from, flow });
+            let done = Done {
+                flow,
+                src: from,
+                size,
+                fct: nic.now() - began,
+            };
+            nic.record(|| done);
             nic.received(from, flow);
         }
     }
@@ -661,10 +678,11 @@ impl Transport for RotorLb {
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
         let packets = flow.packets(self.config.mss);
         if dst.switch() == nic.address(0).switch() {
-            self.near.add(flow, packets);
+            self.near.add(flow, nic.now(), packets);
             return self.serve(nic);
         }
-        self.own.entry(flow.dst).or_default().add(flow, packets);
+        let own = self.own.entry(flow.dst).or_default();
+        own.add(flow, nic.now(), packets);
         self.arm(nic);
     }
 
@@ -719,11 +737,11 @@ impl<H> Program<H> for Direct {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let (here, dst) = (asic.switch(), packet.dst);
         let port = match dst.switch() == here {
             true => dst.port(),

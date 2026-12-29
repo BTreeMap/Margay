@@ -9,7 +9,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::program::PacketOf;
 use margay::model::{
     Asic, Buffer, Cbfc, CreditLimit, Device, Flow, Link, Network, OpenLoop, Pfc, Program, Queue,
-    Record, Speed, Xoff,
+    Record, Speed, Xoff, open_loop,
 };
 use std::convert::Infallible;
 
@@ -29,9 +29,9 @@ impl<H> Program<H> for Reclassify {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         if packet.class == self.0 {
             packet.class = self.1;
         }
@@ -55,7 +55,12 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
     let switch = network.switch(Duration::ZERO);
     let queues = vec![Queue::new(u64::MAX); classes];
     let [from, to] = [FAST, SLOW].map(|link| {
-        let host = OpenLoop::new(PACKET, 64, class, true);
+        let host = OpenLoop::new(open_loop::Config {
+            mss: PACKET,
+            header: 64,
+            class,
+            spray: true,
+        });
         (network.host(switch, link, (&queues, &queues), host, ())).unwrap()
     });
     let flow = Flow {

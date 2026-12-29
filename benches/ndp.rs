@@ -36,8 +36,16 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     network.multipath(Multipath::SourceRouting);
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let host = |number| (Ndp::new(config, Random::new(1, number, 0)), ());
-    let tiers = (Duration::ZERO, LINK);
-    let tree = FatTree::new(&mut network, K, tiers, (&SWITCH, &HOST), host).unwrap();
+    let tree = FatTree {
+        k: K,
+        hosts_per_edge: K / 2,
+        latency: Duration::ZERO,
+        host_link: LINK,
+        fabric_link: LINK,
+        switch_queues: &SWITCH,
+        host_queues: &HOST,
+    };
+    let tree = tree.build(&mut network, host).unwrap();
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;

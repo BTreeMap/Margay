@@ -270,6 +270,7 @@ pub enum Admission {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct PortCounters {
     /// packets put on the wire, and their bytes: once each, also with link layer retry
     pub packets: u64,
@@ -540,7 +541,7 @@ impl Transmitter {
             queue_length: behind,
             tx_bytes: self.bytes,
         };
-        out.departs(hop, packet, headers);
+        out.egress(hop, packet, headers);
         let bytes = u64::from(packet.bytes());
         let preamble = u64::from(self.preamble());
         let sent = link.speed.time(preamble + bytes);

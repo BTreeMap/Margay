@@ -62,13 +62,15 @@ pub enum Segment {
 
 /// written by a sender when the last packet of its flow is acknowledged
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub dst: HostId,
     pub flow: u32,
-    /// packets sent again
-    pub retransmits: u32,
+    pub dst: HostId,
+    pub size: u64,
     /// flow completion time: from `Transport::start` to the last ACK at the sender
     pub fct: Duration,
+    /// packets sent again
+    pub retransmits: u32,
 }
 
 /// NDP at one host
@@ -369,10 +371,11 @@ impl Transport for Ndp {
                 };
                 if cum_ack >= sender.packets {
                     let done = Done {
-                        dst: sender.flow.dst,
                         flow,
-                        retransmits: sender.retransmits,
+                        dst: sender.flow.dst,
+                        size: sender.flow.size,
                         fct: nic.now() - sender.began,
+                        retransmits: sender.retransmits,
                     };
                     nic.record(|| done);
                     nic.sent(sender.flow);

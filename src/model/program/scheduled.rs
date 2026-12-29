@@ -64,11 +64,11 @@ impl<H> Program<H> for ScheduledRouting {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let ScheduledRouting(schedule) = self;
         let Some((_, shim)) = packet.header.transport() else {
             return;

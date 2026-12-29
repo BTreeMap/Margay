@@ -205,18 +205,22 @@ pub enum Timer {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Record {
+    /// the last byte of a flow is acknowledged
+    #[non_exhaustive]
     Done {
         flow: u32,
         dst: HostId,
         size: u64,
+        /// flow completion time: from `Transport::start` to the last ACK at the sender
+        fct: Duration,
         /// packets sent again
         retransmits: u32,
+        /// RTO expirations
         timeouts: u32,
-        /// flow completion time: from `Transport::start` to the last ACK
-        fct: Duration,
     },
     /// a NACK or a timeout sent the flow back to byte `to`. with IRN, recovery began there
-    WentBack { flow: u32, to: u64 },
+    #[non_exhaustive]
+    GoBackN { flow: u32, to: u64 },
 }
 
 impl<C: RateControl> Roce<C> {
@@ -561,7 +565,7 @@ impl<C: RateControl> Sending<C> {
             }
         }
         self.control.on_loss(nic.now());
-        nic.record(|| Record::WentBack { flow, to });
+        nic.record(|| Record::GoBackN { flow, to });
     }
 }
 

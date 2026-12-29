@@ -88,6 +88,7 @@ pub enum Pds {
 
 /// the path of a packet, as its sender names it. the answer returns it
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Path {
     /// at the sender and at the receiver: the plane
     pub port: u8,
@@ -97,6 +98,7 @@ pub struct Path {
 
 /// data
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Request {
     pub src: HostId,
     pub psn: u32,
@@ -117,6 +119,7 @@ pub struct Request {
 
 /// the packet that caused an answer
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Cause {
     /// its PSN, or if it is a probe its number
     pub psn: u32,
@@ -129,6 +132,7 @@ pub struct Cause {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Ack {
     pub src: HostId,
     pub cause: Cause,
@@ -145,6 +149,7 @@ pub struct Ack {
 
 /// `cause` arrived trimmed
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Nack {
     pub src: HostId,
     pub cause: Cause,
@@ -154,6 +159,7 @@ pub struct Nack {
 
 /// asks for an ACK, and so whether its path works. it has no PSN
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Probe {
     pub src: HostId,
     pub number: u32,
@@ -165,6 +171,7 @@ pub struct Probe {
 
 /// Credit CP
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Credit {
     pub src: HostId,
     /// all that `src` has given the PDC so far, in units of 256 bytes
@@ -173,6 +180,7 @@ pub struct Credit {
 
 /// Credit Request CP
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct CreditRequest {
     pub src: HostId,
     /// as in a `Request`
@@ -193,9 +201,11 @@ pub enum Timer {
 
 /// written by a sender when every packet of a flow is acknowledged
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
-    pub dst: HostId,
     pub flow: u32,
+    pub dst: HostId,
+    pub size: u64,
     /// flow completion time: from `Transport::start` to the last ACK at the sender
     pub fct: Duration,
     /// packets sent again
@@ -941,8 +951,9 @@ impl Uet {
         sender.keep_probing(config, nic);
         for sending in complete {
             let done = Done {
-                dst: ack.src,
                 flow: sending.flow.id,
+                dst: ack.src,
+                size: sending.flow.size,
                 fct: now - sending.began,
                 retransmits: sending.retransmits,
                 trimmed: sending.trimmed,

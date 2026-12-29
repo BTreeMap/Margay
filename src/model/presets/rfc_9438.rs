@@ -1,7 +1,7 @@
 #![doc = include_str!("rfc-9438.md")]
 
 use super::Source;
-use crate::model::tcp::{Algorithm, Cubic};
+use crate::model::tcp::{Algorithm, Cubic, cubic};
 
 /// the RFC
 pub const SOURCE: Source = Source {
@@ -11,12 +11,20 @@ pub const SOURCE: Source = Source {
     notes: include_str!("rfc-9438.md"),
 };
 
-/// C of 0.4, beta_cubic of 0.7, and fast convergence
-pub const CUBIC: Algorithm = Algorithm::Cubic(Cubic::new(400, 700, true));
+/// C of 0.4, beta_cubic of 0.7
+pub const PARAMETERS: cubic::Config = cubic::Config {
+    c: 400,
+    beta: 700,
+    fast_convergence: true,
+};
+pub const CUBIC: Algorithm = Algorithm::Cubic(Cubic::new(PARAMETERS));
 
 /// the same without fast convergence: for a flow with no other traffic, and what the
 /// analysis of the RFC's section 5 assumes
-pub const CUBIC_ALONE: Algorithm = Algorithm::Cubic(Cubic::new(400, 700, false));
+pub const CUBIC_ALONE: Algorithm = Algorithm::Cubic(Cubic::new(cubic::Config {
+    fast_convergence: false,
+    ..PARAMETERS
+}));
 
 /// Table 1, CUBIC with C of 0.4 at an RTT of 0.1 s: one packet in so many lost, and the
 /// average window in segments

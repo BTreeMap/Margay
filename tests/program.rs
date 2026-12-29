@@ -8,13 +8,20 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Asic, Flow, Hop, HostId, LeafSpine, Link, MessageHandler, Network, Nic, OpenLoop,
-    Program, Queue, Record, SwitchId, open_loop,
+    Address, Application, Asic, Flow, Hop, Host, HostId, LeafSpine, Link, MessageHandler, Network,
+    Nic, OpenLoop, Program, Queue, Record, SwitchId, open_loop,
 };
+use std::convert::Infallible;
 
 /// 800 Gb/s, 2 m
 const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: 936,
+    header: 64,
+    class: 1,
+    spray: true,
+};
 const QUEUES: [Queue; 2] = [Queue::new(1 << 20); 2];
 /// serialization delay of `bytes`, a cable, and the switch at its end
 fn hop(bytes: u64) -> Duration {
@@ -62,9 +69,9 @@ impl Program<open_loop::Segment> for Watch {
     type Input = Order;
     type Record = Seen;
     /// packets the port sent
-    type Egress = u32;
+    type PortState = u32;
 
-    fn packet<X: Asic<open_loop::Segment, Watch>>(
+    fn ingress<X: Asic<open_loop::Segment, Watch>>(
         &mut self,
         _: u32,
         mut packet: PacketOf<open_loop::Segment, Watch>,
@@ -93,12 +100,12 @@ impl Program<open_loop::Segment> for Watch {
 
     fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
         let Order::Tell(port) = order;
-        let (number, sent) = (Said(asic.switch()), *asic.egress(port));
+        let (number, sent) = (Said(asic.switch()), *asic.port_state(port));
         asic.send_message(port, 0, 64, number);
         asic.record(|| Seen::Sent(sent));
     }
 
-    fn departs(egress: &mut u32, hop: &Hop, _: &mut open_loop::Segment, trail: &mut Trail) {
+    fn egress(egress: &mut u32, hop: &Hop, _: &mut open_loop::Segment, trail: &mut Trail) {
         let Trail { hops, queue } = *trail;
         *trail = Trail {
             hops: hops + 1,
@@ -110,30 +117,51 @@ impl Program<open_loop::Segment> for Watch {
 }
 
 impl MessageHandler<Said> for OpenLoop {
-    /// writes it down as the id of a flow
+    /// tells the application, as of a flow from its own host with this id
     fn message<N: Nic<OpenLoop>>(&mut self, _: u32, said: Said, nic: &mut N) {
-        let (src, flow) = (nic.host(), said.0);
-        let fct = Duration::ZERO;
-        nic.record(|| open_loop::Done { src, flow, fct });
+        nic.received(nic.host(), said.0);
     }
 }
 
-type Trace = Vec<(
-    Time,
-    NodeId,
-    Record<open_loop::Done, std::convert::Infallible, Seen>,
-)>;
+/// writes down what it hears of
+#[derive(Clone)]
+struct Listener;
+
+impl Application for Listener {
+    type Timer = Infallible;
+    type Input = Flow;
+    type Record = (HostId, u32);
+
+    fn input<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+        host.start(flow);
+    }
+
+    fn timer<H: Host<Listener>>(&mut self, timer: Infallible, _: &mut H) {
+        match timer {}
+    }
+
+    fn received<H: Host<Listener>>(&mut self, src: HostId, id: u32, host: &mut H) {
+        host.record(|| (src, id));
+    }
+}
+
+type Trace = Vec<(Time, NodeId, Record<open_loop::Done, (HostId, u32), Seen>)>;
 
 /// two leaves of four hosts and two spines. each `(from, to, packets)` starts at zero
 fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>) {
     let mut network = Network::with_program(1, Watch::default());
-    let fabric = LeafSpine::new(
-        &mut network,
-        (2, 2, 4),
-        (LATENCY, LINK, LINK),
-        (&QUEUES, &QUEUES),
-        |_| (OpenLoop::new(1_000, 64, 1, true), ()),
-    )
+    let fabric = LeafSpine {
+        leaves: 2,
+        spines: 2,
+        hosts_per_leaf: 4,
+        planes: 1,
+        latency: LATENCY,
+        host_link: LINK,
+        fabric_link: LINK,
+        switch_queues: &QUEUES,
+        host_queues: &QUEUES,
+    }
+    .build(&mut network, |_| (OpenLoop::new(OPEN_LOOP), Listener))
     .unwrap();
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * 936);
@@ -200,11 +228,7 @@ fn a_program_tells_its_neighbour() {
         (
             at + (hop(64) - LATENCY),
             NodeId(4 + 1),
-            Record::Transport(open_loop::Done {
-                src: HostId(1),
-                flow: 2,
-                fct: Duration::ZERO,
-            }),
+            Record::App((HostId(1), 2)),
         ),
         (at + hop(64), NodeId(1), Record::Program(Seen::Heard(0, 2))),
     ];
@@ -216,14 +240,9 @@ fn a_program_tells_its_neighbour() {
 fn a_program_holds_a_packet_back() {
     let (trace, _) = run(&[(1, 4, 1)], &[]);
     let done = trace.iter().find_map(|(time, _, record)| match record {
-        Record::Transport(done) => Some((*time, *done)),
+        Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
         _ => None,
     });
     let across = hop(1_000).times(4) - LATENCY + Duration::from_us(5);
-    let want = open_loop::Done {
-        src: HostId(1),
-        flow: 0,
-        fct: across,
-    };
-    assert_eq!(done, Some((Time::ZERO + across, want)));
+    assert_eq!(done, Some((Time::ZERO + across, HostId(1), 0, across)));
 }

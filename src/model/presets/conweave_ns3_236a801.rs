@@ -3,7 +3,8 @@
 use super::{Source, hpcc_2019, irn_2018};
 use crate::kernel::Duration;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
-use crate::model::port::{Link, Marking, Speed};
+use crate::model::leaf_spine::LeafSpine;
+use crate::model::port::{Link, Marking, Queue, Speed};
 use crate::model::program::{conga, conweave};
 use crate::model::rate::Rate;
 use crate::model::roce::{Config, Irn, dcqcn};
@@ -17,9 +18,19 @@ pub const SOURCE: Source = Source {
     notes: include_str!("conweave-ns3-236a801.md"),
 };
 
-/// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (8, 8, 16);
 pub const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
+/// class 0 is for ACKs. a switch has a shared buffer besides
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 8,
+    spines: 8,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &[Queue::new(u64::MAX); 2],
+    host_queues: &[Queue::new(u64::MAX); 2],
+};
 
 pub const ROCE: Config = Config {
     nack_interval: Duration::from_us(4),
@@ -71,10 +82,10 @@ pub const MARKING: Marking = Marking {
     ..hpcc_2019::marking(100)
 };
 
-/// for `LeafSpine` of `SHAPE`
+/// for `FABRIC`
 pub const CONWEAVE: conweave::Config = conweave::Config {
     classes: 1 << 1,
-    paths: SHAPE.1,
+    paths: FABRIC.spines,
     reply: Duration::from_us(8),
     inactive: Duration::from_us(300),
     path_busy: Duration::from_us(16),

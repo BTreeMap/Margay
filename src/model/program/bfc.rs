@@ -118,12 +118,17 @@ impl<H> Program<H> for Bfc {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    const DEPARTURES: bool = true;
+    const DEQUEUED: bool = true;
     const FLOWS_BY_ENTROPY: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, from: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(
+        &mut self,
+        from: u32,
+        mut packet: PacketOf<H, Self>,
+        asic: &mut X,
+    ) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
@@ -172,7 +177,7 @@ impl<H> Program<H> for Bfc {
         }
     }
 
-    fn departed<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
+    fn dequeued<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
         if class < self.config.first {
             return;
         }

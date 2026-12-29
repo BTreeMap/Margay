@@ -17,7 +17,7 @@ mod cubic;
 
 use cubic::Ns3Cubic;
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::abm_2022::{self, BUFFER, LINK, RTT, SHAPE};
+use margay::model::presets::abm_2022::{self, BUFFER, FABRIC, LINK, RTT};
 use margay::model::presets::ns3_datacenter_4dd55d8::{self as ns3_datacenter, TCP};
 use margay::model::presets::{hpcc_2019::WEB_SEARCH, rfc_9438};
 use margay::model::program::abm::Abm;
@@ -25,8 +25,7 @@ use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Segment, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Address, Alpha, Application, Buffer, Flow, Host, HostId, LeafSpine, Network, Queue, Random,
-    Record, RoundRobin,
+    Address, Alpha, Application, Buffer, Flow, Host, HostId, LeafSpine, Network, Random, Record,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -34,8 +33,8 @@ use std::error::Error;
 
 type Fail = Box<dyn Error>;
 
-const SPINES: u32 = SHAPE.1;
-const HOSTS: u32 = SHAPE.2;
+const SPINES: u32 = FABRIC.spines;
+const HOSTS: u32 = FABRIC.hosts_per_leaf;
 
 /// one web search flow, or one answer to a query
 #[derive(Clone, Copy)]
@@ -82,9 +81,9 @@ impl Program<Segment> for Fab {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X>(&mut self, _: u32, mut packet: PacketOf<Segment, Self>, asic: &mut X)
+    fn ingress<X>(&mut self, _: u32, mut packet: PacketOf<Segment, Self>, asic: &mut X)
     where
         X: Asic<Segment, Self>,
     {
@@ -190,7 +189,7 @@ where
     S: Program<Segment, Message = Infallible, Input = Infallible, Record = Infallible> + Send,
     S::Shim: Send,
     S::Timer: Send,
-    S::Egress: Send,
+    S::PortState: Send,
     C: CongestionControl + Send,
 {
     let mut network = Network::with_program(seed, program);
@@ -198,15 +197,11 @@ where
         alpha,
         ..Buffer::new(BUFFER)
     });
-    let links = (Duration::ZERO, LINK, LINK);
-    let host = |_| (Tcp::new(TCP, control.clone()), Receive);
-    let shape = (racks, SPINES, HOSTS);
-    // ACKs, and data
-    let queues = [Queue {
-        round_robin: Some(RoundRobin::Deficit(1_466)),
-        ..Queue::new(u64::MAX)
-    }; 2];
-    let fabric = LeafSpine::new(&mut network, shape, links, (&queues, &queues), host)?;
+    let fabric = LeafSpine {
+        leaves: racks,
+        ..FABRIC
+    };
+    let fabric = fabric.build(&mut network, |_| (Tcp::new(TCP, control.clone()), Receive))?;
     for (id, flow) in (0..).zip(flows) {
         let (dst, size) = (fabric.hosts[flow.to as usize], flow.size);
         let from = fabric.hosts[flow.from as usize];

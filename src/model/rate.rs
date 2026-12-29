@@ -2,7 +2,7 @@ use super::port::Speed;
 use crate::kernel::Duration;
 
 /// bits a second
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
 pub struct Rate(pub u64);
 
 /// bits of a byte, times picoseconds of a second

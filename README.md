@@ -85,18 +85,21 @@ use margay::model::{Flow, LeafSpine, Network, Queue, Record, cable};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // 2 leaves, 2 spines and 4 hosts per leaf
     let queue = [Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(1 << 20) }];
     let dctcp = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
-    let latency = tomahawk_ultra_bcm78920::LATENCY;
     let mut network = Network::new(1);
-    let fabric = LeafSpine::new(
-        &mut network,
-        (2, 2, 4),
-        (latency, ethernet(10, cable(2)), ethernet(10, cable(50))),
-        (&queue, &queue),
-        |_| (Tcp::new(dctcp, Algorithm::RENO), ()),
-    )?;
+    let fabric = LeafSpine {
+        leaves: 2,
+        spines: 2,
+        hosts_per_leaf: 4,
+        planes: 1,
+        latency: tomahawk_ultra_bcm78920::LATENCY,
+        host_link: ethernet(10, cable(2)),
+        fabric_link: ethernet(10, cable(50)),
+        switch_queues: &queue,
+        host_queues: &queue,
+    }
+    .build(&mut network, |_| (Tcp::new(dctcp, Algorithm::RENO), ()))?;
     // every host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
         let flow = Flow { dst: fabric.hosts[4 + host], id: host as u32, size: 10_000_000 };

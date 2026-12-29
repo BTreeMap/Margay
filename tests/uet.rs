@@ -39,6 +39,18 @@ const EARLY: EarlyLoss = EarlyLoss {
 };
 const ROOMY: [Queue; 2] = [Queue::new(1 << 30); 2];
 
+const FABRIC: LeafSpine = LeafSpine {
+    leaves: 2,
+    spines: 4,
+    hosts_per_leaf: 1,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &ROOMY,
+    host_queues: &ROOMY,
+};
+
 type Trace = Vec<(Time, NodeId, Record<Done>)>;
 
 /// as uet-htsim runs it, with queues of one BDP
@@ -305,12 +317,15 @@ fn planes(
         ..uet_htsim_65ea315::uet(speed, BASE_RTT, ue_1_1::bdp(speed, BASE_RTT), true)
     };
     let mut network = Network::new(1);
-    let (shape, links) = ((1, 0, 2), (Duration::ZERO, LINK, LINK));
+    let fabric = LeafSpine {
+        leaves: 1,
+        spines: 0,
+        hosts_per_leaf: 2,
+        planes,
+        ..FABRIC
+    };
     let host = |number| (uet(config, number), ());
-    let queues = (&ROOMY[..], &ROOMY[..]);
-    let hosts = LeafSpine::multi_plane(&mut network, planes, shape, links, queues, host)
-        .unwrap()
-        .hosts;
+    let hosts = fabric.build(&mut network, host).unwrap().hosts;
     let flow = Flow {
         dst: hosts[1],
         id: 0,
@@ -413,10 +428,12 @@ fn four_paths(
     };
     let mut network = Network::new(1);
     network.multipath(Multipath::SourceRouting);
-    let (shape, links) = ((2, 4, 1), (Duration::ZERO, LINK, LINK));
-    let queues = (&trimming(true)[..], &ROOMY[..]);
+    let fabric = LeafSpine {
+        switch_queues: &trimming(true),
+        ..FABRIC
+    };
     let host = |number| (uet(config, number), ());
-    let fabric = LeafSpine::new(&mut network, shape, links, queues, host).unwrap();
+    let fabric = fabric.build(&mut network, host).unwrap();
     let flow = Flow {
         dst: fabric.hosts[1],
         id: 0,

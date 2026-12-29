@@ -138,8 +138,8 @@ fn generate(topology: &Topology, nic: u64, (load, us, seed): (u64, u64, u64)) {
         .filter(|node| !topology.switches[*node])
         .collect();
     let until = Time::ZERO + Duration::from_us(us);
-    let link = (nic * 1_000_000_000, load as u32 * 10);
-    let flows = workload::poisson(seed, hosts.len() as u32, preset::WEB_SEARCH, link, until);
+    let offered = Rate(Rate::gbps(nic).0 / 100 * load);
+    let flows = workload::poisson(seed, hosts.len() as u32, preset::WEB_SEARCH, offered, until);
     println!("{}", flows.len());
     for Arrival { at, src, dst, size } in flows {
         let (from, to) = (hosts[src as usize], hosts[dst as usize]);

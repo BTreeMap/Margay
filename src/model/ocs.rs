@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Fiber {
+pub(super) struct Fiber {
     pub speed: Speed,
     pub preamble: u32,
     /// from this port to the queue at its far end: propagation, and `latency` of the
@@ -52,6 +52,7 @@ struct Port {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct OcsCounters {
     pub packets: u64,
     /// packets that met no circuit, or one not yet lit
@@ -176,7 +177,7 @@ impl CircuitSchedule {
 
 impl Ocs {
     /// no port connected
-    pub fn new(reconfiguration: Duration, fibers: Vec<Fiber>, random: Random) -> Ocs {
+    pub(super) fn new(reconfiguration: Duration, fibers: Vec<Fiber>, random: Random) -> Ocs {
         let port = |fiber| Port {
             fiber,
             sent: 0,

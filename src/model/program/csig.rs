@@ -5,7 +5,7 @@
 //! simplified: every packet has a tag, a tag takes no bytes on the wire, and values are not
 //! quantized. not written: max(Delay), and queue depth, which the standard leaves optional
 
-use super::{Hop, Program, Signal};
+use super::{Hop, Program, Signal, Stages};
 use crate::kernel::Duration;
 use std::convert::Infallible;
 
@@ -75,11 +75,11 @@ impl<H> Program<H> for Csig {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = Meter;
+    type PortState = Meter;
 
-    const PORT_BY_PORT: bool = true;
+    const STAGES: Stages = Stages::Egress;
 
-    fn egress(&self, switch: u32, port: u32) -> Meter {
+    fn port_state(&self, switch: u32, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");
         Meter {
             signal: self.signal,
@@ -90,7 +90,7 @@ impl<H> Program<H> for Csig {
     }
 
     #[inline(always)]
-    fn departs(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
+    fn egress(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
         // an answer and a trimmed packet count as traffic, and their tags stay
         let value = meter.value(hop);
         let Tag { worst, back } = tag;
@@ -133,7 +133,7 @@ mod tests {
             signal: SignalType::MinRelativeAbw,
             interval: Duration::from_us(1),
         };
-        let mut meter = Program::<()>::egress(&csig, 3, 4);
+        let mut meter = Program::<()>::port_state(&csig, 3, 4);
         let mut said = |ns, sent, trimmed, shim| {
             let hop = Hop {
                 now: Time::ZERO + Duration::from_ns(ns),
@@ -146,7 +146,7 @@ mod tests {
                 tx_bytes: sent,
             };
             let mut tag = shim;
-            Csig::departs(&mut meter, &hop, &mut (), &mut tag);
+            Csig::egress(&mut meter, &hop, &mut (), &mut tag);
             tag
         };
         let tag = |value| {

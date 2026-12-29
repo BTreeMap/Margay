@@ -390,12 +390,12 @@ impl<H: Clone> Program<H> for ConWeave<H> {
     type Timer = FlowKey;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
     const FLOWS_BY_ENTROPY: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let here = asic.switch();
         let tag = packet.header.transport().and_then(|(_, tag)| *tag);
         match tag {

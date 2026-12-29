@@ -251,7 +251,7 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
     type Timer = Timer;
     type Input = Start;
     type Record = NewMatching;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
 
@@ -269,7 +269,7 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
         asic.timer(config.period, Timer::Period);
     }
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let to = packet.dst.switch();
         match &mut self.role {
             Role::Tor(tor) if to != asic.switch() => match self.racks.get(to as usize) {

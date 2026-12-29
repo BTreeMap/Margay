@@ -4,6 +4,7 @@ use super::{Source, ns3_datacenter_4dd55d8 as ns3};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::Alpha;
+use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::mmu::{Config, Sharing};
 use crate::model::roce::{self, dcqcn};
@@ -17,8 +18,17 @@ pub const SOURCE: Source = Source {
     notes: include_str!("reverie-2024.md"),
 };
 
-/// leaves, spines, and hosts at a leaf: the shape `LeafSpine::new` takes
-pub const SHAPE: (u32, u32, u32) = (16, 4, 16);
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 16,
+    spines: 4,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &QUEUES,
+    host_queues: &QUEUES,
+};
 /// of a host, and between switches
 pub const LINK: Link = Link::new(Speed::gbps(25), Duration::from_us(2));
 /// of the longest path, with the transmission of a packet

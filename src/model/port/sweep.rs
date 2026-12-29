@@ -269,7 +269,7 @@ impl Port {
                 next += 1;
             }
             // `Transmitter::transmit`
-            if W::DEPARTS {
+            if W::EGRESS {
                 let hop = |packet: &Descriptor| Hop {
                     now: Time::from_ps(now),
                     port: (*number).into(),
@@ -280,7 +280,7 @@ impl Port {
                     queue_length: queued,
                     tx_bytes: *port_bytes + sent,
                 };
-                out.departs(hop, &packet, headers);
+                out.egress(hop, &packet, headers);
             }
             let arrival;
             (arrival, free_at) = wire.send(now, noted & 0xffff);

@@ -4,9 +4,9 @@ Alizadeh, Yang, Sharif, Katti, McKeown, Prabhakar and Shenker, "pFabric: Minimal
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `SHAPE` | 9 leaves, 4 spines, 16 hosts a leaf | Section 5.1: 144 hosts under 9 leaf switches and 4 spine switches |
-| `SPEEDS` | 10 and 40 Gb/s | Section 5.1 |
-| `DELAYS` | 0.2 µs a cable and 2.5 µs at a host | Section 5.1 gives an RTT of 14.6 µs over the spine and 13.3 µs below a leaf, of which 10 µs are spent in the hosts. margay's division: 14.8 and 13.3 µs for a full packet and its ACK |
+| `FABRIC` | 9 leaves, 4 spines, 16 hosts a leaf | Section 5.1: 144 hosts under 9 leaf switches and 4 spine switches |
+| `FABRIC`, `host_link` and `fabric_link` | 10 and 40 Gb/s | Section 5.1 |
+| their `delay`, and `HOST_DELAY` | 0.2 µs a cable and 2.5 µs at a host | Section 5.1 gives an RTT of 14.6 µs over the spine and 13.3 µs below a leaf, of which 10 µs are spent in the hosts. margay's division: 14.8 and 13.3 µs for a full packet and its ACK |
 | `QUEUE` | 36 kB, served and dropped by rank | Table 1, and Section 4.1 |
 | `PFABRIC` | a first window of 12 packets, an RTO of 45 µs, SACK, no fast retransmit, probe mode after 5 timeouts in a row | Table 1, and Section 4.2. The published code never reads the option for probe mode, `prob_cap_` |
 | `PFABRIC.receive_window` | 23 packets | `maxcwnd_` in `scripts/spine_empirical.tcl` of that repository: 1 less than a queue holds. The paper gives no limit, and with none slow start outgrows the queue of the sender's own port |

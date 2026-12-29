@@ -9,7 +9,7 @@ mod fabric;
 
 use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TO_HOST, refuse, sizes, timed};
 use margay::kernel::{Parallel, Time};
-use margay::model::{Device, Flow, Link, Network, OpenLoop, Queue, cable};
+use margay::model::{Device, Flow, Link, Network, OpenLoop, Queue, cable, open_loop};
 
 const USAGE: &str = "long: want no numbers";
 const PACKETS: u64 = 250_000;
@@ -25,7 +25,12 @@ fn once(metres: u64) -> (u64, f64) {
     network.link(sites[0], sites[1], long, &queues).unwrap();
     let hosts = sites.map(|site| {
         [(); 16].map(|()| {
-            let nic = OpenLoop::new(PAYLOAD + HEADER, HEADER, 0, false);
+            let nic = OpenLoop::new(open_loop::Config {
+                mss: PAYLOAD,
+                header: HEADER,
+                class: 0,
+                spray: false,
+            });
             let host = network.host(site, [TO_HOST, HOST], (&queues, &queues), nic, ());
             host.unwrap()
         })

@@ -1513,9 +1513,9 @@ impl Program<Segment> for Classes {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = (u64, u8);
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         _: u32,
         mut packet: PacketOf<Segment, Self>,
@@ -1574,9 +1574,9 @@ impl Program<Segment> for Closed {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = u32;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         _: u32,
         mut packet: PacketOf<Segment, Self>,
@@ -1682,9 +1682,9 @@ impl Program<Segment> for Tells {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         _: u32,
         mut packet: PacketOf<Segment, Self>,
@@ -1759,14 +1759,14 @@ impl Program<Segment> for Turns {
     type Timer = Infallible;
     type Input = Tdn;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     fn input<X: Asic<Segment, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
         self.0 = tdn;
         asic.send_message(2, 0, 40, tdn);
     }
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         from: u32,
         packet: PacketOf<Segment, Self>,
@@ -1803,9 +1803,9 @@ impl Program<Segment> for Holds {
     type Timer = ();
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         _: u32,
         packet: PacketOf<Segment, Self>,

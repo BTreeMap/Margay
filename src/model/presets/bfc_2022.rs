@@ -3,6 +3,7 @@
 use super::{Source, hpcc_2019};
 use crate::kernel::Duration;
 use crate::model::buffer::Buffer;
+use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::bfc;
 use crate::model::roce;
@@ -15,9 +16,18 @@ pub const SOURCE: Source = Source {
     notes: include_str!("bfc-2022.md"),
 };
 
-/// leaves, spines, and hosts under each leaf
-pub const SHAPE: (u32, u32, u32) = (8, 8, 16);
 pub const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
+pub const FABRIC: LeafSpine = LeafSpine {
+    leaves: 8,
+    spines: 8,
+    hosts_per_leaf: 16,
+    planes: 1,
+    latency: Duration::ZERO,
+    host_link: LINK,
+    fabric_link: LINK,
+    switch_queues: &queues(ROCE.mss + ROCE.header),
+    host_queues: &[Queue::new(u64::MAX); QUEUES],
+};
 /// of the longest path
 pub const BASE_RTT: Duration = Duration::from_us(8);
 /// of a switch

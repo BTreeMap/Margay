@@ -1318,7 +1318,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
 
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
         // ports that share nothing, and links that nothing but packets cross
-        let is_plain = S::PORT_BY_PORT && self.buffer.is_none() && self.optical.is_empty();
+        let is_plain = S::STAGES.port_by_port() && self.buffer.is_none() && self.optical.is_empty();
         let up = match is_plain {
             true => {
                 let ways = edges.as_chunks::<2>().0.iter();

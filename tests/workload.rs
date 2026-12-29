@@ -9,13 +9,14 @@ use margay::model::presets::{dctcp_2010, pfabric_2013};
 use margay::model::tcp::{self, Algorithm, Config, Tcp};
 use margay::model::workload::{self, Arrival};
 use margay::model::{
-    Directory, Flow, HostId, LeafSpine, Link, MarkAt, Marking, Network, Queue, Record, Speed,
+    Directory, Flow, HostId, LeafSpine, Link, MarkAt, Marking, Network, Queue, Rate, Record, Speed,
 };
 use std::sync::Arc;
 
 /// the network of pFabric: 144 hosts on links of 10 Gb/s
 const HOSTS: u32 = 144;
-const TEN_GIGABITS: u64 = 10_000_000_000;
+/// half load on a link of 10 Gb/s
+const HALF: Rate = Rate::gbps(5);
 
 fn second() -> Time {
     Time::ZERO + Duration::from_s(1)
@@ -25,19 +26,19 @@ fn second() -> Time {
 /// so a host starts 365.2 flows a second and 144 hosts start 52,593
 #[test]
 fn poisson_flows_ask_for_their_load() {
-    let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
+    let flows = workload::poisson(1, HOSTS, WEB_SEARCH, HALF, second());
     assert!(flows.len().abs_diff(52_593) < 1_052, "{}", flows.len());
     // 5 Gb/s from each of 144 hosts for a second, in bytes
     let (asked, bytes) = (90_000_000_000u64, flows.iter().map(|flow| flow.size).sum());
     assert!(asked.abs_diff(bytes) < asked / 20, "{bytes}");
     // a tenth of the load is a tenth of the flows
-    let light = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 50), second());
+    let light = workload::poisson(1, HOSTS, WEB_SEARCH, Rate::mbps(500), second());
     assert!(light.len().abs_diff(5_259) < 263, "{}", light.len());
 }
 
 #[test]
 fn flows_come_in_order_from_every_host_to_another() {
-    let flows = workload::poisson(1, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
+    let flows = workload::poisson(1, HOSTS, WEB_SEARCH, HALF, second());
     assert!(flows.windows(2).all(|pair| pair[0].at <= pair[1].at));
     assert!(flows.iter().all(|flow| flow.at < second()));
     assert!(flows.iter().all(|flow| flow.src != flow.dst));
@@ -72,7 +73,7 @@ fn fold(flows: &[Arrival]) -> u64 {
 /// the same on every machine: no floating point is used
 #[test]
 fn a_workload_is_a_function_of_its_seed() {
-    let flows = |seed| workload::poisson(seed, HOSTS, WEB_SEARCH, (TEN_GIGABITS, 500), second());
+    let flows = |seed| workload::poisson(seed, HOSTS, WEB_SEARCH, HALF, second());
     assert_eq!(flows(1), flows(1));
     assert_ne!(fold(&flows(1)), fold(&flows(2)));
     assert_eq!(format!("{:016x}", fold(&flows(1))), "daa00c6ce120d05b");
@@ -80,11 +81,10 @@ fn a_workload_is_a_function_of_its_seed() {
 
 #[test]
 fn nothing_arrives_without_load_or_a_second_host() {
-    let flows = |hosts, link| workload::poisson(1, hosts, WEB_SEARCH, link, second());
-    assert_eq!(flows(1, (TEN_GIGABITS, 500)), []);
-    assert_eq!(flows(HOSTS, (TEN_GIGABITS, 0)), []);
-    assert_eq!(flows(HOSTS, (0, 500)), []);
-    let two = flows(2, (TEN_GIGABITS, 500));
+    let flows = |hosts, offered| workload::poisson(1, hosts, WEB_SEARCH, offered, second());
+    assert_eq!(flows(1, HALF), []);
+    assert_eq!(flows(HOSTS, Rate(0)), []);
+    let two = flows(2, HALF);
     assert!(two.len() > 600 && two.iter().all(|flow| flow.dst == 1 - flow.src));
 }
 
@@ -99,10 +99,15 @@ type Trace = Vec<(Time, NodeId, Record<tcp::Record>)>;
 fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Directory>) {
     let config = Config::new(dctcp_2010::MIN_RTO, Some(dctcp_2010::DCTCP));
     let mut network = Network::new(1);
-    let links = (Duration::ZERO, ACCESS, TRUNK);
+    let fabric = LeafSpine {
+        host_link: ACCESS,
+        fabric_link: TRUNK,
+        switch_queues: switch,
+        host_queues: &ROOMY,
+        ..pfabric_2013::FABRIC
+    };
     let host = |_| (Tcp::new(config, Algorithm::RENO), ());
-    let shape = pfabric_2013::SHAPE;
-    let fabric = LeafSpine::new(&mut network, shape, links, (switch, &ROOMY), host).unwrap();
+    let fabric = fabric.build(&mut network, host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow {
             dst: fabric.hosts[arrival.dst as usize],
@@ -179,7 +184,7 @@ fn a_workload_runs_to_its_end() {
         ..Queue::new(1_000 * 1_500)
     }];
     let until = Time::ZERO + Duration::from_ms(2);
-    let flows = workload::poisson(1, HOSTS, HADOOP, (TEN_GIGABITS, 300), until);
+    let flows = workload::poisson(1, HOSTS, HADOOP, Rate::gbps(3), until);
     assert!(flows.len() > 800, "{}", flows.len());
     let (trace, _) = leaves_and_spines(&marking, &flows);
     assert_eq!(took(&trace).len(), flows.len());

@@ -41,13 +41,20 @@ where
     for seed in 1..=ways {
         let mut network = Network::new(seed);
         network.buffer(roce::BUFFER);
-        let fabric = LeafSpine::new(
-            &mut network,
-            (4, 4, 4),
-            (SWITCH, link(NIC_LINK), link(FABRIC_LINK)),
-            (&queues, &queues),
-            |_| (Roce::new(roce::ROCE, control.clone()), ()),
-        )?;
+        let fabric = LeafSpine {
+            leaves: 4,
+            spines: 4,
+            hosts_per_leaf: 4,
+            planes: 1,
+            latency: SWITCH,
+            host_link: link(NIC_LINK),
+            fabric_link: link(FABRIC_LINK),
+            switch_queues: &queues,
+            host_queues: &queues,
+        };
+        let fabric = fabric.build(&mut network, |_| {
+            (Roce::new(roce::ROCE, control.clone()), ())
+        })?;
         for (number, (from, to)) in (0..).zip(transfers) {
             for pair in 0..queue_pairs {
                 let flow = Flow {

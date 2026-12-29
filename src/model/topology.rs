@@ -28,6 +28,7 @@ pub struct Cable {
 
 /// of a path with the fewest cables
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Path {
     pub cables: u32,
     /// one way, for the first bit

@@ -385,7 +385,7 @@ fn a_paused_flow_stays_in_order() {
     let mut run = Both::with_checksum(network.build().unwrap().0);
     run.run(Time::MAX, &mut trace).unwrap();
     let went_back = |(_, _, record): &(_, _, model::Record<Record>)| {
-        matches!(record, model::Record::Transport(Record::WentBack { .. }))
+        matches!(record, model::Record::Transport(Record::GoBackN { .. }))
     };
     assert_eq!(
         (trace.len(), trace.iter().filter(|r| went_back(r)).count()),
@@ -400,13 +400,11 @@ fn a_paused_flow_stays_in_order() {
 fn dcqcn_cuts_when_it_looks_and_recovers_by_its_timer() {
     let mut control = dcqcn::Dcqcn::new(preset::dcqcn(LINE));
     let us = |us| Time::ZERO + Duration::from_us(us);
-    let feedback = |now, marked| Feedback {
-        now,
-        acknowledged: 1_000,
-        next: 100_000,
-        marked,
-        rtt: RTT,
-        telemetry: &(),
+    let feedback = |now, marked| {
+        let mut feedback = Feedback::new(now, &());
+        (feedback.acknowledged, feedback.next) = (1_000, 100_000);
+        (feedback.marked, feedback.rtt) = (marked, RTT);
+        feedback
     };
     control.on_ack(&feedback(us(1), true));
     assert_eq!(control.rate(us(4)), LINE);
@@ -437,13 +435,11 @@ fn dcqcn_of_the_paper_cuts_as_a_cnp_comes() {
     };
     let mut control = dcqcn::Dcqcn::new(config);
     let us = |us| Time::ZERO + Duration::from_us(us);
-    let marked = |now| Feedback {
-        now,
-        acknowledged: 1_000,
-        next: 100_000,
-        marked: true,
-        rtt: RTT,
-        telemetry: &(),
+    let marked = |now| {
+        let mut feedback = Feedback::new(now, &());
+        (feedback.acknowledged, feedback.next) = (1_000, 100_000);
+        (feedback.marked, feedback.rtt) = (true, RTT);
+        feedback
     };
     control.on_ack(&marked(us(1)));
     assert_eq!(control.rate(us(1)), Rate::gbps(50));
@@ -547,25 +543,13 @@ fn told<C: RateControl<Telemetry = PathMetadata>>(
 ) -> Rate {
     let now = Time::ZERO + Duration::from_us(us);
     let mut telemetry = PathMetadata::default();
-    let hop = Hop {
-        now,
-        port: 0,
-        speed: LINK.speed,
-        class: 0,
-        bytes: 1_048,
-        trimmed: false,
-        queue_length: 2 * LINE.bytes(RTT),
-        tx_bytes: bytes,
-    };
+    let mut hop = Hop::new(now, 0, LINK.speed);
+    (hop.queue_length, hop.tx_bytes) = (2 * LINE.bytes(RTT), bytes);
     telemetry.add_hop(port, &hop);
-    control.on_ack(&Feedback {
-        now: now + LINK.delay,
-        acknowledged: us * 1_000,
-        next: us * 1_000,
-        marked: false,
-        rtt: RTT,
-        telemetry: &telemetry,
-    });
+    let mut feedback = Feedback::new(now + LINK.delay, &telemetry);
+    (feedback.acknowledged, feedback.next) = (us * 1_000, us * 1_000);
+    feedback.rtt = RTT;
+    control.on_ack(&feedback);
     control.rate(now)
 }
 
@@ -630,27 +614,13 @@ impl Acks {
     fn ack(&mut self, at: u64, rtt: u64) -> f64 {
         let mut telemetry = Hops::default();
         for port in 0..3 {
-            let hop = Hop {
-                now: Time::ZERO,
-                port: 0,
-                speed: LINK.speed,
-                class: 1,
-                bytes: 1_048,
-                trimmed: false,
-                queue_length: 0,
-                tx_bytes: 0,
-            };
-            telemetry.add_hop(port, &hop);
+            telemetry.add_hop(port, &Hop::new(Time::ZERO, 0, LINK.speed));
         }
         self.acknowledged += 1_000;
-        self.swift.on_ack(&Feedback {
-            now: Time::ZERO + Duration::from_ns(at),
-            acknowledged: self.acknowledged,
-            next: self.acknowledged,
-            marked: false,
-            rtt: Duration::from_ns(rtt),
-            telemetry: &telemetry,
-        });
+        let mut feedback = Feedback::new(Time::ZERO + Duration::from_ns(at), &telemetry);
+        (feedback.acknowledged, feedback.next) = (self.acknowledged, self.acknowledged);
+        feedback.rtt = Duration::from_ns(rtt);
+        self.swift.on_ack(&feedback);
         self.swift.cwnd()
     }
 }

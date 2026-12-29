@@ -10,7 +10,7 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{tomahawk_ultra_bcm78920, ue_1_1};
 use margay::model::{
     Buffer, CreditLimit, Device, Flow, HostId, Loss, Network, OpenLoop, Pfc, Queue, Record, Xoff,
-    cable,
+    cable, open_loop,
 };
 use std::error::Error;
 
@@ -20,6 +20,12 @@ const HEADER: u32 = 64;
 const GAP: u32 = 20;
 /// class of the packets
 const CLASS: u8 = 1;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PACKET - HEADER,
+    header: HEADER,
+    class: CLASS,
+    spray: false,
+};
 const TIME: Duration = Duration::from_ms(5);
 
 /// share of the receiver's link in use from the first half of `TIME` on, and packets dropped
@@ -30,7 +36,7 @@ fn run(buffer: Buffer, metres: u64, senders: u32) -> Result<(f64, usize), Box<dy
     let queues = [Queue::new(1 << 40); 2];
     let link = ethernet(800, cable(metres));
     for _ in 0..8 {
-        let host = OpenLoop::new(PACKET, HEADER, CLASS, false);
+        let host = OpenLoop::new(OPEN_LOOP);
         network.host(switch, link, (&queues, &queues), host, ())?;
     }
     for from in 1..=senders {

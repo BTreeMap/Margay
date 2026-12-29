@@ -14,8 +14,13 @@ pub const SOURCE: Source = Source {
     notes: include_str!("ns2-xpass-f4e38bc.md"),
 };
 
-/// pods, core switches, and in each pod aggregation switches, ToRs, and hosts at a ToR
-pub const SHAPE: (u32, u32, u32, u32, u32) = (8, 8, 2, 4, 6);
+pub const PODS: u32 = 8;
+pub const CORES: u32 = 8;
+/// aggregation switches of a pod
+pub const AGGREGATIONS: u32 = 2;
+/// of a pod
+pub const TORS: u32 = 4;
+pub const HOSTS_PER_TOR: u32 = 6;
 
 /// between switches, and from a ToR to a host. the way from a host takes 1 µs more
 pub const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(4));

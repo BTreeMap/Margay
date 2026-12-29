@@ -85,7 +85,7 @@ impl<H: Clone> Abm<H> {
                     let threshold = self.threshold((number, class), *alpha, free);
                     congested[usize::from(class)] += (self.config.congested)(queued, threshold);
                 }
-                let sent = asic.egress(number).get(usize::from(class));
+                let sent = asic.port_state(number).get(usize::from(class));
                 let sent = sent.copied().unwrap_or(0);
                 let share = match self.drained.get(queues.len()) {
                     Some(before) if before.waits && waits => (sent - before.sent) * LINK / most,
@@ -115,9 +115,9 @@ impl<H: Clone> Program<H> for Abm<H> {
     type Input = Infallible;
     type Record = Infallible;
     /// bytes sent, by class
-    type Egress = Vec<u64>;
+    type PortState = Vec<u64>;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         if !std::mem::replace(&mut self.measuring, true) {
             self.measure(asic);
             asic.timer(self.config.interval, self.packets);
@@ -143,7 +143,7 @@ impl<H: Clone> Program<H> for Abm<H> {
         }
     }
 
-    fn departs(sent: &mut Vec<u64>, hop: &Hop, _: &mut H, (): &mut ()) {
+    fn egress(sent: &mut Vec<u64>, hop: &Hop, _: &mut H, (): &mut ()) {
         let class = usize::from(hop.class);
         if sent.len() <= class {
             sent.resize(class + 1, 0);

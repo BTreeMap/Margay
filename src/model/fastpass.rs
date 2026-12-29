@@ -63,8 +63,10 @@ pub enum Segment {
 
 /// written by the sender of a flow when the last ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Done {
     pub flow: u32,
+    pub dst: HostId,
     pub size: u64,
     /// flow completion time: from `Transport::start` to the last ACK
     pub fct: Duration,
@@ -362,6 +364,7 @@ impl Transport for Fastpass {
                 self.request(state.flow, 0, nic);
                 let done = Done {
                     flow,
+                    dst: state.flow.dst,
                     size: state.flow.size,
                     fct: nic.now() - state.began,
                 };

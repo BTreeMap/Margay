@@ -20,16 +20,12 @@ use margay::model::presets::{conweave_ns3_236a801, hpcc_2019, irn_2018};
 use margay::model::roce::control::FixedRate;
 use margay::model::roce::{Config, Record as Told};
 use margay::model::workload::{self, Arrival};
-use margay::model::{
-    FatTree, Flow, LeafSpine, Link, Multipath, Network, Queue, Rate, Record, Roce,
-};
+use margay::model::{Flow, Link, Multipath, Network, Rate, Record, Roce};
 use options::Options;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
 type Rocev2 = Roce<FixedRate>;
-
-const QUEUES: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
 /// what became of a flow
 struct Done {
@@ -82,7 +78,7 @@ fn least(config: Config, link: Link, hops: u64, size: u64) -> Duration {
 }
 
 fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
-    use irn_2018::{FLOW_SIZES, IRN, K, LINK, LOSSLESS, LOSSY, ROCE};
+    use irn_2018::{FABRIC, FLOW_SIZES, IRN, LINK, LOSSLESS, LOSSY, ROCE};
     let (config, buffer) = match transport {
         "irn" => (IRN, LOSSY),
         "roce" => (ROCE, LOSSLESS),
@@ -107,21 +103,17 @@ fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
     let seed = options.number("seed", 1)?;
     let mut network = Network::new(seed);
     network.buffer(buffer);
-    let links = (Duration::ZERO, LINK);
-    let tree = FatTree::new(&mut network, K, links, (&QUEUES, &QUEUES), |_| {
-        (roce(config, LINK), ())
-    })?;
+    let tree = FABRIC.build(&mut network, |_| (roce(config, LINK), ()))?;
     let hosts = tree.hosts.len() as u32;
     let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
-    let load = options.number("load", 70)? as u32 * 10;
-    let speed = Rate::of(LINK.speed).0;
-    let flows = workload::poisson(seed, hosts, FLOW_SIZES, (speed, load), until);
+    let offered = Rate(Rate::of(LINK.speed).0 / 100 * options.number("load", 70)?);
+    let flows = workload::poisson(seed, hosts, FLOW_SIZES, offered, until);
     for (id, Arrival { at, src, dst, size }) in (0..).zip(flows.iter().copied()) {
         let dst = tree.hosts[dst as usize];
         network.start(at, tree.hosts[src as usize], Flow { dst, id, size })?;
     }
     let (done, lost) = run(network, (Time::MAX, options))?;
-    let half = K / 2;
+    let half = FABRIC.k / 2;
     let slowdown = |(flow, done): &(u32, Done)| {
         let Arrival { src, dst, size, .. } = flows[*flow as usize];
         let hops = match (
@@ -160,12 +152,12 @@ fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
 /// writes flows in the format that `leaf_spine` reads: how many, then source, destination,
 /// priority group, port, bytes and the start in seconds
 fn write_flows(options: &Options) -> Result<(), Fail> {
-    let (leaves, _, per_leaf) = conweave_ns3_236a801::SHAPE;
-    let speed = Rate::of(conweave_ns3_236a801::LINK.speed).0;
-    let load = options.number("load", 40)? as u32 * 10;
+    use conweave_ns3_236a801::{FABRIC, LINK};
+    let offered = Rate(Rate::of(LINK.speed).0 / 100 * options.number("load", 40)?);
     let until = Time::ZERO + Duration::from_us(options.number("us", 2_000)?);
     let (seed, sizes) = (options.number("seed", 1)?, hpcc_2019::WEB_SEARCH);
-    let flows = workload::poisson(seed, leaves * per_leaf, sizes, (speed, load), until);
+    let hosts = FABRIC.leaves * FABRIC.hosts_per_leaf;
+    let flows = workload::poisson(seed, hosts, sizes, offered, until);
     println!("{}", flows.len());
     for Arrival { at, src, dst, size } in flows {
         let start = at.as_ps() as f64 / 1e12 + 1e-4;
@@ -217,7 +209,7 @@ fn ecmp_hash(words: [u32; 3], seed: u32) -> u32 {
 }
 
 fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fail> {
-    use conweave_ns3_236a801::{IRN, LINK, ROCE, SHAPE, lossless, lossy};
+    use conweave_ns3_236a801::{FABRIC, IRN, LINK, ROCE, lossless, lossy};
     let (config, mib) = match transport {
         "irn" => (IRN, options.number("mib", 1)?),
         "roce" => (ROCE, options.number("mib", 9)?),
@@ -230,12 +222,9 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
     });
     // the path of a flow is its id modulo their number
     network.multipath(Multipath::SourceRouting);
-    let links = (Duration::ZERO, LINK, LINK);
-    let fabric = LeafSpine::new(&mut network, SHAPE, links, (&QUEUES, &QUEUES), |_| {
-        (roce(config, LINK), ())
-    })?;
-    let (leaves, spines, per_leaf) = SHAPE;
-    let hosts = leaves * per_leaf;
+    let fabric = FABRIC.build(&mut network, |_| (roce(config, LINK), ()))?;
+    let spines = FABRIC.spines;
+    let hosts = fabric.hosts.len() as u32;
     // it counts the flows from each host and to each for the ports of UDP
     let (mut from, mut to) = (vec![0; hosts as usize], vec![0; hosts as usize]);
     let mut started = Vec::new();
@@ -244,7 +233,7 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
         let ports = (10_000 + *from) | (100 + *to) << 16;
         (*from, *to) = (*from + 1, *to + 1);
         let address = |host: u32| 0x0b00_0001 + (host << 8);
-        let leaf = hosts + src / per_leaf;
+        let leaf = hosts + src / FABRIC.hosts_per_leaf;
         let path = ecmp_hash([address(src), address(dst), ports], leaf) % spines;
         let id = started.len() as u32 * spines + path;
         let dst = fabric.hosts[dst as usize];
@@ -255,11 +244,8 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
     let (done, lost) = run(network, (Time::MAX, options))?;
     for (flow, done) in &done {
         let (src, dst, size, start) = started[(flow / spines) as usize];
-        let hops = if src / per_leaf == dst / per_leaf {
-            2
-        } else {
-            4
-        };
+        let leaf = |host| host / FABRIC.hosts_per_leaf;
+        let hops = if leaf(src) == leaf(dst) { 2 } else { 4 };
         // as that simulator has it: a full packet at each hop, and every byte on one link
         let bytes = size + size.div_ceil(config.mss.into()) * u64::from(config.header);
         let hop = LINK.delay.times(2) + LINK.speed.time(config.mss.into());

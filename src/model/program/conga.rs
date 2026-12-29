@@ -151,7 +151,7 @@ impl Conga {
         let port = self.flowlets.port(&packet, asic, |asic, before| {
             let load = |port: u32| {
                 let speed = asic.ports()[port as usize].speed();
-                let here = asic.egress(port).load(now, speed);
+                let here = asic.port_state(port).load(now, speed);
                 let beyond = to.and_then(|loads| *loads.get(port as usize)?);
                 here.max(beyond.map_or(
                     0,
@@ -189,16 +189,16 @@ impl<H> Program<H> for Conga {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = Dre;
+    type PortState = Dre;
 
     const PICKS_NEXT_HOPS: bool = true;
     const FLOWS_BY_ENTROPY: bool = true;
 
-    fn egress(&self, _: u32, _: u32) -> Dre {
+    fn port_state(&self, _: u32, _: u32) -> Dre {
         Dre::new(self.config)
     }
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
         let (src, dst) = (packet.src.switch(), packet.dst.switch());
         let header = packet.header.transport().and_then(|(_, shim)| *shim);
         match header {
@@ -217,7 +217,7 @@ impl<H> Program<H> for Conga {
         }
     }
 
-    fn departs(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
+    fn egress(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
         dre.add(hop.now, hop.bytes);
         if let Some(header) = shim
             && std::mem::replace(&mut header.left, true)

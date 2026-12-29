@@ -9,7 +9,7 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::mmu::{Config, Mmu, Sharing};
 use margay::model::{
     Alpha, Device, Flow, HostId, Link, Loss, Network, NodeMap, OpenLoop, Queue, QueueDiscipline,
-    Record, Transport,
+    Record, Transport, open_loop,
 };
 
 /// 800 Gb/s, 2 m
@@ -69,7 +69,12 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
     let switch = network.switch(Duration::from_ns(250));
     let classes = senders.map(|(_, class, _)| class);
     for class in classes.into_iter().chain([LOSSY]) {
-        let host = OpenLoop::new(PACKET as u32, 64, class, false);
+        let host = OpenLoop::new(open_loop::Config {
+            mss: PACKET as u32,
+            header: 64,
+            class,
+            spray: false,
+        });
         (network.host(switch, LINK, (&queues, &queues), host, ())).unwrap();
     }
     for (id, (to, _, packets)) in (0..).zip(senders) {

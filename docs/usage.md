@@ -4,7 +4,7 @@ This page shows how to build a network, give it traffic, run it, and add a proto
 
 ## Networks
 
-A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` build the common topologies, `LeafSpine::multi_plane` builds several fabrics side by side with a port of every host on each, and `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
 
 ```rust
 let tor = network.switch(Duration::from_ns(250));
@@ -52,7 +52,7 @@ use margay::model::workload::{connection_matrix, poisson};
 
 // web search flows at 50% load on 100 Gb/s links for 2 ms
 let until = Time::ZERO + Duration::from_ms(2);
-let flows = poisson(seed, hosts, hpcc_2019::WEB_SEARCH, (100_000_000_000, 500), until);
+let flows = poisson(seed, hosts, hpcc_2019::WEB_SEARCH, Rate::gbps(50), until);
 // or a connection matrix of htsim
 let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 ```

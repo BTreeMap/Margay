@@ -10,7 +10,7 @@ use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    FatTree, Flow, HostId, Link, Network, Queue, Random, Record, Speed, Trimming, Uet,
+    FatTree, Flow, HostId, Link, Network, Queue, Random, Rate, Record, Speed, Trimming, Uet,
 };
 use std::error::Error;
 
@@ -46,13 +46,16 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     let mut network = Network::new(1);
     let slow = link(SPEED, HOP);
     if core {
-        FatTree::new(
-            &mut network,
-            K,
-            (Duration::ZERO, slow),
-            (&queues, &own),
-            host,
-        )?;
+        let tree = FatTree {
+            k: K,
+            hosts_per_edge: K / 2,
+            latency: Duration::ZERO,
+            host_link: slow,
+            fabric_link: slow,
+            switch_queues: &queues,
+            host_queues: &own,
+        };
+        tree.build(&mut network, host)?;
     } else {
         let half = K / 2;
         let edges: Vec<_> = (0..K * half)
@@ -114,18 +117,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         (0..senders).map(flow).collect::<Vec<_>>()
     };
-    let web = |load| {
+    let web = |offered| {
         let until = Time::ZERO + Duration::from_us(500);
         let sizes = pfabric_2013::WEB_SEARCH;
-        poisson(1, HOSTS, sizes, (800_000_000_000, load), until)
+        poisson(1, HOSTS, sizes, offered, until)
     };
     for (name, flows) in [
         ("permutation of 100 kB", across(1, 100_000)),
         ("permutation of 2 MB", across(1, 2_000_000)),
         ("permutation of 20 MB", across(1, 20_000_000)),
         ("8 to 1 of 1 MB", across(8, 1_000_000)),
-        ("web search at 40%", web(400)),
-        ("web search at 80%", web(800)),
+        ("web search at 40%", web(Rate::gbps(320))),
+        ("web search at 80%", web(Rate::gbps(640))),
     ] {
         let (full, hops) = run(&flows, true, threads)?;
         let (bare, fewer) = run(&flows, false, threads)?;

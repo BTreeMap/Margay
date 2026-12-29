@@ -236,14 +236,14 @@ impl Program<Segment> for Rack {
     type Timer = ();
     type Input = Week;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     fn input<X: Asic<Segment, Self>>(&mut self, week: Week, asic: &mut X) {
         self.week = Some(week);
         Rack::wait(week, asic);
     }
 
-    fn packet<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Segment, Self>>(
         &mut self,
         from: u32,
         mut packet: PacketOf<Segment, Self>,

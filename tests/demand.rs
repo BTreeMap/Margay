@@ -19,6 +19,12 @@ const LATENCY: Duration = Duration::from_ns(250);
 const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 /// a packet of 1,000 bytes: 936 of payload
 const PAYLOAD: u64 = 936;
+const OPEN_LOOP: open_loop::Config = open_loop::Config {
+    mss: PAYLOAD as u32,
+    header: 64,
+    class: 1,
+    spray: false,
+};
 const SLOT: Duration = Duration::from_ps(10 * 1_020);
 const DARK: Duration = Duration::from_us(1);
 const PERIOD: Duration = Duration::from_us(2);
@@ -82,7 +88,7 @@ fn run_with(
     let mut plan = Vec::new();
     for at in 0..racks {
         let rack = network.switch(LATENCY);
-        let host = OpenLoop::new(1_000, 64, 1, false);
+        let host = OpenLoop::new(OPEN_LOOP);
         network
             .host(rack, LINK, (&ROOMY, &ROOMY), host, ())
             .unwrap();

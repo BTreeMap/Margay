@@ -13,14 +13,15 @@ use crate::model::Rate;
 use crate::model::program::Signal;
 
 /// of one flow, in bytes
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Window {
     pub cwnd: u64,
     pub ssthresh: u64,
 }
 
 /// an ACK of new data, with no loss recovery and no reduction under way
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct Ack {
     pub now: Time,
     pub mss: u64,
@@ -37,7 +38,8 @@ pub struct Ack {
 }
 
 /// one subflow of an MPTCP flow
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[non_exhaustive]
 pub struct Subflow {
     /// cwnd in bytes, or ssthresh in fast recovery
     pub window: u64,
@@ -46,9 +48,10 @@ pub struct Subflow {
 }
 
 /// where loss recovery stands, in the names of Linux's `tcp_ca_state`
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[non_exhaustive]
 pub enum CaState {
+    #[default]
     Open,
     /// fast recovery
     Recovery,
@@ -57,7 +60,8 @@ pub enum CaState {
 }
 
 /// any ACK, under `Recovery::Rack`: what it says of the path, in bytes
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct Delivery {
     pub now: Time,
     pub mss: u64,
@@ -78,7 +82,8 @@ pub struct Delivery {
 
 /// how fast segments arrived while the last of them was on its way
 /// (draft-ietf-ccwg-bbr, section 4.1)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct RateSample {
     pub rate: Rate,
     /// `Delivery::delivered` when that segment left, and what has arrived since
@@ -92,7 +97,8 @@ pub struct RateSample {
 }
 
 /// a segment taken for lost under `Recovery::Rack`, in bytes
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
 pub struct LostSegment {
     pub now: Time,
     pub bytes: u64,

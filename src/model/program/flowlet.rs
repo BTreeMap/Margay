@@ -68,12 +68,12 @@ impl<H> Program<H> for LetFlow {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type Egress = ();
+    type PortState = ();
 
     const PICKS_NEXT_HOPS: bool = true;
     const FLOWS_BY_ENTROPY: bool = true;
 
-    fn packet<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         let count = asic.next_hops(packet.dst).len() as u64;
         if count < 2 {
             return asic.forward(packet);

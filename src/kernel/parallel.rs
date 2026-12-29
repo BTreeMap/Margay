@@ -227,13 +227,14 @@ impl<N: Node> Parallel<N> {
     /// ```
     /// use margay::kernel::{Duration, Parallel, Time};
     /// use margay::model::presets::ieee_802_3dj_2026::ethernet;
-    /// use margay::model::{Flow, Input, Network, OpenLoop, Queue, cable};
+    /// use margay::model::open_loop::{Config, OpenLoop};
+    /// use margay::model::{Flow, Input, Network, Queue, cable};
     ///
     /// let mut network = Network::new(1);
     /// let switch = network.switch(Duration::from_ns(250));
     /// let queues = [Queue::new(1 << 24)];
     /// let hosts = [(); 3].map(|()| {
-    ///     let nic = OpenLoop::new(4_096, 100, 0, false);
+    ///     let nic = OpenLoop::new(Config { mss: 4_096, header: 64, class: 0, spray: false });
     ///     let link = ethernet(800, cable(2));
     ///     network.host(switch, link, (&queues, &queues), nic, ()).unwrap()
     /// });
