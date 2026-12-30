@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
-    NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff,
-    open_loop,
+    NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Record, RoundRobin, Speed,
+    SwitchId, Xoff, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -85,6 +85,10 @@ fn finish(network: Network<OpenLoop>) -> Ran {
 
 /// host `n` sends flows of class `classes[n]` on one switch with `buffer`
 fn hosts(buffer: Buffer, classes: &[u8]) -> Network<OpenLoop> {
+    hosts_with(&QUEUES, buffer, classes)
+}
+
+fn hosts_with(queues: &[Queue], buffer: Buffer, classes: &[u8]) -> Network<OpenLoop> {
     let mut network = Network::new(1);
     network.buffer(buffer);
     let switch = network.switch(LATENCY);
@@ -93,8 +97,9 @@ fn hosts(buffer: Buffer, classes: &[u8]) -> Network<OpenLoop> {
             class: *class,
             ..OPEN_LOOP
         });
-        let queues = (&QUEUES[..], &QUEUES[..]);
-        network.host(switch, LINK, queues, host, ()).unwrap();
+        network
+            .host(switch, LINK, (queues, queues), host, ())
+            .unwrap();
     }
     network
 }
@@ -285,6 +290,30 @@ fn a_class_without_credits_blocks_no_other() {
     assert_eq!(slot(CreditLimit::PerClass(16 * 40)), 1);
     // class 1 takes the credits of the port, and the other goes at its pace
     assert!(slot(CreditLimit::Port(16 * 40)) >= 9);
+}
+
+/// one update tells of two classes, and what its timer lets through is less than four need: each
+/// has its turn. one host sends to four others, each class to one, and all end together
+#[test]
+fn no_class_waits_for_the_updates_of_others() {
+    let shared = Queue {
+        round_robin: Some(RoundRobin::Packet),
+        ..Queue::new(1 << 40)
+    };
+    for timer in [800, 5_000, 20_000] {
+        let cbfc = Cbfc {
+            cf_min_timer: timer,
+            ..cbfc(0b1_1110, CreditLimit::PerClass(16 * 30))
+        };
+        let mut network = hosts_with(&[shared; 5], with(cbfc, 5), &[0, 1, 2, 3, 4]);
+        for from in 1..5 {
+            start(&mut network, from, 0, 0, 1_000 * PAYLOAD);
+        }
+        let done = finish(network).done;
+        let times = done.iter().map(|(.., time)| time.as_ps());
+        let (first, last) = (times.clone().min().unwrap(), times.max().unwrap());
+        assert!(last - first < 60 * SLOT, "{timer}: {first} to {last}");
+    }
 }
 
 /// with a loss every second packet and credits for one, by hand. a corrupted packet leaves no

@@ -132,6 +132,8 @@ struct LinkCredits {
     corrupted: u64,
     /// when the last CF_Update left
     last: Option<Time>,
+    /// the class after those it told of, which has the next turn
+    turn: u8,
     /// a timer is pending, for each `CreditUpdate`
     pending: [bool; 2],
 }
@@ -162,6 +164,7 @@ impl Credits {
             owed: 0,
             corrupted: 0,
             last: None,
+            turn: 0,
             pending: [false; 2],
         };
         Credits {
@@ -320,12 +323,16 @@ impl Credits {
         if link.pending[CreditUpdate::Freed as usize] {
             return;
         }
-        let news = |vc: &Vc| vc.freed != vc.reported;
-        let mut classes = (0u8..).zip(&*link.vcs).filter(|(_, vc)| news(vc));
-        let Some((one, _)) = classes.next() else {
+        let news = |class: &u8| {
+            let vc = &link.vcs[usize::from(*class)];
+            vc.freed != vc.reported
+        };
+        let turns = (link.turn..link.vcs.len() as u8).chain(0..link.turn);
+        let mut classes = turns.filter(news);
+        let Some(one) = classes.next() else {
             return;
         };
-        let (other, _) = classes.next().unwrap_or((one, &link.vcs[usize::from(one)]));
+        let other = classes.next().unwrap_or(one);
         let speed = port.speed();
         let gap = speed.time(self.cbfc.cf_min_timer.into());
         let spaced = link.last.map_or(now, |last| last + gap);
@@ -339,7 +346,7 @@ impl Credits {
             vc.reported = vc.freed;
             vc.freed
         });
-        link.last = Some(now);
+        (link.last, link.turn) = (Some(now), other + 1);
         if port.takes(now, SET) {
             link.owed += SET;
         }
