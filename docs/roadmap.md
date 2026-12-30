@@ -23,8 +23,8 @@ Items are in order of work, without dates.
 
 ## Performance
 
-1. The target is 2x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric. Today it is 2.1x to 2.7x.
-2. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.6x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
+1. The target is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
+2. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
 3. Runs on more than 2 cores, which we have not measured.
 4. The candidates in [acceleration.md](acceleration.md#open-questions).
 
