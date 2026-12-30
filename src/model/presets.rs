@@ -32,6 +32,7 @@ pub mod low_2000;
 pub mod mathis_1997;
 pub mod mrc_2026;
 pub mod ndp_2017;
+pub mod negotiator_2024;
 pub mod ns2_xpass_f4e38bc;
 pub mod ns3_datacenter_4dd55d8;
 pub mod ns3_load_balance_41a1350;
@@ -67,7 +68,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 45] = [
+pub const ALL: [&Source; 46] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -95,6 +96,7 @@ pub const ALL: [&Source; 45] = [
     &mathis_1997::SOURCE,
     &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,
+    &negotiator_2024::SOURCE,
     &ns_3_49::SOURCE,
     &ns2_xpass_f4e38bc::SOURCE,
     &ns3_datacenter_4dd55d8::SOURCE,

@@ -469,6 +469,10 @@ $ rotornet_2017 cycles=6
 pairs 0-10 0-11 1-5 2-13 4-14 5-12 5-14 6-9 6-14 8-7 11-1 12-15 13-4 13-8 14-7 15-8
 one hop 5.50%
 RotorLB 33.59%
+$ negotiator_2024 ms=1
+FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodput 65.0%, 63.3% of grants accepted, 48025 flows
+$ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
+FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
 184 pauses, 824 packets dropped, 2 timeouts of TCP
 99th percentile in the buffer of a leaf: 1597 kB of RDMA, 314 kB of TCP

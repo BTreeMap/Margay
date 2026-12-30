@@ -50,6 +50,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - pHost, Fastpass and dcPIM: a lost RTS, request, allocation or ACK is not sent again, as in the simulators of their authors. The arbiter of Fastpass takes no time to compute and picks no paths.
 - PIAS: each class has the whole buffer of a port, where the classes would share it.
 - RotorLB: hosts have the clock of the rotor switches and know their schedule, and nothing is sent again.
+- NegotiaToR: a host stands for a ToR with all its servers, so the way from a server to its ToR is not modeled. All ToRs have one clock, failed links are not noticed, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 
 ## Scale

@@ -6,13 +6,12 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [43 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [44 are done](../reproductions/README.md).
 
 ## Reproductions
 
 1. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
-2. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
-3. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
+2. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
 
 ## Models
 

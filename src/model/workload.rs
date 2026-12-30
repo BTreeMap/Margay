@@ -28,6 +28,18 @@ pub enum CdfError {
     Large,
 }
 
+impl std::fmt::Display for CdfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            CdfError::Ends => "a CDF of flow sizes that does not go from 0 to 10,000",
+            CdfError::Order => "a CDF of flow sizes whose points do not rise",
+            CdfError::Large => "a flow size above 2^50 bytes",
+        })
+    }
+}
+
+impl std::error::Error for CdfError {}
+
 impl FlowSizeCdf<'static> {
     /// points read from a published file. a test checks each preset with `new`
     pub(crate) const fn read(points: &'static [(u64, u32)]) -> FlowSizeCdf<'static> {
