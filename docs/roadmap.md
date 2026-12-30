@@ -6,14 +6,13 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [42 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [43 are done](../reproductions/README.md).
 
 ## Reproductions
 
 1. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
-2. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
-3. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
-4. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
+2. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
+3. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
 
 ## Models
 
@@ -43,6 +42,7 @@ Items are in order of work, without dates.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
 - MRC collectives: at 1% loss the all-to-all is up to 4.6x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
 - reTCP: without resizing it gains 27 points at 16 packets, where the testbed gains few. With resizing CUBIC utilizes the circuit up to 18 points more than on the testbed, and Vegas and DCTCP 11 points less.
+- LinkGuardian: its buffers hold up to 42% less than on the testbed.
 - Reverie: under SONiC 18 of 4,128 answers over TCP take more than 2 ms, and 89 in ns-3.
 - pFabric's probe mode: 50 flows of 20 MB to one host lose 2.5% of all bytes, and 6.3% in ns-2.
 - Sizing router buffers: 3% fewer drops than in ns-2 with 100 flows and 64 packets, under the same rules for the window.
