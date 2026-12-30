@@ -12,7 +12,7 @@ The authors' simulator is not public, so we compare with the paper. margay is `e
 | --- | --- | --- | --- | --- |
 | Bolt | 13.7 ms | 12.0 ms | 5,000 | 4,704 |
 | HPCC | 23.1 ms | 24.4 ms | 5,037 | 4,704 |
-| Swift | 23.5 ms | 16.5 ms | 7,017 | 4,946 |
+| Swift | 23.5 ms | 16.9 ms | 7,017 | 4,866 |
 
 The paper gives neither the flow size nor the packet size. We use the 500 kB of its other scenario and packets of 1,500 bytes. The slowdown is the FCT over the time in which the data of one flow alone crosses the network. The last ACK of such a flow comes 5% later. With 4,096 bytes the delay under Bolt is 13.7 ms. For Swift the paper gives parameters of its testbed only, and we use those.
 
@@ -26,12 +26,12 @@ The paper gives neither the flow size nor the packet size. We use the 500 kB of 
 | End | Bolt | time until the link is 95% busy | 1 µs | 8 µs (6 to 13) |
 | End | HPCC | the same | 20 µs | 16 µs (14 to 16) |
 | Reroute | Bolt | the same | 23 µs | 16 µs (14 to 18) |
-| Reroute | Bolt without SM | the same | over 264 µs | 221 µs (215 to 228) |
+| Reroute | Bolt without SM | the same | over 264 µs | 221 µs (214 to 229) |
 
 Within 400 µs of the end of a flow the link is idle for 3 µs under Bolt and for 25 µs under HPCC. As a flow joins the queue reaches 63 kB under Bolt and 101 kB, a BDP, under HPCC. From there it takes 11 µs to drain under Bolt and 17 µs under HPCC.
 
 - The paper says that Bolt drains the queue in under 2 RTTs, faster than a scheme that sees the queue after 1 RTT and then stops for another. We therefore count from the moment the second flow starts, and in margay Bolt takes 1 µs longer than that. It depends on how far the hosts are from the shared link, which the paper does not say: with 0.5 µs in place of our 1 µs (`host_ns=500`) it takes 13 µs.
-- The paper does not say whether senders pace. margay's pace their window over the base RTT. Without pacing packets arrive in trains, a switch has a token for the first of a train only, and after the end of a flow the link takes 73 µs (42 to 97) to fill.
+- The paper does not say whether senders pace. margay's pace their window over the base RTT. Without pacing packets arrive in trains, a switch has a token for the first of a train only, and after the end of a flow the link takes 78 µs (45 to 104) to fill.
 - PRU works through every switch on the path. Where the flow that ends leaves by another port of the second switch, the tokens there come from SM. With SM off PRU has no effect in this scenario.
 
 ## Utilization as flows end
@@ -40,10 +40,10 @@ Within 400 µs of the end of a flow the link is idle for 3 µs under Bolt and fo
 
 | PRU | SM | Paper | margay |
 | --- | --- | --- | --- |
-| off | off | 90.5% | 88.2% (77.0% to 95.7%) |
-| on | off | 97.4% | 91.3% (85.6% to 95.7%) |
-| off | on | 92.4% | 91.2% (85.1% to 95.8%) |
-| on | on | 98.5% | 92.1% (86.6% to 96.1%) |
+| off | off | 90.5% | 88.2% (77.0% to 94.6%) |
+| on | off | 97.4% | 91.2% (85.6% to 95.7%) |
+| off | on | 92.4% | 91.1% (85.1% to 95.3%) |
+| on | on | 98.5% | 92.0% (86.6% to 95.8%) |
 
 Each mechanism helps and both together help most, but they gain 4 points where the paper gains 8. By the paper's algorithm a packet leaves a token for PRU only if it finds less than 1 packet queued. Every flow adds a packet to its window each RTT, which keeps 3 packets queued on average with 5 flows, and more than half of the packets that end the flows of a run leave no token.
 

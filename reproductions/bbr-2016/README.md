@@ -52,7 +52,7 @@ The table shows the last 20 of 60 s for flows that start 1 s apart on a link wit
 | 1 | 0.02 | 1 |
 | 2 | 1.01 | 1.000 |
 | 5 | 1.20 | 1.000 |
-| 10 | 1.43 | 1.000 |
+| 10 | 1.44 | 0.999 |
 
 As in the paper's Figure 6, the flows synchronize their ProbeRTT and converge to equal shares after a few cycles. The queue comes from the max filter: each flow takes the best of 10 rounds, the estimates add up to more than the link rate, and cwnd limits the flows at 2 BDPs.
 
@@ -62,9 +62,9 @@ The table shows the share of a 10 Mb/s link with an RTT of 40 ms that a BBR flow
 
 | Buffer, BDPs | margay | ns-3.49 | ns-3.49, fixed | Model |
 | --- | --- | --- | --- | --- |
-| 2 | 0.44 to 0.45 | 0.62 | 0.51 | 0.78 |
-| 8 | 0.45 to 0.47 | 0.26 | 0.39 | 0.55 |
-| 64 | 0.04 to 0.05 | 0.08 | 0.15 | 0.37 |
+| 2 | 0.45 to 0.47 | 0.62 | 0.51 | 0.78 |
+| 8 | 0.42 to 0.47 | 0.26 | 0.39 | 0.55 |
+| 64 | 0.03 to 0.05 | 0.08 | 0.15 | 0.37 |
 
 BBR gets less than in the model in both simulators. The model takes the minimum RTT to include the queue that CUBIC keeps during ProbeRTT. In the simulators CUBIC backs off within the 10 s that BBR remembers, so the minimum RTT and with it BBR's window are smaller. We did not reproduce the testbed.
 

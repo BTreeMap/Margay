@@ -11,7 +11,7 @@ margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circ
 - A run can be copied at any time. Warm up a network once, then fail a link, add a flow or reconfigure a circuit in each copy.
 - Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state and message its neighbors.
 - Presets hold the parameters of papers, standards, kernels and other simulators, with a note that says where each value was read.
-- [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run, and that a port misses no mark and no drop where it does not look at its queue. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
+- [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
 
 The table lists what margay models.
 
@@ -29,7 +29,7 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 ## Validation
 
-We have reproduced results of [40 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [41 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 
@@ -39,7 +39,7 @@ The first compares margay with the simulators that the papers used or their auth
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 38x to 49x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 134x |
-| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.6% | 37x to 81x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 37x to 81x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.6x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
@@ -123,8 +123,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ```console
 $ cargo run --release --features mimalloc --example dctcp_leaf_spine
-flow to host 4: FCT 16.438 ms
-flow to host 5: FCT 16.450 ms
+flow to host 4: FCT 16.389 ms
+flow to host 5: FCT 16.448 ms
 flow to host 7: FCT 16.667 ms
 flow to host 6: FCT 16.667 ms
 ```

@@ -1,6 +1,6 @@
 # BBR version 3
 
-BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) adds loss to the model of [version 1](../bbr-2016/README.md): if a bandwidth probe loses more than 2% of its packets, the sender bounds its data in flight. We compare margay's version with 2 studies of the authors' Linux kernel on testbeds. The queueing delay matches the numbers that Bless et al. give in their text for 1 and 2 flows, and is 7% to 11% lower for 32 flows. Beside CUBIC, Jain's index is within 0.05 of Zeynali et al. for buffers of up to 4 BDPs and within 0.12 for 8 and 16.
+BBR version 3 ([draft-ietf-ccwg-bbr-07](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/07/)) adds loss to the model of [version 1](../bbr-2016/README.md): if a bandwidth probe loses more than 2% of its packets, the sender bounds its data in flight. We compare margay's version with 2 studies of the authors' Linux kernel on testbeds. The queueing delay matches the numbers that Bless et al. give in their text for 1 and 2 flows, and is 7% to 10% lower for 32 flows. Beside CUBIC, Jain's index is within 0.04 of Zeynali et al. for buffers of up to 4 BDPs and within 0.12 for 8 and 16.
 
 ## Setup
 
@@ -14,10 +14,10 @@ As in both studies the bottleneck has 100 Mb/s and a drop-tail queue. Packets ar
 | --- | --- | --- |
 | 1 of version 1, 50 ms, 8 BDPs | peaks of 0.25 to 0.3 | peaks of 0.26 |
 | 1 of version 3, 50 ms, 8 BDPs | peaks near 1.25³ - 1 = 0.95 | peaks of 0.90 |
-| 2, 50 ms, 0.8 BDP | median above 0.4, up to 0.6% loss | median 0.34 to 0.53, 0.24% to 0.34% loss |
-| 2, 50 ms, 1 BDP | median above 0.5, up to 0.6% loss | median 0.38 to 0.60, 0.22% to 0.29% loss |
-| 2, 50 ms, 2 and 8 BDPs | median above 1.0, at times above 1.5 | median 1.13 to 1.18, 99th percentile 1.49 to 1.51 |
-| 32, 10 ms, 8 BDPs, no offloading | median 3.67 | median 3.28 to 3.40 |
+| 2, 50 ms, 0.8 BDP | median above 0.4, up to 0.6% loss | median 0.37 to 0.53, 0.26% to 0.34% loss |
+| 2, 50 ms, 1 BDP | median above 0.5, up to 0.6% loss | median 0.39 to 0.60, 0.23% to 0.29% loss |
+| 2, 50 ms, 2 and 8 BDPs | median above 1.0, at times above 1.5 | median 1.13 to 1.18, 99th percentile 1.49 to 1.54 |
+| 32, 10 ms, 8 BDPs, no offloading | median 3.67 | median 3.31 to 3.40 |
 
 A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multiplies the data in flight by 1.25. With pacing 1% below the estimate, as in the draft, that is (1.25 × 0.99)³ - 1 = 0.90.
 
@@ -28,12 +28,12 @@ A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multip
 | Buffer, BDPs | Beside CUBIC, paper | margay | Second BBRv3 flow after 15 s, paper | margay |
 | --- | --- | --- | --- | --- |
 | 0.25 | 0.620 | 0.598 to 0.599 | 0.978 | 0.997 to 1.000 |
-| 0.5 | 0.625 | 0.588 | 0.971 | 0.998 |
-| 1 | 0.618 | 0.576 to 0.589 | 0.974 | 0.988 to 0.997 |
-| 2 | 0.945 | 0.927 to 0.954 | 0.975 | 0.993 to 0.999 |
-| 4 | 0.923 | 0.943 to 0.951 | 0.963 | 0.993 to 0.999 |
-| 8 | 0.882 | 0.989 to 1.000 | 0.981 | 0.993 to 0.999 |
-| 16 | 0.829 | 0.941 to 0.942 | 0.922 | 0.993 to 0.999 |
+| 0.5 | 0.625 | 0.585 to 0.588 | 0.971 | 0.998 |
+| 1 | 0.618 | 0.579 to 0.589 | 0.974 | 0.988 to 0.997 |
+| 2 | 0.945 | 0.927 to 0.950 | 0.975 | 0.993 to 0.999 |
+| 4 | 0.923 | 0.940 to 0.951 | 0.963 | 0.993 to 0.999 |
+| 8 | 0.882 | 0.986 to 1.000 | 0.981 | 0.993 to 0.999 |
+| 16 | 0.829 | 0.941 to 0.943 | 0.922 | 0.993 to 0.999 |
 
 With buffers up to 1 BDP BBR gets 86 to 88 Mb/s and CUBIC 7 to 9. At 2 BDPs BBR gets 1.6x to 1.8x the goodput of CUBIC, and at 16 BDPs CUBIC gets 1.7x that of BBR. When 2 BBR flows start together they have an index of 0.995 to 1.000, and 0.984 to 0.999 in the paper.
 

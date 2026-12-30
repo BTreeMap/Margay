@@ -12,15 +12,15 @@ margay is `examples/pfabric_2013.rs` with `paper=phost-2015`, a scheme, and the 
 
 | Workload | Transport | Mean normalized FCT, YAPS | margay | 99th percentile up to 100 kB, YAPS | margay |
 | --- | --- | --- | --- | --- | --- |
-| Web search, 6,371 flows | pFabric | 1.255 | 1.256 | 1.38 | 1.38 |
-| | pHost | 1.428 | 1.431 | 2.68 | 2.73 |
-| | Fastpass | 1.550 | 1.545 | 2.55 | 2.55 |
-| Data mining, 5,684 flows | pFabric | 1.120 | 1.119 | 1.55 | 1.57 |
-| | pHost | 1.131 | 1.135 | 1.57 | 1.57 |
-| | Fastpass | 2.341 | 2.324 | 4.71 | 4.64 |
-| IMC10, 55,207 flows | pFabric | 1.451 | 1.452 | 1.82 | 1.82 |
-| | pHost | 1.491 | 1.492 | 1.87 | 1.90 |
-| | Fastpass | 2.914 | 2.891 | 5.41 | 5.33 |
+| Web search, 6,371 flows | pFabric | 1.255 | 1.257 | 1.38 | 1.41 |
+| | pHost | 1.428 | 1.433 | 2.68 | 2.76 |
+| | Fastpass | 1.550 | 1.546 | 2.55 | 2.53 |
+| Data mining, 5,684 flows | pFabric | 1.120 | 1.117 | 1.55 | 1.54 |
+| | pHost | 1.131 | 1.134 | 1.57 | 1.59 |
+| | Fastpass | 2.341 | 2.326 | 4.71 | 4.64 |
+| IMC10, 55,207 flows | pFabric | 1.451 | 1.451 | 1.82 | 1.83 |
+| | pHost | 1.491 | 1.493 | 1.87 | 1.89 |
+| | Fastpass | 2.914 | 2.890 | 5.41 | 5.35 |
 
 A flow alone in the network takes the same time in both, to the nanosecond. In the 9 runs the median over flows of the FCT in margay over that in YAPS is between 0.997 and 1.001. The rest comes from the order in which switches spray packets, which begins at random.
 

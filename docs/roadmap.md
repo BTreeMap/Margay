@@ -6,16 +6,15 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [40 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [41 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. InfiniFlow, SIGCOMM 2026: flow control by credits, for each class of a link and for all together. Its ns-3 code and its measurements on an FPGA would be the first reference for our CBFC.
-2. EQDS, NSDI 2022, against htsim.
-3. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
-4. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
-5. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
-6. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
+1. EQDS, NSDI 2022, against htsim.
+2. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
+3. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
+4. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
+5. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
 
 ## Models
 
@@ -39,10 +38,11 @@ Items are in order of work, without dates.
 
 - Ultra Ethernet: 4% more retransmissions than uet-htsim in the 15:1 incast.
 - NDP: 1% to 2% fewer retransmissions than htsim in a permutation at 10 Gb/s.
-- CONGA: at 70% load flows up to 100 kB take 4% to 11% longer than in ns-3, with the same rules for load.
+- ABM: at 80% load the median FCT of flows from 1 MB is 5% to 11% shorter than in ns-3, on the same paths too.
+- CONGA: at 70% load flows up to 100 kB take 2% to 11% longer than in ns-3, with the same rules for load.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
-- MRC collectives: at 1% loss the all-to-all is up to 5.5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
-- reTCP: without resizing it gains 25 points at 16 packets, where the testbed gains few. Vegas and DCTCP utilize the circuit 19 and 7 points less than on the testbed.
+- MRC collectives: at 1% loss the all-to-all is up to 4.6x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
+- reTCP: without resizing it gains 24 points at 16 packets, where the testbed gains few. Vegas and DCTCP utilize the circuit 19 and 8 points less than on the testbed.
 - Reverie: under SONiC 18 of 4,128 answers over TCP take more than 2 ms, and 89 in ns-3.
 - pFabric's probe mode: 50 flows of 20 MB to one host lose 2.5% of all bytes, and 6.3% in ns-2.
 - Sizing router buffers: 3% fewer drops than in ns-2 with 100 flows and 64 packets, under the same rules for the window.
