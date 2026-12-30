@@ -31,11 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     .build(&mut network, |_| (Tcp::new(dctcp, Algorithm::RENO), ()))?;
     // every host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
-        let flow = Flow {
-            dst: fabric.hosts[4 + host],
-            id: host as u32,
-            size: 10_000_000,
-        };
+        let flow = Flow::new(fabric.hosts[4 + host], host as u32, 10_000_000);
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 

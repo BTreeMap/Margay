@@ -13,6 +13,7 @@ cargo test --locked
 cargo build --locked --release
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cc -std=c99 -Wall -Wextra -pedantic -Werror example.c target/release/libmargay_c.a -lpthread -ldl -lm -o "$work/example"
+library=${CARGO_TARGET_DIR:-target}/release/libmargay_c.a
+cc -std=c99 -Wall -Wextra -pedantic -Werror example.c "$library" -lpthread -ldl -lm -o "$work/example"
 "$work/example" >"$work/out"
 echo "answer after 22.404 us" | diff - "$work/out"

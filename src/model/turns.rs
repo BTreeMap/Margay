@@ -9,7 +9,9 @@ pub(super) struct Turns {
     /// or in packets
     classes: Box<[(RoundRobin, u32)]>,
     /// whose turn it is, counted from `first`
-    turn: usize,
+    turn: u32,
+    /// all whose deficit may not be 0, one bit each, counted from `first`
+    saved: u32,
 }
 
 impl RoundRobin {
@@ -50,29 +52,42 @@ impl Turns {
             first,
             classes,
             turn: 0,
+            saved: 1,
         })
     }
 
-    /// the class that sends, where `class` is the first that can. `next`: bytes of the packet
-    /// that a class sends next, or `None` if it cannot send now
-    pub(super) fn pick(&mut self, class: usize, next: impl Fn(usize) -> Option<u32>) -> usize {
-        if !(self.first..self.first + self.classes.len()).contains(&class) {
-            return class;
+    /// the class that sends, of those with a bit in `ready`, one at least. `next`: bytes of the
+    /// packet that a class sends next
+    pub(super) fn pick(&mut self, ready: u32, next: impl Fn(usize) -> u32) -> usize {
+        let highest = ready.trailing_zeros() as usize;
+        let count = self.classes.len() as u32;
+        if !(self.first..self.first + self.classes.len()).contains(&highest) {
+            return highest;
         }
+        let ready = ready >> self.first & u32::MAX >> (u32::BITS - count);
+        let twice = u64::from(ready) << count | u64::from(ready);
         loop {
-            let class = self.first + self.turn;
-            let (turn, deficit) = &mut self.classes[self.turn];
-            match next(class).map(|bytes| turn.cost(bytes)) {
-                Some(cost) if cost <= *deficit => {
+            if ready >> self.turn & 1 != 0 {
+                let class = self.first + self.turn as usize;
+                let (turn, deficit) = &mut self.classes[self.turn as usize];
+                let cost = turn.cost(next(class));
+                if cost <= *deficit {
                     *deficit -= cost;
                     return class;
                 }
-                Some(_) => {}
-                // a class without packets saves nothing
-                None => *deficit = 0,
             }
-            self.turn = (self.turn + 1) % self.classes.len();
-            let (turn, deficit) = &mut self.classes[self.turn];
+            // the turn goes to the next that is ready. those on the way save nothing
+            let after = self.turn + 1;
+            let to = after + (twice >> after).trailing_zeros();
+            let way = (1u64 << to) - (1 << self.turn);
+            let mut skipped = self.saved & !ready & (way | way >> count) as u32;
+            self.turn = to % count;
+            self.saved = self.saved & !skipped | 1 << self.turn;
+            while skipped != 0 {
+                self.classes[skipped.trailing_zeros() as usize].1 = 0;
+                skipped &= skipped - 1;
+            }
+            let (turn, deficit) = &mut self.classes[self.turn as usize];
             *deficit = deficit.saturating_add(turn.quantum());
         }
     }
@@ -104,7 +119,7 @@ mod tests {
         let mut next = [(); 4].map(|()| size());
         let mut sent = [0u64; 4];
         for _ in 0..10_000 {
-            let class = turns.pick(1, |class| Some(next[class]));
+            let class = turns.pick(0b1110, |class| next[class]);
             sent[class] += u64::from(next[class]);
             next[class] = size();
             for (a, b) in [(1, 2), (1, 3), (2, 3)] {
@@ -120,9 +135,9 @@ mod tests {
     fn a_class_that_cannot_send_saves_nothing() {
         let mut turns = turns(&[1_000, 1_000]);
         for _ in 0..50 {
-            assert_eq!(turns.pick(1, |class| (class == 1).then_some(1_000)), 1);
+            assert_eq!(turns.pick(0b10, |_| 1_000), 1);
         }
-        let both = [(); 6].map(|()| turns.pick(0, |_| Some(1_000)));
+        let both = [(); 6].map(|()| turns.pick(0b11, |_| 1_000));
         assert_eq!(both, [0, 1, 0, 1, 0, 1]);
     }
 
@@ -140,8 +155,62 @@ mod tests {
         ];
         let mut turns = Turns::new(&queues).expect("all take turns");
         let sizes = [60, 9_000, 1_000];
-        let sent = [(); 8].map(|()| turns.pick(0, |class| Some(sizes[class])));
+        let sent = [(); 8].map(|()| turns.pick(0b111, |class| sizes[class]));
         assert_eq!(sent, [0, 1, 2, 2, 0, 1, 2, 2]);
+    }
+
+    /// a turn that goes from class to class, and adds the quantum of each
+    fn by_steps(turns: &mut Turns, next: impl Fn(usize) -> Option<u32>) -> usize {
+        loop {
+            let class = turns.first + turns.turn as usize;
+            let (turn, deficit) = &mut turns.classes[turns.turn as usize];
+            match next(class).map(|bytes| turn.cost(bytes)) {
+                Some(cost) if cost <= *deficit => {
+                    *deficit -= cost;
+                    return class;
+                }
+                Some(_) => {}
+                None => *deficit = 0,
+            }
+            turns.turn = (turns.turn + 1) % turns.classes.len() as u32;
+            let (turn, deficit) = &mut turns.classes[turns.turn as usize];
+            *deficit = deficit.saturating_add(turn.quantum());
+        }
+    }
+
+    #[test]
+    fn a_turn_that_skips_classes_ends_where_one_by_steps_does() {
+        let mut dice = Random::new(1, 0, 0);
+        for count in [1, 2, 5, 31, 32] {
+            let first = dice.below(33 - count) as usize;
+            let queues: Vec<Queue> = (0..first + count as usize)
+                .map(|class| Queue {
+                    round_robin: (class >= first).then(|| match dice.below(3) {
+                        0 => RoundRobin::Packet,
+                        _ => RoundRobin::Deficit(1 + dice.below(3_000) as u32),
+                    }),
+                    ..Queue::new(1)
+                })
+                .collect();
+            let mut turns = Turns::new(&queues).expect("all but the first take turns");
+            let mut steps = turns.clone();
+            for _ in 0..5_000 {
+                // few or many are ready
+                let few = dice.below(1 << 32) as u32 & dice.below(1 << 32) as u32;
+                let ready = if dice.below(2) == 0 { few } else { !few };
+                let ready =
+                    ready & (u64::from(u32::MAX) >> (32 - first as u32 - count as u32)) as u32;
+                let ready = ready >> first << first;
+                if ready == 0 {
+                    continue;
+                }
+                let bytes = 1 + dice.below(9_000) as u32;
+                let next = |class: usize| bytes / (1 + class as u32) + 1;
+                let class = turns.pick(ready, next);
+                let is_ready = |class: usize| (ready >> class & 1 != 0).then(|| next(class));
+                assert_eq!(class, by_steps(&mut steps, is_ready));
+            }
+        }
     }
 
     #[test]

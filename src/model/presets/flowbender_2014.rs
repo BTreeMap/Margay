@@ -40,9 +40,9 @@ pub const MARKING: Marking = Marking {
 };
 
 /// between two pods, each through a core switch of its own
-pub const ROUTES: u32 = 8;
+pub const PATHS: u32 = 8;
 /// between switches
-pub const LINK: Link = Link::new(Speed::gbps(10), Duration::ZERO);
+pub const FABRIC_LINK: Link = Link::new(Speed::gbps(10), Duration::ZERO);
 /// to a server, with what the server takes for a packet
-pub const SERVER: Link = Link::new(Speed::gbps(10), Duration::from_us(20));
-pub const SWITCH: Duration = Duration::from_us(1);
+pub const HOST_LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(20));
+pub const LATENCY: Duration = Duration::from_us(1);

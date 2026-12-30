@@ -59,11 +59,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     // the way from the sender to the switch loses
     let links = [link, Link { loss: lost, ..link }];
     let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), ())?;
-    let flow = Flow {
-        dst: receiver,
-        id: 0,
-        size: 1 << 50,
-    };
+    let flow = Flow::new(receiver, 0, 1 << 50);
     network.start(Time::ZERO, sender, flow)?;
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);

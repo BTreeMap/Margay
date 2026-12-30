@@ -33,7 +33,7 @@ type Fail = Box<dyn Error>;
 const LINK: Link = Link::new(preset::SPEED, Duration::from_ps(1));
 /// a circuit switch is halfway between two racks
 const FIBER: Link = Link {
-    delay: Duration::from_ps(preset::HOP.as_ps() / 2),
+    delay: Duration::from_ps(preset::DELAY.as_ps() / 2),
     ..LINK
 };
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
@@ -354,11 +354,7 @@ where
         if at > how.until {
             continue;
         }
-        let flow = Flow {
-            dst: HostId(to as u32),
-            id: started.len() as u32,
-            size,
-        };
+        let flow = Flow::new(HostId(to as u32), started.len() as u32, size);
         network.start(at, HostId(from as u32), flow)?;
         started.push((from, to, size, at));
     }

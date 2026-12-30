@@ -24,7 +24,7 @@ use cubic::Ns3Cubic;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::hpcc_2019::WEB_SEARCH;
 use margay::model::presets::reverie_2024::{
-    BASE_RTT, DCQCN, FABRIC, ROCE, TCP, reverie, sonic, unscheduled,
+    BASE_RTT, DCQCN, FABRIC, ROCE, TCP, is_unscheduled, reverie, sonic,
 };
 use margay::model::program::mmu::{self, Mmu, Sharing};
 use margay::model::roce::{self, dcqcn::Dcqcn};
@@ -204,7 +204,7 @@ fn simulate(
             fabric.hosts[flow.to as usize],
         );
         let (id, size) = (id(place, flow), flow.size);
-        network.start(flow.at, from, Flow { dst, id, size })?;
+        network.start(flow.at, from, Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, threads);
@@ -311,9 +311,9 @@ fn main() -> Result<(), Fail> {
         other => return Err(format!("no sharing={other}").into()),
     };
     if sharing == "reverie-ns3" {
-        mmu.unscheduled = |header| match header {
+        mmu.is_unscheduled = |header| match header {
             Either::First(_) => false,
-            Either::Second(Either::First(tcp) | Either::Second(tcp)) => unscheduled(tcp),
+            Either::Second(Either::First(tcp) | Either::Second(tcp)) => is_unscheduled(tcp),
         };
     }
     if let Sharing::Reverie { gamma, .. } = &mut mmu.sharing {

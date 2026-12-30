@@ -27,15 +27,15 @@ struct Side<T> {
     transport: T,
     /// bit `c`: it has sent packets of class `c`
     classes: u32,
-    /// ports it wants `port_idle` of. true: whatever is queued
-    waits: Vec<(u32, bool)>,
+    /// ports it wants `port_idle` of: once one of these classes is empty. none: once all is sent
+    waits: Vec<(u32, Option<u32>)>,
 }
 
 /// the host as one of the transports sees it. `W`: the whole
 struct Below<'a, T: Transport, W: Transport, N> {
     nic: &'a mut N,
     classes: &'a mut u32,
-    waits: &'a mut Vec<(u32, bool)>,
+    waits: &'a mut Vec<(u32, Option<u32>)>,
     wrap: Wrap<T, W>,
 }
 
@@ -105,31 +105,40 @@ impl<T> Side<T> {
         T: Transport,
     {
         let (transport, mut below) = self.parts(wrap, nic);
-        if let Some(place) = below.waits.iter().position(|(at, _)| *at == port)
-            && (below.waits[place].1 || Nic::<T>::queue_length(&below, port) == 0)
-        {
+        let Some(place) = below.waits.iter().position(|(at, _)| *at == port) else {
+            return;
+        };
+        let is_empty = |class: &u8| Nic::<T>::class_queue_length(&below, port, *class) == 0;
+        let comes = match below.waits[place].1 {
+            Some(classes) => each(classes).any(|class| is_empty(&class)),
+            None => Nic::<T>::queue_length(&below, port) == 0,
+        };
+        if comes {
             below.waits.swap_remove(place);
             transport.port_idle(port, &mut below);
         }
     }
 
-    /// asks for `sent`, of the ports where it is to come after the next packet (`next`), or of
-    /// the others: with nothing of the other transport queued it comes once the port is idle,
-    /// as if this one were alone
-    fn ask<W: Transport, N: Nic<W>>(&mut self, next: bool, wrap: Wrap<T, W>, nic: &mut N)
+    /// the classes of which one has to run empty for `sent` at `port` to matter. 0: none does, or
+    /// the port has to be idle. with nothing of the other transport queued it waits for that, as if
+    /// this one were alone
+    fn wants<W: Transport, N: Nic<W>>(&mut self, port: u32, wrap: Wrap<T, W>, nic: &mut N) -> u32
     where
         T: Transport,
     {
-        for place in 0..self.waits.len() {
-            let (port, sent) = self.waits[place];
-            let own = Nic::<T>::queue_length(&self.parts(wrap, nic).1, port);
-            match (sent || nic.queue_length(port) > own, next) {
-                (true, true) => nic.notify_sent(port),
-                (false, false) => nic.notify_idle(port),
-                _ => {}
-            }
+        let all = nic.queue_length(port);
+        let below = self.parts(wrap, nic).1;
+        match below.waits.iter().find(|(at, _)| *at == port) {
+            Some((_, Some(classes))) => *classes,
+            Some((_, None)) if all > Nic::<T>::queue_length(&below, port) => *below.classes,
+            _ => 0,
         }
     }
+}
+
+/// the classes with a bit in `classes`
+fn each(classes: u32) -> impl Iterator<Item = u8> {
+    (0..u32::BITS as u8).filter(move |class| classes >> class & 1 != 0)
 }
 
 impl<A: Transport, B: Transport> Both<A, B> {
@@ -144,11 +153,16 @@ impl<A: Transport, B: Transport> Both<A, B> {
         record: Either::Second,
     };
 
-    /// after each call. where the two ask for one port, the earlier counts
+    /// after each call
     fn ask<N: Nic<Self>>(&mut self, nic: &mut N) {
-        for next in [false, true] {
-            self.first.ask(next, Self::FIRST, nic);
-            self.second.ask(next, Self::SECOND, nic);
+        for place in 0..self.first.waits.len() + self.second.waits.len() {
+            let mut waits = self.first.waits.iter().chain(&self.second.waits);
+            let (port, _) = *waits.nth(place).expect("counted");
+            let first = self.first.wants(port, Self::FIRST, nic);
+            match first | self.second.wants(port, Self::SECOND, nic) {
+                0 => nic.notify_idle(port),
+                classes => nic.notify_empty(port, classes),
+            }
         }
     }
 }
@@ -159,6 +173,7 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     type Record = Either<A::Record, B::Record>;
 
     const SYMMETRIC_ROUTING: bool = A::SYMMETRIC_ROUTING || B::SYMMETRIC_ROUTING;
+    const FLOW_CLASSES: bool = A::FLOW_CLASSES || B::FLOW_CLASSES;
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);
@@ -167,9 +182,11 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
         if (self.is_first)(&flow) {
+            flow.check::<A>();
             let (transport, mut below) = self.first.parts(Self::FIRST, nic);
             transport.start(flow, &mut below);
         } else {
+            flow.check::<B>();
             let (transport, mut below) = self.second.parts(Self::SECOND, nic);
             transport.start(flow, &mut below);
         }
@@ -211,14 +228,6 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
         self.ask(nic);
     }
 
-    fn pause_changed<N: Nic<Self>>(&mut self, port: u32, class: u8, nic: &mut N) {
-        let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-        transport.pause_changed(port, class, &mut below);
-        let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-        transport.pause_changed(port, class, &mut below);
-        self.ask(nic);
-    }
-
     fn link_changed<N: Nic<Self>>(&mut self, port: u32, nic: &mut N) {
         let (transport, mut below) = self.first.parts(Self::FIRST, nic);
         transport.link_changed(port, &mut below);
@@ -229,9 +238,9 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
 }
 
 impl<T: Transport, W: Transport, N: Nic<W>> Below<'_, T, W, N> {
-    fn notify(&mut self, port: u32, sent: bool) {
+    fn notify(&mut self, port: u32, classes: Option<u32>) {
         self.waits.retain(|(at, _)| *at != port);
-        self.waits.push((port, sent));
+        self.waits.push((port, classes));
     }
 }
 
@@ -288,21 +297,13 @@ impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for Below<'_, T, W, N> {
         self.nic.is_up(port)
     }
 
-    fn is_paused(&self, port: u32, class: u8) -> bool {
-        self.nic.is_paused(port, class)
-    }
-
-    fn is_idle(&self, port: u32) -> bool {
-        self.nic.is_idle(port)
-    }
-
     /// idle but for what the other has queued
     fn notify_idle(&mut self, port: u32) {
-        self.notify(port, false);
+        self.notify(port, None);
     }
 
-    fn notify_sent(&mut self, port: u32) {
-        self.notify(port, true);
+    fn notify_empty(&mut self, port: u32, classes: u32) {
+        self.notify(port, Some(classes));
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {

@@ -5,9 +5,10 @@ use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
-use super::inbox::{Inbox, Item, Order, Ties};
+use super::inbox::{Inbox, Item, Order};
 use super::inputs::{Inputs, instant, meant, own_parts};
 use super::node::{At, Node, NodeId, Outbox, OutboxOf};
+use super::ties::Codes;
 use super::time::Time;
 use super::trace::Sink;
 use std::collections::VecDeque;
@@ -27,7 +28,6 @@ pub struct Sequential<N: Node> {
     /// by part: when it has something to do though no message comes
     next: Vec<u64>,
     checksums: Option<Checksums>,
-    seed: u64,
     /// of a visit, for their memory
     items: Vec<Item<N::Message>>,
     order: Order,
@@ -62,7 +62,6 @@ impl<N: Node> Sequential<N> {
         }
         let mut run = Sequential {
             checksums: checksum.then(|| Checksums::new(count)),
-            seed: sealed.seed,
             nodes: sealed.nodes,
             out: Outbox::new(edges, Cells::none(), Some(Queue::new())),
             parts,
@@ -124,27 +123,27 @@ impl<N: Node> Sequential<N> {
             fan_in,
             inputs,
             checksums,
-            seed,
             items,
             order,
             ..
         } = self;
         let node = parts[at].part.node;
-        let ties = Ties::new(*seed, node, fan_in[node.0 as usize]);
         if let Some(queue) = &mut out.queue {
-            queue.take((time, part), ties, items);
+            queue.take((time, part), items);
         }
         // in order, as from one edge
-        let given = (time, items, 1);
+        let given = (time, &mut items[..], 1);
         let input = inputs[at].front().map_or(NEVER, |(time, _)| *time);
         let inputs = &mut inputs[at];
         let (this, times) = (parts[at], (time, time));
-        let order = (ties, order);
+        let order = (Codes::new(fan_in[node.0 as usize]), order);
         let mut inbox = Inbox::new(this.part.number, times, (inputs, input), given, order);
-        let (came, last) = inbox.note((checksums, at), &out.bodies);
-        out.came(last, came);
+        if let Some(checksums) = checksums {
+            inbox.hash(checksums, at, &out.bodies);
+        }
         out.begin(time, this);
         let next = nodes[node.0 as usize].visit(&mut inbox, out).as_ps();
+        out.came(inbox.came());
         if let Some((now, rule)) = out.broken {
             out.records.clear();
             self.stopped = Some(Violation {
@@ -227,7 +226,6 @@ where
             inputs: self.inputs.clone(),
             next: self.next.clone(),
             checksums: self.checksums.clone(),
-            seed: self.seed,
             items: Vec::new(),
             order: Order::default(),
             stopped: self.stopped,

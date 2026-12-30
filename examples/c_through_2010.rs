@@ -11,7 +11,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bbr_2016;
-use margay::model::presets::c_through_2010::{HOST, PACKET, PERIOD, RECONFIGURATION};
+use margay::model::presets::c_through_2010::{HOST_SPEED, PACKET_SPEED, PERIOD, RECONFIGURATION};
 use margay::model::presets::linux_6_18::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
 use margay::model::tcp::{self, Segment, Tcp};
@@ -62,10 +62,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let core = network.switch(Duration::ZERO);
     for at in 0..2 {
         let rack = network.switch(Duration::ZERO);
-        network.host(rack, link(HOST), (&queue, &queue), Tcp::new(tcp, CUBIC), ())?;
-        network.link(controller, rack, link(HOST), &queue)?;
-        let there = network.fiber(rack, ocs, link(HOST), &queue, Duration::ZERO)?;
-        network.link(rack, core, link(PACKET), &queue)?;
+        network.host(
+            rack,
+            link(HOST_SPEED),
+            (&queue, &queue),
+            Tcp::new(tcp, CUBIC),
+            (),
+        )?;
+        network.link(controller, rack, link(HOST_SPEED), &queue)?;
+        let there = network.fiber(rack, ocs, link(HOST_SPEED), &queue, Duration::ZERO)?;
+        network.link(rack, core, link(PACKET_SPEED), &queue)?;
         demand.racks.push(Rack {
             switch: rack,
             control: (1, at),
@@ -74,14 +80,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         network.program_input(Time::ZERO, rack, Start)?;
     }
-    network.management_link(controller, ocs, link(HOST))?;
+    network.management_link(controller, ocs, link(HOST_SPEED))?;
     network.program_input(Time::ZERO, controller, Start)?;
     network.program(DemandAware::new(demand));
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 1 << 40,
-    };
+    let flow = Flow::new(HostId(1), 0, 1 << 40);
     network.start(Time::ZERO, HostId(0), flow)?;
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);

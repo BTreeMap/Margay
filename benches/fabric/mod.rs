@@ -49,11 +49,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Network<OpenLoop> {
         }
     }
     for (from, to) in hosts.iter().zip(hosts.iter().cycle().skip(hosts.len() / 2)) {
-        let message = Flow {
-            dst: *to,
-            id: 0,
-            size: packets * u64::from(PAYLOAD),
-        };
+        let message = Flow::new(*to, 0, packets * u64::from(PAYLOAD));
         network.start(Time::ZERO, *from, message).unwrap();
     }
     network

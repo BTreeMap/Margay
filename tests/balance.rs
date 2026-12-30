@@ -59,11 +59,7 @@ where
     let host = |_| (OpenLoop::new(OPEN_LOOP), ());
     let made = fabric.build(&mut network, host).unwrap();
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: made.hosts[*to as usize],
-            id,
-            size: packets * 900,
-        };
+        let flow = Flow::new(made.hosts[*to as usize], id, packets * 900);
         let from = made.hosts[*from as usize];
         network.start(Time::ZERO + *at, from, flow).unwrap();
     }
@@ -214,11 +210,7 @@ fn a_flow_that_shares_an_entry_still_goes_where_it_should() {
             .unwrap()
     });
     for id in 0..100 {
-        let flow = Flow {
-            dst: hosts[1 + id as usize % 2],
-            id,
-            size: 900,
-        };
+        let flow = Flow::new(hosts[1 + id as usize % 2], id, 900);
         // a pause after every tenth, so there are at least ten picks
         let at = Duration::from_us(u64::from(id) + 200 * u64::from(id / 10));
         network.start(Time::ZERO + at, hosts[0], flow).unwrap();

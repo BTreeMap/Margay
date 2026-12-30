@@ -19,6 +19,6 @@ pub const CONGA: Config = Config {
     age: Duration::from_ms(10),
 };
 /// Tfl: a pause between flowlets
-pub const GAP: Duration = Duration::from_us(500);
+pub const FLOWLET_GAP: Duration = Duration::from_us(500);
 /// entries of the flowlet table
 pub const FLOWLETS: usize = 1 << 16;

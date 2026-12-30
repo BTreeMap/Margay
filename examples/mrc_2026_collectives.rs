@@ -11,7 +11,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::mrc_2026::{self, FABRIC_LINK, NIC_LINK, SWITCH, roce};
+use margay::model::presets::mrc_2026::{self, FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
     Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
@@ -65,12 +65,9 @@ impl Member {
         let t1s = self.t1s.chunks(self.t1s.len() / self.to.len());
         for (dst, t1s) in self.to.iter().zip(t1s) {
             for pair in first..first + self.pairs {
-                host.start(Flow {
-                    dst: *dst,
-                    // the id modulo the number of T1s gives the T1
-                    id: number * T1S + t1s[pair % t1s.len()],
-                    size: self.bytes / self.pairs as u64,
-                });
+                // the id modulo the number of T1s gives the T1
+                let id = number * T1S + t1s[pair % t1s.len()];
+                host.start(Flow::new(*dst, id, self.bytes / self.pairs as u64));
                 number += 1;
             }
         }
@@ -125,9 +122,9 @@ fn fabric(speed: Speed) -> LeafSpine<'static> {
         spines: T1S,
         hosts_per_leaf: HOSTS_PER_T0,
         planes: 1,
-        latency: SWITCH,
-        host_link: link(speed, NIC_LINK),
-        fabric_link: link(speed, FABRIC_LINK),
+        latency: LATENCY,
+        host_link: link(speed, HOST_LINK_DELAY),
+        fabric_link: link(speed, FABRIC_LINK_DELAY),
         switch_queues: &[],
         host_queues: &[],
     }

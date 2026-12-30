@@ -82,8 +82,8 @@ impl Scenario {
         for (leaf, at) in (0..).zip(&leaves) {
             for (spine, above) in (0..).zip(&spines) {
                 let slow = self.slow.contains(&(leaf, spine));
-                let speed = if slow { preset::SLOW } else { SPEED };
-                network.link(*at, *above, link(speed), &preset::QUEUE)?;
+                let speed = if slow { preset::SLOW_SPEED } else { SPEED };
+                network.link(*at, *above, link(speed), &preset::QUEUES)?;
             }
             for _ in 0..self.hosts {
                 let config = tcp::Config {
@@ -91,14 +91,14 @@ impl Scenario {
                     ..preset::TCP
                 };
                 let tcp = Tcp::new(config, preset::RENO);
-                let queues = (&preset::QUEUE[..], &preset::QUEUE[..]);
+                let queues = (&preset::QUEUES[..], &preset::QUEUES[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }
         }
         for (id, [from, to, size, start]) in (0..).zip(&self.flows) {
             let (dst, size) = (hosts[*to as usize], *size);
             let start = Time::ZERO + Duration::from_ns(*start);
-            network.start(start, hosts[*from as usize], Flow { dst, id, size })?;
+            network.start(start, hosts[*from as usize], Flow::new(dst, id, size))?;
         }
         let (inputs, _) = network.build()?;
         let mut run = Parallel::new(inputs, self.threads);

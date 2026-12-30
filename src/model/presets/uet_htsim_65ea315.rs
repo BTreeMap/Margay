@@ -19,7 +19,7 @@ pub const HEADER: u32 = 64;
 /// entropy values of a flow
 pub const EVS: u16 = 64;
 /// propagation delay of a link
-pub const HOP: Duration = Duration::from_us(1);
+pub const DELAY: Duration = Duration::from_us(1);
 
 /// fast increase counts an ACK whose delay is below this
 pub const FAST_INCREASE_BELOW: Duration = Duration::from_us(1);

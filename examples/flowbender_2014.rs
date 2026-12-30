@@ -9,7 +9,9 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::flowbender_2014::{LINK, MARKING, ROUTES, SERVER, SWITCH, TCP};
+use margay::model::presets::flowbender_2014::{
+    FABRIC_LINK, HOST_LINK, LATENCY, MARKING, PATHS, TCP,
+};
 use margay::model::tcp::{Algorithm, Config, Record as Told, Recovery, Tcp};
 use margay::model::{Flow, HostId, Network, Queue, Record, SwitchId};
 use options::Options;
@@ -28,15 +30,15 @@ fn rack(
     let queue = Queue::new(1 << 30);
     let marking = Some(MARKING);
     let (marks, own) = ([Queue { marking, ..queue }], [queue]);
-    let tor = network.switch(SWITCH);
+    let tor = network.switch(LATENCY);
     for core in cores {
-        let aggregation = network.switch(SWITCH);
-        network.link(tor, aggregation, LINK, &marks)?;
-        network.link(aggregation, *core, LINK, &marks)?;
+        let aggregation = network.switch(LATENCY);
+        network.link(tor, aggregation, FABRIC_LINK, &marks)?;
+        network.link(aggregation, *core, FABRIC_LINK, &marks)?;
     }
     let host = |_| {
         let tcp = Tcp::new(config, Algorithm::RENO);
-        network.host(tor, SERVER, (&marks, &own), tcp, ())
+        network.host(tor, HOST_LINK, (&marks, &own), tcp, ())
     };
     Ok((0..SERVERS).map(host).collect::<Result<_, _>>()?)
 }
@@ -80,13 +82,13 @@ fn main() -> Result<(), Fail> {
     let mut runs: Vec<Vec<f64>> = Vec::new();
     for seed in first..first + options.number("runs", 10)? {
         let mut network = Network::new(seed);
-        let cores: Vec<_> = (0..ROUTES).map(|_| network.switch(SWITCH)).collect();
+        let cores: Vec<_> = (0..PATHS).map(|_| network.switch(LATENCY)).collect();
         let senders = rack(&mut network, &cores, config)?;
         let receivers = rack(&mut network, &cores, config)?;
         for id in 0..count {
             let at = id as usize % SERVERS;
             let dst = receivers[at];
-            network.start(Time::ZERO, senders[at], Flow { dst, id, size })?;
+            network.start(Time::ZERO, senders[at], Flow::new(dst, id, size))?;
         }
         let (inputs, _) = network.build()?;
         let mut trace = Vec::new();

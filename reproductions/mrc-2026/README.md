@@ -32,17 +32,17 @@ In Figure 16 of the paper, 64 hosts with 4 ports of 100 Gb/s run a ring all-redu
 | Message size | No loss, paper | margay | 0.1% loss, paper | margay | 1% loss, paper | margay |
 | --- | --- | --- | --- | --- | --- | --- |
 | 4 MB | 43 | 34 | 12 | 16 | 6 | 6 |
-| 16 MB | 104 | 106 | 31 | 33 | 17 | 13 |
-| 64 MB | 183 | 228 | 81 | 72 | 45 | 40 |
-| 256 MB | 272 | 325 | 131 | 156 | 75 | 71 |
-| 1 GB | 378 | 365 | 220 | 281 | 106 | 109 |
-| 4 GB | 381 | 377 | 339 | 349 | 146 | 159 |
+| 16 MB | 104 | 106 | 31 | 34 | 17 | 14 |
+| 64 MB | 183 | 228 | 81 | 71 | 45 | 40 |
+| 256 MB | 272 | 325 | 131 | 156 | 75 | 77 |
+| 1 GB | 378 | 365 | 220 | 281 | 106 | 110 |
+| 4 GB | 381 | 377 | 339 | 349 | 146 | 158 |
 
-The paper leaves 3 timers open: the RTO, the reordering window and the probe interval of retired paths. We fitted them to the points with loss up to 1 GB, which gives 144 µs, 72 µs and 1.73 ms. One set of values explains both loss rates within 32%. The 4 GB row was not part of the fit, so it is a prediction: 1%, 3% and 9% off. The fit does not pin down the reordering window: any value from 22 to 144 µs gives a typical error of 16% to 20% up to 256 MB.
+The paper leaves 3 timers open: the RTO, the reordering window and the probe interval of retired paths. We fitted them to the points with loss up to 1 GB, which gives 144 µs, 72 µs and 1.73 ms. One set of values explains both loss rates within 32%. The 4 GB row was not part of the fit, so it is a prediction: 1%, 3% and 8% off. The fit does not pin down the reordering window: any value from 22 to 144 µs gives a typical error of 16% to 20% up to 256 MB.
 
-At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has 196 to 256 of its 256 paths retired, against about 40 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 239 Gb/s.
+At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has about 222 of its 256 paths retired, against about 40 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 241 Gb/s.
 
-The paper does not describe the software that runs its ring. margay's ring waits for the ACK of each chunk before it sends the next one (`window=1`). NCCL sends data on as soon as it has arrived. A connection has 8 buffers, and a chunk of an all-reduce [takes 4 of them](https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/coll_sizes.h#L17), so 2 chunks can be on their way. With `window=2` and the same timers margay is within 2% of the paper at 1 GB and 4 GB without loss, and 28% to 52% above it for shorter messages, where the time that a GPU takes to reduce a chunk would count. margay leaves that at 0. With loss it is between 8% below and 65% above the paper.
+The paper does not describe the software that runs its ring. margay's ring waits for the ACK of each chunk before it sends the next one (`window=1`). NCCL sends data on as soon as it has arrived. A connection has 8 buffers, and a chunk of an all-reduce [takes 4 of them](https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/coll_sizes.h#L17), so 2 chunks can be on their way. With `window=2` and the same timers margay is within 2% of the paper at 1 GB and 4 GB without loss, and 28% to 52% above it for shorter messages, where the time that a GPU takes to reduce a chunk would count. margay leaves that at 0. With loss it is between 1% below and 67% above the paper.
 
 ## Beside RoCEv2
 
@@ -54,7 +54,7 @@ In the first experiment the hosts of 2 racks each send to a host in the other 2 
 | --- | --- | --- |
 | 1 QP, PFC alone or with DCQCN | line rate for some, 50% or 33% for others, different in each run | of 80 transfers, 23 at line rate, 34 at 50%, 15 at 33% and 8 at 25%. With DCQCN the same, each within 13% of its share |
 | 8 QPs, PFC alone | only marginally better: a paused NIC slows all its QPs | 130 to 389, mean 309, up from a mean of 228 with 1 QP |
-| 8 QPs, DCQCN | avoids this | 323 to 389, mean 382 |
+| 8 QPs, DCQCN | avoids this | 334 to 389, mean 383 |
 | MRC, 1 QP | 390 for all | 385 for all |
 
 In the second, 7 hosts send to one, and an eighth host sends to a neighbor of the receiver over links that are not congested.
@@ -63,43 +63,43 @@ In the second, 7 hosts send to one, and an eighth host sends to a neighbor of th
 | --- | --- | --- |
 | 1 QP, PFC alone | 30 to 100 | 26 to 129, median 43 |
 | 8 QPs, PFC alone | not in the text | 39 to 350, median 74 |
-| 1 QP, DCQCN | about 25% below line rate | 197 to 344, mean 276, 29% below |
-| 8 QPs, DCQCN | smaller loss on average, with seconds at 100 | 389 after the first 40 ms. Between 5 and 10 ms 13 to 56 for 9 of 10 seeds, and 332 for one |
+| 1 QP, DCQCN | about 25% below line rate | 199 to 344, mean 276, 29% below |
+| 8 QPs, DCQCN | smaller loss on average, with seconds at 100 | 389 after the first 40 ms. Between 5 and 10 ms 23 to 75 for 9 of 10 seeds, and 389 for one |
 | MRC, 1 QP | no loss | 385, no loss |
 
 The result differs with 8 QPs and DCQCN. In margay the 56 QPs of the incast converge to their fair share, and after that no port sends a pause. On the testbed DCQCN never keeps the queue short enough to avoid PFC, and the authors call its tuning very hard.
 
 ## Collectives over RoCEv2
 
-Figures 16 and 17 of the paper run the ring all-reduce and an all-to-all of the same 64 hosts over RoCEv2 as well, on one plane of 400 Gb/s with ECMP, PFC and DCQCN. `examples/mrc_2026_collectives.rs` does the same with 64 T1 switches and go-back-N. The messages of a transfer take the queue pairs (QPs) of a connection in turn, which is the [default](https://rocm.docs.amd.com/projects/rccl/en/latest/userguide/source/env.html) of the collective library. The paper gives neither the size of a message nor the RTO. We use 1 MB, since the paper's curves for 1 and 16 QPs are the same for transfers up to that size, and an RTO of 7 ms, which fits the 8 points with 1 QP, loss and up to 256 MB with a typical error of 28%. Everything else is a prediction.
+Figures 16 and 17 of the paper run the ring all-reduce and an all-to-all of the same 64 hosts over RoCEv2 as well, on one plane of 400 Gb/s with ECMP, PFC and DCQCN. `examples/mrc_2026_collectives.rs` does the same with 64 T1 switches and go-back-N. The messages of a transfer take the queue pairs (QPs) of a connection in turn, which is the [default](https://rocm.docs.amd.com/projects/rccl/en/latest/userguide/source/env.html) of the collective library. The paper gives neither the size of a message nor the RTO. We use 1 MB, since the paper's curves for 1 and 16 QPs are the same for transfers up to that size, and an RTO of 7 ms, which fits the 8 points with 1 QP, loss and up to 256 MB with a typical error of 24%. Everything else is a prediction.
 
 The table shows the throughput of the ring in Gb/s, the mean over 3 to 10 ECMP hash seeds.
 
 | QPs, loss | 4 MB, paper | margay | 16 MB, paper | margay | 64 MB, paper | margay | 256 MB, paper | margay | 1 GB, paper | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1, none | 42 | 35 | 102 | 92 | 178 | 132 | 158 | 146 | 200 | 139 |
-| 16, none | 42 | 36 | 96 | 107 | 179 | 199 | 269 | 314 | 301 | 366 |
-| 1, 0.1% | 2.6 | 1.6 | 6.7 | 6 | 20 | 20 | 34 | 54 | 84 | 85 |
-| 16, 0.1% | 1.8 | 2.1 | 4.9 | 8 | 13 | 19 | 20 | 38 | 48 | 66 |
+| 1, none | 42 | 35 | 102 | 94 | 178 | 133 | 158 | 146 | 200 | 138 |
+| 16, none | 42 | 36 | 96 | 107 | 179 | 198 | 269 | 313 | 301 | 366 |
+| 1, 0.1% | 2.6 | 1.8 | 6.7 | 6 | 20 | 21 | 34 | 52 | 84 | 84 |
+| 16, 0.1% | 1.8 | 1.7 | 4.9 | 7 | 13 | 23 | 20 | 39 | 48 | 64 |
 | 1, 1% | 0.4 | 0.4 | 1.2 | 1.4 | 3.0 | 3.4 | 5.1 | 7 | 12 | 10 |
-| 16, 1% | 0.4 | 0.4 | 1.0 | 1.5 | 2.0 | 3.4 | 3.7 | 7 | 7.5 | 16 |
+| 16, 1% | 0.4 | 0.4 | 1.0 | 1.3 | 2.0 | 3.4 | 3.7 | 7 | 7.5 | 16 |
 
-As in the paper, 1 QP gets about half of the line rate at best, because some T0-T1 link nearly always has 2 or more of the 16 flows of a rack, and the ring is as fast as its slowest flow. With 16 QPs large transfers avoid that, and small ones do not, since a single message has a single path. At 0.1% loss the ring of 4 MB is 10x slower over RoCEv2 than over MRC, and 5x in the paper, because only the RTO finds the loss of a transfer's last packet.
+As in the paper, 1 QP gets about half of the line rate at best, because some T0-T1 link nearly always has 2 or more of the 16 flows of a rack, and the ring is as fast as its slowest flow. With 16 QPs large transfers avoid that, and small ones do not, since a single message has a single path. At 0.1% loss the ring of 4 MB is 9x slower over RoCEv2 than over MRC, and 5x in the paper, because only the RTO finds the loss of a transfer's last packet.
 
 In the all-to-all every host sends to all others at once. The table shows throughput in Gb/s with 1 QP per connection. With 16 QPs RoCEv2 does no better, in the paper and in margay.
 
 | Transport, loss | 4 MB, paper | margay | 64 MB, paper | margay | 1 GB, paper | margay |
 | --- | --- | --- | --- | --- | --- | --- |
 | RoCEv2, none | 214 | 329 | 331 | 376 | 328 | 379 |
-| RoCEv2, 0.1% | 12 | 4.6 | 66 | 53 | 239 | 288 |
-| RoCEv2, 1% | 1.9 | 3.8 | 13 | 34 | 44 | 241 |
-| MRC, none | 225 | 129 | 387 | 342 | 362 | 377 |
-| MRC, 0.1% | 83 | 112 | 245 | 330 | 300 | 375 |
-| MRC, 1% | 57 | 79 | 176 | 289 | 213 | 368 |
+| RoCEv2, 0.1% | 12 | 4.6 | 66 | 63 | 239 | 288 |
+| RoCEv2, 1% | 1.9 | 3.1 | 13 | 34 | 44 | 202 |
+| MRC, none | 225 | 182 | 387 | 341 | 362 | 377 |
+| MRC, 0.1% | 83 | 121 | 245 | 334 | 300 | 374 |
+| MRC, 1% | 57 | 70 | 176 | 300 | 213 | 366 |
 
-With loss MRC is far ahead for short messages, and at 0.1% both lose little for long ones, as in the paper. At 1% margay is up to 5.5x too fast for RoCEv2 and 1.7x for MRC. This is not traced.
+With loss MRC is far ahead for short messages, and at 0.1% both lose little for long ones, as in the paper. At 1% margay is up to 4.6x too fast for RoCEv2 and 1.7x for MRC. This is not traced.
 
-Without loss the 4 MB take 0.12 ms over MRC if no transfer has a timeout. With all 3 seeds at least 1 of the 4,032 has one, and the 4 MB take 0.26 ms. A transfer is 16 packets here, and a host sends 63 of them at a time. When a packet is trimmed, the NACK sets the window of its sender to what arrived in the last RTT, which can be less than it has in flight. It then waits for an ACK, and the receiver holds the ACK back until 16 KiB have arrived. Ultra Ethernet 1.1 leaves this case to the RTO, and to probes whose timing it does not give. The paper does not mention it.
+Without loss the 4 MB take 0.12 ms over MRC if no transfer has a timeout. With 2 of 3 seeds at least 1 of the 4,032 has one, and the 4 MB take 0.25 ms. A transfer is 16 packets here, and a host sends 63 of them at a time. When a packet is trimmed, the NACK sets the window of its sender to what arrived in the last RTT, which can be less than it has in flight. It then waits for an ACK, and the receiver holds the ACK back until 16 KiB have arrived. Ultra Ethernet 1.1 leaves this case to the RTO, and to probes whose timing it does not give. The paper does not mention it.
 
 ## Which packets a SACK covers
 

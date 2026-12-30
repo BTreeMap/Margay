@@ -32,7 +32,7 @@ const CONFIG: Config = Config {
     resume_extra: Duration::from_us(16),
     resume_default: Duration::from_us(200),
     control_class: 0,
-    control_bytes: 64,
+    control_size: 64,
 };
 
 /// when a flow starts, which host of the first leaf sends it to which of the second, and its
@@ -95,7 +95,7 @@ where
     for (id, (start, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (receivers[*to], packets * 900);
         let start = Time::ZERO + *start;
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(start, senders[*from], flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

@@ -6,14 +6,14 @@ use super::buffer::{SENT, Shared};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
 use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet, SwitchId};
-use super::port::{Admission, NO_PACKET, Outage, Port, Room, note};
+use super::port::{Admission, Outage, Port, Room};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
 use super::routes::Routes;
 use super::uplinks::{Ports, has};
 use super::{Input, Loss, NO_PORT, Record, Wire};
 use crate::kernel::{
-    Delivery, Duration, Effects, Group, InEdge, Inbox, Onward, OutEdge, Outbox, Slot, Sort, Store,
+    Delivery, Duration, Effects, Group, InEdge, InOrder, Inbox, OutEdge, Outbox, Slot, Sort, Store,
     Time, Timers,
 };
 use std::cmp::Reverse;
@@ -80,7 +80,6 @@ struct Chassis<H, S: Program<H>> {
     here: Vec<u32>,
     /// kept for their memory
     room: Room,
-    onward: Vec<Onward>,
     buffer: Option<Box<Shared>>,
     credits: Option<Box<Credits>>,
     /// per port: the program asked for `port_idle`
@@ -140,16 +139,20 @@ impl<H, S: Program<H>, R, A> Out<H, S> for Bus<'_, H, S, R, A> {
 }
 
 impl<H, S: Program<H>, R, A> Wire for Bus<'_, H, S, R, A> {
-    const TIMERS: bool = false;
-
     #[inline(always)]
-    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
+    fn send(
+        &mut self,
+        times: (Time, Duration),
+        edge: OutEdge,
+        frame: &Frame,
+        headers: Option<Slot>,
+    ) {
         self.effects.outbox().send(times, edge, frame, headers);
     }
 
     #[inline(always)]
-    fn wake(&mut self, (_, time): (Time, Time), port: u32) {
-        self.dues.set(time, port);
+    fn due(&mut self, at: Time, port: u32) {
+        self.dues.set(at, port);
     }
 
     fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {
@@ -243,7 +246,6 @@ impl<H, S: Program<H>> Switch<H, S> {
             egress,
             here: (0..ports.len() as u32).collect(),
             room: Room::default(),
-            onward: Vec::new(),
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
             paused: Vec::new(),
@@ -349,21 +351,29 @@ impl<H, S: Program<H>> Switch<H, S> {
         let (routes, turns) = (&chassis.routes, &mut chassis.turns);
         // a packet that goes no further is of no port, and what is no packet is about the port
         // it comes in at
-        inbox.divide(ports + 1, |from, frame| {
-            let Frame::Packet(packet) = frame else {
-                let (group, note) = (from.0, NO_PACKET);
-                return Sort { group, note };
+        inbox.divide(ports as usize + 1, |from, frame| {
+            let (nowhere, no_packet) = ((ports, 0, 0), (from.edge().0, NO_PACKET, 0));
+            let (group, kind, size) = match frame {
+                Frame::Packet(packet) => match packet.goes_on() {
+                    true => {
+                        let (ends, entropy) = ((packet.src(), packet.dst()), packet.entropy());
+                        let port =
+                            routes.after(ends, entropy, || &mut turns[from.edge().0 as usize]);
+                        match port {
+                            Some(port) if port < ports => {
+                                (port, packet.class().into(), packet.bytes())
+                            }
+                            _ => {
+                                packet.stays();
+                                nowhere
+                            }
+                        }
+                    }
+                    false => nowhere,
+                },
+                Frame::Control(_) => no_packet,
             };
-            let mut group = ports;
-            if packet.goes_on() {
-                let ends = (packet.src(), packet.dst());
-                match routes.after(ends, packet.entropy(), &mut turns[from.0 as usize]) {
-                    Some(port) if port < ports => group = port,
-                    _ => packet.stays(),
-                }
-            }
-            let note = note(packet);
-            Sort { group, note }
+            Sort { group, kind, size }
         });
         dues.others.copy_from_slice(&dues.waiting);
         if inbox.count() >= chassis.ports.len() {
@@ -377,7 +387,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             }
             let (word, bit) = (port as usize / 64, 1 << (port % 64));
             if beyond.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
-                for mut delivery in arrivals.iter() {
+                for mut delivery in arrivals.in_order().iter() {
                     if let Frame::Packet(packet) = &mut delivery.message {
                         packet.stays();
                     }
@@ -580,50 +590,34 @@ impl Dues {
     }
 }
 
+/// `Sort::kind` of what is no packet. those of packets are their classes
+const NO_PACKET: u32 = 63;
+
 /// for fewer packets `Port::sweep` takes longer than one call for each
 const MANY: usize = 4;
 
 /// a port that is served on its own. `SHARED`: it counts what it holds in a buffer
 struct Alone<'a, const SHARED: bool, H, S: Program<H>, R, A> {
     at: &'a mut Port,
-    onward: &'a mut Vec<Onward>,
     lane: Lane<'a, SHARED, H, S, R, A>,
 }
 
 impl<const SHARED: bool, H, S: Program<H>, R, A> Alone<'_, SHARED, H, S, R, A> {
     /// all that the port does in a visit. returns when it is due after that
     #[inline(never)]
-    fn visit(mut self, arrivals: &mut Group<Frame>, until: Time, room: &mut Room) -> Time {
+    fn visit(mut self, arrivals: &mut InOrder<Frame>, until: Time, room: &mut Room) -> Time {
         let are_many = arrivals.len() >= MANY && self.at.is_plain();
-        if are_many
-            && !SHARED
-            && !S::STAGES.has_egress()
-            && self.at.calm(arrivals, until, self.onward)
-        {
-            let edge = OutEdge(self.lane.port);
-            self.lane.out.send_on(edge, arrivals, self.onward);
-            return self.at.due();
-        }
         let before = self.lane.most;
         let mut next = 0;
         loop {
             if are_many {
                 next = (self.at).sweep(arrivals, next, until, room, &mut self.lane);
             }
-            let Some((time, place)) = arrivals.get(next) else {
+            let Some(delivery) = arrivals.delivery(next) else {
                 break;
             };
-            let (from, rank) = (arrivals.from(place), arrivals.rank(next).into());
-            let (message, body) = arrivals.message(place);
-            let message = *message;
-            self.catch_up(time.as_ps());
-            let delivery = Delivery {
-                time,
-                from,
-                body,
-                message,
-            };
-            self.receive(&delivery, rank);
+            self.catch_up(delivery.time.as_ps());
+            self.receive(&delivery, arrivals.rank(next).into());
             next += 1;
         }
         self.catch_up(until.as_ps().saturating_add(1));
@@ -706,18 +700,19 @@ struct Lane<'a, const SHARED: bool, H, S: Program<H>, R, A> {
 }
 
 impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for Lane<'_, SHARED, H, S, R, A> {
-    const TIMERS: bool = false;
     const EGRESS: bool = S::STAGES.has_egress();
     const SHARES: bool = SHARED;
 
     #[inline(always)]
-    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
+    fn send(
+        &mut self,
+        times: (Time, Duration),
+        edge: OutEdge,
+        frame: &Frame,
+        headers: Option<Slot>,
+    ) {
         self.out.send(times, edge, frame, headers);
     }
-
-    /// `Port::due` says it
-    #[inline(always)]
-    fn wake(&mut self, _: (Time, Time), _: u32) {}
 
     fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
         unreachable!("ports with credits share a buffer");
@@ -934,6 +929,10 @@ impl<H, S: Program<H>> Chassis<H, S> {
         if arrivals.is_empty() && at.due() > until {
             return at.due();
         }
+        let is_plain = !SHARED && !S::STAGES.has_egress() && at.is_plain();
+        if is_plain && arrivals.len() > 1 && at.calm(arrivals, until, out) {
+            return at.due();
+        }
         let alone = Alone::<SHARED, H, S, R, A> {
             lane: Lane {
                 port,
@@ -943,9 +942,8 @@ impl<H, S: Program<H>> Chassis<H, S> {
                 out,
             },
             at,
-            onward: &mut self.onward,
         };
-        alone.visit(arrivals, until, &mut self.room)
+        alone.visit(&mut arrivals.in_order(), until, &mut self.room)
     }
 
     /// reads something of all that the ports are going to need. in a large network that is out of
@@ -960,7 +958,7 @@ impl<H, S: Program<H>> Chassis<H, S> {
 
     /// packets that no port gets: without a route, or with a TTL that is used up
     fn drop_astray<R, A>(&mut self, arrivals: &mut Group<Frame>, out: &mut OutboxOf<H, S, R, A>) {
-        for delivery in arrivals.iter() {
+        for delivery in arrivals.in_order().iter() {
             if let Some(headers) = delivery.body {
                 out.bodies.take(headers);
             }
@@ -1001,16 +999,18 @@ impl<H, S: Program<H>> Chassis<H, S> {
         }
         let mut turn = self.turns[delivery.from.0 as usize];
         let ends = (packet.src(), packet.dst());
-        let toward = self.routes.after(ends, packet.entropy(), &mut turn);
+        let toward = self.routes.after(ends, packet.entropy(), || &mut turn);
         toward.is_some_and(|port| (port as usize) < self.ports.len() && has(ports, port))
     }
 
     /// the port a packet that came in at port `from` leaves at
     #[inline(always)]
     fn route(&mut self, from: u32, ends: (Address, Address), entropy: &mut u32) -> Option<u32> {
-        let own = self.turns.len() - 1;
-        let turn = &mut self.turns[(from as usize).min(own)];
-        let toward = self.routes.after(ends, entropy, turn);
+        let turns = &mut self.turns;
+        let toward = self.routes.after(ends, entropy, || {
+            let own = turns.len() - 1;
+            &mut turns[(from as usize).min(own)]
+        });
         toward.filter(|port| (*port as usize) < self.ports.len())
     }
 
@@ -1247,16 +1247,20 @@ impl<H, S: Program<H>> Chassis<H, S> {
 }
 
 impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
-    const TIMERS: bool = O::TIMERS;
-
     #[inline(always)]
-    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
+    fn send(
+        &mut self,
+        times: (Time, Duration),
+        edge: OutEdge,
+        frame: &Frame,
+        headers: Option<Slot>,
+    ) {
         self.out.send(times, edge, frame, headers);
     }
 
     #[inline(always)]
-    fn wake(&mut self, times: (Time, Time), port: u32) {
-        self.out.wake(times, port);
+    fn due(&mut self, at: Time, port: u32) {
+        self.out.due(at, port);
     }
 
     fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {

@@ -1,12 +1,12 @@
 //! what a model implements, and all a node can do
 
-use super::bounds::END;
-use super::cells::{Cells, Queue};
+use super::bounds::{END, is_from};
+use super::cells::{Cells, Near, Queue};
 use super::edges::Edges;
 use super::error::Rule;
 use super::inbox::{Delivery, Inbox, Item};
 use super::store::{Slot, Store};
-use super::time::Time;
+use super::time::{Duration, Time};
 use std::hash::Hash;
 
 /// in the order nodes were added
@@ -68,7 +68,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Body, <N as Nod
 /// node does after it has no effect
 pub struct Outbox<M, B, R> {
     pub bodies: Store<B>,
-    /// no message that leaves before this is one of the visit. `u64::MAX` once a rule is broken
+    /// no message that leaves before this is one of the visit. `OVER` once a rule is broken
     pub(super) from: u64,
     pub(super) edges: Edges,
     /// what is to come, of `Parallel`, and of `Sequential`
@@ -98,6 +98,9 @@ pub(super) struct At {
 
 /// with its time, its part, and its lane there
 pub(super) type Entry<R> = (u64, Part, u32, R);
+
+/// `Outbox::from` when nothing counts any more
+const OVER: u64 = END - 1;
 
 impl<M: Copy, B, R> Outbox<M, B, R> {
     pub(super) fn new(
@@ -131,50 +134,48 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         (self.from, self.began, self.at) = (from, from, at);
     }
 
-    /// `message` leaves at `now`, a time of this visit, and arrives at `arrival`: no sooner than
-    /// the edge's minimum allows, and no earlier than the last over this edge
+    /// `message` leaves at `now`, a time of this visit, and arrives after `delay`: that is the
+    /// edge's minimum or more, and no earlier than the last over this edge
     #[inline(always)]
     pub fn send(
         &mut self,
-        (now, arrival): (Time, Time),
+        (now, delay): (Time, Duration),
         edge: OutEdge,
         message: &M,
         body: Option<Slot>,
     ) {
-        let times = (now.as_ps(), arrival.as_ps());
+        let times = (now.as_ps(), delay.as_ps());
         if self.allows(times.0)
             && let Some(edge) = self.edges.again(&self.at, edge, times)
-            && let Some(list) = self.cells.list(edge.slot)
+            && let Some(next) = self.cells.next(edge.slot)
         {
-            // made where it stays, and not copied there
-            let delivery = Delivery {
-                time: arrival,
-                from: InEdge(edge.to.rank),
+            *next = Item {
+                time: edge.last as u32,
+                code: edge.code,
                 body,
                 message: *message,
             };
-            list.push(Item::new(edge.base, &delivery));
             return;
         }
-        self.send_first((now, arrival), edge, message, body);
+        self.send_first((now, delay), edge, message, body);
     }
 
     /// whether what the node does at `now` counts
     #[inline(always)]
     pub(super) fn allows(&self, now: u64) -> bool {
-        now >= self.from
+        is_from(self.from, now)
     }
 
     /// a message that does not go where the last one over its edge went, or not at all
     #[inline(never)]
     pub(super) fn send_first(
         &mut self,
-        (now, arrival): (Time, Time),
+        (now, delay): (Time, Duration),
         edge: OutEdge,
         message: &M,
         body: Option<Slot>,
     ) {
-        let times = (now.as_ps(), arrival.as_ps());
+        let times = (now.as_ps(), delay.as_ps());
         if !self.allows(times.0) {
             return self.refuse(times, edge);
         }
@@ -182,23 +183,27 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             Ok(edge) => edge,
             Err(rule) => return self.breaks(times.0, rule),
         };
-        let to = edge.to;
-        let item = Delivery {
-            time: arrival,
-            from: InEdge(to.rank),
+        let (to, time, code) = (edge.to, edge.last, edge.code);
+        let item = || Item {
+            time: time as u32,
+            code,
             body,
             message: *message,
         };
-        if let Some(queue) = &mut self.queue {
-            return queue.push(to.place, item);
-        }
-        match self.cells.near(to.place, times.1) {
-            Some(near) => {
-                (edge.slot, edge.base, edge.until) = (near.slot, near.base, near.until);
-                let list = self.cells.room(to.place, near.pass, near.slot);
-                list.push(Item::new(near.base, &item));
+        let near = match self.queue {
+            None => self.cells.near(to, time),
+            Some(_) => None,
+        };
+        if let Some(Near { pass, slot, until }) = near {
+            (edge.slot, edge.until) = (slot, until);
+            match self.cells.next(slot) {
+                Some(next) => *next = item(),
+                None => self.cells.add_first((to, pass, slot), &item()),
             }
-            None => self.cells.put_off(to.place, item),
+        } else if let Some(queue) = &mut self.queue {
+            queue.push(to, time, item());
+        } else {
+            self.cells.put_off((to, time, item()));
         }
     }
 
@@ -216,20 +221,26 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             return;
         }
         // it counts once
-        self.events -= 1;
+        self.events = self.events.wrapping_sub(1);
+        let item = Item {
+            time: now as u32,
+            code: delivery.code,
+            body: delivery.body,
+            message: delivery.message,
+        };
         match &mut self.queue {
-            Some(queue) => queue.push(next, *delivery),
-            None => self.cells.push(next, *delivery),
+            Some(queue) => queue.push(next, now, item),
+            None => self.cells.push((next, now, item)),
         }
     }
 
     /// the message is of a time before the visit, or a rule was broken before. it may break
     /// one at an earlier time
     #[cold]
-    fn refuse(&mut self, (now, arrival): (u64, u64), edge: OutEdge) {
+    fn refuse(&mut self, (now, delay): (u64, u64), edge: OutEdge) {
         let rule = match now < self.began {
-            true => Some(Rule::Past(Time::from_ps(arrival))),
-            false => (self.edges.send(&self.at, edge, (now, arrival))).err(),
+            true => Some(Rule::Past(Time::from_ps(now.saturating_add(delay)))),
+            false => (self.edges.send(&self.at, edge, (now, delay))).err(),
         };
         if let Some(rule) = rule {
             self.breaks(now, rule);
@@ -240,15 +251,16 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     /// has gone off. what comes in is counted without this
     #[inline(always)]
     pub fn count_event(&mut self, now: Time) {
-        self.came(now.as_ps(), 1);
+        if self.broken.is_none() {
+            self.came((1, now.as_ps()));
+        }
     }
 
+    /// so many events, the last of them at `last`
     #[inline(always)]
-    pub(super) fn came(&mut self, last: u64, events: u64) {
-        if self.broken.is_none() {
-            self.last = self.last.max(last);
-            self.events += events;
-        }
+    pub(super) fn came(&mut self, (events, last): (u64, u64)) {
+        self.last = self.last.max(last);
+        self.events = self.events.wrapping_add(events);
     }
 
     /// for a copy of a run, between two calls of `run`: no records wait
@@ -271,7 +283,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         if self.broken.is_none_or(|(before, _)| now < before) {
             self.broken = Some((now, rule));
         }
-        self.from = u64::MAX;
+        self.from = OVER;
     }
 
     /// the node has broken a rule: nothing it does later counts

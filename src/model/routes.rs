@@ -144,11 +144,11 @@ impl Routes {
     /// the port `packet` leaves at. none if there is no route. `turn`: the last pick under
     /// `Multipath::RoundRobin`
     #[inline(always)]
-    pub(super) fn after(
+    pub(super) fn after<'a>(
         &self,
         (src, dst): (Address, Address),
         entropy: &mut u32,
-        turn: &mut u16,
+        turn: impl FnOnce() -> &'a mut u16,
     ) -> Option<u32> {
         if dst.switch().0 == self.number {
             return Some(dst.port());
@@ -171,6 +171,7 @@ impl Routes {
                 pick as u32
             }
             Multipath::RoundRobin => {
+                let turn = turn();
                 *turn = (u32::from(*turn) + 1).checked_rem(count).unwrap_or(0) as u16;
                 (*turn).into()
             }

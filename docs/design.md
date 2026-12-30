@@ -19,16 +19,16 @@ The kernel does not call a node once per event. It visits the node, and hands ov
 
 A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb/s gets hundreds of packets in the time that light takes to its neighbors. With all of them at hand, it can serve one output port after the other while the state of that port is in a register or in the L1 cache, sort 18 packets per port where a global queue sorts thousands of events, and skip work that cannot matter. With one event per call it can do none of this.
 
-Most nodes do not need that freedom. The trait `Handler` has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. All hosts are written this way.
+A node that does not need that freedom can be a `Handler`. This trait has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. Optical circuit switches are written this way.
 
 Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact. At 3.2 Tb/s it takes 2.5 ps, and a packet with an odd number of bytes is sent half a picosecond too fast.
 
-Events of one time at one node have an order that depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout. Inputs come first, then messages, then what the node has set for itself, such as the end of a transmission.
+Events of one time at one node have an order that depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout. Inputs come first, then messages, then ends of transmissions, and timers last.
 
 This order matters because such ties are common. Behind a full queue every departure brings an ACK and every ACK a new packet, so the packets of all hosts keep the beat of that port ([Floyd and Jacobson](https://doi.org/10.1145/122419.122421), 1991).
 
 - A packet that arrives in the moment in which another has left still finds that one in the queue. In a switch a packet needs some time from the buffer to the wire, so the other leaves a little after the arrival. With the opposite order a host that sends at line rate would take every place that gets free, and packets that arrive 1 µs later would all be dropped. If nothing waits, the packet is sent at once and needs no room.
-- Of 2 packets from different edges, the first is drawn anew for every time, from a hash of the time, the edge, the node and the seed. If the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 98.9 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
+- Of 2 packets from different edges, the first is drawn anew for every time, from the time, the edge, the node and the seed. Either order is right for a single tie, since no clock and no cable is exact to the picosecond. A pattern over many ties is not: if the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 99.0 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
 
 ### Messages
 
@@ -67,14 +67,16 @@ Each layer sees the one below it through one interface, so every application run
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
-| Transport | `Nic` | send a packet on a port, see which classes are paused, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, circuit schedules, demand-aware circuits |
+| Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, open loop, or 2 of them together |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
 ### Hosts
 
 A host is one node. It has a port on each plane of a multi-plane network and one address per port. Port p of one host sends to port p of another, so hosts that attach to the same plane with different port numbers are refused. The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
+
+The scheduler of a port picks the traffic class at hosts too. A transport whose flows are in several classes keeps 1 packet of each class at the port, so a class that is paused or out of credits holds up no other. An application can name the class of a flow.
 
 The flow ids of a host always increase. A packet that arrives after its flow has completed can thus never be taken for a packet of a newer flow. A sender has 2^32 ids.
 
@@ -87,9 +89,13 @@ A switch goes through the packets of a visit in one of 2 orders.
 
 The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the second order, so every test that runs on both executors compares the two. `tests/port_by_port.rs` does this for 400 random networks and 600 ports under load, and compares every loss, counter and queue.
 
-A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later. If only one class has packets, one begins when it arrives or when the packet before it has left, whichever is later. All that it found in the queue has left by then, so the longest wait in a visit bounds the length of the queue. If that is below the thresholds of the class, no packet can be marked, trimmed or dropped ([proof](proof.md#short-queues)), and the switch does not compute the queue length at all. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
+A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later.
 
-Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone.
+If each queue of a port has room for all that is there and all that comes in the visit together, no packet can be trimmed or dropped. A packet then begins when it arrives or when the one before it has left, whichever is later, and only the order between classes is left to decide. If the bytes are also no more than the lowest marking threshold, the switch does not compute a queue length at all.
+
+Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
+
+Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a neighboring switch or host.
 

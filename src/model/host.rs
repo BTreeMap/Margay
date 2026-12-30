@@ -8,15 +8,13 @@ use super::packet::{Address, Control, Frame, Headers, Packet};
 use super::port::{Admission, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, PortTimer, Record, RecordOf, Wire};
-use crate::kernel::{
-    Delivery, Duration, Effects, Handler, InboxOf, OutboxOf, Time, Timers, handle,
-};
+use crate::kernel::{Delivery, Duration, Effects, InboxOf, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// bytes for the application at another host
+/// bytes for the application at another host. it may get a field: make one with `Flow::new`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Flow {
     pub dst: HostId,
@@ -26,9 +24,30 @@ pub struct Flow {
     pub id: u32,
     /// payload bytes, 1 at least
     pub size: u64,
+    /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
+    /// transport's own
+    pub class: Option<u8>,
 }
 
 impl Flow {
+    pub const fn new(dst: HostId, id: u32, size: u64) -> Flow {
+        Flow {
+            dst,
+            id,
+            size,
+            class: None,
+        }
+    }
+
+    /// `T` can give it what it asks for
+    pub(super) fn check<T: Transport>(&self) {
+        assert!(
+            self.class.is_none() || T::FLOW_CLASSES,
+            "flow {} asks for a traffic class, and its transport picks them itself",
+            self.id
+        );
+    }
+
     /// packets it takes at `mss` payload bytes each
     pub(super) fn packets(&self, mss: u32) -> u32 {
         let packets = self.size.div_ceil(mss.into());
@@ -48,6 +67,8 @@ pub trait Transport: Sized {
     /// packets between two hosts have to take the same links in both directions, if they have
     /// the same entropy value. a network where they do not is not built
     const SYMMETRIC_ROUTING: bool = false;
+    /// data goes in the class that `Flow::class` names. without it a flow that names one panics
+    const FLOW_CLASSES: bool = false;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
@@ -57,10 +78,8 @@ pub trait Transport: Sized {
     /// `packet` came in at `port`
     fn receive<N: Nic<Self>>(&mut self, port: u32, packet: Packet<Self::Header>, nic: &mut N);
     fn timer<N: Nic<Self>>(&mut self, timer: Self::Timer, nic: &mut N);
-    /// `port` is idle, after `Nic::notify_idle`, or has sent a packet, after `Nic::notify_sent`
+    /// what `Nic::notify_idle` or `Nic::notify_empty` asked for has come true at `port`
     fn port_idle<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
-    /// the far end of `port` has paused `class`, or lets it go on
-    fn pause_changed<N: Nic<Self>>(&mut self, _port: u32, _class: u8, _nic: &mut N) {}
     /// the link of `port` has gone down, or up before its time. one that comes up at the
     /// end of its time says so to a transport that asked for `port_idle`
     fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
@@ -96,16 +115,14 @@ pub trait Nic<T: Transport> {
     fn class_queue_length(&self, port: u32, class: u8) -> u64;
     /// the link of `port` is up, for what the host sends
     fn is_up(&self, port: u32) -> bool;
-    /// the far end of `port` has paused `class`, or has no credits for it
-    fn is_paused(&self, port: u32, class: u8) -> bool;
-    /// a packet would go on the wire of `port` at once
-    fn is_idle(&self, port: u32) -> bool;
     /// asks for `Transport::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);
-    /// asks for `Transport::port_idle` once the packet on the wire of `port` has left, whatever
-    /// is queued. nothing comes of it if there is none
-    fn notify_sent(&mut self, port: u32);
+    /// asks for `Transport::port_idle` once a packet has left `port` and it has none queued of one
+    /// of `classes`, a bit each. the port picks the next packet after that call. a transport that
+    /// has one packet of each class there leaves the choice of the class to the port, and no class
+    /// holds up another
+    fn notify_empty(&mut self, port: u32, classes: u32);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
@@ -117,17 +134,12 @@ pub trait Nic<T: Transport> {
 /// `T` and `A`: of the transport and of the application
 #[derive(Clone)]
 enum Timer<T, A> {
-    TxDone(u32),
     Credits(u32, CreditUpdate),
     Transport(T),
     App(A),
 }
 
 impl<T, A> PortTimer for Timer<T, A> {
-    fn tx_done(port: u32) -> Timer<T, A> {
-        Timer::TxDone(port)
-    }
-
     fn credits(port: u32, update: CreditUpdate) -> Timer<T, A> {
         Timer::Credits(port, update)
     }
@@ -185,8 +197,8 @@ struct Attached {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Notify {
     Never,
-    /// once the packet on the wire has left
-    Sent,
+    /// once a packet has left and nothing is queued of one of these classes
+    Empty(u32),
     /// once everything has
     Idle,
 }
@@ -206,6 +218,19 @@ impl Ports {
         match self {
             Ports::One(port) => std::slice::from_ref(port),
             Ports::Many(ports) => ports,
+        }
+    }
+
+    /// the port that is due first (`Port::due`), and when
+    #[inline(always)]
+    fn due(&self) -> (u32, Time) {
+        match self {
+            Ports::One(port) => (0, port.port.due()),
+            Ports::Many(ports) => {
+                let dues = ports.iter().map(|port| port.port.due());
+                let due = (0..).zip(dues).min_by_key(|(_, time)| *time);
+                due.unwrap_or((0, Time::MAX))
+            }
         }
     }
 }
@@ -334,35 +359,42 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
+        let timers = &mut self.timers;
         let mut stack = In::<T, A, S>(&mut self.stack, PhantomData);
         out.bodies.fetch(inbox);
-        handle(&mut stack, &mut self.timers, inbox, out)
+        inbox.sort();
+        // as `kernel::handle`, with the ports ahead of the timers
+        loop {
+            let (port, due) = stack.0.link.ports.due();
+            let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
+            let now = input.min(message).min(due).min(timer);
+            if now > inbox.until() || out.has_violation() {
+                return due.min(timer);
+            }
+            if now == input {
+                if let Some((_, input)) = inbox.input() {
+                    stack.input(now, input, &mut Effects::new(now, timers, out));
+                }
+            } else if now == message {
+                if let Some(delivery) = inbox.message() {
+                    stack.receive(&delivery, &mut Effects::new(now, timers, out));
+                }
+            } else {
+                out.count_event(now);
+                if now == due {
+                    stack.tx_done(now, port, &mut Effects::new(now, timers, out));
+                } else if let Some(timer) = timers.pop() {
+                    stack.goes_off(now, timer, &mut Effects::new(now, timers, out));
+                }
+            }
+        }
     }
 }
 
 /// a host in a network whose switches run `S`
 struct In<'a, T, A, S>(&'a mut Stack<T, A>, PhantomData<fn() -> S>);
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Handler for In<'_, T, A, S>
-where
-    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
-{
-    type Message = Frame;
-    type Body = HeadersOf<T::Header, S>;
-    type Timer = TimerOf<T, A>;
-    type Input = InputOf<T, A, S>;
-    type Record = RecordOf<T, A, S>;
-
-    #[inline(always)]
-    fn message(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<T, A, S>) {
-        self.receive(delivery, out);
-    }
-
-    #[inline(always)]
-    fn timer(&mut self, now: Time, timer: TimerOf<T, A>, out: &mut OutOf<T, A, S>) {
-        self.goes_off(now, timer, out);
-    }
-
+impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut OutOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
@@ -370,9 +402,7 @@ where
             _ => {}
         }
     }
-}
 
-impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
     fn parts<'a, 'b>(
         &'a mut self,
         now: Time,
@@ -468,7 +498,6 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
                 if at.notify != Notify::Never {
                     at.port.call_back(now, calls.below.out);
                 }
-                (calls.transport).pause_changed(port, class, &mut calls.below);
             }
             Frame::Control(Control::Credits(update, counts)) => {
                 calls.below.credits(port, update, counts, calls.transport);
@@ -488,14 +517,19 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         match timer {
             Timer::Transport(timer) => calls.transport.timer(timer, &mut calls.below),
             Timer::App(timer) => app.timer(timer, &mut calls),
-            Timer::TxDone(port) => {
-                let freed = calls
-                    .below
-                    .serve(port, |port, wire| port.tx_done(now, wire));
-                calls.below.freed(port, freed, calls.transport);
-            }
             Timer::Credits(port, update) => calls.below.due(port, update),
         }
+        self.settle(now, out);
+    }
+
+    #[inline(always)]
+    fn tx_done(&mut self, now: Time, port: u32, out: &mut OutOf<T, A, S>) {
+        let (_, mut calls) = self.parts(now, out);
+        calls.below.sent(port, calls.transport);
+        let freed = calls
+            .below
+            .serve(port, |port, wire| port.tx_done(now, wire));
+        calls.below.freed(port, freed, calls.transport);
         self.settle(now, out);
     }
 
@@ -620,19 +654,33 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
         at.port.call_back(self.now, self.out);
     }
 
+    /// a packet may have left `port`, which is about to pick the next: what the transport sends
+    /// takes part. if nothing is queued `freed` is soon enough
+    #[inline(always)]
+    fn sent(&mut self, port: u32, transport: &mut T) {
+        let at = &mut self.link.ports[port];
+        if let Notify::Empty(classes) = at.notify
+            && at.port.queue_length() > 0
+            && at.port.lacks(classes)
+            && at.port.has_sent(self.now)
+        {
+            at.notify = Notify::Never;
+            transport.port_idle(port, self);
+        }
+    }
+
     fn freed(&mut self, port: u32, freed: bool, transport: &mut T) {
         let at = &mut self.link.ports[port];
         if !freed || at.notify == Notify::Never {
             return;
         }
-        if at.notify == Notify::Idle {
-            if at.port.queue_length() > 0 {
-                return;
-            }
-            // the last packet may have started just now
-            if at.port.call_back(self.now, self.out) {
-                return;
-            }
+        let waits = at.port.queue_length() > 0;
+        if at.notify == Notify::Idle && waits {
+            return;
+        }
+        // a packet may have started just now
+        if at.port.call_back(self.now, self.out) || waits {
+            return;
         }
         at.notify = Notify::Never;
         transport.port_idle(port, self);
@@ -688,21 +736,13 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
         self.link.ports[port].port.is_up(self.now)
     }
 
-    fn is_paused(&self, port: u32, class: u8) -> bool {
-        let port = &self.link.ports[port].port;
-        port.is_paused(port.queue_of(class))
-    }
-
-    fn is_idle(&self, port: u32) -> bool {
-        self.link.ports[port].port.is_idle(self.now)
-    }
-
     fn notify_idle(&mut self, port: u32) {
         self.notify(port, Notify::Idle);
     }
 
-    fn notify_sent(&mut self, port: u32) {
-        self.notify(port, Notify::Sent);
+    fn notify_empty(&mut self, port: u32, classes: u32) {
+        let queues = self.link.ports[port].port.queues_of(classes);
+        self.notify(port, Notify::Empty(queues));
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {
@@ -741,6 +781,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<A> for Calls<'_, 
             panic!("host {host} starts flow {id} after flow {last}, and ids go up");
         }
         self.flows.started += 1;
+        flow.check::<T>();
         self.transport.start(flow, &mut self.below);
     }
 

@@ -11,6 +11,7 @@ pub mod csig;
 pub mod demand;
 pub mod drill;
 pub mod flowlet;
+pub mod infiniflow;
 pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;

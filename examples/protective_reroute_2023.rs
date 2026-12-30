@@ -75,15 +75,7 @@ fn main() -> Result<(), Fail> {
         let src = network.host(leaves[0], LINK, queues, tcp(rto), ())?;
         let start = Time::ZERO + Duration::from_ps(random.below(jitter.as_ps().max(1)));
         // one segment, so that what fails is this alone
-        network.start(
-            start,
-            src,
-            Flow {
-                dst,
-                id: 0,
-                size: 100,
-            },
-        )?;
+        network.start(start, src, Flow::new(dst, 0, 100))?;
         starts.push(start);
     }
     let (inputs, nodes) = network.build()?;

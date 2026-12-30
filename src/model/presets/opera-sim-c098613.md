@@ -5,7 +5,7 @@ The simulator that the authors of "Expanding across time to deliver bandwidth ef
 | Preset | Value | Where it stands |
 | --- | --- | --- |
 | `SPEED` | 10 Gb/s | `HOST_NIC` and `CORE_TO_HOST` in `datacenter/main.h` |
-| `HOP` | 500 ns | `delay_ToR2ToR` in `main_ndp_dynexpTopology.cpp`. A link to a host has no delay |
+| `DELAY` | 500 ns | `delay_ToR2ToR` in `main_ndp_dynexpTopology.cpp`. A link to a host has no delay |
 | `GUARD` | 48.8 µs and 1.7 µs | the first two of the slice times in the second line of a topology file, which `defineTopology_simple_1path.m` works out from the diameter and the queues |
 | `RECONFIGURATION` | 10 µs | the third |
 | `ndp(..).mss`, `header` | 1,436 and 64 bytes | `DEFAULT_PACKET_SIZE` and `DEFAULT_HEADER_SIZE` in `main_ndp_dynexpTopology.cpp` |

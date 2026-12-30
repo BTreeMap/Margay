@@ -4,7 +4,7 @@ use crate::caller::{Caller, Desk, Shared, lock};
 use margay::kernel::{Duration, Inputs, Node, NodeId, Parallel, Time};
 use margay::model::presets::hpcc_2019 as hpcc_preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
-    ACK, HEADER, MSS, TELEMETRY, TELEMETRY_ACK, TIMESTAMP,
+    ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
 };
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315 as uet_preset};
 use margay::model::program::telemetry::Telemetry;
@@ -102,7 +102,7 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
     let speeds = topology.cables.iter().map(|cable| cable.gbps);
     let nic = speeds.min().ok_or("a topology without cables")?;
     let line = Rate::gbps(nic);
-    let acks_first = |header, reschedule| hpcc_preset::roce(header, ACK, reschedule, true);
+    let acks_first = |header, reschedule| hpcc_preset::roce(header, ACK_SIZE, reschedule, true);
     let marking: fn(u64) -> Marking = hpcc_preset::marking;
     if transport == "ue-1.1" {
         return uet(&topology, nic, seed);
@@ -125,12 +125,12 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
         }
         "hpcc" => {
             let control = hpcc::Hpcc::new(hpcc_preset::hpcc(line, rtt));
-            let config = hpcc_preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK, true, false);
+            let config = hpcc_preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
             roce(&topology, nic, (config, control), marking, seed)
         }
         "dctcp" => {
             let control = dctcp::Dctcp::new(hpcc_preset::dctcp(line, rtt));
-            let config = hpcc_preset::roce(HEADER, ACK, false, false);
+            let config = hpcc_preset::roce(HEADER, ACK_SIZE, false, false);
             roce(
                 &topology,
                 nic,

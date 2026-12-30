@@ -118,11 +118,7 @@ impl RingAllReduce {
     }
 
     fn send<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
-        host.start(Flow {
-            dst: self.next,
-            id: self.step,
-            size: self.chunk,
-        });
+        host.start(Flow::new(self.next, self.step, self.chunk));
     }
 
     fn can_end(&self) -> bool {
@@ -241,11 +237,7 @@ mod tests {
                 done: None,
             };
             let (member, before) = (&mut members[at], HostId(((at + count - 1) % count) as u32));
-            let flow = |id| Flow {
-                dst: HostId(0),
-                id,
-                size: 1,
-            };
+            let flow = |id| Flow::new(HostId(0), id, 1);
             match what {
                 What::Start => member.input((), &mut desk),
                 What::Compute => member.timer((), &mut desk),

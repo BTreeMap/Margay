@@ -26,9 +26,9 @@ pub struct Config {
     /// header bytes of a data packet
     pub header: u32,
     /// bytes of the shortest data packet, and of what is neither data nor a credit
-    pub control: u32,
+    pub control_size: u32,
     /// bytes of a credit on average, and by how many one may be shorter or longer
-    pub credit: u32,
+    pub credit_size: u32,
     pub credit_spread: u32,
     /// the highest rate of a flow's credits: the data they bring fills the link
     pub max_rate: Rate,
@@ -205,7 +205,7 @@ impl Feedback {
         if took < rtt || self.heard == 0 {
             return;
         }
-        let (max, credit) = (config.max_rate, u64::from(config.credit));
+        let (max, credit) = (config.max_rate, u64::from(config.credit_size));
         let target = config.target_loss * (1.0 - self.rate.0 as f64 / max.0 as f64);
         let all = f64::from(self.heard + self.dropped);
         if f64::from(self.dropped) > target * all {
@@ -230,7 +230,7 @@ impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
     pub fn new(config: Config, random: Random) -> ExpressPass {
         assert!(
-            config.mss > 0 && config.credit > config.credit_spread,
+            config.mss > 0 && config.credit_size > config.credit_spread,
             "data and credits have bytes"
         );
         assert!(config.max_rate.0 > 0, "credits have a rate");
@@ -257,7 +257,7 @@ impl ExpressPass {
         let packet = Packet {
             entropy: flow,
             class: 1,
-            ..Packet::new(to, nic.address(0), self.config.control, header)
+            ..Packet::new(to, nic.address(0), self.config.control_size, header)
         };
         nic.send(0, packet);
     }
@@ -326,7 +326,7 @@ impl ExpressPass {
                 number,
                 sent,
             };
-            let bytes = (payload + self.config.header).max(self.config.control);
+            let bytes = (payload + self.config.header).max(self.config.control_size);
             let packet = Packet {
                 entropy: id,
                 class: 1,
@@ -412,11 +412,16 @@ impl ExpressPass {
         };
         let packet = Packet {
             entropy: key.1,
-            ..Packet::new(key.0, nic.address(0), config.credit - spread + more, credit)
+            ..Packet::new(
+                key.0,
+                nic.address(0),
+                config.credit_size - spread + more,
+                credit,
+            )
         };
         nic.send(0, packet);
         flow.next = flow.next.wrapping_add(1);
-        let gap = flow.feedback.rate.time(config.credit.into()).as_ps() as f64;
+        let gap = flow.feedback.rate.time(config.credit_size.into()).as_ps() as f64;
         // from -1 to 1
         let jitter = self.random.below(1 << 32) as f64 / (1u64 << 31) as f64 - 1.0;
         let gap = Duration::from_ps((gap * (1.0 + config.jitter * jitter)) as u64);

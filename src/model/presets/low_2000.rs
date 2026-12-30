@@ -26,11 +26,11 @@ pub const TCP: Config = Config {
     header: 40,
     ..Config::new(Duration::from_ms(200))
 };
-pub const HOST: Speed = Speed::mbps(100);
+pub const HOST_SPEED: Speed = Speed::mbps(100);
 /// 48 Mb/s, to a third of a nanosecond in a packet of 1,000 bytes
-pub const BOTTLENECK: Speed = Speed::per_byte(Duration::from_ps(166_667));
+pub const BOTTLENECK_SPEED: Speed = Speed::per_byte(Duration::from_ps(166_667));
 /// propagation both ways, of each flow
-pub const DELAYS: [Duration; 5] = [
+pub const BASE_RTTS: [Duration; 5] = [
     Duration::from_ms(15),
     Duration::from_ms(15),
     Duration::from_ms(20),

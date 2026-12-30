@@ -22,7 +22,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Done;
 use margay::model::presets::mrc_2026::{
-    self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH, base_rtt,
+    self, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt,
 };
 use margay::model::uet;
 use margay::model::{
@@ -52,9 +52,9 @@ fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSp
         spines: t1s,
         hosts_per_leaf: hosts,
         planes,
-        latency: SWITCH,
-        host_link: link(port, NIC_LINK),
-        fabric_link: link(port, FABRIC_LINK),
+        latency: LATENCY,
+        host_link: link(port, HOST_LINK_DELAY),
+        fabric_link: link(port, FABRIC_LINK_DELAY),
         switch_queues: &[],
         host_queues: &[],
     }
@@ -126,11 +126,7 @@ fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn E
         unreachable!("two hosts");
     };
     for (from, to) in [(a, b), (b, a)] {
-        let flow = Flow {
-            dst: to,
-            id: 0,
-            size: ENDLESS,
-        };
+        let flow = Flow::new(to, 0, ENDLESS);
         network.start(Time::ZERO, from, flow)?;
     }
     Ok((network, fabric, [(a, b), (b, a)]))
@@ -197,11 +193,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 flows
             };
             for (number, (from, to)) in (0..).zip(&flows) {
-                let flow = Flow {
-                    dst: *to,
-                    id: 0,
-                    size: ENDLESS,
-                };
+                let flow = Flow::new(*to, 0, ENDLESS);
                 network.start(at(2 * number), *from, flow)?;
             }
             watch(network, options.number("steps", 24)?, &flows)

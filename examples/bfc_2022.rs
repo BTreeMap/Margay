@@ -20,9 +20,9 @@ mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, FABRIC, LINK, queues};
-use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{ROCE, SWITCH};
+use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{BFC, ROCE};
 use margay::model::presets::hpcc_2019;
-use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETRY_ACK};
+use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETRY_ACK_SIZE};
 use margay::model::program::{Program, bfc::Bfc, telemetry::Telemetry};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{self, Config, hpcc};
@@ -150,7 +150,7 @@ impl Scenario {
         network.buffer(buffer);
         let fabric = LeafSpine {
             switch_queues: queues,
-            host_queues: &vec![Queue::new(u64::MAX); queues.len()],
+            host_queues: queues,
             ..self.fabric
         };
         let fabric = fabric.build(&mut network, |_| (Roce::new(config, control.clone()), ()))?;
@@ -160,7 +160,7 @@ impl Scenario {
                 fabric.hosts[flow.to as usize],
             );
             let size = flow.size;
-            network.start(flow.at, from, Flow { dst, id, size })?;
+            network.start(flow.at, from, Flow::new(dst, id, size))?;
         }
         let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);
@@ -195,14 +195,14 @@ impl Scenario {
     fn with(&self, options: &Options) -> Result<Seen, Fail> {
         let line = Rate::of(LINK.speed);
         let rules = match options.word("cc") {
-            None | Some("bfc") => SWITCH,
-            Some("bfc-2022") => bfc_2022::SWITCH,
+            None | Some("bfc") => BFC,
+            Some("bfc-2022") => bfc_2022::BFC,
             Some("hpcc") => {
                 let control = hpcc::Hpcc::new(hpcc::Config {
                     max_stage: 5,
                     ..hpcc_2019::hpcc(line, BASE_RTT)
                 });
-                let config = hpcc_2019::roce(HEADER + TELEMETRY, TELEMETRY_ACK, true, false);
+                let config = hpcc_2019::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
                 let pfc = Buffer {
                     size: BUFFER.size,
                     ..hpcc_2019::buffer(100)

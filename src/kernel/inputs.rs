@@ -2,6 +2,7 @@
 
 use super::error::InputError;
 use super::node::{InEdge, Node, NodeId, OutEdge, Part};
+use super::ties::{self, Codes};
 use super::time::{Duration, Time};
 use std::ops::Range;
 
@@ -10,7 +11,8 @@ pub struct Inputs<N: Node> {
     nodes: Vec<N>,
     /// per node, how many
     parts: Vec<u32>,
-    edges: Vec<(Part, Part, Edge)>,
+    /// from, to, its number there, and the minimum
+    edges: Vec<(Part, Part, InEdge, u64)>,
     fan_out: Vec<u32>,
     fan_in: Vec<u32>,
     events: Vec<(u64, Part, N::Input)>,
@@ -22,8 +24,8 @@ pub struct Inputs<N: Node> {
 pub(super) struct Edge {
     pub(super) from: u32,
     pub(super) to: u32,
-    /// place of the edge among those that lead to its node
-    pub(super) rank: u32,
+    /// names the edge among those that lead to its node (`Codes`)
+    pub(super) code: u32,
     pub(super) minimum: u64,
 }
 
@@ -72,7 +74,6 @@ pub(super) struct Sealed<N: Node> {
     pub(super) fan_in: Vec<u32>,
     /// in order of time and part, and as given
     pub(super) events: Vec<(u64, u32, N::Input)>,
-    pub(super) seed: u64,
 }
 
 impl<N: Node> Sealed<N> {
@@ -135,8 +136,8 @@ impl<N: Node> Inputs<N> {
         Inputs::default()
     }
 
-    /// what the order is drawn from in which a node gets messages of one time from several edges.
-    /// 0 unless given
+    /// a node gets messages of one time from several edges in an order that depends on this. 0
+    /// unless given
     pub fn seed(&mut self, seed: u64) {
         self.seed = seed;
     }
@@ -193,14 +194,12 @@ impl<N: Node> Inputs<N> {
         }
         let out = &mut self.fan_out[from.node.0 as usize];
         let into = &mut self.fan_in[to.node.0 as usize];
+        if *into == ties::MOST {
+            return Err(InputError::TooManyEdges(to.node));
+        }
         let ends = (OutEdge(*out), InEdge(*into));
         (*out, *into) = (*out + 1, *into + 1);
-        let edge = Edge {
-            rank: ends.1.0,
-            minimum: minimum.as_ps(),
-            ..Edge::default()
-        };
-        self.edges.push((from, to, edge));
+        self.edges.push((from, to, ends.1, minimum.as_ps()));
         Ok(ends)
     }
 
@@ -241,10 +240,11 @@ impl<N: Node> Inputs<N> {
         // both stable: an edge's number at its sender is its place in the group
         let (mut edges, nodes) = (self.edges, self.nodes);
         edges.sort_by_key(|(from, ..)| from.node);
-        let edges = edges.into_iter().map(|(from, to, edge)| Edge {
+        let edges = edges.into_iter().map(|(from, to, number, minimum)| Edge {
             from: place(from),
             to: place(to),
-            ..edge
+            code: Codes::new(self.fan_in[to.node.0 as usize]).code(self.seed, to.node, number),
+            minimum,
         });
         let events = self.events.into_iter();
         let events = events.map(|(time, part, input)| (time, place(part), input));
@@ -257,7 +257,6 @@ impl<N: Node> Inputs<N> {
             edges,
             fan_in: self.fan_in,
             events,
-            seed: self.seed,
         }
     }
 }

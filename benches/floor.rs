@@ -35,6 +35,8 @@ struct Packet {
 /// one direction of a link
 #[derive(Clone, Default)]
 struct Way {
+    /// of the edge, for ties at its far end
+    code: u32,
     free_at: u64,
     /// with the time each is queued at the far end
     flying: VecDeque<(u64, Packet)>,
@@ -47,10 +49,15 @@ impl Way {
         self.flying.push_back((leaves + SENT + delay, packet));
     }
 
-    /// keys sort as margay orders arrivals at a node: by time, then edge
-    fn due(&self, bound: u64, edge: usize, order: &mut Vec<u64>) {
+    /// keys of what comes from `from` to `bound`. they sort as margay orders arrivals at a
+    /// node: by time, and then as `src/kernel/ties.rs`
+    fn due(&self, (from, bound): (u64, u64), edge: usize, order: &mut Vec<u64>) {
         let due = self.flying.iter().take_while(|(at, _)| *at < bound);
-        order.extend(due.map(|(at, _)| at << 16 | edge as u64));
+        order.extend(due.map(|(at, _)| {
+            let time = (*at as u32).wrapping_mul(0x9E37_79B1) & !0xffff;
+            let rank = (time ^ self.code).wrapping_mul(0xD36D);
+            (at - from) << 32 | u64::from(rank) | edge as u64
+        }));
     }
 }
 
@@ -97,17 +104,33 @@ fn fold(a: u64, b: u64) -> u64 {
     low ^ high
 }
 
-/// `src/rapid.rs` for three words
-fn hash(words: [u64; 3], seed: u64) -> u64 {
+/// `src/rapid.rs` for two or three words
+fn hash<const N: usize>(words: [u64; N], seed: u64) -> u64 {
     const SECRET: [u64; 3] = [
         0x8bb8_4b93_962e_acc9,
         0x4b33_a62e_d433_d4a3,
         0xaaaa_aaaa_aaaa_aaaa,
     ];
-    let seed = seed ^ fold(seed ^ SECRET[1], SECRET[0]);
-    let seed = fold(words[0] ^ SECRET[1], words[1] ^ seed);
-    let (low, high) = product(words[1] ^ 24 ^ SECRET[0], words[2] ^ seed);
-    fold(low ^ SECRET[2], high ^ SECRET[0] ^ 24)
+    let (seed, bytes) = (seed ^ fold(seed ^ SECRET[1], SECRET[0]), 8 * N as u64);
+    let (a, seed) = match N {
+        2 => (words[0], seed ^ bytes),
+        _ => (
+            words[1] ^ bytes,
+            fold(words[0] ^ SECRET[1], words[1] ^ seed),
+        ),
+    };
+    let (low, high) = product(a ^ SECRET[0], words[N - 1] ^ seed);
+    fold(low ^ SECRET[2], high ^ SECRET[0] ^ bytes)
+}
+
+/// `Codes::code` of `src/kernel/ties.rs` for each of the edges to a switch
+fn codes(switch: usize, edges: usize) -> impl Iterator<Item = (usize, u32)> {
+    let seed = Random::new(SEED, 0, u32::MAX - 3).next();
+    let numbers = edges.next_power_of_two() as u32 - 1;
+    (0..edges).map(move |edge| {
+        let random = hash([switch as u64, edge as u64], seed) as u32;
+        (edge, (random & !numbers | edge as u32) << 16)
+    })
 }
 
 impl Fabric {
@@ -117,6 +140,22 @@ impl Fabric {
             "a key has 16 bits for the edge"
         );
         let salt = |leaf| Random::new(SEED, (each + leaf) as u32, u32::MAX).next();
+        let ways = || vec![Way::default(); leaves * each];
+        let (mut up, mut rise, mut fall) = (ways(), ways(), ways());
+        for leaf in 0..leaves {
+            for (edge, code) in codes(each + leaf, 2 * each) {
+                let way = match edge < each {
+                    true => &mut fall[edge * leaves + leaf],
+                    false => &mut up[leaf * each + edge - each],
+                };
+                way.code = code;
+            }
+        }
+        for spine in 0..each {
+            for (leaf, code) in codes(spine, leaves) {
+                rise[leaf * each + spine].code = code;
+            }
+        }
         Fabric {
             leaves,
             each,
@@ -124,10 +163,10 @@ impl Fabric {
             hosts: vec![Host::default(); leaves * each],
             leaf_next: vec![0; leaves],
             spine_next: vec![0; each],
-            up: vec![Way::default(); leaves * each],
-            down: vec![Way::default(); leaves * each],
-            rise: vec![Way::default(); leaves * each],
-            fall: vec![Way::default(); leaves * each],
+            up,
+            down: ways(),
+            rise,
+            fall,
             salt: (0..leaves).map(salt).collect(),
             order: Vec::new(),
             hops: 0,
@@ -185,12 +224,13 @@ impl Fabric {
             .chain(from_spines.map(|next| next + BETWEEN))
             .min()
             .expect("a leaf has neighbours");
+        let from = self.leaf_next[at];
         self.order.clear();
         for spine in 0..each {
-            self.fall[spine * leaves + at].due(bound, spine, &mut self.order);
+            self.fall[spine * leaves + at].due((from, bound), spine, &mut self.order);
         }
         for host in 0..each {
-            self.up[at * each + host].due(bound, each + host, &mut self.order);
+            self.up[at * each + host].due((from, bound), each + host, &mut self.order);
         }
         self.order.sort_unstable();
         // as margay hashes an address: switch number, then port
@@ -199,7 +239,7 @@ impl Fabric {
             ((each + leaf) as u64) << 32 | (each + port) as u64
         };
         for key in &self.order {
-            let (now, edge) = (key >> 16, (key & 0xffff) as usize);
+            let (now, edge) = (from + (key >> 32), (key & 0xffff) as usize);
             let arrivals = match edge < each {
                 true => &mut self.fall[edge * leaves + at],
                 false => &mut self.up[at * each + edge - each],
@@ -225,14 +265,14 @@ impl Fabric {
     fn spine(&mut self, at: usize) {
         let (each, leaves) = (self.each, self.leaves);
         let least = self.leaf_next.iter().min().expect("a spine has neighbours");
-        let bound = least + BETWEEN;
+        let (from, bound) = (self.spine_next[at], least + BETWEEN);
         self.order.clear();
         for leaf in 0..leaves {
-            self.rise[leaf * each + at].due(bound, leaf, &mut self.order);
+            self.rise[leaf * each + at].due((from, bound), leaf, &mut self.order);
         }
         self.order.sort_unstable();
         for key in &self.order {
-            let (now, edge) = (key >> 16, (key & 0xffff) as usize);
+            let (now, edge) = (from + (key >> 32), (key & 0xffff) as usize);
             let (_, packet) = (self.rise[edge * each + at].flying.pop_front()).expect("counted");
             self.fall[at * leaves + packet.dst as usize / each].put(now, packet, BETWEEN);
         }

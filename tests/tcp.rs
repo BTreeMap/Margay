@@ -129,11 +129,7 @@ fn dumbbell_of(
 
 impl Dumbbell {
     fn flow(&mut self, sender: u32, at: Duration, bytes: u64) {
-        let flow = Flow {
-            dst: self.receiver,
-            id: sender,
-            size: bytes,
-        };
+        let flow = Flow::new(self.receiver, sender, bytes);
         let from = self.senders[sender as usize];
         self.network.start(Time::ZERO + at, from, flow).unwrap();
     }
@@ -230,11 +226,7 @@ fn a_host_with_one_queue_sends_acks_in_turn() {
             (network.host(switch, link, (&two, of_host), tcp, ())).unwrap()
         });
         for (from, to, segments) in [(0, 1, 20), (2, 0, 1)] {
-            let flow = Flow {
-                dst: hosts[to],
-                id: 0,
-                size: segments * 1_460,
-            };
+            let flow = Flow::new(hosts[to], 0, segments * 1_460);
             network.start(Time::ZERO, hosts[from], flow).unwrap();
         }
         let mut trace = Vec::new();
@@ -597,11 +589,7 @@ fn meddled_with(
         let tcp = Tcp::new(config, Algorithm::RENO);
         (network.host(switch, there, (&ROOMY, &ROOMY), tcp, ())).unwrap();
     }
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 40 * 1_460,
-    };
+    let flow = Flow::new(HostId(1), 0, 40 * 1_460);
     network.start(Time::ZERO, HostId(0), flow).unwrap();
     network.build().unwrap()
 }
@@ -949,9 +937,9 @@ fn a_run_repeats_on_every_executor() {
     let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "1a2ff39df6a4e39a");
-    assert_eq!(run(Reduction::Cwr).2, "77a1678e6f766858");
-    assert_eq!(run(Reduction::Prr).2, "a5f390b31af6e97b");
+    assert_eq!(checksum, "3c1a19a9ed90f257");
+    assert_eq!(run(Reduction::Cwr).2, "f20e3d7e6fc21010");
+    assert_eq!(run(Reduction::Prr).2, "13f5998ce69d04df");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of
@@ -1071,11 +1059,7 @@ fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> 
     let (s3, r1, r2) = (hosts(second, 10), hosts(second, 1), hosts(second, 20));
     let pairs = s1.iter().chain(&s3).map(|from| (from, &r1[0]));
     for (number, (from, to)) in (0..).zip(pairs.chain(s2.iter().zip(&r2))) {
-        let flow = Flow {
-            dst: *to,
-            id: 0,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(*to, 0, 1 << 50);
         let at = Time::ZERO + Duration::from_ms(5 * number);
         network.start(at, *from, flow).unwrap();
     }
@@ -1357,11 +1341,7 @@ fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)>
     let receiver = network.host(switch, way, (&ROOMY, &ROOMY), tcp(), ());
     let links = [way, Link { loss, ..way }];
     let sender = network.host(switch, links, (&ROOMY, &ROOMY), tcp(), ());
-    let flow = Flow {
-        dst: receiver.unwrap(),
-        id: 0,
-        size: 1 << 50,
-    };
+    let flow = Flow::new(receiver.unwrap(), 0, 1 << 50);
     network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
     let (inputs, _) = network.build().unwrap();
     let mut run = Sequential::new(inputs);
@@ -1510,17 +1490,19 @@ fn cubic_is_no_slower_than_reno_where_reno_is_faster() {
 #[cfg(not(debug_assertions))]
 fn used(flows: u32, buffer: u64) -> f64 {
     use margay::model::Random;
-    use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET};
+    use margay::model::presets::appenzeller_2004::{MIN_RTO, PACKET_SIZE, SPEED};
     let short = Duration::from_ms(1);
     let fast = Duration::from_ps(8_000);
-    let queue = [Queue::new((buffer + 1) * PACKET)];
+    let queue = [Queue::new((buffer + 1) * PACKET_SIZE)];
     let config = Config::new(MIN_RTO);
     let mut network = Network::new(1);
     let (near, far) = (
         network.switch(Duration::ZERO),
         network.switch(Duration::ZERO),
     );
-    network.link(near, far, link(BYTE, short), &queue).unwrap();
+    network
+        .link(near, far, Link::new(SPEED, short), &queue)
+        .unwrap();
     let receiver = network.host(
         far,
         link(fast, short),
@@ -1539,11 +1521,7 @@ fn used(flows: u32, buffer: u64) -> f64 {
             Tcp::new(config, Algorithm::RENO),
             (),
         );
-        let flow = Flow {
-            dst: receiver.unwrap(),
-            id,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(receiver.unwrap(), id, 1 << 50);
         let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
         network.start(start, sender.unwrap(), flow).unwrap();
     }
@@ -1556,7 +1534,8 @@ fn used(flows: u32, buffer: u64) -> f64 {
         node.port(0).counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
-    (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
+    let busy = SPEED.time(after - before);
+    busy.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
 }
 
 /// Appenzeller, Keslassy and McKeown, SIGCOMM 2004: n long flows keep a link busy behind a
@@ -1722,11 +1701,7 @@ fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, 
     });
     let fast = network.link_from((hosts[1], 0)).unwrap();
     fast.speed = Speed::per_byte(Duration::from_ps(200));
-    let flow = Flow {
-        dst: hosts[0],
-        id: 0,
-        size: 1 << 40,
-    };
+    let flow = Flow::new(hosts[0], 0, 1 << 40);
     network.start(Time::ZERO, hosts[1], flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     (Both::new(inputs), nodes.hosts[1], nodes.switches[0])
@@ -1896,11 +1871,7 @@ fn flows_by_rank_end_one_after_another() {
     let packets = 1_000;
     for id in 0..5u32 {
         // a packet apart in size, so that no two are alike
-        let flow = Flow {
-            dst: hosts[5],
-            id,
-            size: (packets + u64::from(id)) * 1_460,
-        };
+        let flow = Flow::new(hosts[5], id, (packets + u64::from(id)) * 1_460);
         network.start(Time::ZERO, hosts[id as usize], flow).unwrap();
     }
     let (inputs, _) = network.build().unwrap();
@@ -1939,11 +1910,7 @@ fn a_rank_can_count_what_was_sent() {
             (network.host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())).unwrap();
         }
         for (id, (packets, after)) in (0..).zip([(1_100, 0), (200, 1_000)]) {
-            let flow = Flow {
-                dst: HostId(2),
-                id,
-                size: packets * 1_460,
-            };
+            let flow = Flow::new(HostId(2), id, packets * 1_460);
             (network.start(Time::ZERO + DATA * after, HostId(id), flow)).unwrap();
         }
         let (inputs, _) = network.build().unwrap();
@@ -2011,11 +1978,7 @@ fn a_flow_goes_down_the_classes_as_it_sends() {
         let queues = (&[ROOMY[0]; 4][..], &[ROOMY[0]; 4][..]);
         (network.host(switch, link(BYTE, Duration::from_us(1)), queues, tcp, ())).unwrap();
     }
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 8 * 1_460,
-    };
+    let flow = Flow::new(HostId(1), 0, 8 * 1_460);
     network.start(Time::ZERO, HostId(0), flow).unwrap();
     let (inputs, _) = network.build().unwrap();
     let mut trace = Vec::new();
@@ -2076,11 +2039,7 @@ fn a_sender_that_hears_nothing_probes() {
         );
         (network.host(switch, there, (&[QUEUE], &[QUEUE]), tcp, ())).unwrap();
     }
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 3 * 1_460,
-    };
+    let flow = Flow::new(HostId(1), 0, 3 * 1_460);
     network.start(Time::ZERO, HostId(0), flow).unwrap();
     let (inputs, _) = network.build().unwrap();
     let mut trace = Vec::new();
@@ -2123,7 +2082,9 @@ fn a_connection_keeps_its_window() {
         let (from, dst) = (tcp.senders[0], tcp.receiver);
         let (id, size) = (1, 16 * bytes);
         let at = Time::ZERO + rest;
-        tcp.network.start(at, from, Flow { dst, id, size }).unwrap();
+        tcp.network
+            .start(at, from, Flow::new(dst, id, size))
+            .unwrap();
         let (trace, ..) = tcp.finish();
         let done = trace.iter().find_map(|(at, _, record)| match record {
             Record::Transport(tcp::Record::Done { flow: 1, .. }) => Some(*at),
@@ -2163,7 +2124,7 @@ fn an_idle_connection_begins_again() {
         for (id, at) in [(0, Time::ZERO), (1, rest)] {
             let (dst, size) = (HostId(1), 20 * 1_460);
             network
-                .start(at, HostId(0), Flow { dst, id, size })
+                .start(at, HostId(0), Flow::new(dst, id, size))
                 .unwrap();
         }
         let mut trace = Vec::new();
@@ -2240,11 +2201,7 @@ fn a_switch_tells_a_sender_with_an_ack() {
             let queues = (&ROOMY[..], &ROOMY[..]);
             (network.host(switch, link(BYTE, delay), queues, tcp, ())).unwrap();
         }
-        let flow = Flow {
-            dst: HostId(1),
-            id: 0,
-            size: 1 << 30,
-        };
+        let flow = Flow::new(HostId(1), 0, 1 << 30);
         network.start(Time::ZERO, HostId(0), flow).unwrap();
         let (inputs, nodes) = network.build().unwrap();
         let mut run = Sequential::new(inputs);
@@ -2362,11 +2319,7 @@ fn repeats_after_a_recovery_do_not_cut() {
         let tcp = Tcp::new(config, Algorithm::RENO);
         (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
     }
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 100 * 1_460,
-    };
+    let flow = Flow::new(HostId(1), 0, 100 * 1_460);
     network.start(Time::ZERO, HostId(0), flow).unwrap();
     let (inputs, _) = network.build().unwrap();
     let mut trace = Trace::new();
@@ -2407,11 +2360,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
             let tcp = Tcp::new(config, Halves(0));
             (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
         }
-        let flow = Flow {
-            dst: HostId(1),
-            id: 0,
-            size: 100 * 1_460,
-        };
+        let flow = Flow::new(HostId(1), 0, 100 * 1_460);
         network.start(Time::ZERO, HostId(0), flow).unwrap();
         let (inputs, nodes) = network.build().unwrap();
         let mut trace = Trace::new();
@@ -2484,11 +2433,7 @@ fn a_loss_is_not_taken_for_a_late_segment() {
             (network.host(switch, link(BYTE, Duration::from_us(25)), queues, tcp, ())).unwrap();
         }
         network.link_from((HostId(0), 0)).unwrap().loss = LossModel::Bernoulli(u32::MAX / 50);
-        let flow = Flow {
-            dst: HostId(1),
-            id: 0,
-            size: 5_000 * 1_460,
-        };
+        let flow = Flow::new(HostId(1), 0, 5_000 * 1_460);
         network.start(Time::ZERO, HostId(0), flow).unwrap();
         let (inputs, _) = network.build().unwrap();
         let mut trace = Trace::new();
@@ -2552,11 +2497,7 @@ fn a_sender_has_a_window_and_losses_for_each_tdn() {
             let queues = (&ROOMY[..], &ROOMY[..]);
             (network.host(switch, link(BYTE, Duration::from_us(1)), queues, tcp, ())).unwrap();
         }
-        let flow = Flow {
-            dst: HostId(1),
-            id: 0,
-            size: 200 * 1_460,
-        };
+        let flow = Flow::new(HostId(1), 0, 200 * 1_460);
         network.start(Time::ZERO, HostId(0), flow).unwrap();
         for (us, tdn) in [(22, 1), (100, 0)] {
             for switch in switches {

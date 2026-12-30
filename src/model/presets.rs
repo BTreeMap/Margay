@@ -24,6 +24,7 @@ pub mod flowbender_2014;
 pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
+pub mod infiniflow_2026;
 pub mod irn_2018;
 pub mod linux_6_18;
 pub mod low_2000;
@@ -65,7 +66,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 43] = [
+pub const ALL: [&Source; 44] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -85,6 +86,7 @@ pub const ALL: [&Source; 43] = [
     &homa_2018::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
+    &infiniflow_2026::SOURCE,
     &irn_2018::SOURCE,
     &linux_6_18::SOURCE,
     &low_2000::SOURCE,

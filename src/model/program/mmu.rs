@@ -25,7 +25,7 @@ pub struct Config<H> {
     /// a queue may hold this many times the bytes that are free
     pub alpha: Alpha,
     /// lossy packets that have an alpha of their own, as ABM has it for the first RTT of a flow
-    pub unscheduled: fn(&H) -> bool,
+    pub is_unscheduled: fn(&H) -> bool,
     pub unscheduled_alpha: Alpha,
     pub sharing: Sharing,
     /// a pause is lifted once the queue has nothing in headroom, and is this many bytes under
@@ -165,7 +165,7 @@ impl<H: Clone> Mmu<H> {
             let headroom = self.queues[at].headroom;
             return fits && (headroom == 0 || headroom + bytes <= self.config.headroom);
         }
-        let alpha = match header.is_some_and(self.config.unscheduled) {
+        let alpha = match header.is_some_and(self.config.is_unscheduled) {
             true => self.config.unscheduled_alpha,
             false => self.config.alpha,
         };

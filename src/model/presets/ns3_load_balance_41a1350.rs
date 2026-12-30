@@ -16,7 +16,7 @@ pub const SOURCE: Source = Source {
 
 pub const SPEED: Speed = Speed::gbps(10);
 /// of a link in its asymmetric topologies
-pub const SLOW: Speed = Speed::gbps(2);
+pub const SLOW_SPEED: Speed = Speed::gbps(2);
 /// of every link
 pub const DELAY: Duration = Duration::from_us(10);
 /// of a segment, and of a packet with TCP, IP and PPP headers
@@ -26,7 +26,7 @@ const HEADER: u32 = 54;
 const DEVICE: u64 = 10 * (MSS + HEADER) as u64;
 
 /// of every port, those of hosts too
-pub const QUEUE: [Queue; 1] = [Queue {
+pub const QUEUES: [Queue; 1] = [Queue {
     marking: Some(Marking {
         kmin: 65 * MSS as u64 + DEVICE,
         kmax: 65 * MSS as u64 + DEVICE,

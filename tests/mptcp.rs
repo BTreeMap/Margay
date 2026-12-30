@@ -102,7 +102,7 @@ fn run(network: Net, until: Time) -> Ran {
 fn send(network: &mut Net, (from, dst): (u32, u32), id: u32, size: u64) {
     let dst = HostId(dst);
     network
-        .start(Time::ZERO, HostId(from), Flow { dst, id, size })
+        .start(Time::ZERO, HostId(from), Flow::new(dst, id, size))
         .unwrap();
 }
 

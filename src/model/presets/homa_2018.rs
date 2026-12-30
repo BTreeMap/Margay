@@ -39,18 +39,18 @@ const fn link(gbps: u64, ns: u64) -> Link {
 }
 
 /// how many of the eight classes are for scheduled packets, for workloads W1 to W5
-pub const SCHEDULED: [u8; 5] = [1, 3, 4, 7, 7];
+pub const SCHEDULED_CLASSES: [u8; 5] = [1, 3, 4, 7, 7];
 
 /// with one class for unscheduled packets, until `Config::balance` divides them for a workload
 pub fn homa(scheduled: u8) -> Config {
     Config {
         mss: 1_442,
         header: 76,
-        control: 64,
+        control_size: 64,
         rtt_bytes: 9_328,
         cutoffs: Arc::default(),
         by_bytes_left: false,
-        scheduled,
+        scheduled_classes: scheduled,
         resend: Some(Duration::from_ms(2)),
     }
 }

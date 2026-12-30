@@ -6,8 +6,8 @@ mod common;
 
 use common::Both;
 use margay::kernel::{
-    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, Onward, OutEdge, OutboxOf,
-    Parallel, Part, Rule, Sort, Time, Violation,
+    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, OutEdge, OutboxOf, Parallel,
+    Part, Rule, Sort, Time, Violation,
 };
 use std::convert::Infallible;
 
@@ -67,7 +67,7 @@ impl Groups {
         out.record(now, group, || (group, number));
         if let Some(next) = next {
             // the delay is that of the edge, so that nothing overtakes
-            out.send((now, now + LEAST), OutEdge(group), &next, None);
+            out.send((now, LEAST), OutEdge(group), &next, None);
         }
     }
 }
@@ -81,12 +81,14 @@ impl Node for Groups {
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         let part = inbox.part();
         if self.divides && inbox.can_divide() {
-            inbox.divide(GROUPS, |_, token| Sort {
+            inbox.divide(GROUPS as usize, |_, token| Sort {
                 group: token.group,
-                note: token.hops,
+                kind: token.hops % 3,
+                size: 1,
             });
-            while let Some((group, tokens)) = inbox.next_group() {
+            while let Some((group, mut tokens)) = inbox.next_group() {
                 if self.part_of(group) > part {
+                    let tokens = tokens.in_order();
                     tokens.iter().for_each(|delivery| out.pass_on(&delivery));
                     continue;
                 }
@@ -95,7 +97,7 @@ impl Node for Groups {
                     from,
                     message,
                     ..
-                } in tokens.iter()
+                } in tokens.in_order().iter()
                 {
                     assert_eq!((message.group, self.part_of(group)), (group, part));
                     self.hear(time, from.0, message, out);
@@ -328,23 +330,19 @@ impl Node for Line {
         let edge = OutEdge(0);
         while let Some((now, messages)) = inbox.input() {
             for (nth, [here, there]) in (0..).zip(messages) {
-                out.send((now, now + here), edge, &(nth, there), None);
+                out.send((now, here), edge, &(nth, there), None);
             }
         }
         if !self.is_last && inbox.can_divide() {
-            inbox.divide(1, |_, (_, takes)| Sort {
+            inbox.divide(1, |_, _| Sort {
                 group: 0,
-                note: takes.as_ps() as u32,
+                kind: 0,
+                size: 1,
             });
             if let Some((_, messages)) = inbox.next_group() {
-                let onward = (0..).map_while(|nth| messages.get(nth));
-                let onward = (0..).zip(onward).map(|(nth, (now, place))| Onward {
-                    now: self.left(nth, now),
-                    arrival: now + Duration::from_ps(messages.note(place).into()),
-                    place,
+                out.send_line(edge, &messages, messages.dues(0), |came, (nth, takes)| {
+                    Some((self.left(*nth, came) - came, *takes))
                 });
-                let onward: Vec<_> = onward.collect();
-                out.send_on(edge, &messages, &onward);
             }
             return Time::MAX;
         }
@@ -359,7 +357,7 @@ impl Node for Line {
                 out.record(time, 0, || nth);
             } else {
                 let left = self.left(nth, time);
-                out.send((left, time + takes), edge, &(nth, takes), None);
+                out.send((left, takes), edge, &(nth, takes), None);
             }
         }
         Time::MAX
@@ -409,7 +407,7 @@ fn messages_sent_on_at_once_are_the_same_as_one_by_one() {
 /// what is written down before a violation that says it is the last depends on how far each
 /// executor is
 #[test]
-fn no_message_arrives_before_it_left() {
+fn no_message_leaves_after_the_end_of_time() {
     for lies_of in 0..8 {
         let mut inputs = Inputs::new();
         let node = |(is_last, lies_of)| inputs.node(Line { is_last, lies_of }).unwrap();
@@ -419,15 +417,10 @@ fn no_message_arrives_before_it_left() {
         }
         inputs.event(Time::ZERO, a, vec![[LEAST; 2]; 8]).unwrap();
         let mut run = Both::with_checksum(inputs);
-        let rule = Rule::ShortDelay {
-            edge: OutEdge(0),
-            delay: Duration::ZERO,
-            minimum: LEAST,
-        };
         let violation = Violation {
             time: LAST,
             node: b,
-            rule,
+            rule: Rule::TimeOverflow,
         };
         assert_eq!(run.run(Time::MAX, &mut ()), Err(violation));
     }
@@ -463,7 +456,7 @@ impl Node for Patient {
             }
             if now == input {
                 inbox.input();
-                out.send((now, now + LEAST), OutEdge(0), &(), None);
+                out.send((now, LEAST), OutEdge(0), &(), None);
             } else {
                 inbox.message();
                 out.record(now, 0, || "in time");

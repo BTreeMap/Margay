@@ -315,7 +315,7 @@ impl Transport for Ndp {
                 });
                 receiver.pullno += 1;
                 let (pullno, entropy) = (receiver.pullno, receiver.paths.next(&mut self.random));
-                if packet.trim.trimmed() {
+                if packet.trim.is_trimmed() {
                     let nack = Segment::Nack {
                         flow,
                         seq,

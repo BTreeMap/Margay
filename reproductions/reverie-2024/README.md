@@ -1,6 +1,6 @@
 # Reverie
 
-[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 43% to 57% fewer PFC pauses than SONiC in margay and 43% to 53% fewer in ns-3. Under bursts of TCP the lower FCT that the paper reports comes from a rule of the authors' program that its text does not have. Without that rule Reverie is slower than SONiC, by 9% to 13% in ns-3 and by 9% to 15% in margay.
+[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 44% to 56% fewer PFC pauses than SONiC in margay and 43% to 53% fewer in ns-3. Under bursts of TCP the lower FCT that the paper reports comes from a rule of the authors' program that its text does not have. Without that rule Reverie is slower than SONiC, by 9% to 13% in ns-3 and by 6% to 10% in margay.
 
 ## Setup
 
@@ -21,17 +21,17 @@ The load is that of the TCP flows on the uplinks. "Answers" is the mean FCT slow
 
 | Load | Buffer | Pauses, ns-3 | margay | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20% | SONiC | 5,004 | 5,073 | 12.1 | 12.2 | 11.8 | 12.4 |
-| | Reverie | 2,790 | 2,871 | 11.9 | 11.9 | 7.8 | 8.5 |
-| | Reverie, program | 2,848 | 2,828 | 11.9 | 11.9 | 7.3 | 7.8 |
-| 40% | SONiC | 6,388 | 6,299 | 13.5 | 13.5 | 16.5 | 16.7 |
-| | Reverie | 3,369 | 3,273 | 12.8 | 12.8 | 10.9 | 10.8 |
-| | Reverie, program | 3,229 | 3,183 | 12.8 | 12.8 | 9.9 | 10.2 |
-| 60% | SONiC | 8,579 | 9,031 | 15.1 | 14.9 | 16.9 | 42.2 |
-| | Reverie | 3,995 | 3,893 | 13.2 | 13.2 | 40.4 | 42.0 |
-| | Reverie, program | 4,139 | 4,030 | 13.2 | 13.2 | 11.0 | 10.2 |
+| 20% | SONiC | 5,004 | 5,156 | 12.1 | 12.2 | 11.8 | 12.4 |
+| | Reverie | 2,790 | 2,881 | 11.9 | 11.9 | 7.8 | 8.5 |
+| | Reverie, program | 2,848 | 2,852 | 11.9 | 11.9 | 7.3 | 7.7 |
+| 40% | SONiC | 6,388 | 6,366 | 13.5 | 13.5 | 16.5 | 19.4 |
+| | Reverie | 3,369 | 3,290 | 12.8 | 12.7 | 10.9 | 11.7 |
+| | Reverie, program | 3,229 | 3,251 | 12.8 | 12.7 | 9.9 | 10.3 |
+| 60% | SONiC | 8,579 | 9,078 | 15.1 | 15.1 | 16.9 | 33.1 |
+| | Reverie | 3,995 | 4,017 | 13.2 | 13.3 | 40.4 | 42.3 |
+| | Reverie, program | 4,139 | 3,996 | 13.2 | 13.2 | 11.0 | 10.4 |
 
-The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 57% and 11% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
+The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 56% and 12% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
 
 ## Bursts of TCP
 
@@ -39,17 +39,17 @@ The load is that of the RDMA flows. "Answers" is the mean FCT slowdown of the TC
 
 | Load | Buffer | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- |
-| 20% | SONiC | 17.4 | 17.2 | 9.0 | 8.8 |
-| | Reverie | 18.9 | 19.1 | 10.3 | 10.2 |
-| | Reverie, program | 11.3 | 11.2 | 9.8 | 10.3 |
-| 40% | SONiC | 17.4 | 16.9 | 13.2 | 13.3 |
-| | Reverie | 18.9 | 18.4 | 13.8 | 13.6 |
-| | Reverie, program | 11.7 | 11.4 | 13.5 | 12.1 |
-| 60% | SONiC | 17.9 | 17.8 | 22.8 | 20.2 |
-| | Reverie | 20.2 | 20.4 | 21.6 | 19.9 |
-| | Reverie, program | 13.1 | 11.9 | 23.5 | 19.1 |
+| 20% | SONiC | 17.4 | 17.2 | 9.0 | 10.2 |
+| | Reverie | 18.9 | 18.9 | 10.3 | 9.7 |
+| | Reverie, program | 11.3 | 11.2 | 9.8 | 10.2 |
+| 40% | SONiC | 17.4 | 17.5 | 13.2 | 12.2 |
+| | Reverie | 18.9 | 18.6 | 13.8 | 14.1 |
+| | Reverie, program | 11.7 | 11.4 | 13.5 | 14.0 |
+| 60% | SONiC | 17.9 | 17.7 | 22.8 | 21.0 |
+| | Reverie | 20.2 | 19.5 | 21.6 | 20.5 |
+| | Reverie, program | 13.1 | 12.0 | 23.5 | 21.7 |
 
-All 94 packets of an answer are among the first 100 of its flow, so the program admits them as long as the pool has room. That gives the answers a slowdown 27% to 35% lower than under SONiC in ns-3 and 32% to 35% lower in margay, and the paper reports 33.7%. By the rule of the paper it is higher than under SONiC, by 9% to 13% in ns-3 and by 9% to 15% in margay.
+All 94 packets of an answer are among the first 100 of its flow, so the program admits them as long as the pool has room. That gives the answers a slowdown 27% to 35% lower than under SONiC in ns-3 and 32% to 35% lower in margay, and the paper reports 33.7%. By the rule of the paper it is higher than under SONiC, by 9% to 13% in ns-3 and by 6% to 10% in margay.
 
 The median over flows of the FCT in margay over that in ns-3 is between 0.99 and 1.01 in every row of both tables.
 

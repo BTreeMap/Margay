@@ -95,7 +95,7 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         // a host has one flow
         let (id, size) = (flow.src, ENDLESS);
-        network.start(flow.at, src, Flow { dst, id, size })?;
+        network.start(flow.at, src, Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);
@@ -186,7 +186,7 @@ fn short(options: &Options) -> Result<(), Fail> {
             // not all in the same instant
             let start = Time::ZERO + Duration::from_us(random.below(100_000));
             let (id, size) = (0, ENDLESS);
-            network.start(start, src, Flow { dst, id, size })?;
+            network.start(start, src, Flow::new(dst, id, size))?;
             continue;
         }
         let mut start = Time::ZERO;
@@ -196,7 +196,7 @@ fn short(options: &Options) -> Result<(), Fail> {
                 break;
             }
             let size = 70_000;
-            network.start(start, src, Flow { dst, id, size })?;
+            network.start(start, src, Flow::new(dst, id, size))?;
             started += 1;
         }
     }

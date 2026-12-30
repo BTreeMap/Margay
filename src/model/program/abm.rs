@@ -16,7 +16,7 @@ pub struct Config<H> {
     /// one for each traffic class of a port
     pub alphas: Arc<[Alpha]>,
     /// whether a packet is one of the first RTT of its flow, and the alpha of those
-    pub unscheduled: fn(&H) -> bool,
+    pub is_unscheduled: fn(&H) -> bool,
     pub unscheduled_alpha: Alpha,
     /// how often congested queues are counted and drain rates measured: an RTT
     pub interval: Duration,
@@ -131,7 +131,7 @@ impl<H: Clone> Program<H> for Abm<H> {
             return asic.unroutable(packet);
         };
         let header = packet.header.transport();
-        let alpha = match header.is_some_and(|(header, _)| (self.config.unscheduled)(header)) {
+        let alpha = match header.is_some_and(|(header, _)| (self.config.is_unscheduled)(header)) {
             true => self.config.unscheduled_alpha,
             false => self.config.alphas[usize::from(packet.class)],
         };

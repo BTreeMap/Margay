@@ -78,11 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             network.host(switch, edge, (&room(1 << 20), &room(1 << 20)), tcp, ())
         };
         let (from, dst) = (host(near)?, host(far)?);
-        let flow = Flow {
-            dst,
-            id,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(dst, id, 1 << 50);
         let at = Time::ZERO + Duration::from_ms(options.number("apart", 0)?) * u64::from(id);
         network.start(at, from, flow)?;
         senders.push(from);

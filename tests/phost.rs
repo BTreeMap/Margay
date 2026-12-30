@@ -56,7 +56,7 @@ where
     network.link_from(first).unwrap().loss = loss;
     for (id, (at, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * MSS);
-        (network.start(*at, HostId(*from), Flow { dst, id, size })).unwrap();
+        (network.start(*at, HostId(*from), Flow::new(dst, id, size))).unwrap();
     }
     let (inputs, _) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);

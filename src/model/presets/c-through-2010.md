@@ -4,7 +4,7 @@
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `HOST` | 1 Gb/s | Section 5.1. An emulated circuit has 4 Gb/s between two racks of four hosts, and Section 5.2.1 counts 1 Gb/s for one host |
-| `PACKET` | 100 Mb/s | Section 6, 40:1 |
+| `HOST_SPEED` | 1 Gb/s | Section 5.1. An emulated circuit has 4 Gb/s between two racks of four hosts, and Section 5.2.1 counts 1 Gb/s for one host |
+| `PACKET_SPEED` | 100 Mb/s | Section 6, 40:1 |
 | `RECONFIGURATION` | 10 ms | Section 5.1 |
 | `PERIOD` | 1 s | Section 6.1, the interval its applications run with |

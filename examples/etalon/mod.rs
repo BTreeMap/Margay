@@ -363,11 +363,7 @@ where
     let days = (0, testbed.slots - 2);
     network.program_input(Time::ZERO, racks[1], Week { days, ..week })?;
     for host in 0..testbed.hosts_per_rack {
-        let flow = Flow {
-            dst: HostId(testbed.hosts_per_rack + host),
-            id: 0,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(HostId(testbed.hosts_per_rack + host), 0, 1 << 50);
         // not all at one moment
         let at = Time::ZERO + Duration::from_ns(1_237).times(host.into());
         network.start(at, HostId(host), flow)?;

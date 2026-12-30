@@ -4,8 +4,8 @@ Mathis, Semke, Mahdavi and Ott, "The Macroscopic Behavior of the TCP Congestion 
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `SEGMENTS` | 536, 1,460 and 4,312 bytes | Section 3.1: the segment sizes of the simulations |
-| `ONE_WAY` | 3 ms to 300 ms | Section 3.1: the delay of the link, one way |
+| `MSS` | 536, 1,460 and 4,312 bytes | Section 3.1: the segment sizes of the simulations |
+| `DELAYS` | 3 ms to 300 ms | Section 3.1: the delay of the link, one way |
 | `PERIODIC` | 1.22 and 0.87 | Table 1: C for a loss every 1/p packets, with every packet acknowledged and with every second. The square roots of 3/2 and of 3/4 |
 | `RANDOM` | 1.31 and 0.93 | Table 1: C for losses by chance, in the same two cases |
 

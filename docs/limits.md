@@ -19,7 +19,8 @@ This page lists what margay leaves out, within each section by how much we expec
 - Packets that a ConWeave switch holds for reordering take no room in its shared buffer.
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
-- BFC, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
+- InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
+- BFC, InfiniFlow, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 
 ## Links
 
@@ -40,6 +41,7 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Transports
 
+- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class. The others refuse such a flow.
 - Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
@@ -52,7 +54,7 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Scale
 
-- A network has at most 65,536 switches with 65,536 ports each. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
+- A network has at most 65,536 switches with 65,536 ports each, or 32,768 with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
 - Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
 - If switches share a buffer, use PFC or run a program that forwards, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

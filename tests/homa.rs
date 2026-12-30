@@ -18,11 +18,11 @@ fn config(cutoffs: &[u64], scheduled: u8) -> Config {
     Config {
         mss: MSS,
         header: HEADER,
-        control: 64,
+        control_size: 64,
         rtt_bytes: 10 * u64::from(MSS),
         cutoffs: Arc::from(cutoffs),
         by_bytes_left: false,
-        scheduled,
+        scheduled_classes: scheduled,
         resend: Some(Duration::from_us(200)),
     }
 }
@@ -44,11 +44,7 @@ fn run(
         .collect();
     for ((at, from, to, size), id) in messages.iter().zip(0..) {
         let dst = hosts[*to];
-        let flow = Flow {
-            dst,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(dst, id, *size);
         network.start(*at, hosts[*from], flow).unwrap();
     }
     let (inputs, _) = network.build().unwrap();

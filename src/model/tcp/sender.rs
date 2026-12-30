@@ -339,7 +339,8 @@ impl<C: CongestionControl> Sender<C> {
                 }
                 Rank::Las => u32::try_from(seq).unwrap_or(u32::MAX),
             },
-            class: config.class + config.demotion.partition_point(|after| *after < seq) as u8,
+            class: self.flow.class.unwrap_or(config.class)
+                + config.demotion.partition_point(|after| *after < seq) as u8,
             ecn: match config.ecn {
                 EcnMode::Off => Ecn::NotEct,
                 EcnMode::Classic(_) if !is_new => Ecn::NotEct,
@@ -1154,11 +1155,7 @@ mod tests {
     /// a sender with nine segments unacknowledged and its window on the way down to seven
     fn nine_to_seven() -> Sender<Algorithm> {
         let config = Config::new(Duration::from_ms(10));
-        let flow = Flow {
-            dst: HostId(0),
-            id: 0,
-            size: u64::MAX,
-        };
+        let flow = Flow::new(HostId(0), 0, u64::MAX);
         let dst = Address::new(SwitchId(0), 0);
         let mut sender = Sender::new(&config, Algorithm::RENO, (flow, dst), Time::ZERO);
         (sender.path.cwnd, sender.snd_max) = (9 * SEGMENT, 9 * SEGMENT);

@@ -44,7 +44,7 @@ fn run(buffer: Buffer, metres: u64, senders: u32) -> Result<(f64, usize), Box<dy
     }
     for from in 1..=senders {
         let (dst, id, size) = (HostId(0), 0, 1 << 40);
-        network.start(Time::ZERO, HostId(from), Flow { dst, id, size })?;
+        network.start(Time::ZERO, HostId(from), Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);

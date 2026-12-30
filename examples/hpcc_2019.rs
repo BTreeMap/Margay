@@ -17,7 +17,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::Rate;
 use margay::model::presets::hpcc_2019 as preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
-    ACK, HEADER, MSS, TELEMETRY, TELEMETRY_ACK, TIMESTAMP,
+    ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
 };
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::RateControl;
@@ -95,11 +95,7 @@ where
     };
     let mut started = Vec::new();
     for (id, (from, to, size, start)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: host(to)?,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(host(to)?, id, *size);
         network.start(Time::ZERO + Duration::from_ns(*start), host(from)?, flow)?;
         started.push((*from, *to, *size, *start));
     }
@@ -193,12 +189,12 @@ fn main() -> Result<(), Fail> {
     let (line, with) = (Rate::gbps(nic), (&topology, &flows[..]));
     match algorithm.as_str() {
         "hpcc" => {
-            let config = preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK, true, false);
+            let config = preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
             let control = hpcc::Hpcc::new(preset::hpcc(line, base_rtt));
             run(with, (config, control), preset::marking, how)
         }
         "dcqcn" => {
-            let config = preset::roce(HEADER, ACK, false, acks_first);
+            let config = preset::roce(HEADER, ACK_SIZE, false, acks_first);
             run(
                 with,
                 (config, dcqcn::Dcqcn::new(preset::dcqcn(line))),
@@ -207,7 +203,7 @@ fn main() -> Result<(), Fail> {
             )
         }
         "timely" => {
-            let config = preset::roce(HEADER + TIMESTAMP, ACK, false, acks_first);
+            let config = preset::roce(HEADER + TIMESTAMP, ACK_SIZE, false, acks_first);
             run(
                 with,
                 (config, timely::Timely::new(preset::timely(line))),
@@ -216,7 +212,7 @@ fn main() -> Result<(), Fail> {
             )
         }
         "dctcp" => {
-            let config = preset::roce(HEADER, ACK, false, false);
+            let config = preset::roce(HEADER, ACK_SIZE, false, false);
             let control = dctcp::Dctcp::new(preset::dctcp(line, base_rtt));
             run(with, (config, control), preset::dctcp_marking, how)
         }

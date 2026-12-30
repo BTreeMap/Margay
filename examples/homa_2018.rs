@@ -17,7 +17,7 @@ mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::homa::{Done, Homa};
-use margay::model::presets::homa_2018::{FABRIC, SCHEDULED, homa};
+use margay::model::presets::homa_2018::{FABRIC, SCHEDULED_CLASSES, homa};
 use margay::model::program::{Asic, Hop, PacketOf, Program, Stages};
 use margay::model::workload::exponential;
 use margay::model::{Application, Device, Flow, Host, HostId, Network, Random, Record};
@@ -96,11 +96,11 @@ impl Source {
         }
         let other = self.random.below(u64::from(HOSTS) - 1) as u32;
         let share = (self.random.next() >> 11) as f64 / (1u64 << 53) as f64;
-        let flow = Flow {
-            dst: HostId(other + u32::from(other >= self.number)),
-            id: self.messages,
-            size: self.sizes.quantile(share),
-        };
+        let flow = Flow::new(
+            HostId(other + u32::from(other >= self.number)),
+            self.messages,
+            self.sizes.quantile(share),
+        );
         self.messages += 1;
         Some((self.at, flow))
     }
@@ -246,7 +246,7 @@ fn main() -> Result<(), Fail> {
     let workload = options.number("workload", 4)? as usize;
     let (name, unit) =
         *(workload.checked_sub(1).and_then(|at| WORKLOADS.get(at))).ok_or("workload=1 to 5")?;
-    let scheduled = options.number("scheduled", SCHEDULED[workload - 1].into())? as u8;
+    let scheduled = options.number("scheduled", SCHEDULED_CLASSES[workload - 1].into())? as u8;
     let (warm, end) = (
         Time::ZERO + Duration::from_ms(options.number("warm", 20)?),
         Time::ZERO + Duration::from_ms(options.number("ms", 100)?),

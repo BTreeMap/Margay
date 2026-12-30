@@ -705,6 +705,8 @@ impl<C: CongestionControl> Transport for Tcp<C> {
     type Timer = Timer;
     type Record = Record;
 
+    const FLOW_CLASSES: bool = true;
+
     fn start<N: Nic<Tcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = (nic.directory().address(flow.dst, 0))
             .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
@@ -817,11 +819,7 @@ mod tests {
                     .unwrap()
             });
             for id in 0..50 {
-                let flow = Flow {
-                    dst: hosts[1],
-                    id,
-                    size: 1_000 * u64::from(id + 1),
-                };
+                let flow = Flow::new(hosts[1], id, 1_000 * u64::from(id + 1));
                 let at = Time::ZERO + Duration::from_us(500) * u64::from(id);
                 network.start(at, hosts[0], flow).unwrap();
             }

@@ -8,7 +8,7 @@ Read on 2026-12-25 for PowerTCP: `src/point-to-point/model/rdma-hw.cc`, `rdma-qu
 | --- | --- | --- |
 | `MSS` | 1,000 bytes | `PACKET_PAYLOAD_SIZE` |
 | `HEADER`, `TELEMETRY`, `TIMESTAMP` | 48, 42 and 8 bytes | `CustomHeader::GetStaticWholeHeaderSize` and `IntHeader::GetStaticSize` |
-| `ACK`, `TELEMETRY_ACK` | 60 and 88 bytes | `RdmaHw::ReceiveUdp`: 34 bytes and `qbbHeader`, padded to 60 |
+| `ACK_SIZE`, `TELEMETRY_ACK_SIZE` | 60 and 88 bytes | `RdmaHw::ReceiveUdp`: 34 bytes and `qbbHeader`, padded to 60 |
 | `BASE_RTT` | 28.96 µs | `maxRtt`, which the program works out from the topology and prints |
 | `MIN_RATE` | 100 Mb/s | `MIN_RATE` |
 | `roce(..).ack_every` | 1 byte: every packet | `L2_ACK_INTERVAL` |
@@ -34,7 +34,7 @@ Read on 2026-12-26 for ABM: `src/traffic-control/model/gen-queue-disc.cc`, `src/
 | Preset | Value | Where it stands |
 | --- | --- | --- |
 | `abm()`, `alphas` | 1 for ACKs, 0.5 for data | the file `alphas` |
-| `abm()`, `unscheduled` | the first 100 kB of a flow, and ACKs | `RTTBytes`, and `AddSocketTags`, which marks a packet by the bytes its socket has sent |
+| `abm()`, `is_unscheduled` | the first 100 kB of a flow, and ACKs | `RTTBytes`, and `AddSocketTags`, which marks a packet by the bytes its socket has sent |
 | `abm()`, `unscheduled_alpha` | 1,024 | default of `alphaUnsched`. The paper has 64 |
 | `abm()`, `congested` | in part up to 28 kB, in full from there on | default of `sat`: 20 packets of 1,400 bytes. The paper has 0.9 of the threshold |
 | `TCP`, `mss` and `header` | 1,400 and 66 bytes | `PACKET_SIZE`. PPP, IPv4, and TCP with timestamps |

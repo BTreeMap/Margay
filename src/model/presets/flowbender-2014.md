@@ -10,7 +10,7 @@ Kabbani, Vamanan, Hasan and Duchene, "FlowBender: Flow-level Adaptive Routing fo
 | `TCP.min_rto` | 10 ms | Section 4.2.1 |
 | `TCP.dctcp.shift_g` | 4, a gain of 1/16 | Section 4.2.1 |
 | `MARKING` | above 90 kB | Section 4.2.1 |
-| `ROUTES` | 8 | Section 4.2.2: 8, 16 and 24 flows are 1, 2 and 3 for each route on average. 4 pods share 8 cores (Section 4.2.1) |
-| `SERVER`, `SWITCH` | 20 µs and 1 µs | Section 4.2.1: host and switch delay. 4 hosts and 10 switches there and back make its RTT of 90 µs |
+| `PATHS` | 8 | Section 4.2.2: 8, 16 and 24 flows are 1, 2 and 3 for each route on average. 4 pods share 8 cores (Section 4.2.1) |
+| `HOST_LINK`, `LATENCY` | 20 µs and 1 µs | Section 4.2.1: host and switch delay. 4 hosts and 10 switches there and back make its RTT of 90 µs |
 
 `FLOWBENDER.idle_rounds` is for connections that carry several flows, which the paper does not have.

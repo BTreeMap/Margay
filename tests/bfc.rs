@@ -5,7 +5,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::presets::bfc_2022::{ROCE, SWITCH, queues};
+use margay::model::presets::bfc_2022::{BFC, ROCE, queues};
 use margay::model::program::bfc::{Bfc, Config};
 use margay::model::roce::Record;
 use margay::model::roce::control::FixedRate;
@@ -52,11 +52,7 @@ fn build_on(
         (network.host(switch, *link, (queues, queues), transport, ())).unwrap();
     }
     for (id, (src, dst, size)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: HostId(*dst),
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(HostId(*dst), id, *size);
         network.start(Time::ZERO, HostId(*src), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();
@@ -110,7 +106,7 @@ fn at(ps: u64) -> Time {
 fn a_flow_is_paused_until_its_excess_is_gone() {
     let (packet, slow, frame) = (83_840, 209_600, 5_120);
     let delay = 1_000_000;
-    let mut ran = build(SWITCH, &[FAST, SLOW], &[(0, 1, 1_000_000)]);
+    let mut ran = build(BFC, &[FAST, SLOW], &[(0, 1, 1_000_000)]);
     let paused = delay + 16 * packet + frame + delay;
     ran.until(at(paused - 1));
     assert_eq!(ran.sent(0), (40, 0));
@@ -138,7 +134,7 @@ fn a_pause_spares_the_other_flows_of_a_host() {
         ..FAST
     };
     let flows = [(0, 1, 1 << 40), (0, 2, 1 << 40)];
-    let mut ran = build(SWITCH, &[FAST, tenth, FAST], &flows);
+    let mut ran = build(BFC, &[FAST, tenth, FAST], &flows);
     ran.until(at(1_000_000_000));
     let bytes = |ran: &Ran, port| ran.run.node(ran.switch).port(port).counters().bytes;
     let before = [1, 2].map(|port| bytes(&ran, port));
@@ -157,7 +153,7 @@ fn a_single_packet_pauses_nothing_unless_told_to() {
     for pause_single in [true, false] {
         let config = Config {
             pause_single,
-            ..SWITCH
+            ..BFC
         };
         let far = Link {
             delay: Duration::from_us(20),
@@ -176,7 +172,7 @@ fn a_single_packet_pauses_nothing_unless_told_to() {
 #[test]
 fn flows_that_share_a_queue_lose_nothing() {
     let flows: Vec<_> = (0..64).map(|flow| (1 + flow % 4, 0, 200_000)).collect();
-    let mut ran = build(SWITCH, &[FAST; 5], &flows);
+    let mut ran = build(BFC, &[FAST; 5], &flows);
     ran.until(Time::MAX);
     let done = ran.done();
     assert_eq!(done.len(), flows.len());
@@ -192,7 +188,7 @@ fn flows_that_share_a_queue_lose_nothing() {
 #[test]
 fn a_sender_goes_on_once_neither_pauses_it() {
     let run = |pfc: Option<Pfc>| {
-        let mut network = Network::with_program(1, Bfc::new(SWITCH));
+        let mut network = Network::with_program(1, Bfc::new(BFC));
         network.buffer(Buffer {
             pfc,
             ..Buffer::new(1 << 30)
@@ -222,14 +218,14 @@ fn a_sender_goes_on_once_neither_pauses_it() {
 fn a_queue_by_rank_is_refused() {
     let mut queues = queues(PACKET);
     queues[7].discipline = QueueDiscipline::Pfabric;
-    let network = Network::with_program(1, Bfc::new(SWITCH));
+    let network = Network::with_program(1, Bfc::new(BFC));
     build_on(network, &queues, &[FAST, SLOW], &[(0, 1, 1)]).until(Time::MAX);
 }
 
 /// source routing uses up the entropy values by which BFC knows flows
 #[test]
 fn source_routing_is_refused() {
-    let mut network = Network::<Transport, (), _>::with_program(1, Bfc::new(SWITCH));
+    let mut network = Network::<Transport, (), _>::with_program(1, Bfc::new(BFC));
     network.multipath(Multipath::SourceRouting);
     let refused = network.build().map(|_| ()).err();
     assert!(

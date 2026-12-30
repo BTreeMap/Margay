@@ -1,6 +1,6 @@
 //! the edges from the nodes of one thread, and what they allow
 
-use super::bounds::{END, takes};
+use super::bounds::{END, is_from};
 use super::error::Rule;
 use super::inputs::Edge;
 use super::node::{At, OutEdge};
@@ -17,22 +17,15 @@ pub(super) struct EdgeState {
     pub(super) minimum: u64,
     /// arrival of the last message
     pub(super) last: u64,
-    /// where the next message goes if it arrives before `until`: to where the last one went, with
-    /// the same base
+    /// the next message goes where the last one went if it arrives before `until`
     pub(super) until: u64,
-    pub(super) base: u64,
     pub(super) slot: u32,
-    pub(super) to: To,
+    /// names the edge at its far end (`Codes`)
+    pub(super) code: u32,
+    /// the part there: its place among those that this thread sends to
+    pub(super) to: u32,
     /// place of the part it is from
     from: u32,
-}
-
-/// the part at the far end: its place among those that this thread sends to, and the edge's
-/// number among those that lead to its node
-#[derive(Clone, Copy)]
-pub(super) struct To {
-    pub(super) place: u32,
-    pub(super) rank: u32,
 }
 
 impl Edges {
@@ -43,12 +36,9 @@ impl Edges {
             minimum: edge.minimum,
             last: 0,
             until: 0,
-            base: 0,
             slot: 0,
-            to: To {
-                place: place(edge.to),
-                rank: edge.rank,
-            },
+            code: edge.code,
+            to: place(edge.to),
             from: place(edge.from),
         }));
         first
@@ -59,18 +49,20 @@ impl Edges {
         self.edges.iter_mut().for_each(|edge| edge.until = 0);
     }
 
-    /// the edge, if a message from the part `at` that leaves and arrives at these times may take
-    /// it, and goes where the last one went
+    /// the edge, if a message from the part `at` may take it that leaves at `now` and takes
+    /// `delay`, and goes where the last one went. `last` is when it arrives
     #[inline(always)]
     pub(super) fn again(
         &mut self,
         at: &At,
         number: OutEdge,
-        (now, time): (u64, u64),
+        (now, delay): (u64, u64),
     ) -> Option<&mut EdgeState> {
         let edge = (self.edges).get_mut(at.edges as usize + number.0 as usize)?;
-        let is_slow = takes(now, time, edge.minimum);
-        if edge.from != at.place || !is_slow || time < edge.last || time >= edge.until {
+        // neither is `END` or more by now, and the sum has room
+        let time = now.wrapping_add(delay);
+        let is_right = is_from(edge.minimum, delay) && time >= edge.last && time < edge.until;
+        if edge.from != at.place || !is_right {
             return None;
         }
         edge.last = time;
@@ -84,19 +76,22 @@ impl Edges {
         (edge.from == at.place && edge.last < edge.until).then_some(edge)
     }
 
-    /// checks a message from the part `at` that leaves and arrives at these times
+    /// checks a message from the part `at` that leaves at `now` and takes `delay`. `last` is when
+    /// it arrives, and `until` is to be set
+    #[inline(always)]
     pub(super) fn send(
         &mut self,
         at: &At,
         number: OutEdge,
-        (now, time): (u64, u64),
+        (now, delay): (u64, u64),
     ) -> Result<&mut EdgeState, Rule> {
         let edge = self.edges.get_mut(at.edges as usize + number.0 as usize);
         let Some(edge) = edge.filter(|edge| edge.from == at.place) else {
             return Err(Rule::NoSuchEdge(number));
         };
-        if !takes(now, time, edge.minimum) || time < edge.last || time >= END {
-            return Err(edge.why(number, (now, time)));
+        let time = now.saturating_add(delay);
+        if delay < edge.minimum || time < edge.last || time >= END {
+            return Err(edge.why(number, (delay, time)));
         }
         edge.last = time;
         Ok(edge)
@@ -105,13 +100,13 @@ impl Edges {
 
 impl EdgeState {
     #[cold]
-    fn why(&self, edge: OutEdge, (now, time): (u64, u64)) -> Rule {
+    fn why(&self, edge: OutEdge, (delay, time): (u64, u64)) -> Rule {
         if time >= END {
             Rule::TimeOverflow
-        } else if !takes(now, time, self.minimum) {
+        } else if delay < self.minimum {
             Rule::ShortDelay {
                 edge,
-                delay: Duration::from_ps(time.saturating_sub(now)),
+                delay: Duration::from_ps(delay),
                 minimum: Duration::from_ps(self.minimum),
             }
         } else {

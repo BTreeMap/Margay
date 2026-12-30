@@ -48,11 +48,7 @@ where
     }
     let receiver = HostId(0);
     let long = 1_000_000_000_000;
-    let flow = |id, size| Flow {
-        dst: receiver,
-        id,
-        size,
-    };
+    let flow = |id, size| Flow::new(receiver, id, size);
     let burst = Time::ZERO + BURST;
     network.start(Time::ZERO + Duration::from_ms(1), HostId(1), flow(0, long))?;
     for sender in 0..senders {
@@ -97,10 +93,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let line = Rate::gbps(GBPS);
     let telemetry = preset::roce(
         preset::HEADER + preset::TELEMETRY,
-        preset::TELEMETRY_ACK,
+        preset::TELEMETRY_ACK_SIZE,
         true,
     );
-    let plain = |extra| preset::roce(preset::HEADER + extra, preset::ACK, false);
+    let plain = |extra| preset::roce(preset::HEADER + extra, preset::ACK_SIZE, false);
     match algorithm.as_str() {
         "hpcc" => run(telemetry, hpcc::Hpcc::new(preset::hpcc(line)), burst),
         "powertcp" => run(

@@ -110,7 +110,7 @@ fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
     let flows = workload::poisson(seed, hosts, FLOW_SIZES, offered, until);
     for (id, Arrival { at, src, dst, size }) in (0..).zip(flows.iter().copied()) {
         let dst = tree.hosts[dst as usize];
-        network.start(at, tree.hosts[src as usize], Flow { dst, id, size })?;
+        network.start(at, tree.hosts[src as usize], Flow::new(dst, id, size))?;
     }
     let (done, lost) = run(network, (Time::MAX, options))?;
     let half = FABRIC.k / 2;
@@ -238,7 +238,7 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
         let id = started.len() as u32 * spines + path;
         let dst = fabric.hosts[dst as usize];
         let at = Time::ZERO + Duration::from_ns(start);
-        network.start(at, fabric.hosts[src as usize], Flow { dst, id, size })?;
+        network.start(at, fabric.hosts[src as usize], Flow::new(dst, id, size))?;
         started.push((src, dst.0, size, start));
     }
     let (done, lost) = run(network, (Time::MAX, options))?;

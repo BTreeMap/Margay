@@ -61,11 +61,7 @@ where
         (network.host(switch, links, (&queues, &queues), transport, ())).unwrap();
     }
     for (host, (start, size)) in (1..).zip(flows) {
-        let flow = Flow {
-            dst: HostId(0),
-            id: 0,
-            size: *size,
-        };
+        let flow = Flow::new(HostId(0), 0, *size);
         network
             .start(Time::ZERO + *start, HostId(host), flow)
             .unwrap();
@@ -164,6 +160,49 @@ fn a_flow_is_paced_at_its_rate() {
     }
 }
 
+/// the port of a host picks the class, not the transport: a flow of the class that goes first
+/// waits for the packet on the wire alone, and the other for all of it
+#[test]
+fn a_flow_of_a_higher_class_goes_first() {
+    let mut network = Network::<Roce<FixedRate>>::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let queues = [Queue::new(1 << 40); 3];
+    let config = Config {
+        ack_class: 0,
+        ..CONFIG
+    };
+    let hosts = [(); 3].map(|()| {
+        let transport = Roce::new(config, FixedRate(LINE));
+        (network.host(switch, LINK, (&queues, &queues), transport, ())).unwrap()
+    });
+    let half = Duration::from_ps(PACKET.as_ps() / 2);
+    for (id, (class, start)) in [(2, Duration::ZERO), (1, PACKET.times(10) + half)]
+        .into_iter()
+        .enumerate()
+    {
+        let flow = Flow {
+            class: Some(class),
+            ..Flow::new(hosts[1 + id], id as u32, 100_000)
+        };
+        network.start(Time::ZERO + start, hosts[0], flow).unwrap();
+    }
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let fct = trace.iter().map(|(.., record)| match record {
+        model::Record::Transport(Record::Done { flow, fct, .. }) => (*flow, *fct),
+        _ => panic!("{record:?}"),
+    });
+    let fct: Vec<_> = fct.collect();
+    assert_eq!(
+        fct,
+        [
+            (1, half + PACKET.times(99) + RTT),
+            (0, PACKET.times(199) + RTT)
+        ]
+    );
+}
+
 /// one packet in 50 is lost. after a loss the receiver answers the next packet with a NACK,
 /// which is back at the sender a round trip after that packet left: until then packets are
 /// sent in vain, and all of them again
@@ -191,8 +230,8 @@ fn a_loss_sends_a_flow_back() {
 const IRN: Config = Config {
     rto: Some(Duration::from_us(500)),
     irn: Some(Irn {
-        cap: 1_000,
-        few: 3,
+        bdp_cap: 1_000,
+        rto_low_packets: 3,
         rto_low: Duration::from_us(50),
     }),
     ..CONFIG
@@ -232,7 +271,7 @@ fn irn_waits_less_with_few_packets_in_flight() {
 #[test]
 fn irn_has_no_more_in_flight_than_its_cap() {
     let config = Config {
-        irn: IRN.irn.map(|irn| Irn { cap: 10, ..irn }),
+        irn: IRN.irn.map(|irn| Irn { bdp_cap: 10, ..irn }),
         ..IRN
     };
     let flow = [(Duration::ZERO, 100_000)];
@@ -289,8 +328,8 @@ fn a_lost_ack_is_sent_again() {
 fn a_flow_ends_whatever_is_lost() {
     let tenth = LossModel::Bernoulli(u32::MAX / 10);
     let irn = Irn {
-        cap: 40,
-        few: 3,
+        bdp_cap: 40,
+        rto_low_packets: 3,
         rto_low: Duration::from_us(10),
     };
     for (window, ack_every) in [(1_000, 1), (3_000, 1), (5_000, 3_000), (50_000, 20_000)] {
@@ -372,7 +411,7 @@ fn a_paused_flow_stays_in_order() {
     let incast = [0, 1, 2, 3, 5, 6, 7].map(|from| (from, 4, 0));
     for (from, to, id) in incast.into_iter().chain([(5, 0, 1), (6, 1, 1), (7, 2, 1)]) {
         let (dst, size) = (HostId(to), 500_000);
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(Time::ZERO, HostId(from), flow).unwrap();
     }
     let mut trace = Vec::new();

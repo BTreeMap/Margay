@@ -51,7 +51,7 @@ fn run(
     for ([src, dst], (id, size)) in hosts.into_iter().zip(flows) {
         let (id, size) = (*id, *size);
         network
-            .start(Time::ZERO, src, Flow { dst, id, size })
+            .start(Time::ZERO, src, Flow::new(dst, id, size))
             .unwrap();
     }
     let (inputs, _) = network.build().unwrap();

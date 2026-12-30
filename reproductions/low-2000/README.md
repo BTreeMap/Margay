@@ -1,6 +1,6 @@
 # TCP Vegas
 
-[Low, Peterson and Wang](https://www.cs.princeton.edu/techreports/2000/628.pdf) (2000, and Journal of the ACM 2002) derive the equilibrium of TCP Vegas. A flow keeps α packets in the queue, so N flows on a link have a queue of αN packets and equal rates, whatever their RTTs. The authors check this in ns-2. margay's Vegas reaches the same equilibrium: a queue of 9.9 packets, where the model has 10 and ns-2 has 9.8.
+[Low, Peterson and Wang](https://www.cs.princeton.edu/techreports/2000/628.pdf) (2000, and Journal of the ACM 2002) derive the equilibrium of TCP Vegas. A flow keeps α packets in the queue, so N flows on a link have a queue of αN packets and equal rates, whatever their RTTs. The authors check this in ns-2. margay's Vegas reaches the same equilibrium: a queue of 9.8 packets, as in ns-2, where the model has 10.
 
 ## Setup
 
@@ -10,17 +10,17 @@ As in Section 6.1.1, 5 Vegas flows with α = β = 2 packets share a 48 Mb/s link
 
 | Propagation delay | RTT, model | margay | Rate, model | margay | Window, model | margay |
 | --- | --- | --- | --- | --- | --- | --- |
-| 15 ms | 17 ms | 17.2 ms | 1,200 KB/s | 1,180 KB/s | 20.4 packets | 20.3 |
-| 15 ms | 17 ms | 17.2 ms | 1,200 KB/s | 1,182 KB/s | 20.4 | 20.4 |
+| 15 ms | 17 ms | 17.3 ms | 1,200 KB/s | 1,183 KB/s | 20.4 packets | 20.5 |
+| 15 ms | 17 ms | 17.6 ms | 1,200 KB/s | 1,163 KB/s | 20.4 | 20.5 |
 | 20 ms | 22 ms | 22.5 ms | 1,200 KB/s | 1,179 KB/s | 26.4 | 26.6 |
-| 30 ms | 32 ms | 32.8 ms | 1,200 KB/s | 1,202 KB/s | 38.4 | 39.4 |
-| 40 ms | 42 ms | 42.0 ms | 1,200 KB/s | 1,256 KB/s | 50.4 | 52.8 |
+| 30 ms | 32 ms | 32.7 ms | 1,200 KB/s | 1,210 KB/s | 38.4 | 39.6 |
+| 40 ms | 42 ms | 42.2 ms | 1,200 KB/s | 1,264 KB/s | 50.4 | 53.3 |
 
 The rates in the paper's ns-2 runs are 1,161 to 1,247 KB/s.
 
 ## Mean or minimum RTT
 
-Vegas compares the RTT of the last window with the lowest RTT it has seen. ns-2 uses the mean RTT of the window. Linux and ns-3 use its minimum, which sees the queue at its shortest, so a flow keeps more than α packets queued. With the minimum the same 5 flows have a queue of 13.8 packets and unequal rates, 1,003 KB/s at 15 ms and 1,562 KB/s at 40 ms. A preset says which of the two it uses.
+Vegas compares the RTT of the last window with the lowest RTT it has seen. ns-2 uses the mean RTT of the window. Linux and ns-3 use its minimum, which sees the queue at its shortest, so a flow keeps more than α packets queued. With the minimum the same 5 flows have a queue of 14.0 packets and unequal rates, 1,041 KB/s at 15 ms and 1,471 KB/s at 40 ms. A preset says which of the two it uses.
 
 ## Comparison with ns-3.49
 
@@ -29,9 +29,9 @@ The table shows the queue in packets for 1 to 8 flows of `TcpVegas` (α = 2, β 
 | Flows | 1 | 2 | 4 | 8 |
 | --- | --- | --- | --- | --- |
 | ns-3.49 | 1.7 | 5.7 | 10.7 | 23.7 |
-| margay | 3.3 | 7.7 | 12.7 | 28.7 |
+| margay | 3.3 | 7.7 | 13.7 | 28.7 |
 
-ns-3 rounds the expected window down to whole segments and so counts up to 1 queued segment too many. Its flows stop growing sooner, which costs 0.5 to 0.6 packets per flow with 4 and 8 flows, 1.0 with 2 and 1.6 with 1.
+ns-3 rounds the expected window down to whole segments and so counts up to 1 queued segment too many. Its flows stop growing sooner, which costs 0.6 to 0.8 packets per flow with 4 and 8 flows, 1.0 with 2 and 1.6 with 1.
 
 ## How to run
 

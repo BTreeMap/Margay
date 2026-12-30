@@ -13,7 +13,7 @@ pub const SOURCE: Source = Source {
 };
 
 /// packets a queue of a switch holds
-pub const QUEUE: u64 = 8;
+pub const QUEUE_PACKETS: u64 = 8;
 
 /// NDP as the paper simulates it: a first window of 30 packets. the rest as htsim has it
 pub const fn ndp(speed: Speed) -> Config {

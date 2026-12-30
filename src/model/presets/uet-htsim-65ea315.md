@@ -6,7 +6,7 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 | --- | --- | --- |
 | `MSS`, `HEADER` | 4,086 and 64 bytes | `packet_size` of 4,150 in `main_uec.cpp`, less `UecSrc::_hdr_size` in `uec.cpp` |
 | `EVS` | 64 | `path_entropy_size` in `main_uec.cpp` |
-| `HOP` | 1 µs | `hop_latency` in `main_uec.cpp` |
+| `DELAY` | 1 µs | `hop_latency` in `main_uec.cpp` |
 | `FAST_INCREASE_BELOW` | 1 µs | `fast_increase` in `uec.cpp` |
 | `DELAY_GAIN` | 0.0125 | `_delay_alpha` in `uec.cpp` |
 | `DRAINED_DELAY` | 0.25 | `update_delay` in `uec.cpp`: a sample above target on a packet without ECN-CE counts as a quarter of the base RTT |

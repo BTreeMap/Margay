@@ -108,11 +108,7 @@ fn run(
     for _ in 0..most {
         for (from, to) in pairs {
             for host in 0..rotors {
-                let flow = Flow {
-                    dst: HostId(to * rotors + host),
-                    id,
-                    size: FLOW * u64::from(config.mss),
-                };
+                let flow = Flow::new(HostId(to * rotors + host), id, FLOW * u64::from(config.mss));
                 network.start(Time::ZERO, HostId(from * rotors + host), flow)?;
                 id += 1;
             }

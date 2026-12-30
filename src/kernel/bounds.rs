@@ -69,23 +69,22 @@ proof fn no_message_comes_late(
 
 } // verus!
 
-/// whether a message takes `least` at least, as the theorem has it. `now` is what a node says
-#[cfg_attr(verus_keep_ghost, verus_spec(does =>
-    ensures does == (now + least <= arrival),
+/// whether `value`, which a node says, is `least` or more, and before `END`: one comparison, as
+/// the others are less than 0 with a sign
+#[cfg_attr(verus_keep_ghost, verus_spec(is_from =>
+    requires least < END,
+    ensures is_from == (least <= value < END),
 ))]
 #[inline(always)]
-pub(super) fn takes(now: u64, arrival: u64, least: u64) -> bool {
-    arrival >= now && arrival - now >= least
-}
-
-/// `takes`, and the message does not overtake one that arrives at `before`
-#[cfg_attr(verus_keep_ghost, verus_spec(does =>
-    requires least <= before,
-    ensures does == (now + least <= arrival && before <= arrival),
-))]
-#[inline(always)]
-pub(super) fn follows(now: u64, arrival: u64, least: u64, before: u64) -> bool {
-    (arrival >= before) & (now <= arrival.wrapping_sub(least))
+pub(super) fn is_from(least: u64, value: u64) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(least < 0x8000_0000_0000_0000u64 ==> (
+            (value as i64) >= (least as i64)
+                <==> least <= value && value < 0x8000_0000_0000_0000u64
+        )) by (bit_vector);
+    }
+    value as i64 >= least as i64
 }
 
 /// whether no message over an edge can come late. `after`: a pass visits `to` after `from`
@@ -136,10 +135,11 @@ impl Bounds {
         }
     }
 
-    /// the first pass that covers `time` at a node of that `Visit::lag`
+    /// the pass that covers `time` at a node of that `Visit::lag`
     #[cfg_attr(verus_keep_ghost, verus_spec(pass =>
         requires
             self.is_whole(),
+            self.step < END,
             time < END,
             lag < END,
         ensures
@@ -150,6 +150,24 @@ impl Bounds {
     ))]
     #[inline(always)]
     pub(super) fn pass_of(&self, lag: u64, time: u64) -> u64 {
+        self.pass_until(lag, time).0
+    }
+
+    /// the pass that covers `time` at a node of that `Visit::lag`, and the first time after it
+    #[cfg_attr(verus_keep_ghost, verus_spec(covers =>
+        requires
+            self.is_whole(),
+            self.step < END,
+            time < END,
+            lag < END,
+        ensures
+            forall|visit: Visit| visit.lag == lag ==> {
+                &&& #[trigger] run(self.step as int, visit, covers.0 as int) <= time
+                &&& time < covers.1 == run(self.step as int, visit, covers.0 + 1)
+            },
+    ))]
+    #[inline(always)]
+    pub(super) fn pass_until(&self, lag: u64, time: u64) -> (u64, u64) {
         // `beyond / step` for every message: 2 products take less time than a division
         let beyond = time + lag;
         #[cfg(verus_keep_ghost)]
@@ -162,7 +180,11 @@ impl Bounds {
         #[cfg(verus_keep_ghost)]
         proof! { steps(self.step as int, pass as int); }
         let rest = beyond - pass * self.step;
-        if rest >= self.step { pass + 1 } else { pass }
+        if rest >= self.step {
+            (pass + 1, time + (self.step - (rest - self.step)))
+        } else {
+            (pass, time + (self.step - rest))
+        }
     }
 
     /// up to when `pass` takes a node, that time not included, if one adds `Visit::lag`

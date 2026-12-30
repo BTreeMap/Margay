@@ -37,9 +37,9 @@ Ultra Ethernet and MRC spray each connection over many paths and trim packets in
 
 | Flows per receiver | One flow, windows of 1 RTT | 4 RTTs | 10 RTTs | All flows, 1 RTT | 4 RTTs | 10 RTTs |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 91% | 98% | 99% | 0% | 45% | 95% |
-| 2 | 12% | 61% | 75% | 0% | 0% | 0% |
-| 8 | 2% | 17% | 14% | 0% | 0% | 0% |
+| 1 | 90% | 99% | 99% | 0% | 62% | 94% |
+| 2 | 13% | 61% | 74% | 0% | 0% | 0% |
+| 8 | 2% | 16% | 14% | 0% | 0% | 0% |
 
 With 1 flow per receiver a run of long flows could skip most of its time if rates are taken over 10 RTTs. As soon as flows share a last hop, their NSCC windows keep oscillating against each other and the fabric is never steady as a whole.
 
@@ -49,14 +49,14 @@ Spraying balances the uplinks, so a run might keep only the first and the last l
 
 | Flows | Mean | 99th percentile | 90% of flows | Packet-hops, of the full run |
 | --- | --- | --- | --- | --- |
-| Web search at 40% load | 0.0% | 0.0% | -2.3% to +1.6% | 52% |
-| Web search at 80% load | -0.3% | +1.6% | -12% to +8.6% | 53% |
-| Permutation, 100 kB | -1.3% | -2.7% | -2.3% to -0.5% | 49% |
-| Permutation, 2 MB | -11% | -16% | -15% to -6.0% | 50% |
-| Permutation, 20 MB | -4.9% | -8.5% | -6.8% to -3.6% | 47% |
-| 8:1 incasts, 1 MB | -8.5% | -4.3% | -31% to +1.6% | 58% |
+| Web search at 40% load | 0.0% | +0.7% | -2.1% to +1.6% | 52% |
+| Web search at 80% load | -0.3% | -0.3% | -15% to +11% | 53% |
+| Permutation, 100 kB | -1.2% | -2.7% | -2.2% to -0.6% | 49% |
+| Permutation, 2 MB | -11% | -16% | -15% to -6.9% | 50% |
+| Permutation, 20 MB | -5.0% | -8.7% | -6.3% to -3.7% | 47% |
+| 8:1 incasts, 1 MB | -2.7% | -3.9% | -8.7% to +3.3% | 59% |
 
-Half of the packet-hops go away. For web search flows the mean stays within 1% and the 99th percentile within 2%. A permutation at line rate fills the core, where sprayed packets collide and their ECN marks slow NSCC down. Without a core it completes too early. Collectives send this way, so training workloads need the core, or a model that marks in its place.
+Half of the packet-hops go away. For web search flows the mean and the 99th percentile stay within 1%. A permutation at line rate fills the core, where sprayed packets collide and their ECN marks slow NSCC down. Without a core it completes too early. Collectives send this way, so training workloads need the core, or a model that marks in its place.
 
 ## Computing the whole path at once
 

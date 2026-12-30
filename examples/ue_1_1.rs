@@ -16,7 +16,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
+use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER, MSS};
 use margay::model::uet::{self, EarlyLoss, Spraying};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
@@ -134,10 +134,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(other) => return Err(format!("cc={other}: nscc, rccc or both").into()),
     };
     // no preamble or IFG and no switch latency, as there
-    let link = Link::new(speed, HOP);
+    let link = Link::new(speed, DELAY);
     // what main_uec.cpp calls network_max_unloaded_rtt: a packet and its ACK over the
     // longest path, serialized at every hop
-    let base_rtt = (HOP * 2 + speed.time(PACKET) + speed.time(HEADER.into())) * DIAMETER;
+    let base_rtt = (DELAY * 2 + speed.time(PACKET) + speed.time(HEADER.into())) * DIAMETER;
     // in whole packets: the BDP, a queue of 1 BDP with trimming and 5 without, and
     // marking from 0.2 to 0.8 BDP
     let bdp = speed.bytes(base_rtt).div_ceil(PACKET);
@@ -207,11 +207,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut begun = vec![0; hosts as usize];
     for (id, Arrival { at, src, dst, size }) in (0..).zip(&flows) {
         let dst = HostId(*dst);
-        let flow = Flow {
-            dst,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(dst, id, *size);
         begun[*src as usize] += 1;
         if begun[*src as usize] <= peers {
             first.push((*at, HostId(*src), flow));

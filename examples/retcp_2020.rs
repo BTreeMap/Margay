@@ -16,8 +16,8 @@ mod options;
 use etalon::{Retcp, Testbed, Tor};
 use margay::kernel::Duration;
 use margay::model::presets::retcp_2020::{
-    CIRCUIT, CIRCUIT_DELAY, DAY, HOST, HOSTS_PER_RACK, LARGE, MARKS, NIGHT, PACKET, PACKET_DELAY,
-    RACKS, SMALL, TCP,
+    CIRCUIT_DELAY, CIRCUIT_SPEED, DAY, HOST_SPEED, HOSTS_PER_RACK, MARKING_THRESHOLDS, NIGHT,
+    PACKET_DELAY, PACKET_SPEED, RACKS, RESIZED_VOQ_PACKETS, TCP, VOQ_PACKETS,
 };
 use margay::model::presets::{bbr_2016, linux_6_18, ns_3_49};
 use margay::model::tcp::{Algorithm, Config, EcnMode};
@@ -29,15 +29,15 @@ const TESTBED: Testbed = Testbed {
     night: NIGHT,
     day: DAY,
     hosts_per_rack: HOSTS_PER_RACK,
-    host: HOST,
-    packet: (PACKET, PACKET_DELAY),
-    circuit: (CIRCUIT, CIRCUIT_DELAY),
+    host: HOST_SPEED,
+    packet: (PACKET_SPEED, PACKET_DELAY),
+    circuit: (CIRCUIT_SPEED, CIRCUIT_DELAY),
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let congestion = words.first().map_or("retcp", String::as_str);
-    let defaults = [SMALL as u64, LARGE as u64, 150, 3_000];
+    let defaults = [VOQ_PACKETS as u64, RESIZED_VOQ_PACKETS as u64, 150, 3_000];
     let [small, large, ahead, weeks] = numbers(words.get(1..).unwrap_or_default(), defaults)?;
     let (small, large) = (small as usize, large as usize);
     let ahead = Duration::from_us(ahead);
@@ -55,7 +55,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         "vegas" => with(ns_3_49::VEGAS, tor),
         "dctcp" => {
             let ecn = EcnMode::Dctcp(linux_6_18::DCTCP);
-            tor.room = [(small, MARKS[0]), (large, MARKS[1])];
+            tor.room = [
+                (small, MARKING_THRESHOLDS[0]),
+                (large, MARKING_THRESHOLDS[1]),
+            ];
             let tcp = Config { ecn, ..TCP };
             etalon::run(TESTBED, (tcp, linux_6_18::RENO), tor, weeks)
         }

@@ -17,7 +17,7 @@ pub const SOURCE: Source = Source {
 /// of every link
 pub const SPEED: Speed = Speed::gbps(10);
 /// from one rack to the next, through a circuit switch
-pub const HOP: Duration = Duration::from_ns(500);
+pub const DELAY: Duration = Duration::from_ns(500);
 /// before a circuit ends, no packet is sent that would cross it
 pub const GUARD: Duration = Duration::from_ps(48_800_000 + 1_700_000);
 pub const RECONFIGURATION: Duration = Duration::from_us(10);

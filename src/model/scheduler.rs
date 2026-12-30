@@ -21,8 +21,6 @@ pub(super) struct Scheduler {
     buckets: Box<[Option<Bucket>]>,
     /// bit `c`: the far end has paused class `c`, which has a bucket
     pub(super) paused: u32,
-    /// when the timer that `wait` asked for last goes off
-    timer: Time,
 }
 
 #[derive(Clone)]
@@ -65,7 +63,6 @@ impl Scheduler {
             turns,
             buckets: queues.iter().map(bucket).collect(),
             paused: 0,
-            timer: Time::ZERO,
         })
     }
 
@@ -80,34 +77,33 @@ impl Scheduler {
         self.buckets[usize::from(class)].is_some()
     }
 
-    /// the class that sends now, if one can. `first`: bytes of the first packet of a class.
-    /// `held`: classes without a bucket that may not send
+    /// the class that sends now, if one can. `waiting`: a bit for each that has packets. `held`: a
+    /// bit for each that may not send, or has a bucket. `first`: bytes of the first packet of a
+    /// class that has some
     pub(super) fn pick(
         &mut self,
         now: Time,
-        held: u32,
-        first: impl Fn(usize) -> Option<u32>,
+        (waiting, held): (u32, u32),
+        first: impl Fn(usize) -> u32,
     ) -> Option<usize> {
-        let Scheduler {
-            turns,
-            buckets,
-            paused,
-            ..
-        } = self;
-        let ready = |class: usize| {
-            let (bytes, bit) = (first(class)?, 1 << class);
-            let ready = match &buckets[class] {
-                Some(bucket) => *paused & bit == 0 && bucket.holds(bytes) <= now,
-                None => held & bit == 0,
-            };
-            ready.then_some(bytes)
-        };
-        let mut class = (0..buckets.len()).find(|class| ready(*class).is_some())?;
-        if let Some(turns) = turns {
-            class = turns.pick(class, ready);
+        let mut ready = waiting & !held;
+        let mut behind = waiting & held & !self.paused;
+        while behind != 0 {
+            let class = behind.trailing_zeros();
+            behind &= behind - 1;
+            let bucket = &self.buckets[class as usize];
+            let holds = |bucket: &Bucket| bucket.holds(first(class as usize)) <= now;
+            ready |= u32::from(bucket.as_ref().is_some_and(holds)) << class;
         }
-        if let (Some(bucket), Some(bytes)) = (&mut buckets[class], first(class)) {
-            bucket.take(now, bytes);
+        if ready == 0 {
+            return None;
+        }
+        let class = match &mut self.turns {
+            Some(turns) => turns.pick(ready, &first),
+            None => ready.trailing_zeros() as usize,
+        };
+        if let Some(bucket) = &mut self.buckets[class] {
+            bucket.take(now, first(class));
         }
         Some(class)
     }
@@ -132,22 +128,5 @@ impl Scheduler {
             first(class).map(|bytes| bucket.holds(bytes))
         };
         self.buckets.iter().enumerate().filter_map(holds).min()
-    }
-
-    /// the same for a port that is idle, unless a timer comes by then. `timers`: `Wire::TIMERS`
-    #[inline(never)]
-    pub(super) fn wait(
-        &mut self,
-        now: Time,
-        timers: bool,
-        first: impl Fn(usize) -> Option<u32>,
-    ) -> Option<Time> {
-        let next = self.next(first)?;
-        // one that may go now has a timer that is about to come
-        if next <= now || timers && self.timer > now && self.timer <= next {
-            return None;
-        }
-        self.timer = next;
-        Some(next)
     }
 }

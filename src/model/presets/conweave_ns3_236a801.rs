@@ -43,8 +43,8 @@ pub const IRN: Config = Config {
     nack_interval: ROCE.nack_interval,
     cnp_with_nack: true,
     irn: Some(Irn {
-        cap: 104,
-        few: 4,
+        bdp_cap: 104,
+        rto_low_packets: 4,
         rto_low: Duration::from_us(100),
     }),
     ..irn_2018::IRN
@@ -92,7 +92,7 @@ pub const CONWEAVE: conweave::Config = conweave::Config {
     resume_extra: Duration::from_us(16),
     resume_default: Duration::from_us(200),
     control_class: 0,
-    control_bytes: 64,
+    control_size: 64,
 };
 
 pub const CONGA: conga::Config = conga::Config {

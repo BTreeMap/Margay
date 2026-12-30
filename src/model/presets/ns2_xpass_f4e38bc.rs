@@ -48,8 +48,8 @@ pub const fn expresspass(link: Speed) -> Config {
     Config {
         mss: 1_460,
         header: 78,
-        control: 84,
-        credit: 84,
+        control_size: 84,
+        credit_size: 84,
         credit_spread: 8,
         max_rate: credits(link),
         alpha: 0.5,

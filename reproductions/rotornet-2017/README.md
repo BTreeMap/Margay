@@ -17,12 +17,12 @@ The table shows throughput by the number of pairs of racks with traffic, of 240 
 | Pairs of racks | One hop, computed | margay | Two hops, linear program | RotorLB in margay | of the ideal |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 0.35% | 0.35% | 5.19% | 5.02% | 97% |
-| 16 | 5.53% | 5.51% | 36.30% | 34.05% | 94% |
+| 16 | 5.53% | 5.51% | 36.30% | 34.03% | 94% |
 | 16, a permutation | 5.53% | 5.51% | 44.25% | 43.23% | 98% |
-| 48 | 16.59% | 16.51% | 49.78% | 45.65% | 92% |
-| 96 | 33.19% | 33.07% | 58.08% | 52.77% | 91% |
+| 48 | 16.59% | 16.51% | 49.78% | 45.62% | 92% |
+| 96 | 33.19% | 33.07% | 58.08% | 52.74% | 91% |
 | 144 | 49.78% | 49.59% | 66.37% | 60.06% | 90% |
-| 192 | 66.38% | 66.14% | 74.67% | 69.41% | 93% |
+| 192 | 66.38% | 66.14% | 74.67% | 69.49% | 93% |
 | 240, uniform | 82.97% | 82.69% | 82.97% | 82.69% | 100% |
 
 The paper gives these curves without numbers. What it says about them holds:

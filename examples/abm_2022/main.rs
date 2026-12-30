@@ -17,7 +17,7 @@ mod cubic;
 
 use cubic::Ns3Cubic;
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::abm_2022::{self, BUFFER, FABRIC, LINK, RTT};
+use margay::model::presets::abm_2022::{self, BASE_RTT, BUFFER_SIZE, FABRIC, LINK};
 use margay::model::presets::ns3_datacenter_4dd55d8::{self as ns3_datacenter, TCP};
 use margay::model::presets::{hpcc_2019::WEB_SEARCH, rfc_9438};
 use margay::model::program::abm::Abm;
@@ -149,7 +149,7 @@ fn draw(racks: u32, load: u64, (burst, queries): (u64, u64), until: Time, seed: 
                 at,
                 from,
                 to: host,
-                size: BUFFER * burst / 100 / u64::from(HOSTS),
+                size: BUFFER_SIZE * burst / 100 / u64::from(HOSTS),
                 answer: true,
             }));
         }
@@ -195,7 +195,7 @@ where
     let mut network = Network::with_program(seed, program);
     network.buffer(Buffer {
         alpha,
-        ..Buffer::new(BUFFER)
+        ..Buffer::new(BUFFER_SIZE)
     });
     let fabric = LeafSpine {
         leaves: racks,
@@ -205,7 +205,7 @@ where
     for (id, flow) in (0..).zip(flows) {
         let (dst, size) = (fabric.hosts[flow.to as usize], flow.size);
         let from = fabric.hosts[flow.from as usize];
-        network.start(flow.at, from, Flow { dst, id, size })?;
+        network.start(flow.at, from, Flow::new(dst, id, size))?;
     }
     let (inputs, _) = network.build()?;
     let mut run = Parallel::new(inputs, threads);
@@ -298,7 +298,7 @@ fn main() -> Result<(), Fail> {
             _ => flow.size >= 1_000_000,
         });
         let slowdown = |(flow, fct): (&Start, &Duration)| {
-            fct.as_ps() as f64 / (RTT + LINK.speed.time(flow.size)).as_ps() as f64
+            fct.as_ps() as f64 / (BASE_RTT + LINK.speed.time(flow.size)).as_ps() as f64
         };
         let mut slowdowns: Vec<f64> = of_kind.map(slowdown).collect();
         slowdowns.sort_by(f64::total_cmp);

@@ -72,10 +72,6 @@ pub struct Ocs {
 pub(super) struct Rotate;
 
 impl PortTimer for Rotate {
-    fn tx_done(_: u32) -> Rotate {
-        unreachable!("an optical switch has no queues")
-    }
-
     fn credits(_: u32, _: CreditUpdate) -> Rotate {
         unreachable!("an optical switch has no buffer")
     }
@@ -367,7 +363,7 @@ impl Circuits {
             let until = port.circuit.and_then(up).unwrap_or(Time::MAX);
             let until = until.into();
             let gone = Frame::Control(Control::LossOfSignal { until, packets });
-            out.send((now, now + delay), OutEdge(number), &gone, None);
+            out.send((now, delay), OutEdge(number), &gone, None);
         }
     }
 
@@ -459,8 +455,8 @@ impl Circuits {
         self.counters.corrupted += u64::from(corrupted);
         match to.filter(|_| !corrupted) {
             Some(to) => {
-                let arrival = now + self.ports[to as usize].fiber.delay;
-                out.send((now, arrival), OutEdge(to), frame, headers);
+                let delay = self.ports[to as usize].fiber.delay;
+                out.send((now, delay), OutEdge(to), frame, headers);
             }
             None => {
                 if let Some(headers) = headers {
@@ -505,11 +501,9 @@ mod tests {
     struct Log(Vec<(u32, u64, u64)>);
 
     impl Wire for Log {
-        const TIMERS: bool = true;
-
         fn send(
             &mut self,
-            (now, arrival): (Time, Time),
+            (_, delay): (Time, Duration),
             edge: OutEdge,
             frame: &Frame,
             _: Option<Slot>,
@@ -518,11 +512,10 @@ mod tests {
                 panic!("{frame:?}");
             };
             let until = Time::from(until);
-            let delay = (arrival - now).as_ps() / 1_000;
-            self.0.push((edge.0, delay, until.as_ps() / 1_000));
+            let [delay, until] = [delay.as_ps(), until.as_ps()].map(|ps| ps / 1_000);
+            self.0.push((edge.0, delay, until));
         }
 
-        fn wake(&mut self, _: (Time, Time), _: u32) {}
         fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {}
         fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {}
         fn free(&mut self, _: Slot) {}

@@ -15,17 +15,17 @@ The table shows the peak queue, the integral of the queue over time, the mean qu
 | Algorithm | Simulator | Peak queue, kB | Queue integral, B·s | Mean after 1 ms, kB | Lost throughput, kB |
 | --- | --- | --- | --- | --- | --- |
 | HPCC | ns-3 | 543.9 | 61.9 | 1.6 | 354 |
-| | margay | 552.6 to 558.1 | 63.1 to 64.6 | 1.3 to 1.5 | 357 to 371 |
+| | margay | 549.4 to 554.8 | 62.8 to 64.0 | 1.2 to 1.6 | 359 to 375 |
 | PowerTCP | ns-3 | 312.8 | 47.9 | 2.1 | 11 |
-| | margay | 316.1 to 319.4 | 47.6 to 48.3 | 2.1 to 2.2 | 20 to 27 |
+| | margay | 315.0 to 321.6 | 47.5 to 48.2 | 2.1 to 2.3 | 23 to 30 |
 | θ-PowerTCP | ns-3 | 216.9 | 17.0 | 1.7 | 50 |
-| | margay | 210.4 to 211.5 | 15.9 to 17.0 | 1.7 to 2.0 | 59 to 103 |
+| | margay | 210.4 to 211.5 | 16.1 to 16.5 | 1.7 to 1.9 | 76 to 118 |
 | TIMELY | ns-3 | 1,042.3 | 390.0 | 139.9 | 1,043 |
-| | margay | 1,042.3 | 394.8 to 396.3 | 138.4 to 140.0 | 1,031 to 1,033 |
+| | margay | 1,042.3 | 394.0 to 395.3 | 137.8 to 139.1 | 1,031 to 1,034 |
 | DCQCN | ns-3 | 694.8 | 341.2 | 252.8 | 2,505 |
-| | margay | 690.6 to 714.7 | 334.2 to 358.1 | 246.3 to 264.1 | 2,422 to 2,505 |
+| | margay | 682.2 to 716.8 | 338.5 to 350.5 | 250.2 to 257.7 | 2,450 to 2,524 |
 | DCTCP | ns-3 | 600.5 | 453.7 | 160.8 | 50 |
-| | margay | 598.4 to 613.1 | 446.0 to 456.6 | 151.7 to 165.6 | 55 |
+| | margay | 587.9 to 605.7 | 442.6 to 453.8 | 154.6 to 161.4 | 55 |
 
 Both reproduce the paper's result. PowerTCP and θ-PowerTCP have the smallest queues and lose little throughput. HPCC drains the queue too, but leaves the link idle for a while. DCTCP keeps the link busy with a longer queue, and TIMELY and DCQCN neither control the queue nor keep the link busy.
 

@@ -22,7 +22,7 @@ pub struct Config {
     /// header bytes of a data packet
     pub header: u32,
     /// bytes of a GRANT and of a RESEND, and of the shortest data packet
-    pub control: u32,
+    pub control_size: u32,
     /// RTTbytes, of payload: sent without a grant, and granted ahead of what has arrived
     pub rtt_bytes: u64,
     /// the largest message of each unscheduled class but the last, from class 0 on.
@@ -33,7 +33,7 @@ pub struct Config {
     /// better one. HomaSimulation has it so
     pub by_bytes_left: bool,
     /// scheduled classes, which follow. as many messages are granted at a time
-    pub scheduled: u8,
+    pub scheduled_classes: u8,
     /// a receiver asks again for what it misses of a message after this long without a
     /// packet of it, though it may only wait in a queue. `None` where nothing is lost
     pub resend: Option<Duration>,
@@ -48,7 +48,7 @@ impl Config {
         let mut sent = BTreeMap::from([(0, 0)]);
         for size in sizes.iter().copied() {
             let grants = size.saturating_sub(rtt).div_ceil(mss);
-            *sent.entry(0).or_default() += grants * u64::from(self.control);
+            *sent.entry(0).or_default() += grants * u64::from(self.control_size);
             let first = (0..size.min(rtt)).step_by(self.mss as usize);
             let last = size.saturating_sub(rtt).max(rtt)..size;
             let last = last
@@ -58,7 +58,7 @@ impl Config {
                 let left = size - at;
                 let bytes = left.min(mss) + u64::from(self.header);
                 let by = if self.by_bytes_left { left } else { size };
-                *sent.entry(by).or_default() += bytes.max(self.control.into());
+                *sent.entry(by).or_default() += bytes.max(self.control_size.into());
             }
         }
         let (whole, mut sum) = (sent.values().sum::<u64>(), 0);
@@ -198,7 +198,7 @@ impl Homa {
             config.mss > 0 && config.rtt_bytes > 0,
             "a message must begin without a grant"
         );
-        assert!(config.scheduled > 0, "grants need a class");
+        assert!(config.scheduled_classes > 0, "grants need a class");
         assert!(config.cutoffs.is_sorted(), "larger messages go later");
         Homa {
             config,
@@ -214,7 +214,7 @@ impl Homa {
 
     /// traffic classes that a port needs
     pub fn classes(&self) -> usize {
-        self.config.cutoffs.len() + 1 + usize::from(self.config.scheduled)
+        self.config.cutoffs.len() + 1 + usize::from(self.config.scheduled_classes)
     }
 
     fn unscheduled_class(&self, size: u64) -> u8 {
@@ -280,7 +280,7 @@ impl Homa {
     }
 
     fn data<N: Nic<Homa>>(&mut self, dst: Address, data: Data, class: u8, nic: &mut N) {
-        let bytes = (data.payload + self.config.header).max(self.config.control);
+        let bytes = (data.payload + self.config.header).max(self.config.control_size);
         self.packet(dst, bytes, class, Segment::Data(data), nic);
     }
 
@@ -317,7 +317,7 @@ impl Homa {
     /// grants to as many messages as there are scheduled classes. the last of them has the
     /// last class, so that one with fewer bytes left can go ahead of all later
     fn grant<N: Nic<Homa>>(&mut self, nic: &mut N) {
-        let most = usize::from(self.config.scheduled);
+        let most = usize::from(self.config.scheduled_classes);
         let mut active: Vec<(u64, HostId, u32)> = Vec::with_capacity(most);
         for next in &self.waiting {
             if active.iter().all(|(_, src, _)| *src != next.1) {
@@ -349,7 +349,7 @@ impl Homa {
                 offset,
                 class,
             };
-            self.packet(to, self.config.control, 0, grant, nic);
+            self.packet(to, self.config.control_size, 0, grant, nic);
         }
     }
 
@@ -471,7 +471,7 @@ impl Transport for Homa {
             let class = self.unscheduled_class(data.size);
             self.packet(
                 to,
-                self.config.control,
+                self.config.control_size,
                 0,
                 Segment::Resend(data, class),
                 nic,
@@ -490,11 +490,11 @@ mod tests {
         Config {
             mss: 1_000,
             header: 60,
-            control: 64,
+            control_size: 64,
             rtt_bytes: 5_000,
             cutoffs: Arc::from(cutoffs),
             by_bytes_left,
-            scheduled: 5,
+            scheduled_classes: 5,
             resend: None,
         }
     }

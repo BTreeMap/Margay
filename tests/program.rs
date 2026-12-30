@@ -166,7 +166,7 @@ fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * 936);
         network
-            .start(Time::ZERO, HostId(*from), Flow { dst, id, size })
+            .start(Time::ZERO, HostId(*from), Flow::new(dst, id, size))
             .unwrap();
     }
     for (time, switch, port) in told {

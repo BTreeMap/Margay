@@ -98,11 +98,7 @@ fn sprayed(planes: u32, packets: u64) -> (Run<OpenLoop, ()>, Vec<HostId>) {
     };
     let fabric = LeafSpine { planes, ..FABRIC };
     let fabric = fabric.build(&mut network, host).unwrap();
-    let flow = Flow {
-        dst: fabric.hosts[2],
-        id: 0,
-        size: packets * PAYLOAD,
-    };
+    let flow = Flow::new(fabric.hosts[2], 0, packets * PAYLOAD);
     network.start(Time::ZERO, fabric.hosts[0], flow).unwrap();
     (run(network), fabric.hosts)
 }
@@ -228,7 +224,7 @@ fn packets_take_a_port_that_leads_to_their_receiver() {
             });
             for id in 0..2 {
                 let (dst, size) = (hosts[1], 10 * PAYLOAD);
-                (network.start(Time::ZERO, hosts[0], Flow { dst, id, size })).unwrap();
+                (network.start(Time::ZERO, hosts[0], Flow::new(dst, id, size))).unwrap();
             }
             let (_, _, trace) = run(network);
             let done = |(.., record): &(_, _, Record<_, _>)| matches!(record, Record::Transport(_));
@@ -356,7 +352,7 @@ fn pair<T: Transport>(
     let from = network.host(switch, LINK, queues, transport(0), Listener);
     let dst = (network.host(switch, [LINK, back], queues, transport(1), Listener)).unwrap();
     for (at, id, size) in flows.iter().copied() {
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         (network.start(Time::ZERO + at, from.unwrap(), flow)).unwrap();
     }
     network
@@ -452,11 +448,7 @@ where
         })
         .collect();
     for id in 0..6 {
-        let flow = Flow {
-            dst: hosts[1 + id as usize / 2],
-            id,
-            size: 10_000,
-        };
+        let flow = Flow::new(hosts[1 + id as usize / 2], id, 10_000);
         network.start(Time::ZERO, hosts[0], flow).unwrap();
     }
     let (run, nodes, trace) = run(network);

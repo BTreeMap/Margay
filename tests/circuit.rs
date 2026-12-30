@@ -69,11 +69,7 @@ fn fabric(switches: u32, moves: Duration, lock: Duration) -> Fabric {
 impl Fabric {
     /// `packets` full packets from host `from` to host `to`, from time zero
     fn send(&mut self, from: usize, to: usize, packets: u64) {
-        let message = Flow {
-            dst: self.hosts[to],
-            id: 0,
-            size: packets * PAYLOAD,
-        };
+        let message = Flow::new(self.hosts[to], 0, packets * PAYLOAD);
         self.network
             .start(Time::ZERO, self.hosts[from], message)
             .unwrap();
@@ -380,11 +376,7 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
 fn circuits_that_stay_are_cables() {
     let traffic = |mut network: Network<OpenLoop>, hosts: [HostId; 2]| {
         for (from, to, bytes, at) in [(0, 1, 500, 0), (1, 0, 300, 3_333)] {
-            let message = Flow {
-                dst: hosts[to],
-                id: 7,
-                size: bytes * PAYLOAD,
-            };
+            let message = Flow::new(hosts[to], 7, bytes * PAYLOAD);
             let at = Time::from_ps(at);
             network.start(at, hosts[from], message).unwrap();
         }
@@ -589,7 +581,7 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;
     assert_eq!(ran.received(), whole(took));
-    assert_eq!(ran.run.now(), late);
+    assert_eq!(ran.run.now(), Time::ZERO + took);
     ran.conserves();
 }
 
@@ -645,11 +637,7 @@ fn routes_follow(first: u64) {
     // when the packet is at its first switch
     let entered = WIRE + CABLE + LATENCY;
     for id in 0..700 {
-        let flow = Flow {
-            dst: hosts[1],
-            id,
-            size: PAYLOAD,
-        };
+        let flow = Flow::new(hosts[1], id, PAYLOAD);
         let at = Time::ZERO + us(id.into());
         network.start(at, hosts[0], flow).unwrap();
     }

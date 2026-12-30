@@ -25,7 +25,7 @@ pub struct Config {
     /// header bytes of a data packet
     pub header: u32,
     /// bytes of any other packet
-    pub control: u32,
+    pub control_size: u32,
     /// the time a full packet takes on the link of a host
     pub slot: Duration,
     /// channels of a host, each way
@@ -34,8 +34,8 @@ pub struct Config {
     pub rounds: u32,
     /// of a request, its grant and their way: more than an RTT of control packets
     pub round: Duration,
-    /// a flow of up to as many packets needs no tokens: a BDP
-    pub free: u32,
+    /// a flow of up to as many packets is short, and needs no tokens: a BDP
+    pub short: u32,
     /// tokens that the flow of a receiver's only sender may have without a packet for the
     /// first of them, or else ...
     pub window: u32,
@@ -270,7 +270,7 @@ impl Dcpim {
     }
 
     fn control<N: Nic<Dcpim>>(&mut self, dst: Address, header: Segment, nic: &mut N) {
-        self.packet(dst, (self.config.control, 0), header, nic);
+        self.packet(dst, (self.config.control_size, 0), header, nic);
     }
 
     /// while the port is free: a packet for the first token
@@ -311,14 +311,12 @@ impl Dcpim {
     /// the receiver of a flow hears of it
     fn announce<N: Nic<Dcpim>>(&mut self, from: Address, flow: Announced, nic: &mut N) {
         let Config {
-            free, slot, resend, ..
+            short,
+            slot,
+            resend,
+            ..
         } = self.config;
-        let packets = Flow {
-            dst: nic.host(),
-            id: flow.id,
-            size: flow.size,
-        }
-        .packets(self.config.mss);
+        let packets = Flow::new(nic.host(), flow.id, flow.size).packets(self.config.mss);
         let now = nic.now();
         let mut receiving = Receiving {
             from,
@@ -333,7 +331,7 @@ impl Dcpim {
             announced: false,
             again: false,
         };
-        let short = packets <= free;
+        let short = packets <= short;
         if short {
             (receiving.tokens, receiving.next) = (packets, packets);
             receiving.resume = now + slot * u64::from(packets) + resend;
@@ -608,7 +606,7 @@ impl Transport for Dcpim {
             began,
         };
         self.sending.insert(flow.id, sending);
-        if packets <= self.config.free {
+        if packets <= self.config.short {
             let token = |packet| (1, packets, flow.id, packet, packet, Time::MAX);
             self.tokens.extend((0..packets).map(token));
         }

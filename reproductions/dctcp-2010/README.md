@@ -3,9 +3,9 @@
 In [DCTCP](https://doi.org/10.1145/1851275.1851192) (Alizadeh et al., SIGCOMM 2010) switches mark packets above a queue threshold K, and senders reduce their window by the fraction of marked packets. This page has 5 comparisons.
 
 - With the analysis in Section 3.3 of the paper: for 2, 10 and 40 long flows the maximum queue is within 1 packet.
-- With ns-2 and the code of the authors: for the same flows the maximum queue is within 2 packets, and the period of its oscillations within 2.2%.
-- With ns-3.49 under the same rules: the maximum queue is within 1 packet, and the period within 1.4%.
-- With ns-3.49 for Reno and CUBIC, which react to a mark as to a loss (RFC 3168): the maximum queue is within 1 packet, and the period within 1.7% except for 40 CUBIC flows.
+- With ns-2 and the code of the authors: for the same flows the maximum queue is within 2 packets, and the period of its oscillations within 2.5%.
+- With ns-3.49 under the same rules: the maximum queue is within 1 packet, and the period within 1.2%.
+- With ns-3.49 for Reno and CUBIC, which react to a mark as to a loss (RFC 3168): the maximum queue is within 1 packet, and the period within 1.5% except for 2 Reno flows and 40 CUBIC flows.
 - With the paper's testbed with 2 bottlenecks: the throughput of each group of senders is within 2.4%, except with delayed ACKs and a minimum window of 1 segment.
 
 margay is `examples/dctcp_2010.rs` and `examples/dctcp_2010_bottlenecks.rs`. Every sender below is a preset: [`dctcp-2010`](../../src/model/presets/dctcp-2010.md), [`ns-3.49`](../../src/model/presets/ns-3.49.md) or [`linux-6.18`](../../src/model/presets/linux-6.18.md).
@@ -20,9 +20,9 @@ The analysis predicts a maximum queue of K + N, an amplitude of the queue oscill
 | --- | --- | --- | --- | --- | --- | --- |
 | 2 | 42 | 43 | 11.1 | 9 | 5.55 | 5.39 |
 | 10 | 50 | 51 | 24.8 | 23 | 2.48 | 2.54 |
-| 40 | 80 | 81 | 49.7 | 43 | 1.24 | 1.47 |
+| 40 | 80 | 81 | 49.7 | 47 | 1.24 | 1.46 |
 
-No packet is dropped and the queue never empties, so the link is fully utilized. With 40 flows a window is 3 packets. The amplitude is then 13% below the analysis and the period 18% above. The paper says the same of its ns-2 runs: the analysis is best below 10 flows, and at 40 flows the queue varies less because the flows desynchronize.
+No packet is dropped and the queue never empties, so the link is fully utilized. With 40 flows a window is 3 packets. The amplitude is then 5% below the analysis and the period 18% above. The paper says the same of its ns-2 runs: the analysis is best below 10 flows, and at 40 flows the queue varies less because the flows desynchronize.
 
 ## The authors' ns-2
 
@@ -30,9 +30,9 @@ No packet is dropped and the queue never empties, so the link is fully utilized.
 
 | Flows | Max queue, ns-2 | margay | Amplitude, ns-2 | margay | Period, ns-2 | margay |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2 | 42 | 43 | 11 | 11 | 5.72 | 5.72 |
-| 10 | 51 | 51 | 20 | 22 | 2.77 | 2.83 |
-| 40 | 78 | 80 | 48 | 56 | 1.80 | 1.79 |
+| 2 | 42 | 43 | 11 | 11 | 5.72 | 5.80 |
+| 10 | 51 | 51 | 20 | 22 | 2.77 | 2.84 |
+| 40 | 78 | 80 | 48 | 57 | 1.80 | 1.78 |
 
 In ns-2 the sender reduces its window at the first ACK with an echo, and does not grow it with that ACK. All others grow it, those with an echo too. margay's `Reduction::Immediate` does the same.
 
@@ -43,13 +43,13 @@ In ns-2 the sender reduces its window at the first ACK with an echo, and does no
 | Flows | Reduction | Max queue, ns-3 | margay | Amplitude, ns-3 | margay | Period, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2 | immediate | 42 | 43 | 10 | 9 | 5.92 | 5.86 |
-| | PRR, as shipped | 43 | 43 | 17 | 17 | 4.98 | 4.91 |
-| 10 | immediate | 51 | 51 | 28 | 29 | 3.04 | 3.04 |
-| | PRR, as shipped | 50 | 50 | 34 | 35 | 2.86 | 2.85 |
-| 40 | immediate | 82 | 82 | 74 | 75 | 1.96 | 1.97 |
-| | PRR, as shipped | 82 | 81 | 76 | 78 | 1.92 | 1.93 |
+| | PRR, as shipped | 43 | 43 | 17 | 16 | 4.98 | 4.92 |
+| 10 | immediate | 51 | 51 | 28 | 29 | 3.04 | 3.05 |
+| | PRR, as shipped | 50 | 51 | 34 | 34 | 2.86 | 2.84 |
+| 40 | immediate | 82 | 81 | 74 | 75 | 1.96 | 1.97 |
+| | PRR, as shipped | 82 | 82 | 76 | 79 | 1.92 | 1.93 |
 
-With 40 flows a window is 3 packets, so rounding matters. Linux and ns-3 add a segment to a window once as many are acknowledged as it has whole segments, and PRR rounds up what may leave. margay does the same. In Linux a window is always a whole number of segments, and what a reduction takes off is rounded down. With 40 flows and the preset `linux-6.18` this shortens the period from 1.97 to 1.53 RTTs.
+With 40 flows a window is 3 packets, so rounding matters. Linux and ns-3 add a segment to a window once as many are acknowledged as it has whole segments, and PRR rounds up what may leave. margay does the same. In Linux a window is always a whole number of segments, and what a reduction takes off is rounded down. With 40 flows and the preset `linux-6.18` this shortens the period from 1.97 to 1.54 RTTs.
 
 PRR makes the queue oscillate more than the analysis predicts. The queue stays above K for longer, and the marks that keep arriving start a second reduction as soon as the first ends. In a trace of ns-3 with 2 flows a window went from 65.8 to 58.8 packets in 2 reductions, where a single one would have left 62.4.
 
@@ -59,14 +59,14 @@ With the ECN of RFC 3168 the receiver sets ECE on every ACK from a mark on until
 
 | Sender | Flows | Max queue, ns-3 | margay | Amplitude, ns-3 | margay | Period, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Reno | 2 | 43 | 43 | 41 | 41 | 25.8 | 25.5 |
-| | 10 | 51 | 51 | 50 | 50 | 6.72 | 6.75 |
-| | 40 | 80 | 81 | 79 | 80 | 2.29 | 2.25 |
-| CUBIC | 2 | 42 | 42 | 41 | 41 | 31.4 | 31.8 |
-| | 10 | 50 | 50 | 47 | 47 | 9.11 | 9.06 |
-| | 40 | 77 | 77 | 76 | 75 | 3.07 | 3.36 |
+| Reno | 2 | 43 | 43 | 41 | 41 | 25.8 | 24.7 |
+| | 10 | 51 | 51 | 50 | 50 | 6.72 | 6.82 |
+| | 40 | 80 | 81 | 79 | 80 | 2.29 | 2.27 |
+| CUBIC | 2 | 42 | 42 | 41 | 41 | 31.4 | 31.4 |
+| | 10 | 50 | 49 | 47 | 47 | 9.11 | 9.13 |
+| | 40 | 77 | 77 | 76 | 76 | 3.07 | 3.26 |
 
-With an immediate reduction all 6 periods are within 2.8%. For 40 CUBIC flows with PRR the queue settles into one of several patterns, by when the flows start. With 60 values from 0.2 to 12 µs between 2 starts, margay's period is 3.09 to 3.64 RTTs. With 8 values from 1 to 8 µs, that of ns-3 is 3.07 to 3.10.
+With an immediate reduction all 6 periods are within 2.6%. For 40 CUBIC flows with PRR the queue settles into one of several patterns, by when the flows start. With 60 values from 0.2 to 12 µs between 2 starts, margay's period is 3.09 to 3.64 RTTs. With 8 values from 1 to 8 µs, that of ns-3 is 3.07 to 3.10.
 
 ns-3 has its CUBIC from Linux, and margay's here is the preset `linux-6.18`. It differs from RFC 9438 once a window is as large again as before its reduction. From then on the RFC adds 1 segment per RTT, and Linux 0.53 as before. With 2 flows the RFC's rule has a period of 24 RTTs.
 

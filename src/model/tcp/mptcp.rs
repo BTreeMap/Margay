@@ -234,17 +234,11 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     fn is_up(&self, _: u32) -> bool {
         self.nic.is_up(self.port)
     }
-    fn is_paused(&self, _: u32, class: u8) -> bool {
-        self.nic.is_paused(self.port, class)
-    }
-    fn is_idle(&self, _: u32) -> bool {
-        self.nic.is_idle(self.port)
-    }
     fn notify_idle(&mut self, _: u32) {
         self.nic.notify_idle(self.port);
     }
-    fn notify_sent(&mut self, _: u32) {
-        self.nic.notify_sent(self.port);
+    fn notify_empty(&mut self, _: u32, classes: u32) {
+        self.nic.notify_empty(self.port, classes);
     }
     fn timer(&mut self, delay: Duration, tcp: super::Timer) {
         let subflow = self.subflow;
@@ -519,6 +513,8 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     type Header = Segment;
     type Timer = Timer;
     type Record = Record;
+
+    const FLOW_CLASSES: bool = true;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));

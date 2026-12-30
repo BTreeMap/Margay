@@ -22,6 +22,7 @@ use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use control::{Feedback, Progress, RateControl};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug)]
@@ -32,8 +33,9 @@ pub struct Config {
     pub header: u32,
     /// bytes of an ACK or a NACK
     pub ack_size: u32,
-    /// of data, the first of `classes`. a flow takes the one that the fewest have, so that a
-    /// switch can pause it alone, as BFC does
+    /// of data, the first of `classes`. a flow that names none takes the one that the fewest
+    /// have, so that a switch can pause it alone, as BFC does. the queues of the host then need
+    /// `Queue::round_robin`, or flows in a lower class starve the others
     pub class: u8,
     pub classes: u8,
     pub ack_class: u8,
@@ -62,9 +64,9 @@ pub struct Config {
 pub struct Irn {
     /// BDP-FC: a new packet leaves with fewer than this many in flight, counted from the first
     /// not acknowledged to the last sent
-    pub cap: u32,
+    pub bdp_cap: u32,
     /// with this many in flight, or fewer, the RTO is `rto_low`, and `Config::rto` with more
-    pub few: u32,
+    pub rto_low_packets: u32,
     pub rto_low: Duration,
 }
 
@@ -74,7 +76,11 @@ pub struct Roce<C: RateControl> {
     config: Config,
     control: C,
     sending: BTreeMap<u32, Box<Sending<C>>>,
-    ports: Vec<Serving>,
+    /// in the order of their first flows
+    serving: Vec<Serving>,
+    /// by port, one bit for each class of which a packet is there. the port picks the class, so
+    /// one that is paused or out of credits holds up no other
+    busy: Vec<u32>,
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// flows that have arrived, by their size: a packet that comes again is acknowledged
     arrived: BTreeMap<(HostId, u32), u64>,
@@ -101,10 +107,9 @@ struct Sending<C> {
     /// when an ACK last said something new, and when the timer goes off
     progress: Time,
     wake: Time,
-    /// where the flow goes, from which port, and in which class
     dst: Address,
-    port: u32,
-    class: u8,
+    /// its place in `Roce::serving`
+    serving: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -117,11 +122,11 @@ struct Recovery {
     next: u64,
 }
 
-/// how the flows of one port take turns
-#[derive(Clone, Default)]
+/// how the flows of one class at one port take turns
+#[derive(Clone)]
 struct Serving {
-    /// a packet of ours is at the port
-    busy: bool,
+    port: u32,
+    class: u8,
     /// the flow served last
     turn: u32,
     /// the minimum time a pending `Timer::Pace` is for
@@ -136,19 +141,25 @@ impl Serving {
         self.flows.binary_search_by_key(&id, |flow| flow.0)
     }
 
-    /// the flow whose turn it is, of those that may send and are not paused, or the time when
-    /// the first of them may
-    #[inline(always)]
-    fn next(&self, now: Time, paused: impl Fn(u32) -> bool) -> Result<u32, Time> {
-        // the flows after the one served last, then the others and that one
-        let next = self.flows.partition_point(|flow| flow.0 <= self.turn);
-        let (last, first) = self.flows.split_at(next);
-        let mut turns = first.iter().chain(last);
-        if let Some((id, _)) = turns.find(|flow| flow.1 <= now && !paused(flow.0)) {
-            return Ok(*id);
+    /// notes when a flow may send, after an event that may have changed it
+    fn note(&mut self, id: u32, at: Time) {
+        match self.find(id) {
+            Ok(place) => self.flows[place].1 = at,
+            Err(place) => self.flows.insert(place, (id, at)),
         }
-        let waiting = self.flows.iter().filter(|flow| !paused(flow.0));
-        Err(waiting.map(|flow| flow.1).min().unwrap_or(Time::MAX))
+    }
+
+    /// the place of the flow whose turn it is, of those that may send, or the time when the first
+    /// of them may
+    #[inline(always)]
+    fn next(&self, now: Time) -> Result<usize, Time> {
+        // the flows after the one served last, then the others and that one
+        let after = self.flows.partition_point(|flow| flow.0 <= self.turn);
+        let mut turns = (after..self.flows.len()).chain(0..after);
+        if let Some(place) = turns.find(|place| self.flows[*place].1 <= now) {
+            return Ok(place);
+        }
+        Err((self.flows.iter().map(|flow| flow.1).min()).unwrap_or(Time::MAX))
     }
 }
 
@@ -232,7 +243,8 @@ impl<C: RateControl> Roce<C> {
             config,
             control,
             sending: BTreeMap::new(),
-            ports: Vec::new(),
+            serving: Vec::new(),
+            busy: Vec::new(),
             receiving: BTreeMap::new(),
             arrived: BTreeMap::new(),
         }
@@ -250,102 +262,49 @@ impl<C: RateControl> Roce<C> {
             .map(|sending| sending.unacknowledged)
     }
 
-    /// for a new flow at `port`
+    /// for a new flow at `port` that names no class
     fn class(&self, port: u32) -> u8 {
         let Config { class, classes, .. } = self.config;
-        if classes == 1 {
-            return class;
-        }
-        let mut flows = [0; CLASSES];
-        for sending in self.sending.values().filter(|flow| flow.port == port) {
-            flows[usize::from(sending.class)] += 1;
-        }
-        let fewest = (class..class + classes).min_by_key(|class| flows[usize::from(*class)]);
+        let place = |class| self.place(port, class).map(|place| &self.serving[place]);
+        let flows = |class: &u8| place(*class).map_or(0, |serving| serving.flows.len());
+        let fewest = (class..class + classes).min_by_key(flows);
         fewest.expect("one class at least")
     }
 
-    /// notes when a flow of `port` may send, after an event that may have changed it
-    fn schedule(&mut self, id: u32, port: u32, now: Time) {
-        let sending = self.sending.get_mut(&id).expect("a flow not done with");
-        sending.ready = sending.next_packet(&self.config);
-        let at = match sending.ready {
-            Some(_) => sending.paced(now, self.config.reschedule),
-            None => Time::MAX,
-        };
-        let serving = &mut self.ports[port as usize];
-        match serving.find(id) {
-            Ok(place) => serving.flows[place].1 = at,
-            Err(place) => serving.flows.insert(place, (id, at)),
-        }
+    /// in `serving`
+    #[inline(always)]
+    fn place(&self, port: u32, class: u8) -> Option<usize> {
+        let mut places = self.serving.iter();
+        places.position(|serving| serving.port == port && serving.class == class)
     }
 
-    /// gives `port` the next packet of a flow that may send, or waits for the first that may
-    fn serve<N: Nic<Roce<C>>>(&mut self, port: u32, nic: &mut N) {
+    /// gives the port the next packet of a flow in `place` that may send, or waits for the first
+    /// that may
+    fn serve<N: Nic<Roce<C>>>(&mut self, place: usize, nic: &mut N) {
         let now = nic.now();
-        let serving = &mut self.ports[port as usize];
-        if serving.busy {
+        let serving = &mut self.serving[place];
+        let (port, class) = (serving.port, serving.class);
+        let busy = &mut self.busy[port as usize];
+        if *busy >> class & 1 != 0 {
             return;
         }
-        let next = if self.config.classes == 1 {
-            serving.next(now, |_| false)
-        } else if nic.is_idle(port) {
-            serving.next(now, |id| nic.is_paused(port, self.sending[&id].class))
-        } else {
-            // a packet that waited behind an ACK could be paused there, and hold up the others
-            serving.busy = true;
-            return nic.notify_idle(port);
-        };
-        match next {
-            Ok(id) => {
-                (serving.turn, serving.busy) = (id, true);
-                self.send(id, port, nic);
-                self.schedule(id, port, now);
-                nic.notify_idle(port);
+        match serving.next(now) {
+            Ok(next) => {
+                let (id, at) = &mut serving.flows[next];
+                serving.turn = *id;
+                *busy |= 1 << class;
+                let sending = self.sending.get_mut(id).expect("a flow not done with");
+                sending.send((port, class), &self.config, nic);
+                *at = sending.schedule(&self.config, now);
+                nic.notify_empty(port, *busy);
             }
             Err(at) => {
                 if at < Time::MAX && serving.wake.is_none_or(|wake| wake > at || wake <= now) {
                     serving.wake = Some(at);
-                    nic.timer(at - now, Timer::Pace(port));
+                    nic.timer(at - now, Timer::Pace(place as u32));
                 }
             }
         }
-    }
-
-    fn send<N: Nic<Roce<C>>>(&mut self, id: u32, port: u32, nic: &mut N) {
-        let Config { mss, header, .. } = self.config;
-        let sending = self.sending.get_mut(&id).expect("picked");
-        let at = sending.ready.expect("it may send");
-        let flow = sending.flow;
-        let payload = (flow.size - at).min(mss.into()) as u32;
-        let data = Header {
-            src: nic.host(),
-            flow: id,
-            kind: Kind::Data {
-                at,
-                payload,
-                size: flow.size,
-            },
-            left: nic.now(),
-            telemetry: sending.control.stamp(Progress {
-                at,
-                size: flow.size,
-            }),
-        };
-        let packet = Packet {
-            entropy: id,
-            class: sending.class,
-            ecn: Ecn::Ect,
-            ..Packet::new(sending.dst, nic.address(port), header + payload, data)
-        };
-        sending.sent += 1;
-        if at == sending.next {
-            sending.next += u64::from(payload);
-        } else if let Some(recovery) = &mut sending.recovery {
-            recovery.next += 1;
-        }
-        let gap = sending.control.rate(nic.now()).time(packet.bytes.into());
-        sending.last = (nic.now(), packet.bytes, gap);
-        nic.send(port, packet);
     }
 
     fn data<N: Nic<Roce<C>>>(
@@ -371,16 +330,21 @@ impl<C: RateControl> Roce<C> {
                 ..Packet::new(packet.src, packet.dst, self.config.ack_size, header)
             }
         };
-        if let Some(size) = self.arrived.get(&(from, id)) {
-            let kind = Kind::Ack {
-                expected: *size,
-                marked,
-            };
-            let ack = reply(kind, packet.header.telemetry.clone());
-            nic.reply(port, ack);
-            return;
-        }
-        let state = self.receiving.entry((from, id)).or_default();
+        let state = match self.receiving.entry((from, id)) {
+            Entry::Occupied(state) => state.into_mut(),
+            Entry::Vacant(state) => {
+                if let Some(size) = self.arrived.get(&(from, id)) {
+                    let kind = Kind::Ack {
+                        expected: *size,
+                        marked,
+                    };
+                    let ack = reply(kind, packet.header.telemetry.clone());
+                    nic.reply(port, ack);
+                    return;
+                }
+                state.insert(Receiving::default())
+            }
+        };
         state.marked |= marked;
         let now = nic.now();
         let selective = self.config.irn.is_some();
@@ -440,7 +404,7 @@ impl<C: RateControl> Roce<C> {
         let Some(sending) = self.sending.get_mut(&id) else {
             return;
         };
-        let port = sending.port;
+        let place = sending.serving;
         if expected > sending.unacknowledged {
             sending.unacknowledged = expected;
             sending.next = sending.next.max(expected);
@@ -453,7 +417,7 @@ impl<C: RateControl> Roce<C> {
             let Sending { flow, began, .. } = **sending;
             let Sending { sent, timeouts, .. } = **sending;
             self.sending.remove(&id);
-            let serving = &mut self.ports[port as usize];
+            let serving = &mut self.serving[place];
             if let Ok(place) = serving.find(id) {
                 serving.flows.remove(place);
             }
@@ -485,8 +449,9 @@ impl<C: RateControl> Roce<C> {
             sending.wake = sending.due(rto).max(now + Duration::from_ps(1));
             nic.timer(sending.wake - now, Timer::Rto(id));
         }
-        self.schedule(id, port, now);
-        self.serve(port, nic);
+        let at = sending.schedule(&self.config, now);
+        self.serving[place].note(id, at);
+        self.serve(place, nic);
     }
 }
 
@@ -496,6 +461,43 @@ fn psn(at: u64, config: &Config) -> u64 {
 }
 
 impl<C: RateControl> Sending<C> {
+    /// when it may send its next packet
+    fn schedule(&mut self, config: &Config, now: Time) -> Time {
+        self.ready = self.next_packet(config);
+        match self.ready {
+            Some(_) => self.paced(now, config.reschedule),
+            None => Time::MAX,
+        }
+    }
+
+    fn send<N: Nic<Roce<C>>>(&mut self, (port, class): (u32, u8), config: &Config, nic: &mut N) {
+        let Flow { id, size, .. } = self.flow;
+        let at = self.ready.expect("it may send");
+        let payload = (size - at).min(config.mss.into()) as u32;
+        let data = Header {
+            src: nic.host(),
+            flow: id,
+            kind: Kind::Data { at, payload, size },
+            left: nic.now(),
+            telemetry: self.control.stamp(Progress { at, size }),
+        };
+        let packet = Packet {
+            entropy: id,
+            class,
+            ecn: Ecn::Ect,
+            ..Packet::new(self.dst, nic.address(port), config.header + payload, data)
+        };
+        self.sent += 1;
+        if at == self.next {
+            self.next += u64::from(payload);
+        } else if let Some(recovery) = &mut self.recovery {
+            recovery.next += 1;
+        }
+        let gap = self.control.rate(nic.now()).time(packet.bytes.into());
+        self.last = (nic.now(), packet.bytes, gap);
+        nic.send(port, packet);
+    }
+
     /// the first byte of the packet it may send: one that is lost, or a new one if its window
     /// is open
     fn next_packet(&mut self, config: &Config) -> Option<u64> {
@@ -510,7 +512,7 @@ impl<C: RateControl> Sending<C> {
         }
         let flight = self.next - self.unacknowledged;
         let open = self.control.window().is_none_or(|window| flight < window)
-            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.cap.into());
+            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.bdp_cap.into());
         (self.next < self.flow.size && open).then_some(self.next)
     }
 
@@ -527,7 +529,7 @@ impl<C: RateControl> Sending<C> {
     }
 
     fn rto(&self, config: &Config) -> Option<Duration> {
-        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.few.into());
+        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.rto_low_packets.into());
         few.map(|irn| irn.rto_low).or(config.rto)
     }
 
@@ -574,10 +576,11 @@ impl<C: RateControl> Transport for Roce<C> {
     type Timer = Timer;
     type Record = Record;
 
+    const FLOW_CLASSES: bool = true;
+
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them
         let _ = flow.packets(self.config.mss);
-        self.ports.resize(nic.ports() as usize, Serving::default());
         let (dst, directory) = (flow.dst, nic.directory());
         let ports = || directory.ports(nic.host(), dst);
         assert!(ports().count() > 0, "no host {} to send to", dst.0);
@@ -585,6 +588,23 @@ impl<C: RateControl> Transport for Roce<C> {
             .nth(flow.id as usize % ports().count())
             .expect("one of them");
         let dst = directory.address(dst, port).expect("both have it");
+        self.busy.resize(nic.ports() as usize, 0);
+        let class = flow.class.unwrap_or_else(|| self.class(port));
+        assert!(
+            usize::from(class) < CLASSES,
+            "flow {} is in class {class}, and a port has {CLASSES} at most",
+            flow.id
+        );
+        let place = self.place(port, class).unwrap_or_else(|| {
+            self.serving.push(Serving {
+                port,
+                class,
+                turn: 0,
+                wake: None,
+                flows: Vec::new(),
+            });
+            self.serving.len() - 1
+        });
         let began = nic.now();
         let mut sending = Sending {
             flow,
@@ -601,16 +621,16 @@ impl<C: RateControl> Transport for Roce<C> {
             progress: began,
             wake: Time::MAX,
             dst,
-            port,
-            class: self.class(port),
+            serving: place,
         };
         if let Some(rto) = sending.rto(&self.config) {
             sending.wake = began + rto;
             nic.timer(rto, Timer::Rto(flow.id));
         }
+        let at = sending.schedule(&self.config, began);
         self.sending.insert(flow.id, Box::new(sending));
-        self.schedule(flow.id, port, began);
-        self.serve(port, nic);
+        self.serving[place].note(flow.id, at);
+        self.serve(place, nic);
     }
 
     fn receive<N: Nic<Roce<C>>>(
@@ -640,9 +660,10 @@ impl<C: RateControl> Transport for Roce<C> {
                 } = packet.header;
                 if let Some(sending) = self.sending.get_mut(&flow) {
                     (sending.control).on_notification(nic.now(), left, &telemetry);
-                    let port = sending.port;
-                    self.schedule(flow, port, nic.now());
-                    self.serve(port, nic);
+                    let place = sending.serving;
+                    let at = sending.schedule(&self.config, nic.now());
+                    self.serving[place].note(flow, at);
+                    self.serve(place, nic);
                 }
             }
         }
@@ -651,7 +672,7 @@ impl<C: RateControl> Transport for Roce<C> {
     fn timer<N: Nic<Roce<C>>>(&mut self, timer: Timer, nic: &mut N) {
         let now = nic.now();
         match timer {
-            Timer::Pace(port) => self.serve(port, nic),
+            Timer::Pace(place) => self.serve(place as usize, nic),
             Timer::Rto(id) => {
                 // unless another goes off sooner now
                 let sending = self
@@ -664,7 +685,7 @@ impl<C: RateControl> Transport for Roce<C> {
                 }) else {
                     return;
                 };
-                let port = sending.port;
+                let place = sending.serving;
                 let flight = sending.next > sending.unacknowledged;
                 let due = sending.due(rto);
                 let expired = flight && due <= now;
@@ -676,22 +697,31 @@ impl<C: RateControl> Transport for Roce<C> {
                 sending.wake = if flight && !expired { due } else { now + rto };
                 nic.timer(sending.wake - now, Timer::Rto(id));
                 if expired {
-                    self.schedule(id, port, now);
-                    self.serve(port, nic);
+                    let at = sending.schedule(&self.config, now);
+                    self.serving[place].note(id, at);
+                    self.serve(place, nic);
                 }
             }
         }
     }
 
-    fn pause_changed<N: Nic<Roce<C>>>(&mut self, port: u32, _: u8, nic: &mut N) {
-        if self.config.classes > 1 && (port as usize) < self.ports.len() {
-            self.serve(port, nic);
-        }
-    }
-
     fn port_idle<N: Nic<Roce<C>>>(&mut self, port: u32, nic: &mut N) {
-        self.ports[port as usize].busy = false;
-        self.serve(port, nic);
+        let mut left = self.busy[port as usize];
+        // of one class alone it is known that its packet has gone
+        let one = left & left.wrapping_sub(1) == 0;
+        while left != 0 {
+            let class = left.trailing_zeros() as u8;
+            left &= left - 1;
+            if one || nic.class_queue_length(port, class) == 0 {
+                self.busy[port as usize] &= !(1 << class);
+                let place = self.place(port, class).expect("it had a packet");
+                self.serve(place, nic);
+            }
+        }
+        let busy = self.busy[port as usize];
+        if !one && busy != 0 {
+            nic.notify_empty(port, busy);
+        }
     }
 }
 

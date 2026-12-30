@@ -30,7 +30,7 @@ fn run(config: Config, queues: &[Queue], flows: &[(Time, u64)]) -> (Vec<Option<T
     let dst = host(0).unwrap();
     let senders: Vec<_> = (1..).zip(flows).map(|(number, _)| host(number)).collect();
     for ((id, from), (at, size)) in (0..).zip(senders).zip(flows.iter().copied()) {
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(at, from.unwrap(), flow).unwrap();
     }
     let (inputs, _) = network.build().unwrap();
@@ -133,7 +133,7 @@ fn credits_take_the_path_of_the_data() {
         let (mut network, [src, dst]) = between(Multipath::SourceRouting, 4, &links);
         let (id, size) = (0, 1_000_000);
         network
-            .start(Time::ZERO, src, Flow { dst, id, size })
+            .start(Time::ZERO, src, Flow::new(dst, id, size))
             .unwrap();
         let mut trace = Vec::new();
         let mut run = Both::with_checksum(network.build().unwrap().0);

@@ -66,11 +66,7 @@ fn run(
     // 40 flows start over the first second
     let mut starts = (0..).map(|flow| Time::ZERO + Duration::from_ms(25 * flow));
     let mut start = |from: &HostId, to: &HostId| {
-        let flow = Flow {
-            dst: *to,
-            id: 0,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(*to, 0, 1 << 50);
         network.start(starts.next().unwrap_or(Time::ZERO), *from, flow)
     };
     for (near, far) in s1.iter().zip(&s3) {

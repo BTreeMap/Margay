@@ -13,9 +13,9 @@ pub const SOURCE: Source = Source {
 };
 
 /// of a host, and of a circuit as one host sees it
-pub const HOST: Speed = Speed::per_byte(Duration::from_ns(8));
+pub const HOST_SPEED: Speed = Speed::per_byte(Duration::from_ns(8));
 /// of the packet switches between two racks, oversubscribed 40:1
-pub const PACKET: Speed = Speed::per_byte(Duration::from_ns(80));
+pub const PACKET_SPEED: Speed = Speed::per_byte(Duration::from_ns(80));
 /// no light while a circuit moves
 pub const RECONFIGURATION: Duration = Duration::from_ms(10);
 /// between two choices of circuits

@@ -58,11 +58,7 @@ fn run(seed: u64, k: u32, queue: u64, flows: &[(u32, u32, u64)]) -> Ran {
     };
     let tree = fabric.build(&mut network, host).unwrap();
     for ((from, to, bytes), id) in flows.iter().zip(0..) {
-        let flow = Flow {
-            dst: tree.hosts[*to as usize],
-            id,
-            size: *bytes,
-        };
+        let flow = Flow::new(tree.hosts[*to as usize], id, *bytes);
         network
             .start(Time::ZERO, tree.hosts[*from as usize], flow)
             .unwrap();
@@ -181,7 +177,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "7d7b433269530196");
+    assert_eq!(checksum(1), "c212644cd401a0ec");
 }
 
 /// the size of the comparison with htsim in reproductions/ndp-2017: 432 hosts
@@ -224,11 +220,7 @@ fn two_hosts(size: u64, loss: LossModel) -> Network<Ndp> {
         let host = network.host(switch, [LINK, up], (&HOST, &HOST), ndp, ());
         host.unwrap()
     });
-    let flow = Flow {
-        dst: hosts[1],
-        id: 0,
-        size,
-    };
+    let flow = Flow::new(hosts[1], 0, size);
     network.start(Time::ZERO, hosts[0], flow).unwrap();
     network
 }
