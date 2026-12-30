@@ -42,7 +42,7 @@ Items are in order of work, without dates.
 - CONGA: at 70% load flows up to 100 kB take 2% to 11% longer than in ns-3, with the same rules for load.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
 - MRC collectives: at 1% loss the all-to-all is up to 4.6x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
-- reTCP: without resizing it gains 24 points at 16 packets, where the testbed gains few. Vegas and DCTCP utilize the circuit 19 and 8 points less than on the testbed.
+- reTCP: without resizing it gains 27 points at 16 packets, where the testbed gains few. With resizing CUBIC utilizes the circuit up to 18 points more than on the testbed, and Vegas and DCTCP 11 points less.
 - Reverie: under SONiC 18 of 4,128 answers over TCP take more than 2 ms, and 89 in ns-3.
 - pFabric's probe mode: 50 flows of 20 MB to one host lose 2.5% of all bytes, and 6.3% in ns-2.
 - Sizing router buffers: 3% fewer drops than in ns-2 with 100 flows and 64 packets, under the same rules for the window.

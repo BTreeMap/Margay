@@ -67,8 +67,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 2%, mean within 3% at 1%, 5% and 10% load |
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
-| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 28% more throughput than CUBIC, and 24% on the testbed |
-| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.84x the circuit utilization of CUBIC, and 1.91x on the testbed |
+| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
+| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
 ## TCP

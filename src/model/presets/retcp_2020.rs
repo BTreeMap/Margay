@@ -40,6 +40,7 @@ pub const TCP: Config = Config {
     recovery: Recovery::Rack,
     delayed_ack: None,
     min_rto: Duration::from_ms(10),
+    timer_margin: Duration::from_us(400),
     max_rto: Duration::from_s(6),
     ..linux_6_18::TCP
 };

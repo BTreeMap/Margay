@@ -1,6 +1,6 @@
 #![doc = include_str!("bbr-2016.md")]
 
-use super::Source;
+use super::{Source, linux_6_18};
 use crate::kernel::Duration;
 use crate::model::tcp::{Algorithm, Bbr, Config, Recovery, RtoRule, bbr};
 
@@ -32,5 +32,6 @@ pub const TCP: Config = Config {
     initial_window: 10,
     recovery: Recovery::Rack,
     rto_rule: RtoRule::Linux,
+    timer_margin: linux_6_18::TCP.timer_margin,
     ..Config::new(Duration::from_ms(200))
 };

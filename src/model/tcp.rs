@@ -61,6 +61,10 @@ pub struct Config {
     /// where the RTO stops growing. at `min_rto` it is always that
     pub max_rto: Duration,
     pub rto_rule: RtoRule,
+    /// RACK: the probe for a loss at the tail, and the timer for a segment that is late, wait
+    /// this much longer than RFC 8985 has them, and at most until the RTO. an ACK that shows
+    /// the loss does not wait. 2 ms in Linux, which is many RTTs of a data center
+    pub timer_margin: Duration,
     pub ecn: EcnMode,
     pub recovery: Recovery,
     /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
@@ -112,7 +116,7 @@ pub enum RtoRule {
     Rfc6298,
     /// the same with 4 RTTVAR of `min_rto` at least, so that the RTO is always so much more than
     /// the RTT. it also starts again when the first segment leaves again, so that few expire in
-    /// a recovery
+    /// a recovery. the probe for a segment that is alone in flight goes when the RTO is over
     Linux,
 }
 
@@ -377,6 +381,7 @@ impl Config {
             min_rto,
             max_rto: Duration::from_s(60),
             rto_rule: RtoRule::Rfc6298,
+            timer_margin: Duration::ZERO,
             ecn: EcnMode::Off,
             recovery: Recovery::NewReno,
             probe_after: None,

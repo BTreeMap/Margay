@@ -184,15 +184,15 @@ answers             1280    7.95    8.00   11.46
 up to 100 kB         121    0.98    1.54    6.46
 from 1 MB             62    2.54    2.89   11.17
 $ retcp_2020 cubic 16 16 0 100
-circuit utilization 47.7%, goodput 10.95 Gb/s, latency 137 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 10, max 12), 0 met no circuit
+circuit utilization 48.1%, goodput 10.96 Gb/s, latency 139 us and 99th percentile 139 us, retransmissions per circuit 8 (90th percentile 11, max 14), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
-circuit utilization 86.1%, goodput 12.07 Gb/s, latency 123 us and 99th percentile 160 us, retransmissions per circuit 2 (90th percentile 8, max 12), 0 met no circuit
+circuit utilization 91.3%, goodput 12.24 Gb/s, latency 132 us and 99th percentile 159 us, retransmissions per circuit 4 (90th percentile 8, max 14), 0 met no circuit
 $ tdtcp_2022 tdtcp both 100
-circuit utilization 74.7%, goodput 17.50 Gb/s, latency 41 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 16, max 57), 0 met no circuit
+circuit utilization 68.2%, goodput 16.51 Gb/s, latency 54 us and 99th percentile 168 us, retransmissions per circuit 11 (90th percentile 22, max 72), 0 met no circuit
 $ tdtcp_2022 cubic both 100
-circuit utilization 40.0%, goodput 13.56 Gb/s, latency 145 us and 99th percentile 167 us, retransmissions per circuit 7 (90th percentile 10, max 41), 0 met no circuit
+circuit utilization 40.3%, goodput 13.61 Gb/s, latency 145 us and 99th percentile 166 us, retransmissions per circuit 7 (90th percentile 11, max 29), 0 met no circuit
 $ c_through_2010 128 500 3 10 >voq && tail -n 1 voq
-10 ms to 900 Mb/s, 250 ms back to 90 Mb/s, 1656 packets dropped
+10 ms to 900 Mb/s, 130 ms back to 90 Mb/s, 580 packets dropped
 $ dctcp_2010
 flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)
 dctcp-2010:

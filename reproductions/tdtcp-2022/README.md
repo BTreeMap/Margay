@@ -1,6 +1,6 @@
 # TDTCP
 
-In a hybrid network the packet network and the circuits take turns. [TDTCP](https://doi.org/10.1145/3544216.3544254) (Chen et al., SIGCOMM 2022) treats each of them as a time-division network (TDN) and keeps a congestion window, an RTT and a loss recovery per TDN. The ToR notifies its hosts of a TDN change, and a segment is only declared lost by ACKs for its own TDN. On the paper's testbed TDTCP has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with dynamic buffer resizing. In margay it has 28% more than CUBIC, 29% more than DCTCP, and 2% more than that reTCP.
+In a hybrid network the packet network and the circuits take turns. [TDTCP](https://doi.org/10.1145/3544216.3544254) (Chen et al., SIGCOMM 2022) treats each of them as a time-division network (TDN) and keeps a congestion window, an RTT and a loss recovery per TDN. The ToR notifies its hosts of a TDN change, and a segment is only declared lost by ACKs for its own TDN. On the paper's testbed TDTCP has 24% more throughput than CUBIC and DCTCP, and as much as reTCP with dynamic buffer resizing. In margay it has 22% more than CUBIC, 24% more than DCTCP, and 5% less than that reTCP.
 
 ## Setup
 
@@ -21,27 +21,27 @@ The table shows the total goodput in Gb/s. reTCPdyn is reTCP with a queue that i
 
 | Scenario | CUBIC | DCTCP | reTCP | reTCPdyn | TDTCP | Capacity |
 | --- | --- | --- | --- | --- | --- | --- |
-| Bandwidth and latency differ | 13.6 | 13.5 | 16.3 | 17.1 | 17.4 | 21.3 |
-| Bandwidth differs | 17.8 | 18.9 | 20.2 | 21.2 | 20.5 | 21.3 |
-| Latency differs, fast | 82.3 | 82.3 | 83.6 | 86.9 | 78.3 | 98.0 |
-| Latency differs, slow | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 | 9.8 |
+| Bandwidth and latency differ | 13.7 | 13.5 | 16.5 | 17.5 | 16.7 | 21.3 |
+| Bandwidth differs | 18.2 | 19.0 | 20.2 | 21.2 | 20.3 | 21.3 |
+| Latency differs, fast | 80.4 | 81.1 | 81.8 | 85.6 | 74.8 | 98.0 |
+| Latency differs, slow | 9.8 | 9.8 | 9.6 | 9.8 | 9.8 | 9.8 |
 
 The paper mostly has figures. margay agrees with these statements in its text:
 
-- If only bandwidth differs, CUBIC and DCTCP are slightly below TDTCP, and reTCPdyn is close to the capacity. In margay they are 13% and 8% below, and reTCPdyn has 99.6% of the capacity.
-- If only latency differs, TDTCP equals CUBIC. In margay it is 5% below.
-- TDTCP keeps the shortest ToR queue. If both differ, the median latency between the ToRs is 54 µs in margay, against 145 µs with CUBIC, 138 with DCTCP and 106 with reTCPdyn.
+- If only bandwidth differs, CUBIC and DCTCP are slightly below TDTCP, and reTCPdyn is close to the capacity. In margay they are 10% and 6% below, and reTCPdyn has 99.5% of the capacity.
+- If only latency differs, TDTCP equals CUBIC. In margay it is 7% below.
+- TDTCP keeps the shortest ToR queue. If both differ, the median latency between the ToRs is 54 µs in margay, against 147 µs with CUBIC, 129 with DCTCP and 104 with reTCPdyn.
 
 ## What the gain depends on
 
-- Tail losses. A segment lost at the end of a circuit is followed by nothing in its own TDN until the next circuit, 1.2 ms later. The paper leaves such a tail to RACK. margay also declares a segment lost if one sent later over the other TDN has arrived and the longest RTT has passed. Without this rule the gain over CUBIC is 21%.
-- Desynchronized senders. If every sender switches its window as soon as it is notified, and not with its next ACK, 16 hosts burst into a ToR queue of 16 packets, and TDTCP has 11.4 Gb/s, 16% less than CUBIC.
+- Tail losses. A segment lost at the end of a circuit is followed by nothing in its own TDN until the next circuit, 1.2 ms later. The paper leaves such a tail to RACK. margay also declares a segment lost if one sent later over the other TDN has arrived and the longest RTT has passed. Without this rule the gain over CUBIC is 15%.
+- Desynchronized senders. If every sender switches its window as soon as it is notified, and not with its next ACK, 16 hosts burst into a ToR queue of 16 packets, and TDTCP has 11.2 Gb/s, 18% less than CUBIC.
 
 ## Differences
 
 - If only latency differs, DCTCP is below CUBIC in the paper. In margay they are equal.
-- reTCP without resizing equals CUBIC in the paper and has 19% more in margay. [The page of reTCP](../retcp-2020/README.md#differences) has the same difference, and we do not know its cause.
-- In the paper TDTCP has at most 7 retransmissions per circuit in 90% of weeks and 54 in the worst, and CUBIC 15 and 133. margay has 14 and 57 for TDTCP, and 11 and 41 for CUBIC. It counts the retransmissions of all flows during the circuit, and the paper does not say what it counts.
+- reTCP without resizing equals CUBIC in the paper and has 20% more in margay. [The page of reTCP](../retcp-2020/README.md#differences) has the same difference, and we do not know its cause.
+- In the paper TDTCP has at most 7 retransmissions per circuit in 90% of weeks and 54 in the worst, and CUBIC 15 and 133. margay has 18 and 72 for TDTCP, and 11 and 29 for CUBIC. It counts the retransmissions of all flows during the circuit, and the paper does not say what it counts.
 - The paper gives mean RTTs of 100 and 40 µs. We use the delays in the scripts of its testbed.
 - Not run: MPTCP, which TDTCP outperforms by 41% in the paper.
 

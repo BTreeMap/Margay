@@ -1,6 +1,6 @@
 # linux-6.18
 
-The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18>. Read on 2026-12-25: `include/net/tcp.h`, `net/ipv4/tcp_cong.c`, `net/ipv4/tcp_dctcp.c` and `net/ipv4/tcp_input.c`, on 2026-12-27 `net/ipv4/tcp_plb.c`, `net/ipv4/tcp_timer.c` and `net/ipv4/tcp_ipv4.c`, and on 2026-12-29 `net/ipv4/tcp_cubic.c` and `net/ipv4/tcp_output.c`.
+The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18>. Read on 2026-12-25: `include/net/tcp.h`, `net/ipv4/tcp_cong.c`, `net/ipv4/tcp_dctcp.c` and `net/ipv4/tcp_input.c`, on 2026-12-27 `net/ipv4/tcp_plb.c`, `net/ipv4/tcp_timer.c` and `net/ipv4/tcp_ipv4.c`, on 2026-12-29 `net/ipv4/tcp_cubic.c` and `net/ipv4/tcp_output.c`, and on 2026-12-30 `net/ipv4/tcp_recovery.c`.
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18
 | `TCP.initial_window` | 10 segments | `TCP_INIT_CWND` in `tcp.h` |
 | `TCP.min_rto` | 200 ms | `TCP_RTO_MIN` is HZ/5. Linux's first timeout is 1 s (`TCP_TIMEOUT_INIT`), and margay has one number for both |
 | `TCP.rto_rule` | `Linux` | The 4 RTTVAR in the RTO are 200 ms at least (`tcp_rtt_estimator` and `__tcp_set_rto`). `tcp_xmit_retransmit_queue` starts the timer again when it sends the first segment again |
+| `TCP.timer_margin` | 2 ms | `TCP_TIMEOUT_MIN_US` in `tcp.h`. `tcp_schedule_loss_probe` (`tcp_output.c`) waits so much longer than 2 RTTs, and with 1 segment in flight the least RTO longer. `tcp_rack_mark_lost` (`tcp_recovery.c`) waits so much longer for a segment that is late. Both wait for the RTO at most. Linux counts them in jiffies of 1 to 10 ms, and margay's timers are exact |
 | `TCP.delayed_ack` | 40 ms | `TCP_DELACK_MIN` is HZ/25. Linux's wait moves between that and 200 ms (`TCP_DELACK_MAX`) and it ACKs at once in some states. margay holds a lone segment for one fixed time |
 | `TCP.protective_reroute` | yes | `tcp_write_timeout` picks a new `sk_txhash`, and with it a new IPv6 flow label, unless `net.core.txrehash` is 0. A receiver does when a segment comes again with another flow label (`tcp_rcv_spurious_retrans`), the first time already. margay's does the second time, as the paper says |
 | `PLB` | 12 RTTs with half the packets marked, 3 if nothing is in flight, and none for 60 s after an RTO | `tcp_plb_rehash_rounds`, `tcp_plb_cong_thresh`, `tcp_plb_idle_rehash_rounds` and `tcp_plb_suspend_rto_sec`. Linux adds a random time of up to 60 s. `tcp_plb_enabled` is 0 |

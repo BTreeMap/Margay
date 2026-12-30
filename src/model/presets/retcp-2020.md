@@ -14,4 +14,4 @@
 | `MARKING_THRESHOLDS` | 10 and 31 packets | Section 6.2 |
 | `TCP` | 9,000-byte packets | Section 4. `DEFAULT_REQUEST_SIZE` is 8,948 bytes of payload |
 | `TCP` | every segment acknowledged at once | margay's choice: the application writes one segment at a time, and Linux acknowledges the end of a write as soon as it is read |
-| `TCP` | an RTO of 10 ms at least | margay's reading: the testbed runs 20 times slower than the network it stands for, and the kernel's timers do not slow down with it, so Linux's 200 ms are 10 ms here |
+| `TCP` | an RTO of 10 ms at least | margay's reading: the testbed runs 20 times slower than the network it stands for, and the kernel's timers do not slow down with it, so Linux's 200 ms are 10 ms here. `timer_margin` is `TCP_TIMEOUT_MIN` for the same reason: 2 jiffies are 8 ms in Ubuntu's kernel 4.15 (`bin/kernel_install.sh`), and 0.4 ms here |
