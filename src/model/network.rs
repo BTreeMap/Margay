@@ -4,7 +4,7 @@
 use super::app::Application;
 use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
-use super::directory::{Directory, HostId};
+use super::directory::{Directory, HostId, OcsId, Wiring};
 use super::host::{HostNode, MessageHandler, Transport};
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL, SwitchId};
@@ -21,10 +21,6 @@ use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-/// in the order they were added
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct OcsId(pub u32);
 
 /// the sending end of one direction of a link
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,7 +50,7 @@ impl From<Address> for PortId {
 }
 
 /// `S`: the program every switch runs, none by default
-pub struct Network<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
+pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::Header> = ()> {
     seed: u64,
     program: S,
     multipath: Multipath,
@@ -155,7 +151,7 @@ pub struct NodeMap {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum NetworkError {
-    /// so many switches, or so many ports of one: an address in a packet has room for 65,536
+    /// so many switches, or so many ports of one: an address in a packet has room for 65,535
     TooMany(usize),
     NoSuchSwitch(SwitchId),
     NoSuchHost(HostId),
@@ -205,7 +201,7 @@ impl std::fmt::Display for NetworkError {
             NetworkError::TooMany(count) => {
                 write!(
                     f,
-                    "{count} switches or ports of a switch, and an address has room for 65,536"
+                    "{count} switches or ports of a switch, and an address has room for 65,535"
                 )
             }
             NetworkError::NoSuchSwitch(switch) => write!(f, "no switch {}", switch.0),
@@ -270,7 +266,7 @@ impl std::error::Error for NetworkError {}
 
 /// so many switches, or ports of one, have an `Address`
 fn fits(count: usize) -> Result<(), NetworkError> {
-    match count <= 1 << u16::BITS {
+    match count < 1 << u16::BITS {
         true => Ok(()),
         false => Err(NetworkError::TooMany(count)),
     }
@@ -298,7 +294,7 @@ impl<T: Transport, A: Application> Network<T, A> {
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T, A, S> {
     /// every switch runs a clone of `program`
     pub fn with_program(seed: u64, program: S) -> Network<T, A, S> {
         Network {
@@ -460,8 +456,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         self.attach_to(ocs, path, link, queues)
     }
 
-    /// a cable from the next port of `switch` to `ocs`, over which the program of the switch
-    /// tells it what to connect: `Asic::connect`
+    /// a cable from the next port of `switch` to `ocs`, for commands: `Asic::connect` and
+    /// `Host::connect`
     pub fn management_link(
         &mut self,
         switch: SwitchId,
@@ -474,7 +470,9 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             peer: None,
             management: true,
         };
-        self.attach_to(ocs, path, link, &[]).map(|_| ())
+        // for commands from further away. those of `switch` itself take no queue
+        let queue = Queue::new(1 << 16);
+        self.attach_to(ocs, path, link, &[queue]).map(|_| ())
     }
 
     fn attach_to(
@@ -898,16 +896,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         Ok(())
     }
 
-    /// two hosts reach each other from port `p` to port `p`. so where they share a plane, those
-    /// ports of one that are in it have to be so at the other, unless it has fewer there
-    fn check_planes(&self) -> Result<(), NetworkError> {
-        if self.hosts.iter().all(|(addresses, ..)| addresses.len() < 2) {
-            return Ok(());
-        }
-        // by switch: one before it that it is joined to, by cables and circuit switches, or
-        // itself. the end of the chain names the plane
+    /// by switch: the network it is part of, named by its first switch. switches are in one that
+    /// cables and circuit switches join
+    fn planes(&self) -> Vec<u32> {
+        // one before it that it is joined to, or itself. the end of the chain names the plane
         let mut before: Vec<u32> = (0..self.switches.len() as u32).collect();
-        let plane_of = |before: &mut [u32], mut switch: u32| {
+        let first = |before: &mut [u32], mut switch: u32| {
             while before[switch as usize] != switch {
                 let next = before[before[switch as usize] as usize];
                 before[switch as usize] = next;
@@ -924,13 +918,20 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
             pairs.map(|pair| [pair[0].switch, pair[1].switch])
         });
         for pair in cables.chain(fibers) {
-            let [a, b] = pair.map(|switch| plane_of(&mut before, switch));
+            let [a, b] = pair.map(|switch| first(&mut before, switch));
             before[a.max(b) as usize] = a.min(b);
         }
+        let switches = 0..before.len() as u32;
+        switches.map(|switch| first(&mut before, switch)).collect()
+    }
+
+    /// two hosts reach each other from port `p` to port `p`. so where they share a plane, those
+    /// ports of one that are in it have to be so at the other, unless it has fewer there
+    fn check_planes(&self, plane_of: &[u32]) -> Result<(), NetworkError> {
         let mut planes: BTreeMap<u32, Vec<(Vec<u32>, HostId)>> = BTreeMap::new();
         for (host, (addresses, ..)) in (0..).map(HostId).zip(&self.hosts) {
             for (port, address) in (0..).zip(addresses) {
-                let plane = plane_of(&mut before, address.switch().0);
+                let plane = plane_of[address.switch().0 as usize];
                 let plane = planes.entry(plane).or_default();
                 match plane.last_mut() {
                     Some((ports, last)) if *last == host => ports.push(port),
@@ -997,6 +998,30 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         let drafts = self.drafts(&circuits, has_hosts, found);
         let routes = self.finish(drafts, &mut BTreeSet::new());
         (routes, directory)
+    }
+
+    fn wiring(&self, planes: Vec<u32>) -> Wiring {
+        let circuits = self.circuits();
+        let beyond = |(_, ports): &(_, Vec<End>)| {
+            let beyond = ports.iter().map(|far| self.beyond(&circuits, *far));
+            beyond.collect()
+        };
+        Wiring::new(self.switches.iter().map(beyond).collect(), planes)
+    }
+
+    /// per optical circuit switch, where its management ports attach
+    fn management(&self) -> Vec<Vec<Address>> {
+        let mut ocs = vec![Vec::new(); self.optical.len()];
+        for (switch, (_, ports)) in (0..).map(SwitchId).zip(&self.switches) {
+            for (port, far) in (0..).zip(ports) {
+                if let End::Ocs(number, at) = *far
+                    && self.optical[number as usize].ports[at as usize].management
+                {
+                    ocs[number as usize].push(Address::new(switch, port));
+                }
+            }
+        }
+        ocs
     }
 
     /// `ocs` goes through matchings in turn. before `RotorSchedule::first` it has the first of them
@@ -1189,8 +1214,10 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
-        self.check_planes()?;
+        let planes = self.planes();
+        self.check_planes(&planes)?;
         let (routes, directory) = self.routes();
+        let directory = directory.wired(self.wiring(planes), self.management());
         if T::SYMMETRIC_ROUTING {
             self.check_symmetry(&routes, &directory)?;
         }
@@ -1377,6 +1404,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Network<T, A, S> {
                 turns: turns.into_iter().chain([0]).collect(),
                 ports,
                 up,
+                directory: directory.clone(),
             };
             let parts = made.up.as_ref().map_or(1, |_| 2);
             let switch = Switch::new(self.program.clone(), made);

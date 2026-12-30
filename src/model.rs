@@ -45,7 +45,7 @@ pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};
 pub use dcpim::Dcpim;
-pub use directory::{Directory, HostId};
+pub use directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 pub use expresspass::ExpressPass;
 pub use fastpass::Fastpass;
 pub use fat_tree::{FatTree, FatTreeIds};
@@ -55,16 +55,16 @@ pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
 pub use negotiator::Negotiator;
-pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId};
+pub use network::{Network, NetworkError, NetworkInputs, NodeMap, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Headers, Packet, SwitchId, Trim};
+pub use packet::{Address, Connections, Ecn, Headers, Packet, SwitchId, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Hop, Program, Signal, Stages};
+pub use program::{Asic, Forwarding, Hop, Program, Signal, Stages};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
@@ -226,13 +226,13 @@ impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>
 /// switches run `S`
 #[derive(Clone)]
 #[non_exhaustive]
-pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
+pub enum Device<T: Transport, A: Application<S::Message> = (), S: Program<T::Header> = ()> {
     Host(Box<HostNode<T, A, S>>),
     Switch(Box<Switch<T::Header, S>>),
     Ocs(Box<Ocs>),
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Device<T, A, S> {
     pub fn host(&self) -> Option<&HostNode<T, A, S>> {
         match self {
             Device::Host(host) => Some(host),
@@ -271,14 +271,16 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
 
 type RecordOf<T, A, S> = Record<
     <T as Transport>::Record,
-    <A as Application>::Record,
+    <A as Application<<S as Program<<T as Transport>::Header>>::Message>>::Record,
     <S as Program<<T as Transport>::Header>>::Record,
 >;
 
-type InputOf<T, A, S> =
-    Input<<A as Application>::Input, <S as Program<<T as Transport>::Header>>::Input>;
+type InputOf<T, A, S> = Input<
+    <A as Application<<S as Program<<T as Transport>::Header>>::Message>>::Input,
+    <S as Program<<T as Transport>::Header>>::Input,
+>;
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Node for Device<T, A, S>
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Node for Device<T, A, S>
 where
     T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
 {

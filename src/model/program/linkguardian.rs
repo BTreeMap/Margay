@@ -9,6 +9,7 @@
 
 use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::packet::{Headers, Packet, SwitchId};
 use crate::model::port::{Admission, Link};
@@ -490,8 +491,8 @@ impl<H: Clone> Program<H> for LinkGuardian<H> {
         self.control(at, asic);
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, from: u32, message: Message, asic: &mut X) {
-        let at = (from, message.class);
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, message: Message, asic: &mut X) {
+        let at = (from.port, message.class);
         match message.kind {
             Kind::Ack { next } => self.acknowledged(at, next),
             Kind::Lost { first, next } => self.asked(at, first..next, asic),

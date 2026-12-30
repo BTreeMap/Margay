@@ -3,10 +3,70 @@
 
 use super::packet::{Address, SwitchId};
 use super::routes::Multipath;
+use std::sync::OnceLock;
 
 /// a host, in the order hosts were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct HostId(pub u32);
+
+/// an optical circuit switch, in the order they were added
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct OcsId(pub u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum DeviceId {
+    Host(HostId),
+    Switch(SwitchId),
+    Ocs(OcsId),
+}
+
+/// of a message
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Destination {
+    /// whatever is at the far end of a port of the sender
+    Port(u32),
+    Device(DeviceId),
+}
+
+/// of a message, as its receiver sees it
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct Source {
+    /// it came in at this port
+    pub port: u32,
+    pub device: DeviceId,
+}
+
+impl From<HostId> for DeviceId {
+    fn from(host: HostId) -> DeviceId {
+        DeviceId::Host(host)
+    }
+}
+
+impl From<SwitchId> for DeviceId {
+    fn from(switch: SwitchId) -> DeviceId {
+        DeviceId::Switch(switch)
+    }
+}
+
+impl From<OcsId> for DeviceId {
+    fn from(ocs: OcsId) -> DeviceId {
+        DeviceId::Ocs(ocs)
+    }
+}
+
+impl<D: Into<DeviceId>> From<D> for Destination {
+    fn from(device: D) -> Destination {
+        Destination::Device(device.into())
+    }
+}
+
+/// a port of the sender
+impl From<u32> for Destination {
+    fn from(port: u32) -> Destination {
+        Destination::Port(port)
+    }
+}
 
 /// made by `Network::build`, the same for every host
 #[derive(Clone, Debug, Default)]
@@ -24,6 +84,50 @@ pub struct Directory {
     /// 16 MiB at 2,048 such switches
     paths: Vec<u32>,
     multipath: Multipath,
+    /// per optical circuit switch, the addresses of its management ports
+    ocs: Vec<Vec<Address>>,
+    wiring: Wiring,
+}
+
+/// what is wired to what, for messages: few have need of it
+#[derive(Clone, Debug, Default)]
+pub(super) struct Wiring {
+    /// by switch and port: the switch at the far end, over a circuit too
+    pub beyond: Vec<Vec<Option<u32>>>,
+    /// by switch: the network it is part of
+    pub planes: Vec<u32>,
+    /// by switch, once asked for: how many hops each switch is from there
+    hops: Vec<OnceLock<Vec<u32>>>,
+}
+
+impl Wiring {
+    pub(super) fn new(beyond: Vec<Vec<Option<u32>>>, planes: Vec<u32>) -> Wiring {
+        Wiring {
+            hops: vec![OnceLock::new(); beyond.len()],
+            beyond,
+            planes,
+        }
+    }
+
+    /// how far each switch is from `to`
+    fn hops(&self, to: u32) -> &[u32] {
+        self.hops[to as usize].get_or_init(|| {
+            let mut hops = vec![u32::MAX; self.beyond.len()];
+            hops[to as usize] = 0;
+            let mut reached = vec![to];
+            let mut next = 0;
+            while let Some(switch) = reached.get(next).map(|switch| *switch as usize) {
+                next += 1;
+                for beyond in self.beyond[switch].iter().flatten() {
+                    if hops[*beyond as usize] == u32::MAX {
+                        hops[*beyond as usize] = hops[switch] + 1;
+                        reached.push(*beyond);
+                    }
+                }
+            }
+            hops
+        })
+    }
 }
 
 impl Directory {
@@ -54,6 +158,55 @@ impl Directory {
         }
         directory.paths = vec![0; (directory.edges as usize).pow(2)];
         directory
+    }
+
+    pub(super) fn wired(self, wiring: Wiring, ocs: Vec<Vec<Address>>) -> Directory {
+        Directory {
+            wiring,
+            ocs,
+            ..self
+        }
+    }
+
+    /// the port of `from` that leads to `to`, and where that attaches
+    pub(super) fn way(&self, from: HostId, to: DeviceId) -> Option<(u32, Address)> {
+        let mut ports = (0..).zip(self.addresses(from));
+        ports.find_map(|(port, here)| Some((port, self.find(here.switch(), to)?)))
+    }
+
+    /// where `to` attaches on the network that switch `here` is part of
+    pub(super) fn find(&self, here: SwitchId, to: DeviceId) -> Option<Address> {
+        let plane = |switch: SwitchId| self.wiring.planes.get(switch.0 as usize);
+        let there = match to {
+            DeviceId::Host(host) => self.addresses(host),
+            DeviceId::Switch(switch) => {
+                return (plane(switch)? == plane(here)?).then_some(Address::of(switch));
+            }
+            DeviceId::Ocs(ocs) => self.ocs.get(ocs.0 as usize)?,
+        };
+        let mut there = there.iter().copied();
+        there.find(|there| plane(there.switch()) == plane(here))
+    }
+
+    /// what is at `address`: the sender of a message
+    pub(super) fn device(&self, address: Address) -> DeviceId {
+        match self.host(address) {
+            Some(host) => host.into(),
+            None => address.switch().into(),
+        }
+    }
+
+    /// the ports of `here` on the shortest paths to switch `to`, for its own address
+    pub(super) fn toward(&self, here: SwitchId, to: SwitchId) -> Vec<u32> {
+        let (here, to) = (here.0 as usize, to.0);
+        if to as usize >= self.wiring.beyond.len() {
+            return Vec::new();
+        }
+        let hops = self.wiring.hops(to);
+        let ports = (0..).zip(&self.wiring.beyond[here]);
+        let nearer = |beyond: u32| hops[beyond as usize].checked_add(1) == Some(hops[here]);
+        let ports = ports.filter(|(_, beyond)| beyond.is_some_and(nearer));
+        ports.map(|(port, _)| port).collect()
     }
 
     /// `from[s]`: shortest paths from switch `s` to switch `to`, where hosts attach

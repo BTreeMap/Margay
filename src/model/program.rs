@@ -17,12 +17,14 @@ pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;
 
+use super::directory::{Destination, Source};
 use super::packet::{Address, Connections, Headers, Packet, SwitchId};
 use super::port::{Admission, Port, Speed};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
+use std::marker::PhantomData;
 
 /// the bottleneck on the path of a packet, as the switches' program measures it: its value,
 /// and the port. any transport can read it, by `Nic::signal`
@@ -86,8 +88,9 @@ pub trait Program<H>: Clone {
     fn ingress<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
         asic.forward(packet);
     }
-    /// a message from the far end of port `from`
-    fn message<X: Asic<H, Self>>(&mut self, _from: u32, _message: Self::Message, _asic: &mut X) {}
+    /// a message for this switch
+    fn message<X: Asic<H, Self>>(&mut self, _from: Source, _message: Self::Message, _asic: &mut X) {
+    }
     fn timer<X: Asic<H, Self>>(&mut self, _timer: Self::Timer, _asic: &mut X) {}
     fn input<X: Asic<H, Self>>(&mut self, _input: Self::Input, _asic: &mut X) {}
     /// a packet of `class` has left the queues of `port`, for the wire or lost with its link.
@@ -182,11 +185,17 @@ pub trait Asic<H, S: Program<H>> {
     fn unroutable(&mut self, packet: PacketOf<H, S>);
     /// a packet of the switch's own, to the transport of host `packet.dst`
     fn originate(&mut self, packet: Packet<H>);
-    /// a packet of `bytes` with `message`, to what is at the far end of `port`
-    fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
-    /// a command to the optical circuit switch at the far end of `port`. it goes ahead of
-    /// what is queued
-    fn connect(&mut self, port: u32, connections: Connections);
+    /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
+    fn send_message(
+        &mut self,
+        to: impl Into<Destination>,
+        class: u8,
+        bytes: u32,
+        message: S::Message,
+    );
+    /// a command to an optical circuit switch. to one at the far end of a port it goes ahead of
+    /// what is queued, and to another as a packet of class 0
+    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections);
     /// asks for `Program::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);
@@ -195,10 +204,33 @@ pub trait Asic<H, S: Program<H>> {
     fn record(&mut self, record: impl Fn() -> S::Record);
 }
 
-/// no program
+/// no program: a switch that only forwards
 impl<H> Program<H> for () {
     type Shim = ();
     type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type PortState = ();
+
+    const STAGES: Stages = Stages::None;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
+}
+
+/// a switch that only forwards, where hosts send messages `M` to each other
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Forwarding<M>(PhantomData<fn() -> M>);
+
+impl<M> Forwarding<M> {
+    pub const fn new() -> Forwarding<M> {
+        Forwarding(PhantomData)
+    }
+}
+
+impl<H, M: Clone + Hash> Program<H> for Forwarding<M> {
+    type Shim = ();
+    type Message = M;
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;

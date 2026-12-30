@@ -5,7 +5,10 @@
 use super::buffer::{SENT, Shared};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
-use super::packet::{Address, Connections, Control, Descriptor, Frame, Headers, Packet, SwitchId};
+use super::directory::{Destination, DeviceId, Directory, Source};
+use super::packet::{
+    Address, CONTROL, Connections, Control, Descriptor, Frame, Headers, Packet, SwitchId,
+};
 use super::port::{Admission, Outage, Port, Room};
 use super::program::{Asic, HeadersOf, Hop, PacketOf, Program};
 use super::random::Random;
@@ -19,6 +22,7 @@ use crate::kernel::{
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// a switch and the program it runs. what happens at one time comes in the order: inputs,
 /// ports that may send by number, timers as they were set, and what comes in by link
@@ -89,6 +93,8 @@ struct Chassis<H, S: Program<H>> {
     /// per port, bit `c`: the program has paused class `c` at the far end. empty until it does
     paused: Vec<u32>,
     random: Random,
+    /// for messages
+    directory: Arc<Directory>,
     header: PhantomData<fn() -> H>,
 }
 
@@ -190,6 +196,7 @@ pub(super) struct Made {
     pub turns: Box<[u16]>,
     /// the ports of the first part, if it has two
     pub up: Option<Ports>,
+    pub directory: Arc<Directory>,
 }
 
 /// the switch below its program, for one call
@@ -220,6 +227,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             random,
             turns,
             up,
+            directory,
         } = made;
         assert!(
             Port::are_numbered(ports.iter()),
@@ -255,6 +263,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             buffer,
             credits,
             random,
+            directory,
             header: PhantomData,
         };
         Switch {
@@ -801,9 +810,10 @@ impl<H, S: Program<H>> Pipeline<H, S> {
             let headers = out.headers().take(headers);
             let (program, mut asic) = self.parts(now, way, out);
             match headers {
-                Headers::Message(message) => {
+                Headers::Message(message) if asic.chassis.is_for(packet.dst()) => {
                     asic.from = NOWHERE;
-                    program.message(from, message, &mut asic);
+                    let device = asic.chassis.directory.device(packet.src());
+                    program.message(Source { port: from, device }, message, &mut asic);
                 }
                 headers => program.ingress(from, packet.with(headers), &mut asic),
             }
@@ -1011,7 +1021,28 @@ impl<H, S: Program<H>> Chassis<H, S> {
             let own = turns.len() - 1;
             &mut turns[(from as usize).min(own)]
         });
-        toward.filter(|port| (*port as usize) < self.ports.len())
+        match toward.filter(|port| (*port as usize) < self.ports.len()) {
+            None if ends.1.is_own() => self.toward(ends, *entropy),
+            port => port,
+        }
+    }
+
+    /// for a packet to a switch itself, to which hosts may not attach
+    #[cold]
+    fn toward(&self, ends: (Address, Address), entropy: u32) -> Option<u32> {
+        let ports = (self.directory).toward(SwitchId(self.number), ends.1.switch());
+        let pick = self.routes.draw(ends, entropy, ports.len() as u32);
+        ports.get(pick as usize).copied()
+    }
+
+    /// where a device attaches
+    fn find(&self, device: DeviceId) -> Option<Address> {
+        self.directory.find(SwitchId(self.number), device)
+    }
+
+    /// a packet to `dst` goes no further
+    fn is_for(&self, dst: Address) -> bool {
+        dst == Address::LINK || dst == Address::of(SwitchId(self.number))
     }
 
     /// queues at port `to` a packet that came in at `from`, if its queue then holds
@@ -1294,6 +1325,32 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
 }
 
 impl<H, S: Program<H>, O: Out<H, S>> Below<'_, H, S, O> {
+    /// a packet of the switch's own that is not of a transport
+    fn tell(&mut self, to: Destination, (class, bytes): (u8, u32), headers: HeadersOf<H, S>) {
+        let own = Address::of(SwitchId(self.chassis.number));
+        let dst = match to {
+            Destination::Port(_) => Address::LINK,
+            Destination::Device(device) => (self.chassis.find(device))
+                .unwrap_or_else(|| panic!("switch {} has no way to {device:?}", own.switch().0)),
+        };
+        let mut packet = Packet {
+            class,
+            ..Packet::new(dst, own, bytes, headers)
+        };
+        let port = match to {
+            Destination::Port(port) => Some(port),
+            Destination::Device(_) => {
+                (self.chassis).route(self.from.0, (own, dst), &mut packet.entropy)
+            }
+        };
+        match port {
+            Some(port) => {
+                self.enqueue((NOWHERE, port, u64::MAX), packet);
+            }
+            None => self.out.lost(self.now, || Loss::Unroutable { dst }),
+        }
+    }
+
     #[inline(always)]
     fn enqueue(&mut self, way: ((u32, u8), u32, u64), packet: PacketOf<H, S>) -> Admission {
         let (packet, headers) = packet.split();
@@ -1388,16 +1445,28 @@ impl<H, S: Program<H>, O: Out<H, S>> Asic<H, S> for Below<'_, H, S, O> {
         }
     }
 
-    fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message) {
-        let here = Address::new(SwitchId(self.chassis.number), port);
-        let packet = Packet {
-            class,
-            ..Packet::new(here, here, bytes, Headers::Message(message))
-        };
-        self.enqueue((NOWHERE, port, u64::MAX), packet);
+    fn send_message(
+        &mut self,
+        to: impl Into<Destination>,
+        class: u8,
+        bytes: u32,
+        message: S::Message,
+    ) {
+        self.tell(to.into(), (class, bytes), Headers::Message(message));
     }
 
-    fn connect(&mut self, port: u32, connections: Connections) {
+    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections) {
+        let ocs = ocs.into();
+        let there = match ocs {
+            Destination::Port(port) => Some(port),
+            Destination::Device(device) => (self.chassis.find(device))
+                .filter(|at| at.switch().0 == self.chassis.number)
+                .map(Address::port),
+        };
+        let Some(port) = there else {
+            let bytes = CONTROL + 8 * connections.len() as u32;
+            return self.tell(ocs, (0, bytes), Headers::Connect(connections));
+        };
         let port = &mut self.chassis.ports[port as usize];
         if port.is_up(self.now) {
             let command = Control::Connect(connections.len() as u32);

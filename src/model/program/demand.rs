@@ -9,6 +9,7 @@
 
 use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::Duration;
+use crate::model::directory::Source;
 use crate::model::host::MessageHandler;
 use crate::model::packet::{Connections, Headers, Packet, SwitchId};
 use crate::model::roce::control::RateControl;
@@ -286,11 +287,11 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
         }
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, from: u32, message: Message, asic: &mut X) {
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, message: Message, asic: &mut X) {
         match (&mut self.role, message) {
             (Role::Controller { demand, known, .. }, Message::Demand { voqs, circuit }) => {
                 let mut racks = self.config.racks.iter();
-                if let Some(at) = racks.position(|rack| rack.control.1 == from) {
+                if let Some(at) = racks.position(|rack| rack.control.1 == from.port) {
                     (demand[at], known[at]) = (voqs, circuit);
                 }
             }

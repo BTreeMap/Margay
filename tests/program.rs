@@ -8,8 +8,8 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Application, Arrival, Asic, Flow, Hop, Host, HostId, LeafSpine, Link, MessageHandler,
-    Network, Nic, OpenLoop, Program, Queue, Record, SwitchId, open_loop,
+    Address, Application, Arrival, Asic, DeviceId, Flow, Hop, Host, HostId, LeafSpine, Link,
+    MessageHandler, Network, OpenLoop, Program, Queue, Record, Source, SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -90,8 +90,13 @@ impl Program<open_loop::Segment> for Watch {
         asic.send(port, packet);
     }
 
-    fn message<X: Asic<open_loop::Segment, Watch>>(&mut self, from: u32, said: Said, asic: &mut X) {
-        asic.record(|| Seen::Heard(from, said.0));
+    fn message<X: Asic<open_loop::Segment, Watch>>(
+        &mut self,
+        from: Source,
+        said: Said,
+        asic: &mut X,
+    ) {
+        asic.record(|| Seen::Heard(from.port, said.0));
     }
 
     fn timer<X: Asic<open_loop::Segment, Watch>>(&mut self, _: (), asic: &mut X) {
@@ -116,36 +121,36 @@ impl Program<open_loop::Segment> for Watch {
     }
 }
 
-impl MessageHandler<Said> for OpenLoop {
-    /// tells the application, as of a flow from its own host with this id
-    fn message<N: Nic<OpenLoop>>(&mut self, _: u32, said: Said, nic: &mut N) {
-        nic.received(Arrival::new(nic.host(), said.0, 0));
-    }
-}
+/// leaves them to the application
+impl MessageHandler<Said> for OpenLoop {}
 
 /// writes down what it hears of
 #[derive(Clone)]
 struct Listener;
 
-impl Application for Listener {
+impl Application<Said> for Listener {
     type Timer = Infallible;
     type Input = Flow;
-    type Record = (HostId, u32);
+    type Record = (DeviceId, u32);
 
-    fn input<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+    fn input<H: Host<Listener, Said>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
     }
 
-    fn timer<H: Host<Listener>>(&mut self, timer: Infallible, _: &mut H) {
+    fn timer<H: Host<Listener, Said>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 
-    fn received<H: Host<Listener>>(&mut self, arrival: Arrival, host: &mut H) {
-        host.record(|| (arrival.src, arrival.id));
+    fn received<H: Host<Listener, Said>>(&mut self, arrival: Arrival, host: &mut H) {
+        host.record(|| (arrival.src.into(), arrival.id));
+    }
+
+    fn message<H: Host<Listener, Said>>(&mut self, from: Source, said: Said, host: &mut H) {
+        host.record(|| (from.device, said.0));
     }
 }
 
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done, (HostId, u32), Seen>)>;
+type Trace = Vec<(Time, NodeId, Record<open_loop::Done, (DeviceId, u32), Seen>)>;
 
 /// two leaves of four hosts and two spines. each `(from, to, packets)` starts at zero
 fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>) {
@@ -228,7 +233,7 @@ fn a_program_tells_its_neighbour() {
         (
             at + (hop(64) - LATENCY),
             NodeId(4 + 1),
-            Record::App((HostId(1), 2)),
+            Record::App((SwitchId(2).into(), 2)),
         ),
         (at + hop(64), NodeId(1), Record::Program(Seen::Heard(0, 2))),
     ];

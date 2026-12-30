@@ -261,6 +261,12 @@ where
                     self.0.reconfigure(now, connections.iter().copied(), out);
                 }
             }
+            // the same, from further away
+            (Frame::Packet(_), Some(body)) if self.0.is_managed(port) => {
+                if let Headers::Connect(connections) = out.bodies().take(body) {
+                    self.0.reconfigure(now, connections.iter().copied(), out);
+                }
+            }
             (frame, headers) => self.0.pass(now, port, (frame, headers), out),
         }
     }
@@ -287,6 +293,12 @@ where
 impl Circuits {
     fn peer(&self, port: u32) -> Option<u32> {
         Some(self.ports.get(port as usize)?.circuit?.peer)
+    }
+
+    /// commands come in at `port`
+    fn is_managed(&self, port: u32) -> bool {
+        let port = self.ports.get(port as usize);
+        port.is_some_and(|port| port.fiber.management)
     }
 
     /// goes on to the next matching. how long until the one after

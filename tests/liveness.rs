@@ -39,24 +39,24 @@ enum Heard {
     Received(u32),
 }
 
-impl Application for Listener {
+impl<M> Application<M> for Listener {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Heard;
 
-    fn input<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+    fn input<H: Host<Listener, M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
     }
 
-    fn timer<H: Host<Listener>>(&mut self, timer: Infallible, _: &mut H) {
+    fn timer<H: Host<Listener, M>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 
-    fn sent<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+    fn sent<H: Host<Listener, M>>(&mut self, flow: Flow, host: &mut H) {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
+    fn received<H: Host<Listener, M>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
         host.record(|| Heard::Received(id));
     }
 }

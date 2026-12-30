@@ -158,13 +158,7 @@ impl Routes {
             return (count == 1).then_some(first);
         }
         let pick = match self.multipath {
-            Multipath::Ecmp => {
-                let address =
-                    |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
-                let flow = [address(src), address(dst), (*entropy).into()];
-                let hash = self.seed.hash(&flow);
-                ((u128::from(hash) * u128::from(count)) >> 64) as u32
-            }
+            Multipath::Ecmp => self.draw((src, dst), *entropy, count),
             Multipath::SourceRouting => {
                 let (pick, path) = self.follow(dst.switch().0, *entropy);
                 *entropy = path;
@@ -177,6 +171,14 @@ impl Routes {
             }
         };
         self.table.ports.get((first + pick) as usize).copied()
+    }
+
+    /// one of `count`, by the hash of a flow
+    #[inline(always)]
+    pub(super) fn draw(&self, (src, dst): (Address, Address), entropy: u32, count: u32) -> u32 {
+        let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
+        let hash = (self.seed).hash(&[address(src), address(dst), entropy.into()]);
+        ((u128::from(hash) * u128::from(count)) >> 64) as u32
     }
 
     /// the port that path `path` to switch `to` leaves at under source routing, and its

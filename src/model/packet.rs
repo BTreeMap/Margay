@@ -12,16 +12,36 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SwitchId(pub u32);
 
-/// a host, by the switch port it attaches to. the switch in the upper half
+/// a host, or the management port of an optical circuit switch, by the switch port it attaches
+/// to. or a switch itself. the switch in the upper half
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Address(u32);
 
+/// in place of the port, for the switch itself
+const OWN: u32 = 0xffff;
+
 impl Address {
-    /// panics for a switch or a port above 65,535. a `Network` has none
+    /// what is at the far end of the link, as the link-local addresses of IEEE 802.1 name it
+    pub(super) const LINK: Address = Address(u32::MAX);
+
+    /// panics for a switch or a port above 65,534. a `Network` has none
     pub const fn new(switch: SwitchId, port: u32) -> Address {
         let SwitchId(switch) = switch;
-        assert!(switch | port <= 0xffff, "65,536 of them at most");
+        assert!(switch < OWN && port < OWN, "65,535 of them at most");
         Address(switch << 16 | port)
+    }
+
+    /// `switch` itself: its program gets what is sent there
+    pub const fn of(switch: SwitchId) -> Address {
+        let SwitchId(switch) = switch;
+        assert!(switch < OWN, "65,535 of them at most");
+        Address(switch << 16 | OWN)
+    }
+
+    /// of a switch itself
+    #[inline(always)]
+    pub(super) const fn is_own(self) -> bool {
+        self.port() == OWN
     }
 
     #[inline(always)]
@@ -433,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_has_all_of_a_packet() {
-        let (dst, src) = ((65_535, 65_535), (0, 1));
+        let (dst, src) = ((65_534, 65_534), (0, 1));
         let [dst, src] = [dst, src].map(|(switch, port)| Address::new(SwitchId(switch), port));
         for class in [0, 1, 31] {
             for ecn in [Ecn::NotEct, Ecn::Ect, Ecn::Ce] {

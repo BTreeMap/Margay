@@ -8,6 +8,7 @@
 
 use super::{Asic, PacketOf, Program, Stages};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::packet::{Address, Ecn, Headers, Packet, SwitchId};
 use std::collections::BTreeMap;
@@ -410,7 +411,7 @@ impl<H: Clone> Program<H> for ConWeave<H> {
         }
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, _: u32, message: Message, asic: &mut X) {
+    fn message<X: Asic<H, Self>>(&mut self, _: Source, message: Message, asic: &mut X) {
         let (now, key) = (asic.now(), message.flow);
         if key.src.switch() != asic.switch() {
             return answer(self.config, message, asic);

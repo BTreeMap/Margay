@@ -1,7 +1,8 @@
 //! what runs above the transport at a host: it starts flows and hears of their end
 
-use super::directory::HostId;
+use super::directory::{Destination, HostId, OcsId, Source};
 use super::host::Flow;
+use super::packet::Connections;
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
@@ -24,42 +25,54 @@ impl Arrival {
     }
 }
 
-pub trait Application: Sized {
+/// what runs above the transport of a host, in a network whose programs send messages `M`. one that
+/// has nothing to do with them is written for all `M`
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no application for a network with messages `{M}`",
+    note = "an application that has nothing to do with messages is `impl<M> Application<M> for ...`"
+)]
+pub trait Application<M = Infallible>: Sized {
     type Timer: Hash + Clone;
     /// what `Network::start` gives it
     type Input: Hash + Clone;
     type Record;
 
-    fn input<H: Host<Self>>(&mut self, input: Self::Input, host: &mut H);
-    fn timer<H: Host<Self>>(&mut self, timer: Self::Timer, host: &mut H);
+    fn input<H: Host<Self, M>>(&mut self, input: Self::Input, host: &mut H);
+    fn timer<H: Host<Self, M>>(&mut self, timer: Self::Timer, host: &mut H);
     /// the transport is done with `flow`, which this application started: the last byte is
     /// acknowledged, or it has left if the transport has no acknowledgements (Homa, open loop)
-    fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
+    fn sent<H: Host<Self, M>>(&mut self, _flow: Flow, _host: &mut H) {}
     /// a flow has arrived in full. nothing tells its sender so but the ACK, one way later
-    fn received<H: Host<Self>>(&mut self, _arrival: Arrival, _host: &mut H) {}
+    fn received<H: Host<Self, M>>(&mut self, _arrival: Arrival, _host: &mut H) {}
+    /// a message for this host, which the transport has passed on
+    fn message<H: Host<Self, M>>(&mut self, _from: Source, _message: M, _host: &mut H) {}
 }
 
 /// a host as its application sees it: what the application may do during one call
-pub trait Host<A: Application> {
+pub trait Host<A: Application<M>, M = Infallible> {
     fn now(&self) -> Time;
     fn id(&self) -> HostId;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
+    /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
+    fn send_message(&mut self, to: impl Into<Destination>, class: u8, bytes: u32, message: M);
+    /// a command to an optical circuit switch: a packet as a message is, of class 0
+    fn connect(&mut self, ocs: OcsId, connections: Connections);
     fn timer(&mut self, delay: Duration, timer: A::Timer);
     fn record(&mut self, record: impl Fn() -> A::Record);
 }
 
 /// no application: the host starts each flow it is given, whatever became of the others
-impl Application for () {
+impl<M> Application<M> for () {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Infallible;
 
-    fn input<H: Host<()>>(&mut self, flow: Flow, host: &mut H) {
+    fn input<H: Host<(), M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
     }
 
-    fn timer<H: Host<()>>(&mut self, timer: Infallible, _: &mut H) {
+    fn timer<H: Host<(), M>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 }
@@ -133,7 +146,7 @@ impl RingAllReduce {
         self.step
     }
 
-    fn send<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+    fn send<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
         host.start(Flow::new(self.next, self.step, self.chunk));
     }
 
@@ -144,7 +157,7 @@ impl RingAllReduce {
     }
 
     /// ends all steps that can end now
-    fn advance<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+    fn advance<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
         let Some(began) = self.began else {
             return;
         };
@@ -163,12 +176,12 @@ impl RingAllReduce {
     }
 }
 
-impl Application for RingAllReduce {
+impl<M> Application<M> for RingAllReduce {
     type Timer = ();
     type Input = ();
     type Record = Done;
 
-    fn input<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
+    fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
             self.began = Some(host.now());
             self.send(host);
@@ -176,18 +189,18 @@ impl Application for RingAllReduce {
         }
     }
 
-    fn timer<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
+    fn timer<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         self.computing = false;
         self.send(host);
         self.advance(host);
     }
 
-    fn sent<H: Host<RingAllReduce>>(&mut self, flow: Flow, host: &mut H) {
+    fn sent<H: Host<RingAllReduce, M>>(&mut self, flow: Flow, host: &mut H) {
         self.acknowledged.insert(flow.id);
         self.advance(host);
     }
 
-    fn received<H: Host<RingAllReduce>>(&mut self, arrival: Arrival, host: &mut H) {
+    fn received<H: Host<RingAllReduce, M>>(&mut self, arrival: Arrival, host: &mut H) {
         let Arrival { src, id, .. } = arrival;
         if src == self.prev {
             self.arrived.insert(id);
@@ -220,6 +233,12 @@ mod tests {
         }
         fn start(&mut self, flow: Flow) {
             self.flows.push(flow.id);
+        }
+        fn send_message(&mut self, _: impl Into<Destination>, _: u8, _: u32, m: Infallible) {
+            match m {}
+        }
+        fn connect(&mut self, _: OcsId, _: Connections) {
+            unreachable!("a member has no circuit switch")
         }
         fn timer(&mut self, delay: Duration, (): ()) {
             self.timers.push(delay);

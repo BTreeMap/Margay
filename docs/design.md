@@ -66,9 +66,9 @@ Each layer sees the one below it through one interface, so every application run
 
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
-| Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
+| Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
@@ -97,7 +97,9 @@ Switch latency is added to the delay of the incoming edge. It costs nothing and 
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
-A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a neighboring switch or host.
+A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
+
+A message is a packet with contents that the study defines. It has a size and a class, waits in the same queues as all others, and can be lost. One for a port goes to the device at the far end of the cable. One for a device takes a shortest path, and the switches on the way do not see it as theirs. A command to an optical circuit switch travels the same way, up to the switch port that the circuit switch is managed from. So a controller can be the application of a host, and what it knows is as old as the packets that told it.
 
 ### Optical circuit switches
 
@@ -106,7 +108,7 @@ An optical circuit switch has no buffer and reads no headers. Its state is a mat
 | Step | Parameter |
 | --- | --- |
 | Decide on a matching | the controller's decision time in `DemandAware`. 0 for a schedule |
-| Send it to the switch | the cable of `Network::management_link` |
+| Send it to the switch | the way of a packet to the cable of `Network::management_link` |
 | Reconfigure | the reconfiguration delay of the switch |
 | Lock the receivers | the lock time of each fiber |
 | Bring the link up | `Network::detect_loss_of_signal` keeps a port down until its circuit works |

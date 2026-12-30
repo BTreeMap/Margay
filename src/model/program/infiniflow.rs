@@ -9,6 +9,7 @@
 //! simplified: the credits of a packet that a link loses do not come back
 
 use super::{Asic, PacketOf, Program, Stages};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::packet::{Headers, Packet};
 use std::collections::{BTreeMap, VecDeque};
@@ -305,11 +306,11 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
         self.serve(port, asic);
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, from: u32, update: Update, asic: &mut X) {
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, update: Update, asic: &mut X) {
         let Config {
             buffer, qmin, qmax, ..
         } = self.config;
-        let port = &mut self.ports[from as usize];
+        let port = &mut self.ports[from.port as usize];
         port.limit = update.limit;
         let sending = port.sending.get_mut(&update.channel).expect("it has sent");
         sending.left = update.left;
@@ -325,7 +326,7 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
         if let Some(limit) = limit.filter(|_| !sending.locked) {
             (sending.limit, sending.locked, sending.tell) = (limit, true, true);
         }
-        self.serve(from, asic);
+        self.serve(from.port, asic);
     }
 
     fn port_idle<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {

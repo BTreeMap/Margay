@@ -31,7 +31,7 @@ pub use repath::Repathing;
 pub use vegas::Vegas;
 
 use super::app::Arrival;
-use super::directory::HostId;
+use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
@@ -817,10 +817,11 @@ impl<C: CongestionControl> Transport for Tcp<C> {
 
 impl<C: CongestionControl> MessageHandler<Tdn> for Tcp<C> {
     /// a sender goes over to it when its next ACK or timer comes, as that of the paper does
-    fn message<N: Nic<Tcp<C>>>(&mut self, _: u32, tdn: Tdn, _: &mut N) {
+    fn message<N: Nic<Tcp<C>>>(&mut self, _: Source, tdn: Tdn, _: &mut N) -> Option<Tdn> {
         if tdn.0 < self.config.tdns {
             self.tdn = tdn;
         }
+        None
     }
 }
 
