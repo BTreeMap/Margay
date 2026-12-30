@@ -356,7 +356,7 @@ impl Credits {
         });
         (link.last, link.turn) = (Some(now), other + 1);
         let frame = Frame::Control(Control::Credits(CreditUpdate::Freed, counts));
-        out.send((now, now + link.delay), edge, &frame, None);
+        out.send((now, link.delay), edge, &frame, None);
         // more than two classes had news
         self.report(now, at, port, out);
     }

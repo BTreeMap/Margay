@@ -10,10 +10,11 @@ use super::cells::{Cells, Mail, NEVER, Visit};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
-use super::inbox::{Inbox, Order as InOrder, Ties};
+use super::inbox::{Inbox, Order as InOrder};
 use super::inputs::{Inputs, instant, meant, own_parts};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
+use super::ties::Codes;
 use super::time::{Duration, Time};
 use super::trace::Sink;
 use std::collections::{BTreeMap, VecDeque};
@@ -46,7 +47,6 @@ struct Crew<N: Node> {
     away: Vec<(u32, u32)>,
     out: OutboxOf<N>,
     checksums: Option<Checksums>,
-    seed: u64,
     /// for its memory
     order: InOrder,
     /// the first here
@@ -199,7 +199,6 @@ impl<N: Node> Parallel<N> {
                 seats,
                 away: away.map(|part| home[*part as usize]).collect(),
                 out: Outbox::new(edges, cells, None),
-                seed: sealed.seed,
                 order: InOrder::default(),
                 broken: None,
             }
@@ -405,7 +404,6 @@ where
             away: crew.away.clone(),
             out: crew.out.copy(),
             checksums: crew.checksums.clone(),
-            seed: crew.seed,
             order: InOrder::default(),
             broken: crew.broken,
         };
@@ -540,7 +538,6 @@ impl<N: Node> Crew<N> {
             seats,
             out,
             checksums,
-            seed,
             order,
             broken,
             ..
@@ -553,16 +550,18 @@ impl<N: Node> Crew<N> {
         let Visit {
             times: (from, limit),
             base,
-            mut items,
+            mut list,
         } = visit;
-        let given = (base, &mut items, seat.fan_in);
+        let given = (base, list.items_mut(), seat.fan_in);
         let (part, times, inputs) = (seat.at.part.number, (from, limit), &mut seat.inputs);
-        let order = (Ties::new(*seed, seat.at.part.node, seat.fan_in), order);
+        let order = (Codes::new(seat.fan_in), order);
         let mut inbox = Inbox::new(part, times, (inputs, seat.input), given, order);
-        let (came, last) = inbox.note((checksums, at), &out.bodies);
-        out.came(last, came);
+        if let Some(checksums) = checksums {
+            inbox.hash(checksums, at, &out.bodies);
+        }
         out.begin(from, seat.at);
         let next = nodes[seat.node as usize].visit(&mut inbox, out).as_ps();
+        out.came(inbox.came());
         if let Some((time, rule)) = out.broken.take() {
             *broken = first(*broken, Some((time, seat.at.part, rule)));
             out.cells.silence(place);
@@ -577,7 +576,7 @@ impl<N: Node> Crew<N> {
         if seat.input <= limit {
             seat.input = seat.inputs.front().map_or(NEVER, |(time, _)| *time);
         }
-        out.cells.close(place, next.min(seat.input), items);
+        out.cells.close(place, next.min(seat.input), list);
     }
 
     /// adds what this thread found in the passes before `pass`, and the first that it has

@@ -49,7 +49,7 @@ impl RoutingSchedule {
         self.routes[slice as usize][switch.0 as usize].after(
             (packet.src, packet.dst),
             &mut packet.entropy,
-            &mut turn,
+            || &mut turn,
         )
     }
 }

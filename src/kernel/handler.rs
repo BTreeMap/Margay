@@ -49,8 +49,7 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     #[inline(always)]
     pub fn send(&mut self, edge: OutEdge, delay: Duration, message: M, body: Option<Slot>) {
-        let arrival = Time::from_ps(self.now.as_ps().saturating_add(delay.as_ps()));
-        self.out.send((self.now, arrival), edge, &message, body);
+        self.out.send((self.now, delay), edge, &message, body);
     }
 
     /// `delay` at least 1 ps. cannot be cancelled

@@ -74,7 +74,7 @@ pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
-use crate::kernel::{Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
+use crate::kernel::{Duration, Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
 use cbfc::CreditUpdate;
 use packet::{Descriptor, Frame};
 use program::HeadersOf;
@@ -157,13 +157,17 @@ pub enum Record<R, A = Infallible, S = Infallible> {
 
 /// what a port may do during one call
 trait Wire {
-    /// `wake` sets a timer, which goes off whatever comes before. where it does not, the port
-    /// is asked for `Port::due` at every visit
-    const TIMERS: bool;
-    /// `frame` leaves over `edge` at one time, and arrives at another
-    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>);
-    /// asks now for `Port::tx_done` of `port` at another time
-    fn wake(&mut self, times: (Time, Time), port: u32);
+    /// `Outbox::send`
+    fn send(
+        &mut self,
+        times: (Time, Duration),
+        edge: OutEdge,
+        frame: &Frame,
+        headers: Option<Slot>,
+    );
+    /// `Port::due` of `port` is `at` now, for a node that does not ask each port before it goes on
+    #[inline(always)]
+    fn due(&mut self, _at: Time, _port: u32) {}
     /// asks now for `Credits::due` of `port` at another time
     fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate);
     /// for the records of the run
@@ -186,21 +190,19 @@ trait Wire {
 
 /// a timer of a node that has ports
 trait PortTimer {
-    fn tx_done(port: u32) -> Self;
     fn credits(port: u32, update: CreditUpdate) -> Self;
 }
 
 impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>> {
-    const TIMERS: bool = true;
-
     #[inline(always)]
-    fn send(&mut self, times: (Time, Time), edge: OutEdge, frame: &Frame, headers: Option<Slot>) {
+    fn send(
+        &mut self,
+        times: (Time, Duration),
+        edge: OutEdge,
+        frame: &Frame,
+        headers: Option<Slot>,
+    ) {
         self.outbox().send(times, edge, frame, headers);
-    }
-
-    #[inline]
-    fn wake(&mut self, times: (Time, Time), port: u32) {
-        self.timer_at(times, T::tx_done(port));
     }
 
     fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {

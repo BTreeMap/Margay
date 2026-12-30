@@ -581,7 +581,7 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;
     assert_eq!(ran.received(), whole(took));
-    assert_eq!(ran.run.now(), late);
+    assert_eq!(ran.run.now(), Time::ZERO + took);
     ran.conserves();
 }
 

@@ -8,9 +8,7 @@ use super::packet::{Address, Control, Frame, Headers, Packet};
 use super::port::{Admission, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, PortTimer, Record, RecordOf, Wire};
-use crate::kernel::{
-    Delivery, Duration, Effects, Handler, InboxOf, OutboxOf, Time, Timers, handle,
-};
+use crate::kernel::{Delivery, Duration, Effects, InboxOf, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::marker::PhantomData;
@@ -136,17 +134,12 @@ pub trait Nic<T: Transport> {
 /// `T` and `A`: of the transport and of the application
 #[derive(Clone)]
 enum Timer<T, A> {
-    TxDone(u32),
     Credits(u32, CreditUpdate),
     Transport(T),
     App(A),
 }
 
 impl<T, A> PortTimer for Timer<T, A> {
-    fn tx_done(port: u32) -> Timer<T, A> {
-        Timer::TxDone(port)
-    }
-
     fn credits(port: u32, update: CreditUpdate) -> Timer<T, A> {
         Timer::Credits(port, update)
     }
@@ -225,6 +218,19 @@ impl Ports {
         match self {
             Ports::One(port) => std::slice::from_ref(port),
             Ports::Many(ports) => ports,
+        }
+    }
+
+    /// the port that is due first (`Port::due`), and when
+    #[inline(always)]
+    fn due(&self) -> (u32, Time) {
+        match self {
+            Ports::One(port) => (0, port.port.due()),
+            Ports::Many(ports) => {
+                let dues = ports.iter().map(|port| port.port.due());
+                let due = (0..).zip(dues).min_by_key(|(_, time)| *time);
+                due.unwrap_or((0, Time::MAX))
+            }
         }
     }
 }
@@ -353,35 +359,42 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
+        let timers = &mut self.timers;
         let mut stack = In::<T, A, S>(&mut self.stack, PhantomData);
         out.bodies.fetch(inbox);
-        handle(&mut stack, &mut self.timers, inbox, out)
+        inbox.sort();
+        // as `kernel::handle`, with the ports ahead of the timers
+        loop {
+            let (port, due) = stack.0.link.ports.due();
+            let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
+            let now = input.min(message).min(due).min(timer);
+            if now > inbox.until() || out.has_violation() {
+                return due.min(timer);
+            }
+            if now == input {
+                if let Some((_, input)) = inbox.input() {
+                    stack.input(now, input, &mut Effects::new(now, timers, out));
+                }
+            } else if now == message {
+                if let Some(delivery) = inbox.message() {
+                    stack.receive(&delivery, &mut Effects::new(now, timers, out));
+                }
+            } else {
+                out.count_event(now);
+                if now == due {
+                    stack.tx_done(now, port, &mut Effects::new(now, timers, out));
+                } else if let Some(timer) = timers.pop() {
+                    stack.goes_off(now, timer, &mut Effects::new(now, timers, out));
+                }
+            }
+        }
     }
 }
 
 /// a host in a network whose switches run `S`
 struct In<'a, T, A, S>(&'a mut Stack<T, A>, PhantomData<fn() -> S>);
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Handler for In<'_, T, A, S>
-where
-    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
-{
-    type Message = Frame;
-    type Body = HeadersOf<T::Header, S>;
-    type Timer = TimerOf<T, A>;
-    type Input = InputOf<T, A, S>;
-    type Record = RecordOf<T, A, S>;
-
-    #[inline(always)]
-    fn message(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<T, A, S>) {
-        self.receive(delivery, out);
-    }
-
-    #[inline(always)]
-    fn timer(&mut self, now: Time, timer: TimerOf<T, A>, out: &mut OutOf<T, A, S>) {
-        self.goes_off(now, timer, out);
-    }
-
+impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut OutOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
@@ -389,9 +402,7 @@ where
             _ => {}
         }
     }
-}
 
-impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
     fn parts<'a, 'b>(
         &'a mut self,
         now: Time,
@@ -506,15 +517,19 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         match timer {
             Timer::Transport(timer) => calls.transport.timer(timer, &mut calls.below),
             Timer::App(timer) => app.timer(timer, &mut calls),
-            Timer::TxDone(port) => {
-                calls.below.sent(port, calls.transport);
-                let freed = calls
-                    .below
-                    .serve(port, |port, wire| port.tx_done(now, wire));
-                calls.below.freed(port, freed, calls.transport);
-            }
             Timer::Credits(port, update) => calls.below.due(port, update),
         }
+        self.settle(now, out);
+    }
+
+    #[inline(always)]
+    fn tx_done(&mut self, now: Time, port: u32, out: &mut OutOf<T, A, S>) {
+        let (_, mut calls) = self.parts(now, out);
+        calls.below.sent(port, calls.transport);
+        let freed = calls
+            .below
+            .serve(port, |port, wire| port.tx_done(now, wire));
+        calls.below.freed(port, freed, calls.transport);
         self.settle(now, out);
     }
 

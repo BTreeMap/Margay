@@ -19,16 +19,16 @@ The kernel does not call a node once per event. It visits the node, and hands ov
 
 A visit is the unit of work because of what a CPU is good at. A switch at 800 Gb/s gets hundreds of packets in the time that light takes to its neighbors. With all of them at hand, it can serve one output port after the other while the state of that port is in a register or in the L1 cache, sort 18 packets per port where a global queue sorts thousands of events, and skip work that cannot matter. With one event per call it can do none of this.
 
-Most nodes do not need that freedom. The trait `Handler` has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. All hosts are written this way.
+A node that does not need that freedom can be a `Handler`. This trait has a method for a message, one for a timer and one for an input, each for one event, and the kernel turns a handler into a node. Optical circuit switches are written this way.
 
 Simulated time is a count of picoseconds in 63 bits, enough for 106 days. At every Ethernet speed from 1 Gb/s to 1.6 Tb/s a byte takes a whole number of picoseconds, so serialization delays are exact. At 3.2 Tb/s it takes 2.5 ps, and a packet with an odd number of bytes is sent half a picosecond too fast.
 
-Events of one time at one node have an order that depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout. Inputs come first, then messages, then what the node has set for itself, such as the end of a transmission.
+Events of one time at one node have an order that depends only on what was sent, never on which thread was faster. Since every delay is at least 1 ps, 2 runs that agree before time t also agree at t, and so they agree throughout. Inputs come first, then messages, then ends of transmissions, and timers last.
 
 This order matters because such ties are common. Behind a full queue every departure brings an ACK and every ACK a new packet, so the packets of all hosts keep the beat of that port ([Floyd and Jacobson](https://doi.org/10.1145/122419.122421), 1991).
 
 - A packet that arrives in the moment in which another has left still finds that one in the queue. In a switch a packet needs some time from the buffer to the wire, so the other leaves a little after the arrival. With the opposite order a host that sends at line rate would take every place that gets free, and packets that arrive 1 µs later would all be dropped. If nothing waits, the packet is sent at once and needs no room.
-- Of 2 packets from different edges, the first is drawn anew for every time, from a hash of the time, the edge, the node and the seed. If the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 98.9 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
+- Of 2 packets from different edges, the first is drawn anew for every time, from the time, the edge, the node and the seed. Either order is right for a single tie, since no clock and no cable is exact to the picosecond. A pattern over many ties is not: if the lower edge went first each time, one host would never lose a packet and another nearly all of its own. For example, 2 hosts of a rack each send 60 MB with CUBIC to a third. In ns-3.39 the flows complete after 99.0 and 100.4 ms, and in margay after 98.9 and 100.5 ms. With the lower edge first it would be 64 and 109 ms.
 
 ### Messages
 
@@ -89,7 +89,11 @@ A switch goes through the packets of a visit in one of 2 orders.
 
 The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the second order, so every test that runs on both executors compares the two. `tests/port_by_port.rs` does this for 400 random networks and 600 ports under load, and compares every loss, counter and queue.
 
-A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later. If only one class has packets, one begins when it arrives or when the packet before it has left, whichever is later. All that it found in the queue has left by then, so the longest wait in a visit bounds the length of the queue. If that is below the thresholds of the class, no packet can be marked, trimmed or dropped ([proof](proof.md#short-queues)), and the switch does not compute the queue length at all. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
+A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later.
+
+If all bytes that are at a port and all that come to it in the visit are together no more than its lowest threshold, no packet can be marked, trimmed or dropped, and the switch does not compute a queue length at all. A packet then begins when it arrives or when the one before it has left, whichever is later, and only the order between classes is left to decide.
+
+Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 

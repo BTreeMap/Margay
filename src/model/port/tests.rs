@@ -12,20 +12,18 @@ struct Log {
     numbers: Store<u32>,
     sent: Vec<u32>,
     dropped: u64,
-    timers: Vec<Duration>,
+    dues: Vec<Time>,
 }
 
 impl Wire for Log {
-    const TIMERS: bool = true;
-
-    fn send(&mut self, _: (Time, Time), _: OutEdge, _: &Frame, number: Option<Slot>) {
+    fn send(&mut self, _: (Time, Duration), _: OutEdge, _: &Frame, number: Option<Slot>) {
         if let Some(number) = number {
             self.sent.push(self.numbers.take(number));
         }
     }
 
-    fn wake(&mut self, (now, at): (Time, Time), _: u32) {
-        self.timers.push(at - now);
+    fn due(&mut self, at: Time, _: u32) {
+        self.dues.push(at);
     }
 
     fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
@@ -134,7 +132,7 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
         paused: true,
     };
     port.control(us(0), pause, None, &mut log);
-    assert_eq!(log.timers, [Duration::from_us(1), Duration::from_ns(1_064)]);
+    assert_eq!(log.dues, [us(1), us(1) + Duration::from_ns(64)]);
     assert!(!port.tx_done(us(1), &mut log));
     port.pause(us(1), 0, true, &mut log);
     assert!(port.tx_done(us(1) + Duration::from_ns(64), &mut log));
@@ -162,9 +160,9 @@ fn a_class_goes_on_after_the_packet_of_another() {
     port.pause(ns(0), 1, true, &mut log);
     enqueue(&mut port, ns(0), data, &mut log);
     enqueue(&mut port, ns(0), packet(0, 0, 1), &mut log);
-    assert_eq!((log.sent.len(), log.timers.len()), (1, 0));
+    assert_eq!((log.sent.len(), log.dues.len()), (1, 0));
     port.pause(ns(400), 1, false, &mut log);
-    assert_eq!(log.timers, [Duration::from_ns(600)]);
+    assert_eq!(log.dues, [ns(1_000)]);
     assert!(port.tx_done(ns(1_000), &mut log));
     assert_eq!(log.sent, [1, 0]);
 }
@@ -221,11 +219,7 @@ fn a_shaper_holds_a_class_back_and_nothing_else() {
                 due -= 1;
                 port.tx_done(ns(now), &mut log);
             }
-            timers.extend(
-                log.timers
-                    .drain(..)
-                    .map(|delay| now + delay.as_ps() / 1_000),
-            );
+            timers.extend(log.dues.drain(..).map(|at| at.as_ps() / 1_000));
             tokens = (tokens + 1).min(20 * u64::from(burst));
             let may = |class: usize| {
                 let bytes = waiting[class].front().copied().filter(|_| !paused[class])?;
@@ -258,21 +252,20 @@ const TRIMMED: u32 = 1_000;
 const TRIMMED_LAST_HOP: u32 = 2_000;
 const MARKED: u32 = 4_000;
 
-/// the far end of a link, which writes down each packet as its last bit comes, and the timers
+/// the far end of a link, which writes down each packet as its last bit comes, and when the port
+/// is due
 #[derive(Default)]
 struct Far {
     numbers: Store<u32>,
     arrived: Vec<(u64, u32)>,
     dropped: Vec<(u64, u32)>,
-    timers: BinaryHeap<Reverse<Time>>,
+    dues: BinaryHeap<Reverse<Time>>,
 }
 
 impl Wire for Far {
-    const TIMERS: bool = true;
-
     fn send(
         &mut self,
-        (_, arrival): (Time, Time),
+        (now, delay): (Time, Duration),
         _: OutEdge,
         frame: &Frame,
         number: Option<Slot>,
@@ -287,11 +280,11 @@ impl Wire for Far {
         };
         let marked = if packet.ecn() == Ecn::Ce { MARKED } else { 0 };
         let number = self.numbers.take(number) + trimmed + marked;
-        self.arrived.push((arrival.as_ps(), number));
+        self.arrived.push(((now + delay).as_ps(), number));
     }
 
-    fn wake(&mut self, (_, at): (Time, Time), _: u32) {
-        self.timers.push(Reverse(at));
+    fn due(&mut self, at: Time, _: u32) {
+        self.dues.push(Reverse(at));
     }
 
     fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
@@ -337,18 +330,18 @@ impl Port {
     }
 }
 
-/// runs a port alone: with the timers it asks for, and served once something comes for it. at
-/// any time what it is given comes before what it does
+/// runs a port alone: at the times of `Wire::due`, and by `Port::due` once something comes for
+/// it. at any time what it is given comes before what it does
 fn alone(port: Port, given: &[(Time, Told)]) -> Far {
     let (mut timed, mut far) = (port.clone(), Far::default());
     let mut left = given.iter().peekable();
     loop {
-        let timer = far.timers.peek().map(|timer| timer.0);
-        let first = |given: &&(Time, Told)| timer.is_none_or(|timer| given.0 <= timer);
+        let due = far.dues.peek().map(|due| due.0);
+        let first = |given: &&(Time, Told)| due.is_none_or(|due| given.0 <= due);
         if let Some((at, told)) = left.next_if(first) {
             timed.is_told(*at, *told, &mut far);
-        } else if let Some(at) = timer {
-            far.timers.pop();
+        } else if let Some(at) = due {
+            far.dues.pop();
             timed.tx_done(at, &mut far);
         } else {
             break;
@@ -366,7 +359,7 @@ fn alone(port: Port, given: &[(Time, Told)]) -> Far {
 }
 
 impl Port {
-    /// sends all that is due before `time`, as a node does that sets no timers
+    /// sends all that is due before `time`
     fn catch_up(&mut self, time: Time, far: &mut Far) {
         while self.due() < time {
             self.tx_done(self.due(), far);

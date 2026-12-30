@@ -50,7 +50,7 @@ jobs:
           cargo test --locked --features mimalloc --tests
           cargo test --locked --features mimalloc --doc
       - run: cargo doc --locked --no-deps --features mimalloc
-      # the scripts that measure stop on a run that fails
+      # what measures stops on a run that fails, and the network by hand is that of margay
       - run: benches/test.sh
       - run: bindings/c/test.sh
       # what crates.io gets, built from the packed files alone

@@ -2,9 +2,8 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
-use super::short::is_short;
 use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Queued, Transmitter};
-use crate::kernel::{Group, OutEdge, Place, Slot, Time};
+use crate::kernel::{Duration, InOrder, OutEdge, Place, Slot, Time};
 use crate::model::Wire;
 use crate::model::packet::{Descriptor, Frame};
 use crate::model::program::Hop;
@@ -40,24 +39,18 @@ impl Serialization {
         bytes * self.eight_bytes / 8
     }
 
-    /// `short::is_short`
-    #[inline(always)]
-    pub(super) fn is_short(&self, wait: u64, most: u32, count: usize, limit: u64) -> bool {
-        is_short(self.eight_bytes, wait, most.into(), count as u64, limit)
-    }
-
     /// until the next packet may begin
     #[inline(always)]
     pub(super) fn takes(&self, bytes: u32) -> u64 {
         self.time(self.preamble + u64::from(bytes)) + self.ifg
     }
 
-    /// a packet begins at `now`. when the far end hears of it, and when the next may begin
+    /// how long a packet takes until the next may begin, and until the far end hears of it
     #[inline(always)]
-    pub(super) fn send(&self, now: u64, bytes: u32) -> (u64, u64) {
+    pub(super) fn of(&self, bytes: u32) -> (u64, Duration) {
         let takes = self.takes(bytes);
-        let arrival = (now + takes.min(self.head)).wrapping_add(self.delay);
-        (arrival, now + takes)
+        let delay = takes.min(self.head).wrapping_add(self.delay);
+        (takes, Duration::from_ps(delay))
     }
 
     /// `Transmitter::free_at` and `Transmitter::until`
@@ -93,36 +86,45 @@ struct Line {
     last: Place,
 }
 
-/// what `Inbox::divide` is to note of a packet: its bytes, and above these its class
+/// the class of what is no packet: no port has it
+const NO_PACKET: u32 = u16::MAX as u32;
+
+/// bytes and class in one word
 #[inline(always)]
-pub(in crate::model) fn note(packet: &Descriptor) -> u32 {
+fn note(packet: &Descriptor) -> u32 {
     packet.bytes() | u32::from(packet.class()) << 16
 }
 
-/// and of what is no packet: a class that no port has
-pub(in crate::model) const NO_PACKET: u32 = u32::MAX;
-
-/// of what is noted as a packet
 #[inline(always)]
-fn packet_mut<'a>(arrivals: &'a mut Group<Frame>, place: Place) -> (&'a mut Descriptor, Slot) {
-    match arrivals.message(place) {
+fn noted(arrivals: &InOrder<Frame>, place: Place) -> u32 {
+    match arrivals.message(place).0 {
+        Frame::Packet(packet) => note(packet),
+        Frame::Control(_) => NO_PACKET << 16,
+    }
+}
+
+/// of what is known to be a packet
+#[inline(always)]
+fn packet_mut<'a>(arrivals: &'a mut InOrder<Frame>, place: Place) -> (&'a mut Descriptor, Slot) {
+    match arrivals.message_mut(place) {
         (Frame::Packet(packet), Some(headers)) => (packet, headers),
-        _ => unreachable!("noted as a packet"),
+        _ => unreachable!("a packet"),
     }
 }
 
 #[inline(always)]
-pub(super) fn packet_at(arrivals: &mut Group<Frame>, place: Place) -> (Descriptor, Slot) {
+fn packet_at(arrivals: &mut InOrder<Frame>, place: Place) -> (Descriptor, Slot) {
     let (packet, headers) = packet_mut(arrivals, place);
     (*packet, headers)
 }
 
 /// the numbers of the bits that are set
-fn ones(mut bits: u32) -> impl Iterator<Item = usize> {
+#[inline(always)]
+pub(super) fn ones(mut bits: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         let bit = bits.trailing_zeros();
         bits &= bits.wrapping_sub(1);
-        (bit < u32::BITS).then_some(bit as usize)
+        (bit < u64::BITS).then_some(bit as usize)
     })
 }
 
@@ -139,7 +141,7 @@ impl Port {
     #[inline(always)]
     pub(in crate::model) fn sweep<W: Wire>(
         &mut self,
-        arrivals: &mut Group<Frame>,
+        arrivals: &mut InOrder<Frame>,
         mut next: usize,
         until: Time,
         Room { lines, links }: &mut Room,
@@ -166,7 +168,7 @@ impl Port {
         lines.clear();
         lines.resize(profile.classes.len(), Line::default());
         // a queue that is empty is not looked at, for it may be out of the cache
-        for class in ones(before) {
+        for class in ones(before.into()) {
             let queue = &self.queues[class];
             (lines[class].bytes, lines[class].queued) = (queue.bytes, queue.packets.len() as u32);
         }
@@ -198,7 +200,7 @@ impl Port {
                 } else {
                     let place = line.first;
                     (packet, headers) = packet_at(arrivals, place);
-                    noted = arrivals.note(place);
+                    noted = note(&packet);
                     line.others -= 1;
                     if line.others > 0 {
                         line.first = links[place.index()];
@@ -219,7 +221,7 @@ impl Port {
                 let Some((_, place)) = arrival else {
                     break;
                 };
-                (now, noted) = (time, arrivals.note(place));
+                (now, noted) = (time, self::noted(arrivals, place));
                 let class = (noted >> 16) as usize;
                 let Some(limits) = profile.classes.get(class) else {
                     break;
@@ -282,10 +284,10 @@ impl Port {
                 };
                 out.egress(hop, &packet, headers);
             }
-            let arrival;
-            (arrival, free_at) = wire.send(now, noted & 0xffff);
+            let (takes, delay) = wire.of(noted & 0xffff);
+            free_at = now + takes;
             left_at = free_at - wire.ifg;
-            let times = (Time::from_ps(now), Time::from_ps(arrival));
+            let times = (Time::from_ps(now), delay);
             let edge = OutEdge((*number).into());
             out.send(times, edge, &Frame::Packet(packet), Some(headers));
             noted_last = noted;
@@ -298,7 +300,7 @@ impl Port {
         *port_bytes += sent;
         *armed = waiting & !held != 0;
         (self.waiting, self.queued) = (waiting, queued);
-        for class in ones(before | waiting) {
+        for class in ones((before | waiting).into()) {
             let (line, queue) = (&lines[class], &mut self.queues[class]);
             queue.bytes = line.bytes;
             if queue.packets.is_empty() {

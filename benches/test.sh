@@ -3,6 +3,7 @@
 #
 # checks turns.sh and count.sh with programs made for it: a good run gives its numbers,
 # and a run that fails, prints nothing or prints too much gives an error and no numbers.
+# checks too that the network by hand in floor.rs completes its flows when margay does.
 #
 #   benches/test.sh
 set -eu
@@ -79,5 +80,8 @@ MODE=word expect "count, one count that is no number" 1 "" "$count" "$made/progr
 MODE=same expect "count, runs of one length" 1 "" "$count" "$made/program" '10' '20'
 expect "count, a shorter long run" 1 "" "$count" "$made/program" '20' '10'
 
-[ "$failed" = 0 ] && echo "benches/test.sh: 16 checks hold"
+floor() { (cd "$here/.." && cargo test --quiet --locked --features mimalloc --bench floor -- 4 4 50); }
+floor >/dev/null || { echo "FAILED: floor" >&2; failed=1; }
+
+[ "$failed" = 0 ] && echo "benches/test.sh: 17 checks hold"
 exit "$failed"

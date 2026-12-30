@@ -21,8 +21,6 @@ pub(super) struct Scheduler {
     buckets: Box<[Option<Bucket>]>,
     /// bit `c`: the far end has paused class `c`, which has a bucket
     pub(super) paused: u32,
-    /// when the timer that `wait` asked for last goes off
-    timer: Time,
 }
 
 #[derive(Clone)]
@@ -65,7 +63,6 @@ impl Scheduler {
             turns,
             buckets: queues.iter().map(bucket).collect(),
             paused: 0,
-            timer: Time::ZERO,
         })
     }
 
@@ -131,22 +128,5 @@ impl Scheduler {
             first(class).map(|bytes| bucket.holds(bytes))
         };
         self.buckets.iter().enumerate().filter_map(holds).min()
-    }
-
-    /// the same for a port that is idle, unless a timer comes by then. `timers`: `Wire::TIMERS`
-    #[inline(never)]
-    pub(super) fn wait(
-        &mut self,
-        now: Time,
-        timers: bool,
-        first: impl Fn(usize) -> Option<u32>,
-    ) -> Option<Time> {
-        let next = self.next(first)?;
-        // one that may go now has a timer that is about to come
-        if next <= now || timers && self.timer > now && self.timer <= next {
-            return None;
-        }
-        self.timer = next;
-        Some(next)
     }
 }

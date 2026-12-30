@@ -18,6 +18,8 @@ pub enum InputError {
     },
     /// more nodes or edges than 32 bits count
     TooLarge,
+    /// more than 65,536 lead to a node
+    TooManyEdges(NodeId),
     /// an event for a run that is as far, or further
     Past(Time),
     /// an event at `Time::MAX`, or later
@@ -72,6 +74,9 @@ impl fmt::Display for InputError {
                 write!(f, "edge from node {} to node {} has no delay", from.0, to.0)
             }
             InputError::TooLarge => write!(f, "more than 2^32 nodes or edges"),
+            InputError::TooManyEdges(node) => {
+                write!(f, "more than 65,536 edges lead to node {}", node.0)
+            }
             InputError::Past(time) => write!(f, "event at {time}, which the run has passed"),
             InputError::TimeOverflow => {
                 write!(f, "event at 2^63 ps or later, past the end of time")

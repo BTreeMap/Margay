@@ -14,6 +14,64 @@
 +#define P_CNT 64
 +#endif
 \ No newline at end of file
+--- a/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/qbb-net-device.cc
++++ b/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/qbb-net-device.cc
+@@ -55,6 +55,7 @@
+ 
+ 
+ #include <iostream>
++#include <tuple>
+ 
+ NS_LOG_COMPONENT_DEFINE("QbbNetDevice");
+ 
+@@ -121,6 +122,9 @@
+ 
+ 	uint32_t fcount = m_qpGrp->GetN();
+ 	uint32_t min_finish_id = 0xffffffff;
++	// NIC_LANES: turns between lanes, and in a lane between flows by their ports
++	static const bool lanes = getenv("NIC_LANES");
++	std::tuple<uint32_t, bool, uint32_t> best;
+ 	for (qIndex = 1; qIndex <= fcount; qIndex++) {
+ 		uint32_t idx = (qIndex + m_rrlast) % fcount;
+ 		Ptr<RdmaQueuePair> qp = m_qpGrp->Get(idx);
+@@ -134,6 +138,14 @@
+ 				continue;
+ 			}
+ 			// std::cout<< "hw : credit " << credits[qp->m_pg] << " >= " << pkt_size << std::endl;
++			if (lanes) {
++				auto turn = std::make_tuple((qp->m_pg + 2 * qCnt - m_lane - 1) % qCnt, qp->dport <= m_last[qp->m_pg], (uint32_t)qp->dport);
++				if (res < 0 || turn < best) {
++					best = turn;
++					res = idx;
++				}
++				continue;
++			}
+ 			res = idx;
+ 			break;
+ 		}
+@@ -142,6 +154,11 @@
+ 		}
+ 	}
+ 
++	if (lanes && res >= 0) {
++		m_lane = m_qpGrp->Get(res)->m_pg;
++		m_last[m_lane] = m_qpGrp->Get(res)->dport;
++	}
++
+ 	// clear the finished qp
+ 	if (min_finish_id < 0xffffffff) {
+ 		int nxt = min_finish_id;
+--- a/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/qbb-net-device.h
++++ b/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/qbb-net-device.h
+@@ -42,6 +42,8 @@
+   static const uint32_t qCnt = Q_CNT;
+ 	int m_qlast;
+ 	uint32_t m_rrlast;
++	uint32_t m_lane = 0;
++	std::map<uint32_t, uint32_t> m_last;
+ 	Ptr<DropTailQueue<Packet>> m_ackQ;
+   Ptr<DropTailQueue<Packet>> m_fcpQ;
+ 	Ptr<RdmaQueuePairGroup> m_qpGrp; // queue pairs
 --- a/ns-3/simulator/ns-3-infiniflow-mmf/src/point-to-point/model/global-config.h
 +++ b/ns-3/simulator/ns-3-infiniflow-mmf/src/point-to-point/model/global-config.h
 @@ -1,4 +1,12 @@

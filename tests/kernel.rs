@@ -412,6 +412,11 @@ struct Ordered {
 
 impl Sink<Source> for Ordered {
     fn record(&mut self, time: Time, node: NodeId, from: Source) {
+        // no edge goes before another
+        let from = match from {
+            Source::Edge(_) => Source::Edge(InEdge(0)),
+            other => other,
+        };
         assert!(
             self.last <= (time, node, from),
             "time, then node, then source"
