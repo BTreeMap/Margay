@@ -105,6 +105,7 @@ pub const fn rccc(speed: Speed, base_rtt: Duration, mtu: u32) -> rccc::Config {
         grant,
         interval: Duration::from_ps(speed.time(grant as u64).as_ps() * 100 / CREDIT_RATE),
         share: false,
+        eqds: false,
     }
 }
 

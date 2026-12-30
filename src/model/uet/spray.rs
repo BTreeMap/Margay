@@ -14,6 +14,8 @@ pub enum Spraying {
     /// 3.6.16.4: as `Oblivious`, but an EV is passed over once after its packet was
     /// marked, 4 times after it was trimmed, 15 times after it was lost
     Bitmap,
+    /// EQDS: as `Oblivious`, but an EV is passed over once after a packet was marked or trimmed
+    SkipOnce,
     /// the EV of an ACK without ECN-CE goes first. with none at hand, `Bitmap`
     Recycle,
     /// REPS (Bonato et al., arXiv 2407.21625): keeps the last `kept` EVs of ACKs without
@@ -134,7 +136,7 @@ impl Paths {
         };
         let wanted = evs.min(count);
         let kept = match spraying {
-            Spraying::Oblivious | Spraying::Bitmap => Kept::Nothing,
+            Spraying::Oblivious | Spraying::Bitmap | Spraying::SkipOnce => Kept::Nothing,
             Spraying::Recycle => Kept::Good(VecDeque::new()),
             Spraying::Reps { .. } => Kept::Ring(Box::default()),
             Spraying::Retire { .. } => Kept::Retired(Box::new(Retired {
@@ -215,13 +217,14 @@ impl Paths {
                 return false;
             }
             (Feedback::Good, ..) | (_, Spraying::Oblivious, _) => return false,
+            (Feedback::Lost, Spraying::SkipOnce, _) => return false,
             (Feedback::Lost, ..) if retire => return self.give_up(index),
             (Feedback::Marked, ..) => 1,
             (Feedback::Trimmed, ..) => 4,
             (Feedback::Lost, ..) => 15,
         };
         let skip = &mut self.skip[usize::from(index)];
-        *skip = match retire {
+        *skip = match retire || self.spraying == Spraying::SkipOnce {
             true => 1,
             false => (*skip + times).min(15),
         };

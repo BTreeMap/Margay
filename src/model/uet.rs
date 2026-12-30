@@ -647,16 +647,13 @@ impl Sender {
         (config.early_loss).map_or(rto, |early| rto.min(early.tail_loss_time))
     }
 
-    /// sets `Timer::Loss` for when the next RTO or tail loss time is over, unless it is set
-    /// for as early. waiting for credit has an RTO as well (3.6.14.3)
+    /// sets `Timer::Loss` for when the next RTO or tail loss time is over, or credit is asked
+    /// for again, unless it is set for as early
     fn watch<N: Nic<Uet>>(&mut self, config: &Config, nic: &mut N) {
-        let oldest = self.oldest();
-        let rto = oldest
-            .map(|(at, _)| at)
-            .into_iter()
-            .chain(self.ccc.dry())
-            .min();
-        let Some(rto) = rto.map(|since| since + self.rto(config)) else {
+        let (oldest, rto) = (self.oldest(), self.rto(config));
+        let expiry = oldest.map(|(at, _)| at + rto);
+        let next = expiry.into_iter().chain(self.ccc.ask_again(rto)).min();
+        let Some(rto) = next else {
             return;
         };
         let tail = config.early_loss.filter(|_| oldest.is_some());
@@ -744,8 +741,8 @@ impl Sender {
         if config.rccc.is_none() {
             return;
         }
-        let was_dry = self.ccc.dry().is_some();
         let rto = self.rto(config);
+        let was_dry = self.ccc.ask_again(rto).is_some();
         if let Some(credit_target) = self.ccc.ask(config, nic.now(), rto, busy)
             && let Some(port) = (0..self.planes.len() as u32).find(|port| self.uses(*port, down))
         {
@@ -762,7 +759,7 @@ impl Sender {
                 control(config, ends, entropy, Pds::CreditRequest(request)),
             );
         }
-        if !was_dry && self.ccc.dry().is_some() {
+        if !was_dry && self.ccc.ask_again(rto).is_some() {
             self.watch(config, nic);
         }
     }
@@ -1036,16 +1033,20 @@ impl Uet {
         self.wake(dst, nic);
     }
 
-    /// `src` wants credit up to `target`. what it was given, if that is no news
+    /// `src` wants credit up to `target`, by a packet that came as `trim` says. what it was
+    /// given, if that is no news
     fn wanted<N: Nic<Uet>>(
         &mut self,
-        src: HostId,
-        target: u32,
+        (src, target): (HostId, u32),
         back: (u32, Address, u32),
+        trim: Trim,
         nic: &mut N,
     ) -> Option<u32> {
-        self.config.rccc?;
-        let known = self.pacer.want(src, target, back);
+        let config = self.config.rccc.as_ref()?;
+        let known = self.pacer.want(src, target, back, config);
+        if trim.trimmed() {
+            self.pacer.trimmed(src, config);
+        }
         if !self.pacing {
             self.grant(nic);
         }
@@ -1206,7 +1207,7 @@ impl Transport for Uet {
             Pds::Request(request) => {
                 self.request(port, &packet, &request, nic);
                 let back = (port, packet.src, request.entropy);
-                self.wanted(request.src, request.credit_target, back, nic);
+                self.wanted((request.src, request.credit_target), back, packet.trim, nic);
             }
             Pds::Ack(ack) => self.ack(ack, nic),
             Pds::Nack(nack) => self.nack(nack, nic),
@@ -1219,7 +1220,8 @@ impl Transport for Uet {
             }
             Pds::CreditRequest(request) => {
                 let back = (port, packet.src, request.entropy);
-                let known = self.wanted(request.src, request.credit_target, back, nic);
+                let wants = (request.src, request.credit_target);
+                let known = self.wanted(wants, back, packet.trim, nic);
                 if let Some(given) = known {
                     self.give(request.src, back, given, nic);
                 }

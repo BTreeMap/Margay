@@ -1,17 +1,18 @@
 #![doc = include_str!("csg-htsim-841d9e7.md")]
 
-use super::Source;
+use super::{Source, ue_1_1};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::port::Speed;
 use crate::model::roce::swift::FlowScaling;
 use crate::model::tcp::{self, Recovery};
+use crate::model::uet::{self, Spraying, rccc};
 use crate::model::{ndp, roce};
 
 /// the simulator
 pub const SOURCE: Source = Source {
     name: "csg-htsim-841d9e7",
-    title: "csg-htsim at commit 841d9e7: NDP, Swift, TCP and MPTCP",
+    title: "csg-htsim at commit 841d9e7: NDP, EQDS, Swift, TCP and MPTCP",
     link: "https://github.com/Broadcom/csg-htsim/tree/841d9e7",
     notes: include_str!("csg-htsim-841d9e7.md"),
 };
@@ -29,6 +30,42 @@ pub const fn ndp(speed: Speed) -> ndp::Config {
         initial_window: 15,
         pull_interval,
         class: 1,
+    }
+}
+
+/// payload and header bytes of a full packet of EQDS: 4,150 in all
+pub const EQDS_MSS: u32 = 4_086;
+pub const EQDS_HEADER: u32 = 64;
+
+/// EQDS on links of `speed`, with queues of `queue` bytes and windows of `window`. it is RCCC with
+/// a pull of 4,096 bytes for each time that 4,198 bytes take, at 101% of the link
+pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
+    // and six full queues
+    let rto = Duration::from_ps(150_000_000 + 6 * speed.time(queue).as_ps());
+    uet::Config {
+        mss: EQDS_MSS,
+        header: EQDS_HEADER,
+        class: 1,
+        rtx_class: 1,
+        nscc: None,
+        rccc: Some(rccc::Config {
+            mtu: EQDS_MSS + EQDS_HEADER,
+            max_wnd: window,
+            grant: 4_096,
+            interval: Duration::from_ps(speed.time(4_160 + 38).as_ps() * 99 / 100),
+            share: false,
+            eqds: true,
+        }),
+        spraying: Spraying::SkipOnce,
+        evs: 64,
+        start_psn: 0,
+        // the sink counts whole packets against 16,384 bytes: every fourth full packet
+        ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * EQDS_HEADER,
+        ack_gen_min_pkt_add: 0,
+        rto,
+        rto_doublings: 0,
+        early_loss: None,
+        probe_interval: rto,
     }
 }
 

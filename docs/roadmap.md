@@ -6,15 +6,14 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [41 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [42 are done](../reproductions/README.md).
 
 ## Reproductions
 
-1. EQDS, NSDI 2022, against htsim.
-2. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
-3. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
-4. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
-5. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
+1. UCMP, SIGCOMM 2024: paths over circuits that depend on what a flow has sent. With it, short and bulk flows at the same time on Opera.
+2. LinkGuardian, SIGCOMM 2023: the messages by which a link learns of a corrupted packet and sends it again. Our retry of the link layer has none.
+3. NegotiaToR, SIGCOMM 2024, whose switches ask each other for optical circuits.
+4. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
 
 ## Models
 
@@ -38,6 +37,7 @@ Items are in order of work, without dates.
 
 - Ultra Ethernet: 4% more retransmissions than uet-htsim in the 15:1 incast.
 - NDP: 1% to 2% fewer retransmissions than htsim in a permutation at 10 Gb/s.
+- EQDS: 21% fewer retransmissions than htsim in a permutation whose first window is shorter than a BDP.
 - ABM: at 80% load the median FCT of flows from 1 MB is 5% to 11% shorter than in ns-3, on the same paths too.
 - CONGA: at 70% load flows up to 100 kB take 2% to 11% longer than in ns-3, with the same rules for load.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.

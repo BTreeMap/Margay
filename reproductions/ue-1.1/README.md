@@ -76,14 +76,14 @@ The table shows RCCC alone. In the last scenario 2 flows of 250 kB join a 2 MB f
 | 1 flow | 177.4 | 177.4 | 177.4 | 177.4 | 0 | 0 |
 | 2:1 incast | 337.7 to 338.7 | 338.0 to 338.3 | 338.7 | 338.7 | 5 | 3 to 4 |
 | 15:1 | 2,454 to 2,459 | 2,454 to 2,460 | 2,464 to 2,465 | 2,464 to 2,466 | 761 to 765 | 762 to 764 |
-| 127:1 | 20,811 to 20,819 | 20,814 to 20,819 | 20,887 to 20,892 | 21,001 to 21,010 | 6,187 to 6,258 | 6,416 to 6,461 |
+| 127:1 | 20,811 to 20,819 | 20,814 to 20,819 | 20,887 to 20,892 | 20,904 to 20,923 | 6,187 to 6,258 | 6,132 to 6,181 |
 | Permutation, 16 hosts | 190.7 to 192.6 | 190.0 to 193.1 | 194.4 to 203.1 | 193.0 to 199.9 | 0 to 2 | 0 to 5 |
 | 128 hosts | 194.6 to 195.9 | 193.1 to 194.4 | 203.2 to 207.1 | 201.7 to 206.0 | 108 to 167 | 98 to 240 |
 | 1,024 hosts | 195.8 to 196.2 | 195.2 to 195.4 | 203.8 to 207.3 | 204.9 to 208.2 | 1,386 to 1,671 | 1,172 to 1,746 |
 | 3:1, 2 of the senders with 9 other receivers each | 1,633 | 1,633 | 1,638 | 1,637 to 1,638 | 0 | 0 |
 | 2 flows join another | 142.9 to 149.5 | 129.4 to 145.4 | 217.1 | 217.2 to 217.3 | 48 to 49 | 47 to 48 |
 
-In the 127:1 incast RCCC has 11x to 12x fewer retransmissions than NSCC, because after the first window a sender only sends what the receiver has granted. In the core it is the other way around. In the permutation of 1,024 every receiver grants 99% of its link and nothing slows a sender down when a queue builds up on the way, so RCCC retransmits more than 1,000 packets where NSCC retransmits 3 to 14. With both, which the standard recommends, the permutation has 0 to 11 retransmissions in uet-htsim and 0 to 6 in margay, and the max FCT of the incast is 20,889 to 20,893 µs and 21,073 to 21,091 µs.
+In the 127:1 incast RCCC has 11x to 12x fewer retransmissions than NSCC, because after the first window a sender only sends what the receiver has granted. In the core it is the other way around. In the permutation of 1,024 every receiver grants 99% of its link and nothing slows a sender down when a queue builds up on the way, so RCCC retransmits more than 1,000 packets where NSCC retransmits 3 to 14. With both, which the standard recommends, the permutation has 0 to 11 retransmissions in uet-htsim and 0 to 6 in margay, and the max FCT of the incast is 20,889 to 20,893 µs and 20,989 to 20,999 µs.
 
 ## CBFC and PFC on long cables
 
@@ -92,16 +92,17 @@ Section 5.2.2 of the standard says what happens on a cable longer than expected:
 | Cable | Throughput of 1 sender, PFC | CBFC | Drops in 5 ms of a 7:1 incast, PFC | CBFC |
 | --- | --- | --- | --- | --- |
 | 2 to 150 m | 100% | 100% | 0 | 0 |
-| 200 m | 100% | 100% | 33 | 0 |
-| 300 m | 100% | 73.7% | 31,285 | 0 |
-| 500 m | 100% | 45.8% | 81,273 | 0 |
+| 200 m | 100% | 100% | 35 | 0 |
+| 300 m | 100% | 73.7% | 31,508 | 0 |
+| 500 m | 100% | 45.8% | 81,869 | 0 |
 
 The throughput under CBFC is what the credits last for. At 500 m the credits of a packet return after 5,292 ns, and 256 kB of credits are 58 packets, or 2,424 ns on the wire: 45.8%. `tests/cbfc.rs` checks margay against this arithmetic to the picosecond.
 
 ## Differences
 
 - The standard does not say when an RCCC sender requests an ACK. In the 127:1 incast a sender gets credit every 168 µs, longer than the RTO of 101 µs. By the text alone, margay had 30,921 timeouts for packets that had arrived and a max FCT of 31.3 ms. uet-htsim requests an ACK with the packet that uses up the credit, and margay does the same.
-- The max FCT of that incast is still 0.5% higher in margay, where 90 to 143 packets time out although they arrived, just before others were trimmed. uet-htsim first asks whether such a packet has arrived, and margay retransmits it.
+- A sender without credit asks for it again after an RTO (Section 3.6.14.3), and the standard does not say when it asks after that. margay doubles the wait each time. With a request every RTO, 0.5% of the receiver's link went to requests in the 127:1 incast, and the max FCT was 0.5% above that of uet-htsim.
+- The max FCT of that incast is 0.1% higher in margay, where 22 to 30 packets time out although they arrived, just before others were trimmed. uet-htsim first asks whether such a packet has arrived, and margay retransmits it.
 - An ACK for a packet that was sent more than twice has no valid RTT. The standard then leaves the window as it is (Section 3.6.13.5), and uet-htsim uses the average delay. The tables have uet-htsim's rule on both sides. With the standard's rule margay retransmits 4% more in the 127:1 incast.
 - Not traced: under NSCC margay retransmits 4% more in the 15:1 incast on average.
 - [The notes of the preset](../../src/model/presets/uet-htsim-65ea315.md) list 5 rules in which margay differs on purpose.

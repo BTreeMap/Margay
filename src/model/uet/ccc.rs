@@ -11,8 +11,10 @@ pub(super) struct Ccc {
     credit: Option<Credit>,
     /// nominal bytes of the packets to send, those to send again included
     backlog: u64,
-    /// since when it has had a backlog and no credit
+    /// since when it has had a backlog and no credit, or since it asked again
     dry: Option<Time>,
+    /// how often it asked again
+    again: u32,
 }
 
 impl Ccc {
@@ -22,6 +24,7 @@ impl Ccc {
             credit: config.rccc.as_ref().map(Credit::new),
             backlog: 0,
             dry: None,
+            again: 0,
         }
     }
 
@@ -38,6 +41,7 @@ impl Ccc {
 
     /// there is something to send again, after a time without
     pub fn restart(&mut self) {
+        self.again = 0;
         if let Some(nscc) = &mut self.nscc {
             nscc.restart();
         }
@@ -151,31 +155,31 @@ impl Ccc {
     }
 
     /// credit_target for a Credit Request CP: there is no credit, and the receiver does not
-    /// know how much is wanted, or has given none for as long as `rto`
+    /// know how much is wanted, or has given none until `ask_again`
     pub fn ask(&mut self, config: &Config, now: Time, rto: Duration, busy: usize) -> Option<u32> {
         let (credit, limits) = self.credit.as_ref().zip(config.rccc.as_ref())?;
         if self.backlog == 0 || credit.has_some() {
             self.dry = None;
             return None;
         }
-        let useful = self.useful(config);
+        let (useful, again) = (self.useful(config), self.ask_again(rto));
         let credit = self.credit.as_mut()?;
         let news = credit.ask(limits, useful, busy);
-        match self.dry {
-            Some(since) if since + rto <= now => {
-                self.dry = Some(now);
-                Some(credit.tell(limits, useful, busy))
-            }
-            Some(_) => news,
-            None => {
-                self.dry = Some(now);
-                news
-            }
+        if again.is_some_and(|at| now < at) {
+            return news;
         }
+        self.dry = Some(now);
+        if again.is_none() {
+            return news;
+        }
+        self.again += 1;
+        Some(credit.tell(limits, useful, busy))
     }
 
-    /// since when `ask` has waited for credit
-    pub fn dry(&self) -> Option<Time> {
-        self.dry
+    /// when `ask` gives a credit_target although it is no news. the standard has an RTO for
+    /// this (3.6.14.3). it doubles each time, or a large incast fills the receiver's link with
+    /// requests
+    pub fn ask_again(&self, rto: Duration) -> Option<Time> {
+        Some(self.dry? + rto.times(1 << self.again.min(16)))
     }
 }

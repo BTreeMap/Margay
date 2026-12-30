@@ -35,6 +35,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [NDP](ndp-2017/README.md), SIGCOMM 2017 | htsim, 432 hosts | median, 99th percentile and max FCT within 0.5% |
+| [EQDS](eqds-2022/README.md), NSDI 2022 | htsim, 128 hosts | mean FCT within 0.3%, 99th percentile within 0.8% in a permutation |
+| | the paper, 1,024 hosts | TCP gets 39% of the capacity in a permutation, and 40% in the paper. EQDS gets as much as NDP in both |
 | [Homa](homa-2018/README.md), SIGCOMM 2018 | the authors' simulator on OMNeT++, 144 hosts | mean completion time within 0.5% for 3 workloads and 1.2% for 2 |
 | | the paper | 13 of 15 mean queue lengths identical |
 | [ExpressPass](expresspass-2017/README.md), SIGCOMM 2017 | the authors' ns-2, 192 hosts | mean FCT within 0.9%. Data rate of a link shared by 4 to 1,024 flows within 0.1 points |

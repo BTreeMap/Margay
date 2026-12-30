@@ -5,7 +5,7 @@
 #
 #   reproductions/csg-htsim.sh <program> [arguments of the program]
 #
-# program: htsim_ndp, htsim_swift or htsim_tcp. first run fetches the simulator into
+# program: htsim_ndp, htsim_eqds, htsim_swift or htsim_tcp. first run fetches the simulator into
 # target/csg-htsim, with csg-htsim.patch applied. CSG_HTSIM names another place. the program
 # runs here, in the directory of the caller.
 set -eu

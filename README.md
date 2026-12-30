@@ -17,7 +17,7 @@ The table lists what margay models.
 
 | Area | Included |
 | --- | --- |
-| Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, and any two of them at one host |
+| Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, EQDS, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, and any two of them at one host |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
 | Switches | ECMP, source routing, packet spraying, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, ABM, the buffer model of SONiC, Reverie, BFC, InfiniFlow, Bolt, in-band telemetry, CSIG |
@@ -29,7 +29,7 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 ## Validation
 
-We have reproduced results of [41 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [42 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 

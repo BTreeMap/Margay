@@ -67,6 +67,9 @@ $ mrc_2026_collectives all-to-all mb=16 qps=16
 $ ndp_2017 4 incast.cm gbps=10 queue=8 window=30 >ndp && tail -n 2 ndp
 ndp::Flow ndp_13_0 finished at 2554.286 retransmissions 25
 flows 15 trimmed 336 dropped 0 events 10191
+$ eqds_2022 4 incast.cm gbps=10 queue=8 window=30 >eqds && tail -n 2 eqds
+Eqds_3_0 finished at 2484.191 retransmissions 5
+flows 15 trimmed 157 dropped 0 events 20438
 $ swift_2020 4 incast.cm >swift && tail -n 2 swift
 swift::Flow swift_10_0 finished at 248.339
 flows 15 events 8965

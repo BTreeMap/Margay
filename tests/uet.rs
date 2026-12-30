@@ -5,7 +5,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::presets::{ue_1_1, uet_htsim_65ea315};
+use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
 use margay::model::uet::{self, Done, EarlyLoss, Spraying, rccc};
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
@@ -520,6 +520,7 @@ fn half_rate() -> uet::Config {
             grant: 4 * 4_096,
             interval: Duration::from_ps(8 * PACED),
             share: false,
+            eqds: false,
         }),
         mss: 4_096 - 64,
         ..config(true)
@@ -586,6 +587,36 @@ fn an_incast_is_paced_by_its_receiver() {
         assert!(last > u64::from(senders) * packets * SLOT);
         assert!(last < sent * SLOT * 101 / 99, "{last} {sent}");
     }
+}
+
+/// host 1 sends to host 0. host 2 does too, and to 3 more, so a quarter of its link is all it
+/// can use at host 0. with EQDS it asks for no more, and host 1 gets 3 quarters from the start.
+/// by RCCC host 2 is given a whole window ahead first
+#[test]
+fn a_sender_asks_for_what_it_can_use() {
+    let (packets, bytes) = (400, csg_htsim_841d9e7::EQDS_MSS as u64);
+    let fct = [true, false].map(|eqds| {
+        let mut config = csg_htsim_841d9e7::eqds(SPEED, 1 << 20, 50 * 4_150);
+        config.rccc.as_mut().unwrap().eqds = eqds;
+        let mut network = Network::new(1);
+        let switch = network.switch(Duration::ZERO);
+        let hosts = [0, 1, 2, 3, 4, 5].map(|number| {
+            let transport = uet(config, number);
+            (network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ())).unwrap()
+        });
+        for (id, (src, dst)) in [(1, 0), (2, 0), (2, 3), (2, 4), (2, 5)].iter().enumerate() {
+            let flow = Flow::new(hosts[*dst], id as u32, packets * bytes);
+            network.start(Time::ZERO, hosts[*src], flow).unwrap();
+        }
+        let (_, _, trace) = run(network);
+        let done = done(&trace);
+        assert_eq!(done.len(), 5);
+        done.iter().find(|(_, done)| done.flow == 0).unwrap().1.fct
+    });
+    let alone = packets * BYTE * 4_170;
+    let [eqds, rccc] = fct.map(|fct| fct.as_ps() * 100 / alone);
+    assert!((133..139).contains(&eqds), "{eqds}% of the time alone");
+    assert!((145..160).contains(&rccc), "{rccc}% of the time alone");
 }
 
 /// every third packet that the receiver sends is lost, credit and ACKs alike

@@ -28,6 +28,14 @@ pub struct Config {
     /// a sender with something for `n` receivers asks each for an `n`th of what it could
     /// use, so that less credit is given to it than it has time to spend
     pub share: bool,
+    /// EQDS, as htsim has it. it differs in 3 rules:
+    /// - a sender whose packets were trimmed gets the credit to send them again before any other
+    ///   gets some
+    /// - what a sender had not spent of its first window when the receiver answered counts as
+    ///   credit it has, so it asks for less. it cannot send with it, and loses a packet of it
+    ///   each time it has no other
+    /// - a sender that asks for more has a turn, even if it was given that much before
+    pub eqds: bool,
 }
 
 /// Table 3-100: the credit of a PDC at its sender
@@ -41,6 +49,8 @@ pub(super) struct Credit {
     target: u32,
     /// `left` was not given: the receiver has not answered yet
     speculating: bool,
+    /// for `Config::eqds`
+    unspent: i64,
 }
 
 impl Credit {
@@ -50,6 +60,7 @@ impl Credit {
             given: 0,
             target: 0,
             speculating: true,
+            unspent: 0,
         }
     }
 
@@ -64,6 +75,7 @@ impl Credit {
     /// what was not given ends with the first answer
     pub fn answered(&mut self) {
         if std::mem::replace(&mut self.speculating, false) {
+            self.unspent = self.left.max(0);
             self.left = self.left.min(0);
         }
     }
@@ -80,6 +92,9 @@ impl Credit {
     /// `busy`: receivers its host has something for
     pub fn tell(&mut self, config: &Config, backlog: u64, busy: usize) -> u32 {
         let mut more = backlog.min(config.max_wnd.into()) as i64 - self.left;
+        if config.eqds {
+            more -= self.unspent;
+        }
         if self.speculating || more > 0 {
             more = more.max(config.mtu.into());
         }
@@ -93,6 +108,7 @@ impl Credit {
 
     /// what to ask for in a packet of its own: more than the receiver was told
     pub fn ask(&mut self, config: &Config, backlog: u64, busy: usize) -> Option<u32> {
+        self.unspent = (self.unspent - i64::from(config.mtu)).max(0);
         let told = self.target;
         let target = self.tell(config, backlog, busy);
         since(target, told)
@@ -105,6 +121,8 @@ impl Credit {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Pacer {
     accounts: BTreeMap<HostId, Account>,
+    /// with `Config::eqds`: senders with `Account::repairs`, in turn
+    repairs: VecDeque<HostId>,
     /// senders that want more than they were given, in the order of their turns
     active: VecDeque<HostId>,
     /// senders that want none. some of `active` may still be here
@@ -117,6 +135,8 @@ struct Account {
     target: u32,
     /// cumulative_credit
     given: u32,
+    /// units for packets that were trimmed, not given yet
+    repairs: u32,
     /// how its last packet came: port, address and entropy value
     back: (u32, Address, u32),
     /// it is in `Pacer::active`, and in `Pacer::idle`
@@ -136,10 +156,17 @@ pub(super) struct Grant {
 
 impl Pacer {
     /// `src` wants credit up to `target`. what it was given, if that is no news
-    pub fn want(&mut self, src: HostId, target: u32, back: (u32, Address, u32)) -> Option<u32> {
+    pub fn want(
+        &mut self,
+        src: HostId,
+        target: u32,
+        back: (u32, Address, u32),
+        config: &Config,
+    ) -> Option<u32> {
         let account = self.accounts.entry(src).or_insert(Account {
             target: 0,
             given: 0,
+            repairs: 0,
             back,
             active: false,
             idle: false,
@@ -149,24 +176,53 @@ impl Pacer {
             return Some(account.given);
         }
         account.target = target;
-        if !account.active && since(target, account.given).unwrap_or(0) > 0 {
+        if !account.active && (config.eqds || since(target, account.given).unwrap_or(0) > 0) {
             account.active = true;
             self.active.push_back(src);
         }
         None
     }
 
+    /// a packet of `src` was trimmed, after `want`
+    pub fn trimmed(&mut self, src: HostId, config: &Config) {
+        if config.eqds {
+            let account = self.accounts.get_mut(&src).expect("made by `want`");
+            if account.repairs == 0 {
+                self.repairs.push_back(src);
+            }
+            account.repairs += config.mtu.div_ceil(UNIT);
+        }
+    }
+
     /// to the sender whose turn it is. if none wants credit an idle one is given some, so
     /// that it can start at once
     pub fn grant(&mut self, config: &Config) -> Option<Grant> {
         let full = config.grant / UNIT;
+        if let Some(to) = self.repairs.pop_front() {
+            let account = self.accounts.get_mut(&to).expect("made by `want`");
+            account.repairs = account.repairs.saturating_sub(full);
+            if account.repairs > 0 {
+                self.repairs.push_back(to);
+            }
+            account.given = account.given.wrapping_add(full);
+            return Some(Grant {
+                to,
+                back: account.back,
+                given: account.given,
+                pause: config.interval,
+            });
+        }
         let wants = self.active.pop_front();
         let to = wants.or_else(|| self.idle.pop_front())?;
         let account = self.accounts.get_mut(&to).expect("made by `want`");
         let mut more = full;
         if wants.is_some() {
-            let wanted = since(account.target, account.given).expect("else it is not active");
-            more = wanted.min(full);
+            // none if what it got for repairs has covered it
+            let wanted = since(account.target, account.given).unwrap_or(0);
+            more = match wanted {
+                0 => full,
+                _ => wanted.min(full),
+            };
             account.active = wanted > full;
             if account.active {
                 self.active.push_back(to);
@@ -202,6 +258,13 @@ mod tests {
         grant: 16_384,
         interval: Duration::from_us(1),
         share: false,
+        eqds: false,
+    };
+    /// 16 units a turn, and a first window of 128
+    const EQDS: Config = Config {
+        eqds: true,
+        grant: 4_096,
+        ..CONFIG
     };
     const BACK: (u32, Address, u32) = (0, Address::new(SwitchId(0), 0), 0);
 
@@ -218,9 +281,9 @@ mod tests {
     fn credit_goes_round() {
         let mut pacer = Pacer::default();
         for (sender, target) in [(1, 16), (2, 64), (3, 144)] {
-            assert_eq!(pacer.want(HostId(sender), target, BACK), None);
+            assert_eq!(pacer.want(HostId(sender), target, BACK, &CONFIG), None);
         }
-        assert_eq!(pacer.want(HostId(2), 64, BACK), Some(0));
+        assert_eq!(pacer.want(HostId(2), 64, BACK, &CONFIG), Some(0));
         assert_eq!(
             grants(&mut pacer, 5),
             [
@@ -236,7 +299,7 @@ mod tests {
             [(1, 80, 1_000), (2, 128, 1_000), (3, 208, 1_000)]
         );
         // it was given 80 already
-        pacer.want(HostId(1), 80, BACK);
+        pacer.want(HostId(1), 80, BACK, &CONFIG);
         assert_eq!(
             grants(&mut pacer, 9),
             [
@@ -246,8 +309,58 @@ mod tests {
                 (1, 208, 1_000)
             ]
         );
-        pacer.want(HostId(2), 200, BACK);
+        pacer.want(HostId(2), 200, BACK, &CONFIG);
         assert_eq!(grants(&mut pacer, 1), [(2, 200, 125)]);
+    }
+
+    /// a sender with a trimmed packet is given a full packet before the others, and more turns
+    /// if it lost more
+    #[test]
+    fn repairs_go_first() {
+        let mut pacer = Pacer::default();
+        for sender in 1..=2 {
+            pacer.want(HostId(sender), 32, BACK, &EQDS);
+        }
+        for _ in 0..2 {
+            pacer.trimmed(HostId(2), &EQDS);
+        }
+        let to = std::iter::from_fn(|| pacer.grant(&EQDS)).take(5);
+        let to: Vec<_> = to.map(|grant| (grant.to.0, grant.given)).collect();
+        assert_eq!(to, [(2, 16), (2, 32), (1, 16), (2, 48), (1, 32)]);
+    }
+
+    /// 8 turns ahead of what it asked for an idle sender gets no more. with EQDS it has 2 more
+    /// each time it asks, one of them as an idle one
+    #[test]
+    fn asking_earns_a_turn() {
+        for (config, turns) in [(CONFIG, 0), (EQDS, 2)] {
+            let config = Config {
+                grant: 4_096,
+                ..config
+            };
+            let mut pacer = Pacer::default();
+            pacer.want(HostId(1), 16, BACK, &config);
+            let mut given = || std::iter::from_fn(|| pacer.grant(&config)).count();
+            assert_eq!(given(), 1 + 8);
+            pacer.want(HostId(1), 17, BACK, &config);
+            assert_eq!(std::iter::from_fn(|| pacer.grant(&config)).count(), turns);
+        }
+    }
+
+    /// with EQDS the rest of the first window counts, and goes packet by packet
+    #[test]
+    fn the_first_window_counts() {
+        let mut credit = Credit::new(&EQDS);
+        let backlog = 1 << 20;
+        credit.spend(4_096);
+        assert_eq!(credit.tell(&EQDS, backlog, 1), 16);
+        credit.receive(16);
+        assert_eq!((credit.left, credit.unspent), (4_096, 7 * 4_096));
+        assert_eq!(credit.tell(&EQDS, backlog, 1), 16);
+        credit.spend(4_096);
+        assert_eq!(credit.tell(&EQDS, backlog, 1), 32);
+        assert_eq!(credit.ask(&EQDS, backlog, 1), Some(48));
+        assert_eq!(credit.unspent, 6 * 4_096);
     }
 
     /// a sender spends its first window, and what is left of it goes with the first answer
@@ -283,7 +396,7 @@ mod tests {
         credit.receive(8);
         assert_eq!(credit.left, 16 * 256);
         let mut pacer = Pacer::default();
-        pacer.want(HostId(1), 1, BACK);
+        pacer.want(HostId(1), 1, BACK, &CONFIG);
         pacer.accounts.get_mut(&HostId(1)).unwrap().given = u32::MAX - 7;
         assert_eq!(grants(&mut pacer, 1), [(1, 1, 140)]);
     }
