@@ -95,11 +95,7 @@ fn star(
     for sender in 1..=senders {
         let transport = uet(config, sender);
         let host = (network.host(switch, [LINK, up], (&ROOMY, &ROOMY), transport, ())).unwrap();
-        let flow = Flow {
-            dst: receiver.unwrap(),
-            id: sender,
-            size: packets * MSS,
-        };
+        let flow = Flow::new(receiver.unwrap(), sender, packets * MSS);
         network.start(Time::ZERO, host, flow).unwrap();
     }
     run(network)
@@ -180,11 +176,7 @@ fn flows_to_one_host_go_one_after_the_other() {
     let receiver = host(&mut network, 0).unwrap();
     let sender = host(&mut network, 1).unwrap();
     for (id, packets) in [(0, 8), (1, 1)] {
-        let flow = Flow {
-            dst: receiver,
-            id,
-            size: packets * MSS,
-        };
+        let flow = Flow::new(receiver, id, packets * MSS);
         network.start(Time::ZERO, sender, flow).unwrap();
     }
     let (_, _, trace) = run(network);
@@ -202,11 +194,7 @@ fn the_last_packet_is_as_long_as_what_is_left() {
     let receiver = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 0), ());
     let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1), ());
     for (id, size) in [(0, MSS + 100), (1, 1)] {
-        let flow = Flow {
-            dst: receiver.unwrap(),
-            id,
-            size,
-        };
+        let flow = Flow::new(receiver.unwrap(), id, size);
         let at = Time::ZERO + Duration::from_ms(u64::from(id));
         network.start(at, sender.unwrap(), flow).unwrap();
     }
@@ -271,7 +259,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "a9add5d17aa4b9bc");
+    assert_eq!(checksum(), "ab93bd10df49449b");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -369,11 +357,7 @@ fn planes(
     };
     let host = |number| (uet(config, number), ());
     let hosts = fabric.build(&mut network, host).unwrap().hosts;
-    let flow = Flow {
-        dst: hosts[1],
-        id: 0,
-        size: packets * MSS,
-    };
+    let flow = Flow::new(hosts[1], 0, packets * MSS);
     network.start(Time::ZERO, hosts[0], flow).unwrap();
     happens(&mut network, &hosts);
     let (run, nodes, trace) = run(network);
@@ -477,11 +461,7 @@ fn four_paths(
     };
     let host = |number| (uet(config, number), ());
     let fabric = fabric.build(&mut network, host).unwrap();
-    let flow = Flow {
-        dst: fabric.hosts[1],
-        id: 0,
-        size: packets * MSS,
-    };
+    let flow = Flow::new(fabric.hosts[1], 0, packets * MSS);
     network.start(Time::ZERO, fabric.hosts[0], flow).unwrap();
     if let Some((spine, from, to)) = down {
         network.switch_down(from, fabric.spines[spine], to).unwrap();
@@ -565,11 +545,7 @@ fn a_receiver_paces_its_sender() {
         let transport = uet(half_rate(), number);
         (network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ())).unwrap()
     });
-    let flow = |id, packets: u64| Flow {
-        dst: hosts[0],
-        id,
-        size: packets * (4_096 - 64),
-    };
+    let flow = |id, packets: u64| Flow::new(hosts[0], id, packets * (4_096 - 64));
     network.start(Time::ZERO, hosts[1], flow(0, 48)).unwrap();
     let later = Time::ZERO + Duration::from_ms(1);
     network.start(later, hosts[1], flow(1, 8)).unwrap();
@@ -624,11 +600,7 @@ fn a_sender_asks_again_for_credit_that_is_lost() {
     let config = half_rate();
     let receiver = network.host(switch, [LINK, lossy], (&ROOMY, &ROOMY), uet(config, 0), ());
     let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(config, 1), ());
-    let flow = Flow {
-        dst: receiver.unwrap(),
-        id: 0,
-        size: 1_000 * (4_096 - 64),
-    };
+    let flow = Flow::new(receiver.unwrap(), 0, 1_000 * (4_096 - 64));
     network.start(Time::ZERO, sender.unwrap(), flow).unwrap();
     let (_, _, trace) = run(network);
     let [(at, done)] = done(&trace)[..] else {

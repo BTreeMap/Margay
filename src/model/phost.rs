@@ -238,12 +238,7 @@ impl Phost {
 
     /// the receiver of a flow hears of it
     fn announce<N: Nic<Phost>>(&mut self, from: Address, flow: Announced, nic: &mut N) {
-        let packets = Flow {
-            dst: nic.host(),
-            id: flow.id,
-            size: flow.size,
-        }
-        .packets(self.config.mss);
+        let packets = Flow::new(nic.host(), flow.id, flow.size).packets(self.config.mss);
         let (now, free) = (nic.now(), self.free(packets));
         let all = free == packets;
         let receiving = Receiving {

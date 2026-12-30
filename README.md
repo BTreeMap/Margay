@@ -20,7 +20,7 @@ The table lists what margay models.
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, and any two of them at one host |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
 | Switches | ECMP, source routing, packet spraying, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
-| Switch programs | CONGA, LetFlow, DRILL, ConWeave, ABM, the buffer model of SONiC, Reverie, BFC, Bolt, in-band telemetry, CSIG |
+| Switch programs | CONGA, LetFlow, DRILL, ConWeave, ABM, the buffer model of SONiC, Reverie, BFC, InfiniFlow, Bolt, in-band telemetry, CSIG |
 | Optical circuit switches | rotor schedules, demand-aware circuits, reconfiguration and lock time |
 | Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
 | Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     .build(&mut network, |_| (Tcp::new(dctcp, Algorithm::RENO), ()))?;
     // every host of the first leaf sends 10 MB to a host of the second
     for host in 0..4 {
-        let flow = Flow { dst: fabric.hosts[4 + host], id: host as u32, size: 10_000_000 };
+        let flow = Flow::new(fabric.hosts[4 + host], host as u32, 10_000_000);
         network.start(Time::ZERO, fabric.hosts[host], flow)?;
     }
 

@@ -86,7 +86,7 @@ fn main() -> Result<(), Fail> {
         for id in 0..count {
             let at = id as usize % SERVERS;
             let dst = receivers[at];
-            network.start(Time::ZERO, senders[at], Flow { dst, id, size })?;
+            network.start(Time::ZERO, senders[at], Flow::new(dst, id, size))?;
         }
         let (inputs, _) = network.build()?;
         let mut trace = Vec::new();

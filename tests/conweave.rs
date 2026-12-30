@@ -95,7 +95,7 @@ where
     for (id, (start, from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (receivers[*to], packets * 900);
         let start = Time::ZERO + *start;
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(start, senders[*from], flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

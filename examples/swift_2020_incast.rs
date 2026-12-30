@@ -122,7 +122,7 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
     for sender in senders.clone() {
         for id in 0..case.flows {
             let (dst, size) = (HostId(0), 1 << 40);
-            network.start(Time::ZERO, HostId(sender), Flow { dst, id, size })?;
+            network.start(Time::ZERO, HostId(sender), Flow::new(dst, id, size))?;
         }
     }
 

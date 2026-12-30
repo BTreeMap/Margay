@@ -134,6 +134,8 @@ struct LinkCredits {
     last: Option<Time>,
     /// the class after those it told of, which has the next turn
     turn: u8,
+    /// the next CF_Update goes behind the packet on the wire, and the packet after that waits
+    placed: bool,
     /// a timer is pending, for each `CreditUpdate`
     pending: [bool; 2],
 }
@@ -165,6 +167,7 @@ impl Credits {
             corrupted: 0,
             last: None,
             turn: 0,
+            placed: false,
             pending: [false; 2],
         };
         Credits {
@@ -333,13 +336,18 @@ impl Credits {
             return;
         };
         let other = classes.next().unwrap_or(one);
-        let speed = port.speed();
-        let gap = speed.time(self.cbfc.cf_min_timer.into());
+        let gap = port.speed().time(self.cbfc.cf_min_timer.into());
         let spaced = link.last.map_or(now, |last| last + gap);
-        let leaves = spaced.max(port.past_head(now, AHEAD));
-        if leaves > now {
-            link.pending[CreditUpdate::Freed as usize] = true;
-            return out.credit_update((now, leaves), at, CreditUpdate::Freed);
+        if !std::mem::take(&mut link.placed) {
+            let leaves = spaced.max(port.past_head(now, AHEAD));
+            link.placed = leaves > now && leaves == port.past_head(now, u32::MAX);
+            if (leaves == now || link.placed) && port.takes(now, SET) {
+                link.owed += SET;
+            }
+            if leaves > now {
+                link.pending[CreditUpdate::Freed as usize] = true;
+                return out.credit_update((now, leaves), at, CreditUpdate::Freed);
+            }
         }
         let counts = CreditCounts::new([one, other], |class| {
             let vc = &mut link.vcs[usize::from(class)];
@@ -347,9 +355,6 @@ impl Credits {
             vc.freed
         });
         (link.last, link.turn) = (Some(now), other + 1);
-        if port.takes(now, SET) {
-            link.owed += SET;
-        }
         let frame = Frame::Control(Control::Credits(CreditUpdate::Freed, counts));
         out.send((now, now + link.delay), edge, &frame, None);
         // more than two classes had news

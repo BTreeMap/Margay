@@ -133,11 +133,7 @@ fn run_with(
         matching: greedy,
     }));
     for (id, (from, to, packets)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: HostId(*to),
-            id,
-            size: packets * PAYLOAD,
-        };
+        let flow = Flow::new(HostId(*to), id, packets * PAYLOAD);
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

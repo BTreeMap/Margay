@@ -78,11 +78,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
         Tcp::new(config, growth),
         (),
     )?;
-    let flow = Flow {
-        dst: receiver,
-        id: 0,
-        size: 1 << 50,
-    };
+    let flow = Flow::new(receiver, 0, 1 << 50);
     network.start(Time::ZERO, sender, flow)?;
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);

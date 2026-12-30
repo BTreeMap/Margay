@@ -166,11 +166,7 @@ fn ndp_on_a_fat_tree() {
         let tree = fabric.build(&mut network, host).unwrap();
         for (host, from) in (0..).zip(&tree.hosts) {
             for (id, to) in [(0, 0), (1, (host + 5) % 16)] {
-                let flow = Flow {
-                    dst: tree.hosts[to],
-                    id,
-                    size: 300_000,
-                };
+                let flow = Flow::new(tree.hosts[to], id, 300_000);
                 if to != host {
                     network.start(Time::ZERO, *from, flow).unwrap();
                 }
@@ -213,11 +209,7 @@ fn dctcp_on_a_leaf_spine() {
         let made = fabric.build(&mut network, host).unwrap();
         for host in 0..8 {
             for id in 0..4 {
-                let flow = Flow {
-                    dst: made.hosts[(host + 3 + id as usize) % 8],
-                    id,
-                    size: 2_000_000,
-                };
+                let flow = Flow::new(made.hosts[(host + 3 + id as usize) % 8], id, 2_000_000);
                 let at = Time::ZERO + Duration::from_us(u64::from(id) * 20);
                 network.start(at, made.hosts[host], flow).unwrap();
             }
@@ -251,11 +243,7 @@ fn uet_on_two_planes() {
         let made = fabric.build(&mut network, host).unwrap();
         for from in &made.hosts {
             for HostId(id) in made.hosts.iter().filter(|to| *to != from) {
-                let flow = Flow {
-                    dst: HostId(*id),
-                    id: *id,
-                    size: 400_000,
-                };
+                let flow = Flow::new(HostId(*id), *id, 400_000);
                 network.start(Time::ZERO, *from, flow).unwrap();
             }
         }
@@ -295,11 +283,7 @@ fn expresspass_on_a_fat_tree() {
         let tree = fabric.build(&mut network, host).unwrap();
         for (host, from) in (0..).zip(&tree.hosts) {
             for (id, to) in [(host % 4, 0), (4 + host % 4, (host + 5) % 16)] {
-                let flow = Flow {
-                    dst: tree.hosts[to as usize],
-                    id,
-                    size: 300_000,
-                };
+                let flow = Flow::new(tree.hosts[to as usize], id, 300_000);
                 if to != host {
                     network.start(Time::ZERO, *from, flow).unwrap();
                 }
@@ -338,11 +322,7 @@ fn dctcp_down_and_up_again() {
         }
         for (host, from) in (0..).zip(&hosts) {
             for id in 0..3 {
-                let flow = Flow {
-                    dst: hosts[(host + 1 + id) % 9],
-                    id: id as u32,
-                    size: 1_000_000,
-                };
+                let flow = Flow::new(hosts[(host + 1 + id) % 9], id as u32, 1_000_000);
                 network.start(Time::ZERO, *from, flow).unwrap();
             }
         }
@@ -506,7 +486,7 @@ impl Dice {
         for (id, (start, size)) in (0..).zip(starts.into_iter().zip(sizes)) {
             let from = self.between(1, hosts.len() as u64 - 1);
             let (start, dst) = (Time::ZERO + Duration::from_ns(start), hosts[0]);
-            let flow = Flow { dst, id, size };
+            let flow = Flow::new(dst, id, size);
             network.start(start, hosts[from as usize], flow).unwrap();
         }
         (network, window / 1_000 + 1)
@@ -582,11 +562,11 @@ impl Dice {
                 self.between(0, 3 * count - 1),
                 self.between(1, 3 * count - 1),
             );
-            let flow = Flow {
-                dst: hosts[((from + to) % (3 * count)) as usize],
+            let flow = Flow::new(
+                hosts[((from + to) % (3 * count)) as usize],
                 id,
-                size: self.between(1, 60_000),
-            };
+                self.between(1, 60_000),
+            );
             network.start(start, hosts[from as usize], flow).unwrap();
         }
         for _ in 0..self.between(0, 4) {

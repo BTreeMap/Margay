@@ -60,11 +60,7 @@ where
         })?;
         for (number, (from, to)) in (0..).zip(transfers) {
             for pair in 0..queue_pairs {
-                let flow = Flow {
-                    dst: fabric.hosts[*to],
-                    id: number << 8 | pair,
-                    size: 1 << 40,
-                };
+                let flow = Flow::new(fabric.hosts[*to], number << 8 | pair, 1 << 40);
                 let at = Time::ZERO + Duration::from_us(u64::from(number));
                 network.start(at, fabric.hosts[*from], flow)?;
             }

@@ -154,7 +154,7 @@ impl OpenLoop {
             };
             let packet = Packet {
                 entropy,
-                class,
+                class: flow.class.unwrap_or(class),
                 ecn: Ecn::Ect,
                 trim: Trim::Trimmable,
                 ..Packet::new(dst, nic.address(port), header + payload, segment)
@@ -189,6 +189,8 @@ impl Transport for OpenLoop {
     type Header = Segment;
     type Timer = ();
     type Record = Done;
+
+    const FLOW_CLASSES: bool = true;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");

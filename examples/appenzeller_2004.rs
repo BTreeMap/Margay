@@ -61,11 +61,7 @@ fn run(
             Tcp::new(config, Algorithm::RENO),
             (),
         )?;
-        let flow = Flow {
-            dst: receiver,
-            id,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(receiver, id, 1 << 50);
         let start = Duration::from_us(random.below(STARTS.as_ps() / 1_000_000));
         network.start(Time::ZERO + start, sender, flow)?;
     }

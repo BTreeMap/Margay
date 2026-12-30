@@ -126,7 +126,7 @@ impl Scenario {
         }
         for (id, (sender, start, size)) in (0..).zip(self.flows.iter().copied()) {
             let dst = HostId(sender % receivers);
-            network.start(start, HostId(receivers + sender), Flow { dst, id, size })?;
+            network.start(start, HostId(receivers + sender), Flow::new(dst, id, size))?;
         }
         if let Some((sender, at)) = self.cut {
             network.cable_down(at, (HostId(receivers + sender), 0), Time::MAX)?;

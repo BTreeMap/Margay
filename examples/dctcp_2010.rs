@@ -82,11 +82,7 @@ fn network(flows: u32, (config, growth): Sender) -> Result<Network<Tcp>, Box<dyn
     )?;
     for id in 0..flows {
         let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), Tcp::new(config, growth), ())?;
-        let flow = Flow {
-            dst: receiver,
-            id,
-            size: 1 << 50,
-        };
+        let flow = Flow::new(receiver, id, 1 << 50);
         // not all in the same picosecond
         let start = Time::ZERO + Duration::from_us(u64::from(id) * 7);
         network.start(start, sender, flow)?;

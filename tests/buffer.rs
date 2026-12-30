@@ -74,11 +74,7 @@ where
         network.host(switch, LINK, queues, host, ()).unwrap();
     }
     for (id, (from, to, packets)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: HostId(*to),
-            id,
-            size: packets * PAYLOAD,
-        };
+        let flow = Flow::new(HostId(*to), id, packets * PAYLOAD);
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();
@@ -382,11 +378,7 @@ fn a_buffer_fares_the_same_in_both_orders() {
                 dice.below(HOSTS.into()) as u32
             };
             let packets = if burst { 100 } else { 1 + dice.below(30) };
-            let flow = Flow {
-                dst: HostId(to),
-                id: id * HOSTS + from,
-                size: packets * PAYLOAD,
-            };
+            let flow = Flow::new(HostId(to), id * HOSTS + from, packets * PAYLOAD);
             network
                 .start(Time::from_ps(time), HostId(from), flow)
                 .unwrap();
@@ -434,11 +426,7 @@ fn a_packet_on_the_wire_takes_room_in_a_later_visit() {
         network.host(switch, link, queues, host, ()).unwrap();
     }
     for (from, ns) in [(1, 0), (2, 2_000), (3, 2_100)] {
-        let flow = Flow {
-            dst: HostId(0),
-            id: from,
-            size: 3_936,
-        };
+        let flow = Flow::new(HostId(0), from, 3_936);
         let start = Time::ZERO + Duration::from_ns(ns);
         network.start(start, HostId(from), flow).unwrap();
     }
@@ -483,11 +471,7 @@ fn a_port_without_light_gives_its_buffer_back() {
     network.reconfigure(us(15), ocs, 0, None).unwrap();
     network.reconfigure(us(20), ocs, 0, Some(1)).unwrap();
     for (id, start) in [(0, us(0)), (1, us(200))] {
-        let flow = Flow {
-            dst: hosts[1],
-            id,
-            size: 100 * PAYLOAD,
-        };
+        let flow = Flow::new(hosts[1], id, 100 * PAYLOAD);
         network.start(start, hosts[0], flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

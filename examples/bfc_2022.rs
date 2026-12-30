@@ -150,7 +150,7 @@ impl Scenario {
         network.buffer(buffer);
         let fabric = LeafSpine {
             switch_queues: queues,
-            host_queues: &vec![Queue::new(u64::MAX); queues.len()],
+            host_queues: queues,
             ..self.fabric
         };
         let fabric = fabric.build(&mut network, |_| (Roce::new(config, control.clone()), ()))?;
@@ -160,7 +160,7 @@ impl Scenario {
                 fabric.hosts[flow.to as usize],
             );
             let size = flow.size;
-            network.start(flow.at, from, Flow { dst, id, size })?;
+            network.start(flow.at, from, Flow::new(dst, id, size))?;
         }
         let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);

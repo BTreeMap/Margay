@@ -112,11 +112,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     let host = |_| (Tcp::new(config, Algorithm::RENO), ());
     let fabric = fabric.build(&mut network, host).unwrap();
     for (id, arrival) in (0..).zip(arrivals) {
-        let flow = Flow {
-            dst: fabric.hosts[arrival.dst as usize],
-            id,
-            size: arrival.size,
-        };
+        let flow = Flow::new(fabric.hosts[arrival.dst as usize], id, arrival.size);
         let from = fabric.hosts[arrival.src as usize];
         network.start(arrival.at, from, flow).unwrap();
     }

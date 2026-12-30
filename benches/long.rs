@@ -35,11 +35,7 @@ fn once(metres: u64) -> (u64, f64) {
             host.unwrap()
         })
     });
-    let flow = Flow {
-        dst: hosts[1][0],
-        id: 0,
-        size: PACKETS * u64::from(PAYLOAD),
-    };
+    let flow = Flow::new(hosts[1][0], 0, PACKETS * u64::from(PAYLOAD));
     network.start(Time::ZERO, hosts[0][0], flow).unwrap();
     let (inputs, _) = network.build().unwrap();
     let mut run = Parallel::new(inputs, 1);

@@ -1,0 +1,50 @@
+--- a/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/global-config.h
++++ b/ns-3/simulator/ns-3-infiniband/src/point-to-point/model/global-config.h
+@@ -1,4 +1,10 @@
+ // config.h
++#ifndef Q_CNT
+ #define Q_CNT 8
++#endif
++#ifndef F_CNT
+ #define F_CNT 1025
+-#define P_CNT 64
+\ No newline at end of file
++#endif
++#ifndef P_CNT
++#define P_CNT 64
++#endif
+\ No newline at end of file
+--- a/ns-3/simulator/ns-3-infiniflow-mmf/src/point-to-point/model/global-config.h
++++ b/ns-3/simulator/ns-3-infiniflow-mmf/src/point-to-point/model/global-config.h
+@@ -1,4 +1,12 @@
++#ifndef Q_CNT
+ #define Q_CNT 1024
++#endif
++#ifndef F_CNT
+ #define F_CNT 1024
++#endif
++#ifndef P_CNT
+ #define P_CNT 64
+-#define OUTPUT_1 0
+\ No newline at end of file
++#endif
++#ifndef OUTPUT_1
++#define OUTPUT_1 0
++#endif
+\ No newline at end of file
+--- a/ns-3/simulator/ns-3-roce/src/point-to-point/model/global-config.h
++++ b/ns-3/simulator/ns-3-roce/src/point-to-point/model/global-config.h
+@@ -1,4 +1,10 @@
+ // config.h
++#ifndef Q_CNT
+ #define Q_CNT 256
++#endif
++#ifndef P_CNT
+ #define P_CNT 64
+-#define F_CNT 1025
+\ No newline at end of file
++#endif
++#ifndef F_CNT
++#define F_CNT 1025
++#endif
+\ No newline at end of file

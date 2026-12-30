@@ -78,11 +78,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     }
     for (id, flow) in (0..).zip(flows) {
         let Arrival { at, src, dst, size } = *flow;
-        let flow = Flow {
-            dst: HostId(dst),
-            id,
-            size,
-        };
+        let flow = Flow::new(HostId(dst), id, size);
         network.start(at, HostId(src), flow)?;
     }
     let (inputs, _) = network.build()?;

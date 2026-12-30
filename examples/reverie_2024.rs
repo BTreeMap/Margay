@@ -204,7 +204,7 @@ fn simulate(
             fabric.hosts[flow.to as usize],
         );
         let (id, size) = (id(place, flow), flow.size);
-        network.start(flow.at, from, Flow { dst, id, size })?;
+        network.start(flow.at, from, Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, threads);

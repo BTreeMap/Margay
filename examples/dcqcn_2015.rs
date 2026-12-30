@@ -78,11 +78,7 @@ where
     for seed in 1..=ways {
         let (mut network, hosts) = clos(seed, control)?;
         for (id, (from, to)) in (0..).zip(flows) {
-            let flow = Flow {
-                dst: hosts[*to],
-                id,
-                size: 1 << 40,
-            };
+            let flow = Flow::new(hosts[*to], id, 1 << 40);
             network.start(Time::ZERO, hosts[*from], flow)?;
         }
         let (inputs, nodes) = network.build()?;

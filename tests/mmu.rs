@@ -80,7 +80,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
     for (id, (to, _, packets)) in (0..).zip(senders) {
         let (dst, size) = (HostId(to), packets * PAYLOAD);
         if packets > 0 {
-            let flow = Flow { dst, id, size };
+            let flow = Flow::new(dst, id, size);
             network.start(Time::ZERO, HostId(id), flow).unwrap();
         }
     }

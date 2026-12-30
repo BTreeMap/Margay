@@ -98,7 +98,7 @@ impl Scenario {
         for (id, [from, to, size, start]) in (0..).zip(&self.flows) {
             let (dst, size) = (hosts[*to as usize], *size);
             let start = Time::ZERO + Duration::from_ns(*start);
-            network.start(start, hosts[*from as usize], Flow { dst, id, size })?;
+            network.start(start, hosts[*from as usize], Flow::new(dst, id, size))?;
         }
         let (inputs, _) = network.build()?;
         let mut run = Parallel::new(inputs, self.threads);

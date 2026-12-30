@@ -240,7 +240,7 @@ impl<N: Node> Parallel<N> {
     ///     let link = ethernet(800, cable(2));
     ///     network.host(switch, link, (&queues, &queues), nic, ()).unwrap()
     /// });
-    /// let flow = |id| Flow { dst: hosts[0], id, size: 4_000_000 };
+    /// let flow = |id| Flow::new(hosts[0], id, 4_000_000);
     /// network.start(Time::ZERO, hosts[1], flow(1)).unwrap();
     /// let (inputs, nodes) = network.build().unwrap();
     /// let mut alone = Parallel::new(inputs, 1);

@@ -44,11 +44,7 @@ fn run(
         .collect();
     for ((at, from, to, size), id) in messages.iter().zip(0..) {
         let dst = hosts[*to];
-        let flow = Flow {
-            dst,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(dst, id, *size);
         network.start(*at, hosts[*from], flow).unwrap();
     }
     let (inputs, _) = network.build().unwrap();

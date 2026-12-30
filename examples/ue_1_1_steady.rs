@@ -67,11 +67,7 @@ fn arrivals(
         .map(|from| (from, (HOSTS / 2 + from / per_receiver) % HOSTS))
         .collect();
     for (id, (from, to)) in (0..).zip(&flows) {
-        let flow = Flow {
-            dst: tree.hosts[*to as usize],
-            id,
-            size: 1 << 32,
-        };
+        let flow = Flow::new(tree.hosts[*to as usize], id, 1 << 32);
         network.start(Time::ZERO, tree.hosts[*from as usize], flow)?;
     }
     let (inputs, nodes) = network.build()?;

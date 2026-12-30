@@ -154,7 +154,7 @@ impl Fabric<'_> {
             let path = ecmp_hash([address(src), address(dst), ports], leaf) % spines;
             let (id, dst) = (place * spines + path, fabric.hosts[dst as usize]);
             let at = Time::ZERO + Duration::from_ns(start);
-            network.start(at, fabric.hosts[src as usize], Flow { dst, id, size })?;
+            network.start(at, fabric.hosts[src as usize], Flow::new(dst, id, size))?;
         }
         let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);

@@ -96,11 +96,11 @@ impl Source {
         }
         let other = self.random.below(u64::from(HOSTS) - 1) as u32;
         let share = (self.random.next() >> 11) as f64 / (1u64 << 53) as f64;
-        let flow = Flow {
-            dst: HostId(other + u32::from(other >= self.number)),
-            id: self.messages,
-            size: self.sizes.quantile(share),
-        };
+        let flow = Flow::new(
+            HostId(other + u32::from(other >= self.number)),
+            self.messages,
+            self.sizes.quantile(share),
+        );
         self.messages += 1;
         Some((self.at, flow))
     }

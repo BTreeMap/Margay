@@ -77,11 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     network.management_link(controller, ocs, link(HOST))?;
     network.program_input(Time::ZERO, controller, Start)?;
     network.program(DemandAware::new(demand));
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 1 << 40,
-    };
+    let flow = Flow::new(HostId(1), 0, 1 << 40);
     network.start(Time::ZERO, HostId(0), flow)?;
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);

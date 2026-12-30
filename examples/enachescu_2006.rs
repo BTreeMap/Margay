@@ -65,7 +65,7 @@ impl Scenario {
             let dst = host(far, link(self.link.max(self.access), SHORT))?;
             let size = 1 << 50;
             let start = Duration::from_us(random.below(STARTS * 1_000_000));
-            network.start(Time::ZERO + start, sender, Flow { dst, id, size })?;
+            network.start(Time::ZERO + start, sender, Flow::new(dst, id, size))?;
         }
         let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, 1);

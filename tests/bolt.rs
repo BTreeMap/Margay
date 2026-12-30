@@ -109,11 +109,7 @@ fn run(switch: switch::Config, link: Link, packets: u32, probes: Vec<Probe>) -> 
     for sender in 1..=count {
         // one more, so that the flow is there to be asked
         let size = u64::from(packets + 1) * u64::from(MSS);
-        let flow = Flow {
-            dst: HostId(0),
-            id: 0,
-            size,
-        };
+        let flow = Flow::new(HostId(0), 0, size);
         network.start(Time::ZERO, HostId(sender), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

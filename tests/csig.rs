@@ -88,11 +88,7 @@ fn heard(signal: SignalType) -> Vec<Vec<Option<Signal>>> {
     }
     // apart, so that no packet meets another at a switch
     for (from, to, start) in [(0, 1, 100), (2, 4, 1_100), (3, 5, 900)] {
-        let flow = Flow {
-            dst: HostId(to),
-            id: 0,
-            size: 1,
-        };
+        let flow = Flow::new(HostId(to), 0, 1);
         let start = Time::ZERO + Duration::from_ns(start);
         network.start(start, HostId(from), flow).unwrap();
     }
@@ -177,11 +173,7 @@ fn a_congestion_control_hears_where_its_way_is_full() {
         let tcp = Tcp::new(config, Told(None));
         (network.host(switch, LINK, (&ROOM, &ROOM), tcp, ())).unwrap();
     }
-    let flow = Flow {
-        dst: HostId(1),
-        id: 0,
-        size: 1 << 30,
-    };
+    let flow = Flow::new(HostId(1), 0, 1 << 30);
     network.start(Time::ZERO, HostId(0), flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::new(inputs);

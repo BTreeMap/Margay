@@ -65,12 +65,9 @@ impl Member {
         let t1s = self.t1s.chunks(self.t1s.len() / self.to.len());
         for (dst, t1s) in self.to.iter().zip(t1s) {
             for pair in first..first + self.pairs {
-                host.start(Flow {
-                    dst: *dst,
-                    // the id modulo the number of T1s gives the T1
-                    id: number * T1S + t1s[pair % t1s.len()],
-                    size: self.bytes / self.pairs as u64,
-                });
+                // the id modulo the number of T1s gives the T1
+                let id = number * T1S + t1s[pair % t1s.len()];
+                host.start(Flow::new(*dst, id, self.bytes / self.pairs as u64));
                 number += 1;
             }
         }

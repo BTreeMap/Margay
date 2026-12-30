@@ -95,11 +95,7 @@ where
     };
     let mut started = Vec::new();
     for (id, (from, to, size, start)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: host(to)?,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(host(to)?, id, *size);
         network.start(Time::ZERO + Duration::from_ns(*start), host(from)?, flow)?;
         started.push((*from, *to, *size, *start));
     }

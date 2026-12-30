@@ -76,7 +76,7 @@ fn run(indirect: bool, flows: &[(u32, u32, u64)]) -> Vec<Duration> {
     network.program(Direct(circuits));
     for (id, (from, to, packets)) in (0..).zip(flows) {
         let (dst, size) = (HostId(*to), packets * 1_436);
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(Time::ZERO, HostId(*from), flow).unwrap();
     }
     let (inputs, _) = network.build().unwrap();

@@ -26,7 +26,7 @@ pub const FABRIC: LeafSpine = LeafSpine {
     host_link: LINK,
     fabric_link: LINK,
     switch_queues: &queues(ROCE.mss + ROCE.header),
-    host_queues: &[Queue::new(u64::MAX); QUEUES],
+    host_queues: &queues(ROCE.mss + ROCE.header),
 };
 /// of the longest path
 pub const BASE_RTT: Duration = Duration::from_us(8);

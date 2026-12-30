@@ -186,7 +186,7 @@ where
     for (id, flow) in (0..).zip(flows) {
         let Arrival { at, src, dst, size } = *flow;
         let dst = fabric.hosts[dst as usize];
-        network.start(at, fabric.hosts[src as usize], Flow { dst, id, size })?;
+        network.start(at, fabric.hosts[src as usize], Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, threads);

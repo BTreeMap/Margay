@@ -109,15 +109,7 @@ fn star(hosts: u32, queues: &[Queue]) -> (Network<OpenLoop>, Vec<HostId>) {
 fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network
-        .start(
-            Time::ZERO,
-            hosts[0],
-            Flow {
-                dst: hosts[1],
-                id: 7,
-                size: PAYLOAD,
-            },
-        )
+        .start(Time::ZERO, hosts[0], Flow::new(hosts[1], 7, PAYLOAD))
         .unwrap();
     let ran = run(network);
     let want = (Time::ZERO + ACROSS, hosts[0], 7, ACROSS);
@@ -128,11 +120,7 @@ fn a_frame_takes_its_bytes_its_cables_and_its_switch() {
 fn a_switch_that_cuts_through_does_not_wait_for_the_last_bit() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     network.cut_through(0);
-    let message = Flow {
-        dst: hosts[1],
-        id: 7,
-        size: PAYLOAD,
-    };
+    let message = Flow::new(hosts[1], 7, PAYLOAD);
     network.start(Time::ZERO, hosts[0], message).unwrap();
     // the packet's own bytes count once, on the way out of the switch
     let took = Duration::from_ps(ACROSS.as_ps() - BYTE.as_ps() * u64::from(PACKET));
@@ -177,7 +165,7 @@ fn no_bit_leaves_a_switch_before_it_has_come() {
             let (from, dst) = (host(a, speeds[0]), host(b, speeds[2]));
             let (id, size) = (0, PAYLOAD);
             network
-                .start(Time::ZERO, from, Flow { dst, id, size })
+                .start(Time::ZERO, from, Flow::new(dst, id, size))
                 .unwrap();
             run(network).received()[0].0 - Time::ZERO
         };
@@ -216,11 +204,7 @@ fn a_frame_crosses_a_tomahawk_ultra_in_250_ns() {
             .unwrap()
     };
     let (from, to) = (host(&mut network), host(&mut network));
-    let message = Flow {
-        dst: to,
-        id: 0,
-        size: PAYLOAD,
-    };
+    let message = Flow::new(to, 0, PAYLOAD);
     network.start(Time::ZERO, from, message).unwrap();
     // preamble, cable, switch, then the whole packet and the second cable
     let first_bit_out = Duration::from_ps(8 * 10 + 10_000 + 250_000);
@@ -248,15 +232,7 @@ fn frames_follow_each_other_at_the_rate_of_the_line() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     let begin = Time::from_ps(12_345);
     network
-        .start(
-            begin,
-            hosts[0],
-            Flow {
-                dst: hosts[1],
-                id: 0,
-                size: 10 * PAYLOAD,
-            },
-        )
+        .start(begin, hosts[0], Flow::new(hosts[1], 0, 10 * PAYLOAD))
         .unwrap();
     let ran = run(network);
     let took = SLOT * 9 + ACROSS;
@@ -271,15 +247,7 @@ fn a_short_frame_waits_behind_a_long_one() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     // a full packet, then one of a single byte of payload: 65 bytes
     network
-        .start(
-            Time::ZERO,
-            hosts[0],
-            Flow {
-                dst: hosts[1],
-                id: 0,
-                size: PAYLOAD + 1,
-            },
-        )
+        .start(Time::ZERO, hosts[0], Flow::new(hosts[1], 0, PAYLOAD + 1))
         .unwrap();
     let ran = run(network);
     // it reaches the switch 730 ps after its start in slot 1, before the full packet
@@ -295,11 +263,7 @@ fn a_short_frame_waits_behind_a_long_one() {
 fn incast(packets: u64, class: Queue) -> (Ran, Vec<HostId>) {
     let (mut network, hosts) = star(3, &[CONTROL, class]);
     for sender in [0, 1] {
-        let message = Flow {
-            dst: hosts[2],
-            id: 0,
-            size: packets * PAYLOAD,
-        };
+        let message = Flow::new(hosts[2], 0, packets * PAYLOAD);
         network.start(Time::ZERO, hosts[sender], message).unwrap();
     }
     (run(network), hosts)
@@ -455,11 +419,7 @@ fn marks_between_the_thresholds_follow_the_seed() {
             })
             .collect();
         for sender in [0, 1] {
-            let message = Flow {
-                dst: hosts[2],
-                id: 0,
-                size: 500 * PAYLOAD,
-            };
+            let message = Flow::new(hosts[2], 0, 500 * PAYLOAD);
             network.start(Time::ZERO, hosts[sender], message).unwrap();
         }
         let ran = run(network);
@@ -496,11 +456,7 @@ fn a_line_loses_every_third_frame_one_way() {
     let third = LossModel::Every(NonZeroU64::new(3).unwrap());
     let (mut network, hosts) = lossy(1, third);
     for (from, to) in [(0, 1), (1, 0)] {
-        let message = Flow {
-            dst: hosts[to],
-            id: 0,
-            size: 10 * PAYLOAD,
-        };
+        let message = Flow::new(hosts[to], 0, 10 * PAYLOAD);
         network.start(Time::ZERO, hosts[from], message).unwrap();
     }
     let ran = run(network);
@@ -535,11 +491,7 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
     let lost = |seed| {
         // one packet in ten
         let (mut network, hosts) = lossy(seed, LossModel::Bernoulli(429_496_730));
-        let message = Flow {
-            dst: hosts[1],
-            id: 0,
-            size: 20_000 * PAYLOAD,
-        };
+        let message = Flow::new(hosts[1], 0, 20_000 * PAYLOAD);
         network.start(Time::ZERO, hosts[0], message).unwrap();
         let ran = run(network);
         let node = ran.run.node(ran.nodes.hosts[0]);
@@ -563,11 +515,7 @@ fn a_link_that_retries_is_late_and_loses_nothing() {
     let turnaround = Duration::from_ns(100);
     let chance = 429_496_730;
     let (mut network, hosts) = lossy(1, LossModel::LinkLayerRetry { chance, turnaround });
-    let message = Flow {
-        dst: hosts[1],
-        id: 0,
-        size: 20_000 * PAYLOAD,
-    };
+    let message = Flow::new(hosts[1], 0, 20_000 * PAYLOAD);
     network.start(Time::ZERO, hosts[0], message).unwrap();
     let ran = run(network);
     let node = ran.run.node(ran.nodes.hosts[0]);
@@ -624,11 +572,7 @@ fn every_host_reaches_every_other() {
     let (mut network, hosts, _) = clos(1, 2, 3, 2, false);
     for from in &hosts {
         for to in hosts.iter().filter(|to| *to != from) {
-            let flow = Flow {
-                dst: *to,
-                id: to.0,
-                size: 3 * PAYLOAD,
-            };
+            let flow = Flow::new(*to, to.0, 3 * PAYLOAD);
             network.start(Time::ZERO, *from, flow).unwrap();
         }
     }
@@ -648,11 +592,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             .start(
                 Time::ZERO,
                 hosts[0],
-                Flow {
-                    dst: hosts[1],
-                    id: 3,
-                    size: 4_000 * PAYLOAD,
-                },
+                Flow::new(hosts[1], 3, 4_000 * PAYLOAD),
             )
             .unwrap();
         let ran = run(network);
@@ -675,22 +615,14 @@ fn a_network_repeats_and_its_seed_counts() {
         let (mut network, hosts, _) = clos(seed, 4, 4, 4, true);
         for (from, to) in hosts.iter().zip(hosts.iter().rev()) {
             network
-                .start(
-                    Time::ZERO,
-                    *from,
-                    Flow {
-                        dst: *to,
-                        id: 0,
-                        size: 200 * PAYLOAD,
-                    },
-                )
+                .start(Time::ZERO, *from, Flow::new(*to, 0, 200 * PAYLOAD))
                 .unwrap();
         }
         run(network).checksum()
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "bc3f6459b876a7c0");
+    assert_eq!(checksum(5).to_string(), "22123a740e8031c5");
 }
 
 #[test]
@@ -707,15 +639,7 @@ fn a_frame_for_nowhere_is_recorded() {
         )
         .unwrap();
     network
-        .start(
-            Time::ZERO,
-            hosts[0],
-            Flow {
-                dst: far,
-                id: 0,
-                size: 1,
-            },
-        )
+        .start(Time::ZERO, hosts[0], Flow::new(far, 0, 1))
         .unwrap();
     let dst = network.address(far, 0).unwrap();
     let ran = run(network);
@@ -742,11 +666,7 @@ fn a_description_is_checked() {
         NetworkError::NoSuchSwitch(nowhere)
     );
     let nobody = HostId(0);
-    let message = Flow {
-        dst: nobody,
-        id: 0,
-        size: 1,
-    };
+    let message = Flow::new(nobody, 0, 1);
     assert_eq!(
         network.start(Time::ZERO, nobody, message).unwrap_err(),
         NetworkError::NoSuchHost(nobody)
@@ -813,7 +733,7 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
     let (mut network, hosts) = star(2, &[CONTROL, data(1 << 20)]);
     let (dst, size) = (hosts[1], PAYLOAD << 32);
     network
-        .start(Time::ZERO, hosts[0], Flow { dst, id: 0, size })
+        .start(Time::ZERO, hosts[0], Flow::new(dst, 0, size))
         .unwrap();
     run(network);
 }
@@ -823,11 +743,7 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
 fn a_class_needs_a_queue() {
     // the open-loop sender of these tests sends in class 1
     let (mut network, hosts) = star(2, &[CONTROL]);
-    let flow = Flow {
-        dst: hosts[1],
-        id: 0,
-        size: PAYLOAD,
-    };
+    let flow = Flow::new(hosts[1], 0, PAYLOAD);
     network.start(Time::ZERO, hosts[0], flow).unwrap();
     run(network);
 }

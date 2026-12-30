@@ -63,11 +63,7 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
         });
         (network.host(switch, link, (&queues, &queues), host, ())).unwrap()
     });
-    let flow = Flow {
-        dst: to,
-        id: 0,
-        size: PACKETS * 936,
-    };
+    let flow = Flow::new(to, 0, PACKETS * 936);
     network.start(Time::ZERO, from, flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     let mut run: Both<Device<OpenLoop, (), Reclassify>> = Both::with_checksum(inputs);

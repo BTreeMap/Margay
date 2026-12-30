@@ -126,11 +126,7 @@ fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn E
         unreachable!("two hosts");
     };
     for (from, to) in [(a, b), (b, a)] {
-        let flow = Flow {
-            dst: to,
-            id: 0,
-            size: ENDLESS,
-        };
+        let flow = Flow::new(to, 0, ENDLESS);
         network.start(Time::ZERO, from, flow)?;
     }
     Ok((network, fabric, [(a, b), (b, a)]))
@@ -197,11 +193,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 flows
             };
             for (number, (from, to)) in (0..).zip(&flows) {
-                let flow = Flow {
-                    dst: *to,
-                    id: 0,
-                    size: ENDLESS,
-                };
+                let flow = Flow::new(*to, 0, ENDLESS);
                 network.start(at(2 * number), *from, flow)?;
             }
             watch(network, options.number("steps", 24)?, &flows)

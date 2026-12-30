@@ -1002,7 +1002,9 @@ impl Port {
         let Some(scheduler) = &mut rare.scheduler else {
             return (ready > 0).then_some(ready.trailing_zeros() as u8);
         };
-        let class = scheduler.pick(now, self.held, first(&self.queues))?;
+        let bytes = first(&self.queues);
+        let bytes = |class| bytes(class).expect("it waits");
+        let class = scheduler.pick(now, (self.waiting, self.held), bytes)?;
         Some(class as u8)
     }
 
@@ -1303,6 +1305,23 @@ impl Port {
     /// packets of one class that are queued
     pub(super) fn packets(&self, class: u8) -> usize {
         self.queues[usize::from(class)].packets.len()
+    }
+
+    /// nothing of it is on the wire any more
+    pub(super) fn has_sent(&self, now: Time) -> bool {
+        now >= self.tx.free_at
+    }
+
+    /// one of `queues`, a bit each, is empty
+    pub(super) fn lacks(&self, queues: u32) -> bool {
+        queues & !self.waiting != 0
+    }
+
+    /// `queue_of` for classes, a bit each
+    pub(super) fn queues_of(&self, classes: u32) -> u32 {
+        let last = self.queues.len() as u32 - 1;
+        let beyond = classes >> last != 0;
+        classes & ((1 << last) - 1) | u32::from(beyond) << last
     }
 
     /// a packet would go on the wire at once

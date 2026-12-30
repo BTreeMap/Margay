@@ -207,11 +207,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut begun = vec![0; hosts as usize];
     for (id, Arrival { at, src, dst, size }) in (0..).zip(&flows) {
         let dst = HostId(*dst);
-        let flow = Flow {
-            dst,
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(dst, id, *size);
         begun[*src as usize] += 1;
         if begun[*src as usize] <= peers {
             first.push((*at, HostId(*src), flow));

@@ -48,11 +48,7 @@ where
     }
     let receiver = HostId(0);
     let long = 1_000_000_000_000;
-    let flow = |id, size| Flow {
-        dst: receiver,
-        id,
-        size,
-    };
+    let flow = |id, size| Flow::new(receiver, id, size);
     let burst = Time::ZERO + BURST;
     network.start(Time::ZERO + Duration::from_ms(1), HostId(1), flow(0, long))?;
     for sender in 0..senders {

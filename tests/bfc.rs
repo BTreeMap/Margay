@@ -52,11 +52,7 @@ fn build_on(
         (network.host(switch, *link, (queues, queues), transport, ())).unwrap();
     }
     for (id, (src, dst, size)) in (0..).zip(flows) {
-        let flow = Flow {
-            dst: HostId(*dst),
-            id,
-            size: *size,
-        };
+        let flow = Flow::new(HostId(*dst), id, *size);
         network.start(Time::ZERO, HostId(*src), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();

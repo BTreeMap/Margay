@@ -39,11 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let flows = DELAYS.len() as u32;
     for host in 0..flows {
-        let flow = Flow {
-            dst: HostId(flows + host),
-            id: 0,
-            size: 1 << 40,
-        };
+        let flow = Flow::new(HostId(flows + host), 0, 1 << 40);
         network.start(Time::ZERO, HostId(host), flow)?;
     }
     let (inputs, nodes) = network.build()?;

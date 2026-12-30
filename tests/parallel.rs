@@ -89,11 +89,11 @@ fn a_run_that_stops_often_is_the_same_run() {
             // 10 at a time, with gaps between their packets, and then nothing for long
             let later = u64::from(id / 10) * 150_000 + u64::from(id % 10) * 300;
             let start = Time::ZERO + Duration::from_ns(later + random(&mut dice, 300));
-            let flow = Flow {
-                dst: hosts[if src == dst { (dst + 1) % 4 } else { dst }],
+            let flow = Flow::new(
+                hosts[if src == dst { (dst + 1) % 4 } else { dst }],
                 id,
-                size: 1 + random(&mut dice, 3_000),
-            };
+                1 + random(&mut dice, 3_000),
+            );
             network.start(start, hosts[src], flow).unwrap();
         }
         let (inputs, _) = network.build().unwrap();
@@ -399,11 +399,7 @@ fn two_tier(
         .iter()
         .zip(hosts.iter().cycle().skip(hosts.len() / 2 + 1))
     {
-        let message = Flow {
-            dst: *to,
-            id: 0,
-            size: 20_000,
-        };
+        let message = Flow::new(*to, 0, 20_000);
         network.start(Time::ZERO, *from, message).unwrap();
     }
     Both::with_checksum(network.build().unwrap().0)

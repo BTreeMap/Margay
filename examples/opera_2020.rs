@@ -354,11 +354,7 @@ where
         if at > how.until {
             continue;
         }
-        let flow = Flow {
-            dst: HostId(to as u32),
-            id: started.len() as u32,
-            size,
-        };
+        let flow = Flow::new(HostId(to as u32), started.len() as u32, size);
         network.start(at, HostId(from as u32), flow)?;
         started.push((from, to, size, at));
     }

@@ -147,7 +147,7 @@ impl Case {
             let at = Time::ZERO + Duration::from_us(us);
             let dst = HostId(to);
             network
-                .start(at, HostId(from), Flow { dst, id, size })
+                .start(at, HostId(from), Flow::new(dst, id, size))
                 .unwrap();
             want.insert(Heard::Sent(id), 1);
             want.insert(Heard::Received(id), 1);
@@ -296,6 +296,7 @@ fn bfc_ends_every_flow() {
             rto: Some(case.base_rtt * 4 + Duration::from_us(20)),
             nack_interval: case.base_rtt,
             cnp_with_nack: false,
+            class: 1,
             classes: 3,
             ..ns3::roce(48, 60, true)
         };

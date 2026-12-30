@@ -43,7 +43,7 @@ impl Storage {
         let first = *done * servers.len() as u32;
         for (id, dst) in (first..).zip(servers.iter()) {
             let (dst, size) = (*dst, 64);
-            host.start(Flow { dst, id, size });
+            host.start(Flow::new(dst, id, size));
         }
     }
 }
@@ -61,7 +61,7 @@ impl Application for Storage {
     fn timer<H: Host<Storage>>(&mut self, Answer(dst, id): Answer, host: &mut H) {
         if let Storage::Server { part, .. } = self {
             let size = *part;
-            host.start(Flow { dst, id, size });
+            host.start(Flow::new(dst, id, size));
         }
     }
 

@@ -89,11 +89,7 @@ fn a_packet_needs_its_cables_whole() {
         let mut want = BTreeSet::new();
         for id in 0..350 {
             let at = Time::ZERO + Duration::from_us(id.into());
-            let flow = Flow {
-                dst: hosts[1],
-                id,
-                size: PAYLOAD,
-            };
+            let flow = Flow::new(hosts[1], id, PAYLOAD);
             network.start(at, hosts[0], flow).unwrap();
             if (0..3).all(|cable| whole(cable, at + hop * cable as u64)) {
                 want.insert(id);
@@ -139,11 +135,7 @@ fn a_retry_needs_its_cable_whole() {
             chance: 1 << 31,
             turnaround,
         };
-        let flow = Flow {
-            dst: hosts[1],
-            id: 0,
-            size: PAYLOAD,
-        };
+        let flow = Flow::new(hosts[1], 0, PAYLOAD);
         network.start(Time::ZERO, hosts[0], flow).unwrap();
         if let Some((from, until)) = cut {
             let [from, until] = [from, until].map(Time::from_ps);
@@ -216,11 +208,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             let hosts = [(); 3].map(|()| host(&mut network, switch));
             network.link_from((hosts[1], 0)).unwrap().loss = loss;
             let mut start = |at, from: usize, id, packets| {
-                let flow = Flow {
-                    dst: hosts[0],
-                    id,
-                    size: packets * PAYLOAD,
-                };
+                let flow = Flow::new(hosts[0], id, packets * PAYLOAD);
                 network.start(at, hosts[from], flow).unwrap();
             };
             // no CC_Update is due then

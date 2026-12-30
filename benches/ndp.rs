@@ -49,11 +49,7 @@ fn inputs(bytes: u64) -> Inputs<Device<Ndp>> {
     let hosts = tree.hosts.len() as u32;
     for from in 0..hosts {
         let to = (from + hosts / 2) % hosts;
-        let flow = Flow {
-            dst: tree.hosts[to as usize],
-            id: from,
-            size: bytes,
-        };
+        let flow = Flow::new(tree.hosts[to as usize], from, bytes);
         let from = tree.hosts[from as usize];
         network.start(Time::ZERO, from, flow).unwrap();
     }

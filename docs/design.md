@@ -67,14 +67,16 @@ Each layer sees the one below it through one interface, so every application run
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
-| Transport | `Nic` | send a packet on a port, see which classes are paused, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, circuit schedules, demand-aware circuits |
+| Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, open loop, or 2 of them together |
+| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, message a neighbor, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
 ### Hosts
 
 A host is one node. It has a port on each plane of a multi-plane network and one address per port. Port p of one host sends to port p of another, so hosts that attach to the same plane with different port numbers are refused. The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
+
+The scheduler of a port picks the traffic class at hosts too. A transport whose flows are in several classes keeps 1 packet of each class at the port, so a class that is paused or out of credits holds up no other. An application can name the class of a flow.
 
 The flow ids of a host always increase. A packet that arrives after its flow has completed can thus never be taken for a packet of a newer flow. A sender has 2^32 ids.
 
@@ -89,7 +91,7 @@ The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-
 
 A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later. If only one class has packets, one begins when it arrives or when the packet before it has left, whichever is later. All that it found in the queue has left by then, so the longest wait in a visit bounds the length of the queue. If that is below the thresholds of the class, no packet can be marked, trimmed or dropped ([proof](proof.md#short-queues)), and the switch does not compute the queue length at all. Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 
-Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone.
+Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a neighboring switch or host.
 

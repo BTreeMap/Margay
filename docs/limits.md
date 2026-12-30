@@ -19,7 +19,8 @@ This page lists what margay leaves out, within each section by how much we expec
 - Packets that a ConWeave switch holds for reordering take no room in its shared buffer.
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
-- BFC, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
+- InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
+- BFC, InfiniFlow, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 
 ## Links
 
@@ -40,6 +41,7 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Transports
 
+- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class. The others refuse such a flow.
 - Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.

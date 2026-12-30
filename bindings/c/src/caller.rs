@@ -185,7 +185,7 @@ impl Caller {
                     desk.hosts[dst as usize]
                 };
                 let size = bytes;
-                host.start(Flow { dst, id, size });
+                host.start(Flow::new(dst, id, size));
             }
             // the kernel has no timer without a delay
             Command::After(Duration::ZERO, call) => (call.function)(call.context),

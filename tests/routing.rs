@@ -62,11 +62,7 @@ fn one_way(switches: u32, links: &[(u32, u32)], entropy: u32, back: bool) -> (Ve
     });
     let [src, dst] = if back { [hosts[1], hosts[0]] } else { hosts };
     // the open-loop sender gives a flow its id as entropy value
-    let flow = Flow {
-        dst,
-        id: entropy,
-        size: 1,
-    };
+    let flow = Flow::new(dst, entropy, 1);
     network.start(Time::ZERO, src, flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     let ends = [hosts[0], hosts[1]].map(|host| nodes.directory.address(host, 0).unwrap());
@@ -222,7 +218,7 @@ fn a_cut_cable_is_cut_both_ways() {
             for id in 0..3 {
                 let (dst, size) = (hosts[to], 1);
                 network
-                    .start(Time::ZERO, hosts[from], Flow { dst, id, size })
+                    .start(Time::ZERO, hosts[from], Flow::new(dst, id, size))
                     .unwrap();
             }
         }
@@ -273,11 +269,7 @@ fn packets_take_the_next_hops_in_turn() {
             let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
             host.unwrap()
         });
-        let flow = Flow {
-            dst: hosts[1],
-            id: 7,
-            size: 400 * (1_000 - 64),
-        };
+        let flow = Flow::new(hosts[1], 7, 400 * (1_000 - 64));
         network.start(Time::ZERO, hosts[0], flow).unwrap();
         let (inputs, nodes) = network.build().unwrap();
         let mut run = Both::new(inputs);
@@ -291,11 +283,7 @@ fn packets_take_the_next_hops_in_turn() {
 /// a flow of 20 packets between two hosts. returns at which switch how many ended that had no
 /// TTL left, and how many arrived
 fn expired(mut network: Network<OpenLoop>, [src, dst]: [HostId; 2]) -> (Vec<u64>, u64) {
-    let flow = Flow {
-        dst,
-        id: 7,
-        size: 20 * (1_000 - 64),
-    };
+    let flow = Flow::new(dst, 7, 20 * (1_000 - 64));
     network.start(Time::ZERO, src, flow).unwrap();
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::new(inputs);

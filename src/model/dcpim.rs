@@ -313,12 +313,7 @@ impl Dcpim {
         let Config {
             free, slot, resend, ..
         } = self.config;
-        let packets = Flow {
-            dst: nic.host(),
-            id: flow.id,
-            size: flow.size,
-        }
-        .packets(self.config.mss);
+        let packets = Flow::new(nic.host(), flow.id, flow.size).packets(self.config.mss);
         let now = nic.now();
         let mut receiving = Receiving {
             from,

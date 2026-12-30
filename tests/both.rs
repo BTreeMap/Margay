@@ -71,7 +71,7 @@ impl<H> Program<H> for Classes {
 }
 
 /// two flows of 60 packets from host to host, one by each transport, have their packets on
-/// the wire in turn
+/// the wire in turn, after the first, which finds the port idle
 fn take_turns<T>(second: T)
 where
     T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>
@@ -86,7 +86,7 @@ where
     }
     for id in 0..2 {
         let (dst, size) = (HostId(1), 60_000);
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         network.start(Time::ZERO, HostId(0), flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();
@@ -99,10 +99,8 @@ where
     });
     let classes: Vec<u8> = classes.collect();
     assert_eq!(classes.len(), 120);
-    assert!(
-        classes.windows(2).all(|two| two[0] != two[1]),
-        "{classes:?}"
-    );
+    let mut turns = classes[1..119].windows(2);
+    assert!(turns.all(|two| two[0] != two[1]), "{classes:?}");
     let host = run.node(nodes.hosts[0]).host().unwrap();
     assert_eq!(host.unfinished_flows(), 0);
 }
@@ -145,7 +143,7 @@ where
     for (n, Arrival { at, src, dst, size }) in (0..).zip(flows) {
         let dst = fabric.hosts[*dst as usize];
         let (id, size) = (id(n), *size);
-        let flow = Flow { dst, id, size };
+        let flow = Flow::new(dst, id, size);
         (network.start(*at, fabric.hosts[*src as usize], flow)).unwrap();
     }
     let (inputs, _) = network.build().unwrap();

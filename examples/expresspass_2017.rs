@@ -105,7 +105,7 @@ impl Row {
         let (src, dst) = (host(from, 2 * id)?, host(to, 2 * id + 1)?);
         let size = 1 << 50;
         self.network
-            .start(Time::ZERO + start, src, Flow { dst, id, size })?;
+            .start(Time::ZERO + start, src, Flow::new(dst, id, size))?;
         let src = self.network.address(src, 0).ok_or("no such host")?;
         self.flows.push((src, dst));
         Ok(())
@@ -305,7 +305,7 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
         .collect::<Result<_, Fail>>()?;
     started.sort_by_key(|((at, ..), _)| *at);
     for (id, ((at, src, dst, size), _)) in (0..).zip(started.iter().copied()) {
-        network.start(at, src, Flow { dst, id, size })?;
+        network.start(at, src, Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut trace = Vec::new();
