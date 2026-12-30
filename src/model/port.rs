@@ -352,8 +352,9 @@ pub(super) struct Profile {
     /// the far end is a host
     faces_host: bool,
     classes: Box<[Limits]>,
-    /// the least `Limits::quiet`
+    /// the least of `Limits::quiet` and of `Limits::room`
     quiet: u64,
+    room: u64,
     /// each class has one order, and no packet needs a random number to be sent
     is_plain: bool,
     wire: Serialization,
@@ -365,8 +366,10 @@ struct Limits {
     /// no packet is marked that finds fewer bytes than this as it is queued, and none that
     /// leaves fewer behind
     unmarked: (u64, u64),
-    /// one that finds so many bytes with its own is not marked and has room
+    /// with no more bytes than this at the port none is marked, cut or dropped
     quiet: u64,
+    /// and none is cut or dropped, nor marked as it comes
+    room: u64,
     config: Queue,
 }
 
@@ -383,9 +386,14 @@ impl Limits {
                 MarkAt::Port => (0, never),
             }
         });
+        let marks = config.marking.map(|marking| marking.at);
         Limits {
             unmarked,
             quiet,
+            room: match marks {
+                None | Some(MarkAt::Dequeue) => config.size,
+                Some(_) => quiet,
+            },
             config: *config,
         }
     }
@@ -417,6 +425,7 @@ impl Profile {
             gap: link.speed.time(link.ifg.into()),
             faces_host: false,
             quiet: limits.iter().map(|limits| limits.quiet).min().unwrap_or(0),
+            room: limits.iter().map(|limits| limits.room).min().unwrap_or(0),
             classes: limits,
             is_plain: sweep::is_plain(queues, link.loss),
             wire: Serialization::new(&link, u32::MAX),

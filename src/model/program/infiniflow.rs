@@ -22,12 +22,12 @@ pub struct Config {
     pub channels: u32,
     /// bytes for what comes in at a port, and the highest limit of a channel
     pub buffer: u32,
-    /// Qmin and Qmax, in bytes: with more than `high` queued at the far end the limit of a channel
-    /// falls, and with `low` or less it rises
-    pub low: u32,
-    pub high: u32,
+    /// in bytes. with more than `qmax` queued at the far end the limit of a channel falls, and with
+    /// `qmin` or less it rises
+    pub qmin: u32,
+    pub qmax: u32,
     /// packets of this class, such as ACKs, have a channel of their own, which goes first
-    pub first: u8,
+    pub priority_class: u8,
     /// bytes of a credit update, which goes in class 0
     pub update: u32,
 }
@@ -259,13 +259,13 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
         let Config {
             channels,
             buffer,
-            first,
+            priority_class,
             ..
         } = self.config;
         if self.ports.is_empty() {
             self.ports = vec![Port::new(buffer); asic.ports().len()];
         }
-        let channel = (packet.class != first).then_some(packet.entropy % channels);
+        let channel = (packet.class != priority_class).then_some(packet.entropy % channels);
         let bytes = packet.bytes;
         let from = (packet.src.switch() != asic.switch()).then_some(from);
         if let Some(from) = from {
@@ -306,7 +306,7 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
 
     fn message<X: Asic<H, Self>>(&mut self, from: u32, update: Update, asic: &mut X) {
         let Config {
-            buffer, low, high, ..
+            buffer, qmin, qmax, ..
         } = self.config;
         let port = &mut self.ports[from as usize];
         port.limit = update.limit;
@@ -314,10 +314,10 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
         sending.left = update.left;
         sending.locked &= !update.unlock;
         let there = sending.sent.wrapping_sub(sending.left);
-        let limit = if update.queued > high {
-            Some((there + low).saturating_sub(update.queued))
-        } else if update.queued <= low && sending.limit < buffer {
-            Some((sending.limit + low - update.queued).min(buffer))
+        let limit = if update.queued > qmax {
+            Some((there + qmin).saturating_sub(update.queued))
+        } else if update.queued <= qmin && sending.limit < buffer {
+            Some((sending.limit + qmin - update.queued).min(buffer))
         } else {
             None
         };

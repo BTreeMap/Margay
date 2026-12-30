@@ -38,7 +38,7 @@ Items are in order of work, without dates.
 ## Differences not traced
 
 - Ultra Ethernet: 4% more retransmissions than uet-htsim in the 15:1 incast.
-- NDP: 1% fewer retransmissions than htsim in a permutation at 10 Gb/s.
+- NDP: 1% to 2% fewer retransmissions than htsim in a permutation at 10 Gb/s.
 - CONGA: at 70% load flows up to 100 kB take 4% to 11% longer than in ns-3, with the same rules for load.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
 - MRC collectives: at 1% loss the all-to-all is up to 5.5x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.

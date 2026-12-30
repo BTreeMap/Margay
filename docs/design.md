@@ -91,7 +91,7 @@ The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-
 
 A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later.
 
-If all bytes that are at a port and all that come to it in the visit are together no more than its lowest threshold, no packet can be marked, trimmed or dropped, and the switch does not compute a queue length at all. A packet then begins when it arrives or when the one before it has left, whichever is later, and only the order between classes is left to decide.
+If each queue of a port has room for all that is there and all that comes in the visit together, no packet can be trimmed or dropped. A packet then begins when it arrives or when the one before it has left, whichever is later, and only the order between classes is left to decide. If the bytes are also no more than the lowest marking threshold, the switch does not compute a queue length at all.
 
 Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 

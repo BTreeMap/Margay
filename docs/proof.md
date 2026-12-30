@@ -22,7 +22,7 @@ The table lists what has to hold for a parallel run to be right, and why we beli
 | Every node is visited when it has something to do | tested in the same way, and in debug builds checked where a run stops |
 | A switch that serves its ports one after the other behaves like one that does all in order of time | tested: `Sequential` does all in order of time. 400 random networks have all kinds of queues, shared buffers, PFC, losses, outages and circuits. In debug builds a shared buffer is compared with the queues after every visit |
 | A node in 2 parts behaves like the whole one | tested on nodes that mix all they get into one number, and on 4 networks of switches |
-| A port that does not look at its queues behaves like one that does | it does so only if all bytes that are there and all that come in the visit are together no more than its lowest threshold. Tested on 600 ports under load |
+| A port that does not look at its queues behaves like one that does | it does so only if all bytes that are there and all that come in the visit are together no more than what matters: the room of a queue, or its marking threshold. Tested on 600 ports under load |
 | A message respects the minimum delay and the order of its edge | checked on every send. One comparison does the work of 2, which is proved for all 64-bit values |
 | The input is well formed | checked before the first event |
 | What a node does depends only on its state and on what comes in, and not on where its visits end | the first is assumed. The second holds for every `Handler`, and is tested for switches: `Sequential` visits a node for one time only, and `Parallel` for many. Lints forbid the wall clock, the environment, thread-local state and hash maps with random order |

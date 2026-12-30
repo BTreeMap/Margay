@@ -137,8 +137,8 @@ const UNIT: u32 = 1_024;
 
 fn prototype(options: &Options) -> Fallible<()> {
     let program = InfiniFlow::new(infiniflow::Config {
-        low: 3 * UNIT,
-        high: 6 * UNIT,
+        qmin: 3 * UNIT,
+        qmax: 6 * UNIT,
         ..preset::infiniflow(8, 64 * UNIT)
     });
     let mut network = Network::with_program(1, program);

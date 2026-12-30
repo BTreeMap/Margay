@@ -23,9 +23,9 @@ const fn config(channels: u32, packets: u32) -> Config {
     Config {
         channels,
         buffer: packets * PACKET,
-        low: 3 * PACKET,
-        high: 6 * PACKET,
-        first: 1,
+        qmin: 3 * PACKET,
+        qmax: 6 * PACKET,
+        priority_class: 1,
         update: 30,
     }
 }
@@ -107,7 +107,7 @@ fn a_channel_that_is_held_up_holds_up_no_other() {
     let slow = Link::new(Speed::gbps(10), LINK.delay);
     let falls = config(8, 100);
     let stays = Config {
-        high: falls.buffer,
+        qmax: falls.buffer,
         ..falls
     };
     for (config, second, share) in [(falls, 1, 86..=90), (stays, 1, 9..=12), (falls, 8, 9..=12)] {
@@ -125,7 +125,7 @@ fn a_channel_that_is_held_up_holds_up_no_other() {
         let queued = ran.program(switch).queued(0);
         assert_eq!(
             queued < 20 * PACKET,
-            config.high < config.buffer,
+            config.qmax < config.buffer,
             "{queued}"
         );
     }

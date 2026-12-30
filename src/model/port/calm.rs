@@ -1,28 +1,32 @@
-//! a visit in which few bytes are in a port: with the packet on the wire they are no more than
-//! any packet may find without being marked, cut or dropped. so none needs a look at how long a
-//! queue is, and most never enter one. what comes is in order for each class, and the port goes
-//! by strict priority between these
+//! a visit in which few bytes are in a port: with the packet on the wire they are no more than any
+//! class has room for. so none is cut or dropped, and most never enter a queue. what comes is in
+//! order for each class, and the port goes by strict priority between these. if the bytes are also
+//! no more than any class may have without marks, how long a queue is does not matter at all
 
 use super::sweep::{Serialization, ones};
-use super::{Class, Port, Queued};
+use super::{Class, Port, Profile, Queued};
 use crate::kernel::{Due, Duration, Group, OutEdge, Outbox, Time};
 use crate::model::packet::Frame;
+use crate::model::random::Random;
 
-/// with more classes in one visit a port looks at its queues
+/// with more classes in one visit a port goes through its queues
 const MOST: usize = 8;
 
 /// what the loops need. times are in ps after `base`
 #[derive(Clone, Copy)]
 struct Visit<'a> {
+    /// `Port::waiting`. in a large network the queues are out of the cache, and most are empty
+    waiting: u32,
     arrivals: &'a Group<'a, Frame>,
     base: u64,
     until: u64,
+    profile: &'a Profile,
     wire: &'a Serialization,
     edge: OutEdge,
 }
 
 /// what a port has sent
-struct Sent {
+struct Sent<'a> {
     /// when the next may begin
     free_at: u64,
     packets: usize,
@@ -30,6 +34,17 @@ struct Sent {
     last: (u32, u8),
     /// bytes that have come and stay, without those that were there and have left
     stay: u64,
+    marked: &'a mut u64,
+    random: &'a mut Random,
+}
+
+/// a class that marks a packet by what it leaves behind
+#[derive(Clone, Copy, Default)]
+struct Behind<'a> {
+    /// what comes after the last packet has left
+    later: &'a [Due],
+    /// of what came before
+    bytes: u64,
 }
 
 impl Port {
@@ -54,14 +69,16 @@ impl Port {
         let here = arrivals.kinds() | u64::from(*waiting);
         let all = *queued + arrivals.size() + u64::from(tx.on_wire);
         // the first says that one is no packet, or has no queue
-        if here >> profile.classes.len() != 0 || all > profile.quiet {
+        if here >> profile.classes.len() != 0 || all > profile.room {
             return false;
         }
         let base = arrivals.base().as_ps();
         let visit = Visit {
+            waiting: *waiting,
             arrivals,
             base,
             until: until.as_ps() - base,
+            profile,
             wire: &profile.wire,
             edge: OutEdge(tx.number.into()),
         };
@@ -70,21 +87,22 @@ impl Port {
             packets: 0,
             last: (0, 0),
             stay: 0,
+            marked: &mut tx.marked,
+            random: &mut tx.random,
         };
         // those that may send, without the first and the second
         let open = here & !u64::from(*held);
         let others = open & open.wrapping_sub(1);
         let more = others & others.wrapping_sub(1);
-        if others == 0 {
-            if open != 0 {
-                visit.one_class(queues, open.trailing_zeros() as usize, &mut sent, out);
-            }
-        } else if more == 0 {
-            visit.by_priority::<2, _, _>(queues, open, &mut sent, out);
-        } else if open.count_ones() as usize <= MOST {
-            visit.by_priority::<MOST, _, _>(queues, open, &mut sent, out);
-        } else {
-            return false;
+        match (others == 0, more == 0, all > profile.quiet) {
+            (true, _, _) if open == 0 => {}
+            (true, _, false) => visit.one_class(queues, open, &mut sent, out),
+            (true, _, true) => visit.by_priority::<1, true, _, _>(queues, open, &mut sent, out),
+            (_, true, false) => visit.by_priority::<2, false, _, _>(queues, open, &mut sent, out),
+            (_, true, true) => visit.by_priority::<2, true, _, _>(queues, open, &mut sent, out),
+            _ if open.count_ones() as usize > MOST => return false,
+            (.., false) => visit.by_priority::<MOST, false, _, _>(queues, open, &mut sent, out),
+            (.., true) => visit.by_priority::<MOST, true, _, _>(queues, open, &mut sent, out),
         }
         for class in ones(arrivals.kinds() & !open) {
             sent.stay += visit.stay(&mut queues[class], arrivals.dues(class));
@@ -95,19 +113,68 @@ impl Port {
                 *waiting = *waiting & !(1 << class) | u32::from(waits) << class;
             }
         }
-        if sent.packets > 0 {
-            (tx.free_at, tx.until) = profile.wire.ends(base + sent.free_at);
-            (tx.on_wire, tx.class) = (sent.last.0 as u16, sent.last.1);
-            tx.packets += sent.packets as u64;
+        let Sent {
+            free_at,
+            packets,
+            last,
+            stay,
+            ..
+        } = sent;
+        if packets > 0 {
+            (tx.free_at, tx.until) = profile.wire.ends(base + free_at);
+            (tx.on_wire, tx.class) = (last.0 as u16, last.1);
+            tx.packets += packets as u64;
         }
-        tx.bytes = (tx.bytes + arrivals.size()).wrapping_sub(sent.stay);
-        *queued = queued.wrapping_add(sent.stay);
+        tx.bytes = (tx.bytes + arrivals.size()).wrapping_sub(stay);
+        *queued = queued.wrapping_add(stay);
         tx.armed = *waiting & !*held != 0;
         true
     }
 }
 
+impl Behind<'_> {
+    /// a packet of so many bytes leaves at `now`. returns the bytes behind it, those of a packet
+    /// that comes at that time as well
+    #[inline(always)]
+    fn leaves(&mut self, now: u64, bytes: u32, visit: &Visit) -> u64 {
+        while let Some((next, later)) = self.later.split_first()
+            && next.after() <= now
+        {
+            self.bytes += u64::from(visit.packet(*next).packet.bytes());
+            self.later = later;
+        }
+        self.bytes -= u64::from(bytes);
+        self.bytes
+    }
+}
+
+/// the class that sends next and when, and whether that packet has waited. `heads`: when the first
+/// packet of each comes
+#[inline(always)]
+fn pick<const K: usize>(heads: &[Due; K], free_at: u64) -> Option<(usize, u64, bool)> {
+    let (mut at, mut next) = (0, heads[0]);
+    for (other, head) in heads.iter().enumerate().skip(1) {
+        if *head < next {
+            (at, next) = (other, *head);
+        }
+    }
+    match next.after() >= free_at {
+        true => Some((at, next.after(), false)),
+        // some wait by then
+        false => {
+            let at = heads.iter().position(|head| head.after() <= free_at)?;
+            Some((at, free_at, true))
+        }
+    }
+}
+
 impl Visit<'_> {
+    /// packets of `class` were there before
+    #[inline(always)]
+    fn waits(&self, class: usize) -> bool {
+        self.waiting >> class & 1 != 0
+    }
+
     /// a packet that comes. all do that are here
     #[inline(always)]
     fn packet(&self, due: Due) -> Queued {
@@ -131,21 +198,23 @@ impl Visit<'_> {
         queue.bytes - before
     }
 
-    /// all that may be sent is of one class
+    /// all that may be sent is of one class, and none is marked
     // a function for itself: the loop needs all registers
     #[inline(never)]
     fn one_class<B, R>(
         &self,
         queues: &mut [Class],
-        class: usize,
+        open: u64,
         sent: &mut Sent,
         out: &mut Outbox<Frame, B, R>,
     ) {
+        let class = open.trailing_zeros() as usize;
         let queue = &mut queues[class];
         let line = self.arrivals.dues(class);
         let mut free_at = self.base + sent.free_at;
         let until = self.base + self.until;
-        if !queue.packets.is_empty() {
+        let mut is_empty = true;
+        if self.waits(class) {
             let before = queue.bytes;
             let first = queue
                 .packets
@@ -168,9 +237,10 @@ impl Visit<'_> {
                 sent.stay = queue.bytes.wrapping_sub(before);
                 queue.packets.drain(..drained);
             }
+            is_empty = queue.packets.is_empty();
         }
         let mut passed = 0;
-        if queue.packets.is_empty() {
+        if is_empty {
             passed = out.send_line(self.edge, self.arrivals, line, |came, message| {
                 let now = free_at.max(came.as_ps());
                 let Frame::Packet(packet) = message else {
@@ -195,9 +265,9 @@ impl Visit<'_> {
         }
     }
 
-    /// it is of `K` classes at most: `open` has a bit for each
+    /// it is of `K` classes at most: `open` has a bit for each. `MARKS`: some may be marked
     #[inline(never)]
-    fn by_priority<const K: usize, B, R>(
+    fn by_priority<const K: usize, const MARKS: bool, B, R>(
         &self,
         queues: &mut [Class],
         open: u64,
@@ -206,29 +276,53 @@ impl Visit<'_> {
     ) {
         let first = |line: &[Due]| line.first().copied().unwrap_or(Due::NEVER);
         let (mut classes, mut lines) = ([0; K], [&[][..]; K]);
-        let mut left = 0;
-        for ((at, line), class) in classes.iter_mut().zip(&mut lines).zip(ones(open)) {
-            (*at, *line) = (class, self.arrivals.dues(class));
-            left += queues[class].packets.len();
+        let (mut behind, mut left) = ([Behind::default(); K], 0);
+        for (at, class) in (0..K).zip(ones(open)) {
+            (classes[at], lines[at]) = (class, self.arrivals.dues(class));
+            let mut bytes = 0;
+            if self.waits(class) {
+                left += queues[class].packets.len();
+                bytes = queues[class].bytes;
+            }
+            if MARKS {
+                let later = lines[at];
+                behind[at] = Behind { later, bytes };
+            }
         }
         let mut heads = lines.map(first);
         let (mut free_at, mut last) = (sent.free_at, sent.last);
         // as long as one waits from before, so does the port not wait for one that comes
-        if left > 0 {
-            let stay = &mut sent.stay;
-            let waits = std::iter::from_fn(|| {
-                let now = free_at;
-                if left == 0 || now > self.until {
+        if left > 0 || MARKS {
+            let Sent {
+                stay,
+                marked,
+                random,
+                ..
+            } = sent;
+            let next = std::iter::from_fn(|| {
+                let (at, now, waited) = match left {
+                    0 if MARKS => pick(&heads, free_at)?,
+                    0 => return None,
+                    _ => {
+                        let is_there = |at: &usize| {
+                            let queue = &queues[classes[*at]].packets;
+                            !queue.is_empty() || heads[*at].after() <= free_at
+                        };
+                        ((0..K).find(is_there)?, free_at, true)
+                    }
+                };
+                // `Due::NEVER` is later than any
+                if now > self.until {
                     return None;
                 }
-                let at = (0..K).find(|at| {
-                    !queues[classes[*at]].packets.is_empty() || heads[*at].after() <= now
-                })?;
-                let queue = &mut queues[classes[at]];
-                let next = match queue.packets.pop_front() {
+                let queued = match left {
+                    0 => None,
+                    _ => queues[classes[at]].packets.pop_front(),
+                };
+                let next = match queued {
                     Some(queued) => {
                         let bytes = u64::from(queued.packet.bytes());
-                        queue.bytes -= bytes;
+                        queues[classes[at]].bytes -= bytes;
                         *stay = stay.wrapping_sub(bytes);
                         left -= 1;
                         queued
@@ -240,35 +334,37 @@ impl Visit<'_> {
                         next
                     }
                 };
-                let Queued { packet, headers } = next;
+                let Queued {
+                    mut packet,
+                    headers,
+                } = next;
                 last = (packet.bytes(), packet.class());
-                let (takes, delay) = self.wire.of(packet.bytes());
+                if MARKS {
+                    let behind = behind[at].leaves(now, last.0, self);
+                    let limits = &self.profile.classes[classes[at]];
+                    if waited
+                        && behind >= limits.unmarked.1
+                        && let Some(marking) = &limits.config.marking
+                    {
+                        let is_marked = marking.mark(behind, &mut packet, self.profile, random);
+                        **marked += u64::from(is_marked);
+                    }
+                }
+                let (takes, delay) = self.wire.of(last.0);
                 free_at = now + takes;
                 let now = Time::from_ps(self.base + now);
                 Some((now, delay, Frame::Packet(packet), Some(headers)))
             });
-            sent.packets = out.send_all(self.edge, waits);
+            sent.packets = out.send_all(self.edge, next);
         }
-        if left == 0 {
+        if left == 0 && !MARKS {
             let come = std::iter::from_fn(|| {
-                let (mut at, mut next) = (0, heads[0]);
-                for (other, head) in heads.iter().enumerate().skip(1) {
-                    if *head < next {
-                        (at, next) = (other, *head);
-                    }
-                }
-                let mut now = next.after();
-                if now < free_at {
-                    // some wait by then
-                    now = free_at;
-                    at = heads.iter().position(|head| head.after() <= now)?;
-                    next = heads[at];
-                }
-                // `Due::NEVER` is later than any
+                let (at, now, _) = pick(&heads, free_at)?;
                 if now > self.until {
                     return None;
                 }
-                let Frame::Packet(packet) = self.arrivals.message(next.place()).0 else {
+                let place = heads[at].place();
+                let Frame::Packet(packet) = self.arrivals.message(place).0 else {
                     return None;
                 };
                 lines[at] = &lines[at][1..];
@@ -276,7 +372,7 @@ impl Visit<'_> {
                 last = (packet.bytes(), packet.class());
                 let (takes, delay) = self.wire.of(packet.bytes());
                 free_at = now + takes;
-                Some((Time::from_ps(self.base + now), delay, next.place()))
+                Some((Time::from_ps(self.base + now), delay, place))
             });
             sent.packets += out.send_on(self.edge, self.arrivals, come);
         }

@@ -69,9 +69,9 @@ pub const fn infiniflow(channels: u32, buffer: u32) -> infiniflow::Config {
     infiniflow::Config {
         channels,
         buffer,
-        low: 3 * (mss + header),
-        high: 6 * (mss + header),
-        first: ACK_LANE,
+        qmin: 3 * (mss + header),
+        qmax: 6 * (mss + header),
+        priority_class: ACK_LANE,
         update: 30,
     }
 }
