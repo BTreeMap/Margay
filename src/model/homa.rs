@@ -7,6 +7,7 @@
 //! the traffic it sees. and a message of which nothing arrives is not asked for again, which
 //! in Homa the client of an RPC does
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -94,9 +95,10 @@ pub enum Segment {
 #[non_exhaustive]
 pub struct Data {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub flow: u32,
     pub size: u64,
+    pub tag: u64,
     pub at: u64,
     pub payload: u32,
     /// asked for by a RESEND
@@ -151,6 +153,7 @@ struct Sending {
 struct Receiving {
     from: Address,
     size: u64,
+    tag: u64,
     /// all before this byte have arrived, and these beyond it: from, to
     until: u64,
     beyond: BTreeMap<u64, u64>,
@@ -261,6 +264,7 @@ impl Homa {
             src: nic.host(),
             flow: id,
             size: flow.size,
+            tag: flow.tag,
             at: next,
             payload,
             again: false,
@@ -363,6 +367,7 @@ impl Homa {
             let message = Receiving {
                 from,
                 size: data.size,
+                tag: data.tag,
                 until: 0,
                 beyond: BTreeMap::new(),
                 arrived: 0,
@@ -397,7 +402,7 @@ impl Homa {
             };
             self.receiving.remove(&key);
             nic.record(|| done);
-            nic.received(data.src, data.flow);
+            nic.received(Arrival::new(data.src, data.flow, data.tag));
         }
         self.grant(nic);
     }
@@ -462,6 +467,7 @@ impl Transport for Homa {
                 src: key.0,
                 flow: key.1,
                 size: message.size,
+                tag: message.tag,
                 at,
                 payload: (end - at).min(self.config.mss.into()) as u32,
                 again: true,
@@ -543,6 +549,7 @@ mod tests {
             let mut message = Receiving {
                 from: Address::new(SwitchId(0), 0),
                 size,
+                tag: 0,
                 until: 0,
                 beyond: BTreeMap::new(),
                 arrived: 0,

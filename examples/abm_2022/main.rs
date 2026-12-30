@@ -25,7 +25,7 @@ use margay::model::program::{Asic, PacketOf, Program};
 use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Segment, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Address, Alpha, Application, Buffer, Flow, Host, HostId, LeafSpine, Network, Random, Record,
+    Address, Alpha, Application, Arrival, Buffer, Flow, Host, LeafSpine, Network, Random, Record,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -62,7 +62,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
         host.record(|| id);
     }
 }

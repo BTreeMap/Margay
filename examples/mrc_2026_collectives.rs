@@ -14,8 +14,8 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{self, FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
-    Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
-    Queue, Random, Record, Roce, Speed, Transport, Uet,
+    Application, Arrival, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath,
+    Network, Queue, Random, Record, Roce, Speed, Transport, Uet,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -101,7 +101,7 @@ impl Application for Member {
         self.sent += 1;
         self.advance(host);
     }
-    fn received<H: Host<Member>>(&mut self, _: HostId, _: u32, host: &mut H) {
+    fn received<H: Host<Member>>(&mut self, _: Arrival, host: &mut H) {
         self.arrived += 1;
         self.advance(host);
     }

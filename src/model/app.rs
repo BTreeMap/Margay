@@ -7,6 +7,23 @@ use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
 
+/// a flow that has arrived in full, as the application at its receiver hears of it. it may get a
+/// field: make one with `Arrival::new`
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct Arrival {
+    pub src: HostId,
+    /// `Flow::id` and `Flow::tag` at its sender
+    pub id: u32,
+    pub tag: u64,
+}
+
+impl Arrival {
+    pub const fn new(src: HostId, id: u32, tag: u64) -> Arrival {
+        Arrival { src, id, tag }
+    }
+}
+
 pub trait Application: Sized {
     type Timer: Hash + Clone;
     /// what `Network::start` gives it
@@ -18,9 +35,8 @@ pub trait Application: Sized {
     /// the transport is done with `flow`, which this application started: the last byte is
     /// acknowledged, or it has left if the transport has no acknowledgements (Homa, open loop)
     fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
-    /// flow `id` from `src` has arrived in full. nothing tells its sender so but the ACK, one way
-    /// later
-    fn received<H: Host<Self>>(&mut self, _src: HostId, _id: u32, _host: &mut H) {}
+    /// a flow has arrived in full. nothing tells its sender so but the ACK, one way later
+    fn received<H: Host<Self>>(&mut self, _arrival: Arrival, _host: &mut H) {}
 }
 
 /// a host as its application sees it: what the application may do during one call
@@ -171,7 +187,8 @@ impl Application for RingAllReduce {
         self.advance(host);
     }
 
-    fn received<H: Host<RingAllReduce>>(&mut self, src: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<RingAllReduce>>(&mut self, arrival: Arrival, host: &mut H) {
+        let Arrival { src, id, .. } = arrival;
         if src == self.prev {
             self.arrived.insert(id);
             self.advance(host);
@@ -241,7 +258,7 @@ mod tests {
             match what {
                 What::Start => member.input((), &mut desk),
                 What::Compute => member.timer((), &mut desk),
-                What::Arrived(id) => member.received(before, id, &mut desk),
+                What::Arrived(id) => member.received(Arrival::new(before, id, 0), &mut desk),
                 What::Acknowledged(id) => member.sent(flow(id), &mut desk),
             }
             for id in desk.flows {
@@ -329,9 +346,9 @@ mod tests {
             done: None,
         };
         member.input((), &mut desk);
-        member.received(HostId(3), 0, &mut desk);
+        member.received(Arrival::new(HostId(3), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (0, &[0][..]));
-        member.received(HostId(1), 0, &mut desk);
+        member.received(Arrival::new(HostId(1), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (1, &[0, 1][..]));
     }
 }

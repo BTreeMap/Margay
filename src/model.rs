@@ -40,7 +40,7 @@ pub mod uet;
 mod uplinks;
 pub mod workload;
 
-pub use app::{Application, Host, RingAllReduce};
+pub use app::{Application, Arrival, Host, RingAllReduce};
 pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};

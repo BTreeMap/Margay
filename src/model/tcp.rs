@@ -30,6 +30,7 @@ pub use reno::{Increase, Reno};
 pub use repath::Repathing;
 pub use vegas::Vegas;
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, MessageHandler, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
@@ -221,13 +222,12 @@ pub enum Segment {
         flow: u32,
         /// first payload byte carried
         seq: u64,
-        len: u32,
+        len: u16,
+        flags: Flags,
         /// when it left the sender, as the timestamp option carries
         ts: Time,
-        /// it carries the last byte of the flow
-        fin: bool,
-        /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
-        cwr: bool,
+        /// `Flow::tag`
+        tag: u64,
     },
     Ack {
         flow: u32,
@@ -244,6 +244,29 @@ pub enum Segment {
         /// in use at the receiver
         tdn: Tdn,
     },
+}
+
+/// of a data segment, where RFC 9293 has them
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Flags(u8);
+
+impl Flags {
+    const FIN: u8 = 1;
+    const CWR: u8 = 1 << 7;
+
+    pub const fn new(fin: bool, cwr: bool) -> Flags {
+        Flags((fin as u8 * Flags::FIN) | (cwr as u8 * Flags::CWR))
+    }
+
+    /// it carries the last byte of the flow
+    pub const fn fin(self) -> bool {
+        self.0 & Flags::FIN != 0
+    }
+
+    /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
+    pub const fn cwr(self) -> bool {
+        self.0 & Flags::CWR != 0
+    }
 }
 
 /// one of `Config::tdns` networks, from 0 on. a program that sends it to a host says that
@@ -415,6 +438,10 @@ impl<C: CongestionControl> Tcp<C> {
             "a flow must send at once"
         );
         assert!(
+            config.mss <= u16::MAX.into(),
+            "a packet has 65,535 bytes at most"
+        );
+        assert!(
             config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
             "a flow has one TDN, or with Recovery::Rack more"
         );
@@ -568,16 +595,16 @@ impl Receiver {
             flow,
             seq,
             len,
+            flags,
             ts,
-            fin,
-            cwr,
+            ..
         } = packet.header
         else {
             return false;
         };
         let (marked, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
         let is_classic = matches!(config.ecn, EcnMode::Classic(_));
-        self.ece = is_classic && (marked || self.ece && !cwr);
+        self.ece = is_classic && (marked || self.ece && !flags.cwr());
         let ce = marked || self.ece;
         let before = self.rcv_nxt;
         let duplicate = self.has(seq, end);
@@ -600,7 +627,7 @@ impl Receiver {
             return false;
         }
         let known = self.fin == Some(before);
-        if fin {
+        if flags.fin() {
             self.fin = Some(end);
         }
         let in_order = seq == before && self.ooo.is_empty();
@@ -670,7 +697,10 @@ impl Receiver {
 
 impl<C: CongestionControl> Tcp<C> {
     fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
-        let Segment::Data { flow, seq, ts, .. } = packet.header else {
+        let Segment::Data {
+            flow, seq, ts, tag, ..
+        } = packet.header
+        else {
             return;
         };
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
@@ -700,7 +730,7 @@ impl<C: CongestionControl> Tcp<C> {
             self.arrived.insert(key, arrived);
         }
         if complete && let Some(src) = nic.directory().host(packet.src) {
-            nic.received(src, flow);
+            nic.received(Arrival::new(src, flow, tag));
         }
     }
 }

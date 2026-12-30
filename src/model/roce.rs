@@ -12,6 +12,7 @@ pub mod powertcp;
 pub mod swift;
 pub mod timely;
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
@@ -191,7 +192,12 @@ pub struct Header<T> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Kind {
     /// first byte, payload, and the size of the flow
-    Data { at: u64, payload: u32, size: u64 },
+    Data {
+        at: u64,
+        payload: u32,
+        size: u64,
+        tag: u64,
+    },
     /// next byte in order at the receiver, and whether a packet was marked
     Ack { expected: u64, marked: bool },
     /// the same, after a gap, for the packet of byte `arrived`
@@ -311,7 +317,7 @@ impl<C: RateControl> Roce<C> {
         &mut self,
         port: u32,
         packet: Packet<Header<C::Telemetry>>,
-        (at, payload, size): (u64, u32, u64),
+        (at, payload, size, tag): (u64, u32, u64, u64),
         nic: &mut N,
     ) {
         let (from, id) = (packet.header.src, packet.header.flow);
@@ -390,7 +396,7 @@ impl<C: RateControl> Roce<C> {
         if ended {
             self.receiving.remove(&(from, id));
             self.arrived.insert((from, id), size);
-            nic.received(from, id);
+            nic.received(Arrival::new(from, id, tag));
         }
     }
 
@@ -471,13 +477,18 @@ impl<C: RateControl> Sending<C> {
     }
 
     fn send<N: Nic<Roce<C>>>(&mut self, (port, class): (u32, u8), config: &Config, nic: &mut N) {
-        let Flow { id, size, .. } = self.flow;
+        let Flow { id, size, tag, .. } = self.flow;
         let at = self.ready.expect("it may send");
         let payload = (size - at).min(config.mss.into()) as u32;
         let data = Header {
             src: nic.host(),
             flow: id,
-            kind: Kind::Data { at, payload, size },
+            kind: Kind::Data {
+                at,
+                payload,
+                size,
+                tag,
+            },
             left: nic.now(),
             telemetry: self.control.stamp(Progress { at, size }),
         };
@@ -640,7 +651,12 @@ impl<C: RateControl> Transport for Roce<C> {
         nic: &mut N,
     ) {
         match packet.header.kind {
-            Kind::Data { at, payload, size } => self.data(port, packet, (at, payload, size), nic),
+            Kind::Data {
+                at,
+                payload,
+                size,
+                tag,
+            } => self.data(port, packet, (at, payload, size, tag), nic),
             Kind::Ack { expected, marked } => {
                 self.acknowledged(packet.header, (expected, marked, None), nic);
             }

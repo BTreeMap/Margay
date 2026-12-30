@@ -8,8 +8,8 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Application, Asic, Flow, Hop, Host, HostId, LeafSpine, Link, MessageHandler, Network,
-    Nic, OpenLoop, Program, Queue, Record, SwitchId, open_loop,
+    Address, Application, Arrival, Asic, Flow, Hop, Host, HostId, LeafSpine, Link, MessageHandler,
+    Network, Nic, OpenLoop, Program, Queue, Record, SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -119,7 +119,7 @@ impl Program<open_loop::Segment> for Watch {
 impl MessageHandler<Said> for OpenLoop {
     /// tells the application, as of a flow from its own host with this id
     fn message<N: Nic<OpenLoop>>(&mut self, _: u32, said: Said, nic: &mut N) {
-        nic.received(nic.host(), said.0);
+        nic.received(Arrival::new(nic.host(), said.0, 0));
     }
 }
 
@@ -140,8 +140,8 @@ impl Application for Listener {
         match timer {}
     }
 
-    fn received<H: Host<Listener>>(&mut self, src: HostId, id: u32, host: &mut H) {
-        host.record(|| (src, id));
+    fn received<H: Host<Listener>>(&mut self, arrival: Arrival, host: &mut H) {
+        host.record(|| (arrival.src, arrival.id));
     }
 }
 

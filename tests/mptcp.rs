@@ -9,7 +9,7 @@ use margay::model::app::{Application, Host};
 use margay::model::tcp::mptcp::{Config, Record as Told};
 use margay::model::tcp::{self, Algorithm, Recovery};
 use margay::model::{
-    Device, Flow, HostId, HostNode, Link, LossModel, Mptcp, Network, Queue, Record, Speed,
+    Arrival, Device, Flow, HostId, HostNode, Link, LossModel, Mptcp, Network, Queue, Record, Speed,
     WhileDown,
 };
 use std::convert::Infallible;
@@ -41,8 +41,8 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, src: HostId, id: u32, host: &mut H) {
-        host.record(|| (src, id));
+    fn received<H: Host<Receive>>(&mut self, arrival: Arrival, host: &mut H) {
+        host.record(|| (arrival.src, arrival.id));
     }
 }
 

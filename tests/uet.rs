@@ -259,7 +259,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "4fa9cefe155be2d2");
+    assert_eq!(checksum(), "21f22efbdc9e4d90");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO

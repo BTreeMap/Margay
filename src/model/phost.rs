@@ -7,6 +7,7 @@
 //! simplified: an RTS or an ACK that is lost is not sent again. the paper does not say what
 //! happens then, and in its simulator nothing does
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -71,9 +72,10 @@ pub enum Segment {
 #[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub id: u32,
     pub size: u64,
+    pub tag: u64,
     /// when it was started
     pub began: Time,
 }
@@ -224,6 +226,7 @@ impl Phost {
                     src: nic.host(),
                     id: flow.id,
                     size: flow.size,
+                    tag: flow.tag,
                     began,
                 },
                 number,
@@ -361,7 +364,7 @@ impl Phost {
         self.receiving.remove(&key);
         let ack = Segment::Ack { flow: flow.id };
         self.packet(from, self.config.control_size, 0, ack, nic);
-        nic.received(flow.src, flow.id);
+        nic.received(Arrival::new(flow.src, flow.id, flow.tag));
     }
 }
 
@@ -393,6 +396,7 @@ impl Transport for Phost {
             src: nic.host(),
             id: flow.id,
             size: flow.size,
+            tag: flow.tag,
             began,
         });
         self.packet(dst, self.config.control_size, 0, rts, nic);

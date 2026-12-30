@@ -18,7 +18,7 @@ use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{self, Repathing, Segment, Tcp};
-use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
+use margay::model::{Application, Arrival, Flow, Host, Link, Network, Record, Speed, SwitchId};
 use options::Options;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -42,7 +42,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
         host.record(|| id);
     }
 }

@@ -9,6 +9,7 @@
 //! simplified: a receiver confirms that a flow has arrived, which the paper leaves to TCP
 //! above it
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -65,6 +66,8 @@ pub enum Segment {
         round: u32,
         /// when the flow was started
         began: Time,
+        /// `Flow::tag`
+        tag: u64,
     },
     Credit {
         flow: u32,
@@ -155,6 +158,7 @@ enum State {
 #[derive(Clone)]
 struct Receiving {
     size: u64,
+    tag: u64,
     /// all before it have arrived
     until: u64,
     began: Time,
@@ -274,6 +278,7 @@ impl ExpressPass {
             left: sending.flow.size - sending.next,
             round: sending.round,
             began: sending.began,
+            tag: sending.flow.tag,
         };
         nic.timer(self.config.rto, Timer::Asked(id, sending.asked));
         let dst = sending.dst;
@@ -364,7 +369,7 @@ impl ExpressPass {
     fn requested<N: Nic<ExpressPass>>(
         &mut self,
         key: FlowKey,
-        (size, left): (u64, u64),
+        (size, left, tag): (u64, u64, u64),
         (round, began): (u32, Time),
         nic: &mut N,
     ) {
@@ -377,6 +382,7 @@ impl ExpressPass {
             }
             Entry::Vacant(new) => new.insert(Receiving {
                 size,
+                tag,
                 until: 0,
                 began,
                 open: false,
@@ -463,9 +469,10 @@ impl ExpressPass {
                 size: flow.size,
                 fct: nic.now() - flow.began,
             };
+            let tag = flow.tag;
             self.receiving.remove(&key);
             nic.record(|| done);
-            nic.received(src, key.1);
+            nic.received(Arrival::new(src, key.1, tag));
         }
     }
 
@@ -516,7 +523,8 @@ impl Transport for ExpressPass {
                 left,
                 round,
                 began,
-            } => self.requested((from, flow), (size, left), (round, began), nic),
+                tag,
+            } => self.requested((from, flow), (size, left, tag), (round, began), nic),
             Segment::Credit {
                 flow,
                 number,

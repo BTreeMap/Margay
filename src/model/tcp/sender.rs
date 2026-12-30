@@ -6,8 +6,8 @@ use super::congestion::{
 };
 use super::repath::Entropy;
 use super::{
-    Cause, Config, EcnMode, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule, Segment, Tcp,
-    Tdn, Timer,
+    Cause, Config, EcnMode, Flags, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule,
+    Segment, Tcp, Tdn, Timer,
 };
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
@@ -324,10 +324,10 @@ impl<C: CongestionControl> Sender<C> {
         let data = Segment::Data {
             flow: self.flow.id,
             seq,
-            len,
+            len: len as u16,
+            flags: Flags::new(seq + u64::from(len) == self.flow.size, self.cwr && is_new),
             ts: nic.now(),
-            fin: seq + u64::from(len) == self.flow.size,
-            cwr: self.cwr && is_new,
+            tag: self.flow.tag,
         };
         Packet {
             entropy: self.entropy.value,
@@ -1062,8 +1062,8 @@ impl<C: CongestionControl> Sender<C> {
                     seq: self.snd_una,
                     len: 0,
                     ts: now,
-                    fin: false,
-                    cwr: false,
+                    flags: Flags::default(),
+                    tag: self.flow.tag,
                 };
                 let packet = Packet {
                     bytes: config.header + 1,

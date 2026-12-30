@@ -4,6 +4,7 @@
 //! a time in turn. each packet takes the next path of a permutation.
 //! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet, Trim};
@@ -36,6 +37,8 @@ pub enum Segment {
         seq: u32,
         /// no packet follows it
         last: bool,
+        /// `Flow::tag`
+        tag: u64,
     },
     Ack {
         flow: u32,
@@ -256,6 +259,7 @@ impl Sender {
             flow,
             seq,
             last: seq + 1 == self.packets,
+            tag: self.flow.tag,
         };
         let bytes = config.mss + config.header;
         let packet = Packet {
@@ -300,7 +304,12 @@ impl Transport for Ndp {
 
     fn receive<N: Nic<Ndp>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
         match packet.header {
-            Segment::Data { flow, seq, last } => {
+            Segment::Data {
+                flow,
+                seq,
+                last,
+                tag,
+            } => {
                 let key = (packet.src, flow);
                 let random = &mut self.random;
                 let receiver = self.receivers.entry(key).or_insert_with(|| Receiver {
@@ -355,7 +364,7 @@ impl Transport for Ndp {
                     self.receivers.remove(&key);
                     self.pacer.waiting.remove(&key);
                     if let Some(src) = nic.directory().host(packet.src) {
-                        nic.received(src, flow);
+                        nic.received(Arrival::new(src, flow, tag));
                     }
                 }
             }

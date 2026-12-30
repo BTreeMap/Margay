@@ -622,7 +622,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "2a378ab747e14eef");
+    assert_eq!(checksum(5).to_string(), "6a2bbaba170f53ec");
 }
 
 #[test]

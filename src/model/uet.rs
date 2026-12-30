@@ -17,6 +17,7 @@ mod spray;
 
 pub use spray::Spraying;
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
@@ -118,6 +119,8 @@ pub struct Request {
     pub ar: bool,
     /// sent before
     pub retx: bool,
+    /// `Flow::tag`
+    pub tag: u64,
 }
 
 /// the packet that caused an answer
@@ -521,6 +524,7 @@ impl Sender {
             credit_target,
             ar: retx || last || ask,
             retx,
+            tag: sending.flow.tag,
         };
         let packet = Packet {
             entropy,
@@ -923,7 +927,7 @@ impl Uet {
             self.reply(back, request.entropy, Pds::Ack(ack), nic);
         }
         if complete {
-            nic.received(request.src, request.flow);
+            nic.received(Arrival::new(request.src, request.flow, request.tag));
         }
     }
 

@@ -1,6 +1,7 @@
 //! two transports at every host, such as TCP beside RoCEv2: each flow goes by one of them. a
 //! port has the packets of both in its queues, and the scheduler of its classes shares it
 
+use super::app::Arrival;
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -319,7 +320,7 @@ impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for Below<'_, T, W, N> {
         self.nic.sent(flow);
     }
 
-    fn received(&mut self, src: HostId, id: u32) {
-        self.nic.received(src, id);
+    fn received(&mut self, arrival: Arrival) {
+        self.nic.received(arrival);
     }
 }

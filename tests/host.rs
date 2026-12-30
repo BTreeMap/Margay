@@ -11,9 +11,9 @@ use margay::model::presets::{
 use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
-    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, Record, RingAllReduce, Roce,
-    Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
+    Application, Arrival, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel,
+    Ndp, Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, Record, RingAllReduce,
+    Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -335,8 +335,8 @@ impl Application for Listener {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener>>(&mut self, src: HostId, id: u32, host: &mut H) {
-        host.record(|| Heard::Received(src, id));
+    fn received<H: Host<Listener>>(&mut self, arrival: Arrival, host: &mut H) {
+        host.record(|| Heard::Received(arrival.src, arrival.id));
     }
 }
 

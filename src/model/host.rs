@@ -1,6 +1,6 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Host};
+use super::app::{Application, Arrival, Host};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
 use super::directory::{Directory, HostId};
@@ -27,6 +27,8 @@ pub struct Flow {
     /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
     /// transport's own
     pub class: Option<u8>,
+    /// what it means to the applications, which get it with the flow
+    pub tag: u64,
 }
 
 impl Flow {
@@ -36,6 +38,7 @@ impl Flow {
             id,
             size,
             class: None,
+            tag: 0,
         }
     }
 
@@ -127,8 +130,8 @@ pub trait Nic<T: Transport> {
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
     fn sent(&mut self, flow: Flow);
-    /// tells the application that flow `id` from `src` has arrived in full
-    fn received(&mut self, src: HostId, id: u32);
+    /// tells the application that a flow has arrived in full
+    fn received(&mut self, arrival: Arrival);
 }
 
 /// `T` and `A`: of the transport and of the application
@@ -258,7 +261,7 @@ impl std::ops::IndexMut<u32> for Ports {
 #[derive(Clone, Copy)]
 enum Notice {
     Sent(Flow),
-    Received(HostId, u32),
+    Received(Arrival),
 }
 
 type OutOf<'a, T, A, S> =
@@ -442,7 +445,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
                     calls.flows.sent += 1;
                     app.sent(flow, &mut calls);
                 }
-                Notice::Received(src, id) => app.received(src, id, &mut calls),
+                Notice::Received(arrival) => app.received(arrival, &mut calls),
             }
         }
         self.0.link.notices.clear();
@@ -757,8 +760,8 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
         self.link.notices.push(Notice::Sent(flow));
     }
 
-    fn received(&mut self, src: HostId, id: u32) {
-        self.link.notices.push(Notice::Received(src, id));
+    fn received(&mut self, arrival: Arrival) {
+        self.link.notices.push(Notice::Received(arrival));
     }
 }
 

@@ -7,6 +7,7 @@
 //! simplified: the arbiter takes no time, and it does not choose paths, so switches spray
 //! packets. a request or an allocation that is lost is not sent again
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -51,8 +52,9 @@ pub enum Segment {
     Data {
         src: HostId,
         flow: u32,
-        /// packets of the flow
+        /// packets of the flow, and `Flow::tag`
         packets: u32,
+        tag: u64,
         packet: u32,
     },
     Ack {
@@ -244,6 +246,7 @@ impl Fastpass {
             src: nic.host(),
             flow: id,
             packets: state.packets,
+            tag: state.flow.tag,
             packet,
         };
         let dst = state.dst;
@@ -327,6 +330,7 @@ impl Transport for Fastpass {
                     src,
                     flow,
                     packets,
+                    tag,
                     packet: number,
                 },
                 Role::Endpoint { receiving, .. },
@@ -335,7 +339,7 @@ impl Transport for Fastpass {
                 if state.arrived.insert(number) {
                     state.count += 1;
                     if state.count == packets {
-                        nic.received(src, flow);
+                        nic.received(Arrival::new(src, flow, tag));
                     }
                 }
                 let ack = Segment::Ack {

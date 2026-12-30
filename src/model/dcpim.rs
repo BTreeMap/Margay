@@ -9,6 +9,7 @@
 //! simplified: an RTS or an ACK that is lost is not sent again. in the simulator of the authors
 //! nothing does
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -86,9 +87,10 @@ pub enum Segment {
 #[non_exhaustive]
 pub struct Announced {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub id: u32,
     pub size: u64,
+    pub tag: u64,
     /// when it was started
     pub began: Time,
 }
@@ -293,6 +295,7 @@ impl Dcpim {
                 src: nic.host(),
                 id,
                 size: flow.size,
+                tag: flow.tag,
                 began,
             };
             let data = Segment::Data {
@@ -580,7 +583,7 @@ impl Dcpim {
                 }
                 self.receiving.remove(&key);
                 self.control(from, Segment::Ack { flow: flow.id }, nic);
-                return nic.received(flow.src, flow.id);
+                return nic.received(Arrival::new(flow.src, flow.id, flow.tag));
             }
             self.waiting.insert(order(left - 1));
         }
@@ -614,6 +617,7 @@ impl Transport for Dcpim {
             src: nic.host(),
             id: flow.id,
             size: flow.size,
+            tag: flow.tag,
             began,
         });
         self.control(dst, rts, nic);

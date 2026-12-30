@@ -545,7 +545,7 @@ impl Program<Segment> for Meddler {
             return;
         };
         let (seen, drops) = match *header {
-            Segment::Data { seq, cwr, .. } => {
+            Segment::Data { seq, flags, .. } => {
                 let number = seq / 1_460;
                 let first = number >= self.next;
                 self.next = self.next.max(number + 1);
@@ -553,7 +553,7 @@ impl Program<Segment> for Meddler {
                     packet.ecn = Ecn::Ce;
                 }
                 let drops = first && self.drops.contains(&number);
-                (Wire::Segment(number, ecn, cwr), drops)
+                (Wire::Segment(number, ecn, flags.cwr()), drops)
             }
             Segment::Ack { ack, ece, .. } => {
                 let drops = ece && self.deaf > 0;
@@ -937,9 +937,9 @@ fn a_run_repeats_on_every_executor() {
     let (dropped, marks, checksum) = run(Reduction::Immediate);
     assert!(dropped > 0 && marks > 0, "{dropped} {marks}");
     assert_eq!(run(Reduction::Immediate).2, checksum);
-    assert_eq!(checksum, "3c1a19a9ed90f257");
-    assert_eq!(run(Reduction::Cwr).2, "f20e3d7e6fc21010");
-    assert_eq!(run(Reduction::Prr).2, "13f5998ce69d04df");
+    assert_eq!(checksum, "70379d44ff672160");
+    assert_eq!(run(Reduction::Cwr).2, "12fc0099f559f74a");
+    assert_eq!(run(Reduction::Prr).2, "0b400ee571aaa8b0");
 }
 
 /// RFC 3168 has one reduction a window, for a loss or for marks. three flows through a queue of

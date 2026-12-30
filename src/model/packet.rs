@@ -483,6 +483,34 @@ mod tests {
         }
     }
 
+    /// a store has places of 32 bytes for headers, 2 to a line of the cache
+    #[test]
+    fn headers_take_as_few_places_as_they_can() {
+        use crate::model::tcp::Algorithm;
+        use crate::model::*;
+        use std::convert::Infallible;
+        fn places<T: Transport>() -> usize {
+            size_of::<Option<Headers<T::Header, (), Infallible>>>().div_ceil(32)
+        }
+        assert_eq!(
+            [places::<OpenLoop>(), places::<Ndp>(), places::<Tcp>()],
+            [1; 3]
+        );
+        let two = [
+            places::<Uet>(),
+            places::<Roce<roce::dcqcn::Dcqcn>>(),
+            places::<Mptcp<Algorithm>>(),
+            places::<Homa>(),
+            places::<Phost>(),
+            places::<Dcpim>(),
+            places::<ExpressPass>(),
+            places::<Fastpass>(),
+            places::<RotorLb>(),
+            places::<Negotiator>(),
+        ];
+        assert_eq!(two, [2; 10]);
+    }
+
     #[test]
     fn what_has_no_room_is_refused() {
         let has_room = |class, ttl| State::new(class, Ecn::Ce, Trim::TrimmedLastHop, ttl).is_some();

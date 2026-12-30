@@ -7,8 +7,9 @@
 
 use super::congestion::{Algorithm, CongestionControl, Subflow};
 use super::sender::Sender;
-use super::{Rank, Receiver, Tcp, Tdn};
+use super::{Flags, Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
+use crate::model::app::Arrival;
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, Transport};
 use crate::model::packet::{Address, Ecn, Packet};
@@ -170,19 +171,23 @@ impl<N> Below<'_, N> {
                 entropy,
                 size,
             } => {
-                let super::Segment::Data { seq, len, fin, .. } = &mut tcp else {
+                let super::Segment::Data {
+                    seq, len, flags, ..
+                } = &mut tcp
+                else {
                     unreachable!("a sender sends data")
                 };
                 // a subflow goes on as long as its flow does
-                *fin = false;
-                let piece = pieces[(*seq / u64::from(*len) - first) as usize];
+                *flags = Flags::new(false, flags.cwr());
+                let len = u32::from(*len);
+                let piece = pieces[(*seq / u64::from(len) - first) as usize];
                 let dss = Dss::Data {
                     seq: piece.seq,
                     len: piece.len,
                     fin: piece.seq + u64::from(piece.len) == *size,
                 };
                 return Packet {
-                    bytes: packet.bytes - *len + piece.len,
+                    bytes: packet.bytes - len + piece.len,
                     entropy: *entropy,
                     ..packet.with(self.segment(tcp, dss))
                 };
@@ -249,7 +254,7 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
         self.nic.record(|| Record::Subflow(subflow, record()));
     }
     fn sent(&mut self, _: Flow) {}
-    fn received(&mut self, _: HostId, _: u32) {}
+    fn received(&mut self, _: Arrival) {}
 }
 
 impl<C: CongestionControl> Lane<C> {
@@ -390,7 +395,8 @@ impl<C: CongestionControl> Mptcp<C> {
 
     fn on_data<N: Nic<Mptcp<C>>>(&mut self, port: u32, packet: Packet<Segment>, nic: &mut N) {
         let Segment { subflow, tcp, dss } = packet.header;
-        let (Dss::Data { seq, len, fin }, super::Segment::Data { flow, .. }) = (dss, tcp) else {
+        let (Dss::Data { seq, len, fin }, super::Segment::Data { flow, tag, .. }) = (dss, tcp)
+        else {
             return;
         };
         let Some(src) = nic.directory().host(packet.src) else {
@@ -441,7 +447,7 @@ impl<C: CongestionControl> Mptcp<C> {
             }
             self.incoming.remove(&key);
             self.arrived.insert(key, received);
-            nic.received(src, flow);
+            nic.received(Arrival::new(src, flow, tag));
         }
     }
 

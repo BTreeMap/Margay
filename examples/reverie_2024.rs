@@ -31,7 +31,7 @@ use margay::model::roce::{self, dcqcn::Dcqcn};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Application, Both, Either, Flow, Host, HostId, Multipath, Network, Random, Record, Roce,
+    Application, Arrival, Both, Either, Flow, Host, Multipath, Network, Random, Record, Roce,
     Transport,
 };
 use options::Options;
@@ -72,7 +72,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
         host.record(|| id);
     }
 }

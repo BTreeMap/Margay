@@ -10,6 +10,7 @@
 //! simplified: a ToR with nothing to say leaves its slot empty, where the paper has a dummy by
 //! which the far end notices a failed link. nothing is sent again
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::network::{Network, NetworkError};
@@ -117,9 +118,10 @@ pub struct Header {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Piece {
-    /// `Flow::id`, its bytes and `Transport::start` of it
+    /// `Flow::id`, its bytes, `Flow::tag` and `Transport::start` of it
     flow: u32,
     size: u64,
+    tag: u64,
     began: Time,
     payload: u32,
 }
@@ -187,6 +189,7 @@ impl Backlog {
         let piece = Piece {
             flow: flow.id,
             size: flow.size,
+            tag: flow.tag,
             began,
             payload: 0,
         };
@@ -519,7 +522,7 @@ impl Transport for Negotiator {
             size: piece.size,
             fct,
         });
-        nic.received(src, piece.flow);
+        nic.received(Arrival::new(src, piece.flow, piece.tag));
     }
 
     fn timer<N: Nic<Negotiator>>(&mut self, _: Timer, nic: &mut N) {

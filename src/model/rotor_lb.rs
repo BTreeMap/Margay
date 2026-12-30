@@ -9,6 +9,7 @@
 //! simplified: hosts have the clock of the rotor switches and know their schedule. nothing is
 //! sent again, as the switches of a rack hold every packet of a slot
 
+use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::ocs::CircuitSchedule;
@@ -65,10 +66,12 @@ pub enum Segment {
 pub struct Piece {
     pub from: HostId,
     pub to: HostId,
-    /// `Flow::id`, how many packets and how many bytes it has, and `Transport::start` of it
+    /// `Flow::id`, how many packets and how many bytes it has, `Flow::tag`, and
+    /// `Transport::start` of it
     pub flow: u32,
     pub packets: u32,
     pub size: u64,
+    pub tag: u64,
     pub began: Time,
     /// bytes that this packet carries
     pub payload: u32,
@@ -148,6 +151,7 @@ impl Backlog {
             flow: flow.id,
             packets: flow.packets(mss),
             size: flow.size,
+            tag: flow.tag,
             began,
             payload: left.min(mss.into()) as u32,
         };
@@ -645,6 +649,7 @@ impl RotorLb {
             flow,
             packets,
             size,
+            tag,
             began,
             ..
         } = piece;
@@ -663,7 +668,7 @@ impl RotorLb {
                 fct: nic.now() - began,
             };
             nic.record(|| done);
-            nic.received(from, flow);
+            nic.received(Arrival::new(from, flow, tag));
         }
     }
 }

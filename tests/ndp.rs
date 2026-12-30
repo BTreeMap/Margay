@@ -177,7 +177,7 @@ fn a_run_repeats_and_its_seed_counts() {
     let checksum = |seed| run(seed, 4, 8, &flows).checksum;
     assert_eq!(checksum(1), checksum(1));
     assert_ne!(checksum(1), checksum(2));
-    assert_eq!(checksum(1), "c212644cd401a0ec");
+    assert_eq!(checksum(1), "8d17897e7ed052e0");
 }
 
 /// the size of the comparison with htsim in reproductions/ndp-2017: 432 hosts
