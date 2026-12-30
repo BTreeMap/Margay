@@ -35,20 +35,20 @@ const QUEUES: [Queue; 2] = [Queue {
     round_robin: Some(RoundRobin::Packet),
     ..Queue::new(u64::MAX)
 }; 2];
-pub const RTT: Duration = Duration::from_us(80);
+pub const BASE_RTT: Duration = Duration::from_us(80);
 /// of a switch
-pub const BUFFER: u64 = 3_932_160;
+pub const BUFFER_SIZE: u64 = 3_932_160;
 
 /// for TCP with ACKs in class 0 and data in class 1
 pub fn abm() -> Config<Segment> {
     Config {
         alphas: Arc::new([Alpha(1, 2); 2]),
-        unscheduled: |segment| match segment {
+        is_unscheduled: |segment| match segment {
             Segment::Data { seq, .. } => *seq < 100_000,
             Segment::Ack { .. } => true,
         },
         unscheduled_alpha: Alpha(64, 1),
-        interval: RTT,
+        interval: BASE_RTT,
         congested: |queued, threshold| 1_024 * u64::from(queued * 10 >= threshold * 9),
     }
 }

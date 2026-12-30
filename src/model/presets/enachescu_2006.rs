@@ -13,12 +13,12 @@ pub const SOURCE: Source = Source {
 };
 
 /// bytes of a packet
-pub const PACKET: u64 = 1_000;
+pub const PACKET_SIZE: u64 = 1_000;
 /// average
-pub const RTT: Duration = Duration::from_ms(100);
+pub const BASE_RTT: Duration = Duration::from_ms(100);
 
 /// Reno that has at most 32 packets in flight
-pub const RENO: Config = Config {
+pub const TCP: Config = Config {
     mss: 960,
     header: 40,
     receive_window: Some(32),
@@ -26,10 +26,10 @@ pub const RENO: Config = Config {
 };
 
 /// the same, a window evenly over an RTT
-pub const PACED: Config = Config {
+pub const TCP_PACED: Config = Config {
     pacing: Some(Pacing {
         slow_start: 100,
         avoidance: 100,
     }),
-    ..RENO
+    ..TCP
 };

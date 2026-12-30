@@ -22,10 +22,10 @@ pub const fn phost(port: Speed) -> Config {
     Config {
         mss: MSS as u32,
         header: HEADER,
-        control: HEADER,
+        control_size: HEADER,
         slot,
         expiry: Duration::from_ps(slot.as_ps() * 3 / 2),
-        free: BDP,
+        free_tokens: BDP,
         window: BDP,
         pause: slot.times(25),
         resend: slot.times(9),

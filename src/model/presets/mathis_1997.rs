@@ -12,10 +12,10 @@ pub const SOURCE: Source = Source {
 };
 
 /// payloads of a segment in the paper's simulations
-pub const SEGMENTS: [u32; 3] = [536, 1_460, 4_312];
+pub const MSS: [u32; 3] = [536, 1_460, 4_312];
 
 /// from sender to receiver: the least and the most in the paper's simulations
-pub const ONE_WAY: (Duration, Duration) = (Duration::from_ms(3), Duration::from_ms(300));
+pub const DELAYS: (Duration, Duration) = (Duration::from_ms(3), Duration::from_ms(300));
 
 /// the paper's C for a loss every so many packets: every packet acknowledged, every second
 pub const PERIODIC: (f64, f64) = (1.22, 0.87);

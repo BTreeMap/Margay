@@ -11,7 +11,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1;
-use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
+use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER, MSS};
 use margay::model::{FatTree, Flow, Link, Marking, Network, Queue, Random, Speed, Trimming, Uet};
 use options::numbers;
 use std::error::Error;
@@ -28,9 +28,9 @@ fn arrivals(
     window: u64,
     windows: usize,
 ) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
-    let link = Link::new(SPEED, HOP);
+    let link = Link::new(SPEED, DELAY);
     // a packet and its ACK over the six links of the longest path
-    let base_rtt = (HOP * 2 + SPEED.time(PACKET) + SPEED.time(HEADER.into())) * 6;
+    let base_rtt = (DELAY * 2 + SPEED.time(PACKET) + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
     let trimming = Trimming {
         bytes: HEADER,

@@ -26,7 +26,7 @@ const fn config(channels: u32, packets: u32) -> Config {
         qmin: 3 * PACKET,
         qmax: 6 * PACKET,
         priority_class: 1,
-        update: 30,
+        update_size: 30,
     }
 }
 

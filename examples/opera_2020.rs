@@ -33,7 +33,7 @@ type Fail = Box<dyn Error>;
 const LINK: Link = Link::new(preset::SPEED, Duration::from_ps(1));
 /// a circuit switch is halfway between two racks
 const FIBER: Link = Link {
-    delay: Duration::from_ps(preset::HOP.as_ps() / 2),
+    delay: Duration::from_ps(preset::DELAY.as_ps() / 2),
     ..LINK
 };
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];

@@ -9,7 +9,7 @@
 //! is 100 flows, a buffer of 64 packets, round trips from 80 to 120 ms and seed 1
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET, TABLE};
+use margay::model::presets::appenzeller_2004::{MIN_RTO, PACKET_SIZE, SPEED, TABLE};
 use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
@@ -33,14 +33,14 @@ fn run(
 ) -> Result<(f64, u64), Box<dyn Error>> {
     let link = |byte, delay| Link::new(Speed::per_byte(byte), delay);
     // `buffer` packets wait, and one more is on the wire
-    let queue = [Queue::new((buffer + 1) * PACKET)];
+    let queue = [Queue::new((buffer + 1) * PACKET_SIZE)];
     let config = Config::new(MIN_RTO);
     let mut network = Network::new(seed);
     let (near, far) = (
         network.switch(Duration::ZERO),
         network.switch(Duration::ZERO),
     );
-    network.link(near, far, link(BYTE, SHORT), &queue)?;
+    network.link(near, far, Link::new(SPEED, SHORT), &queue)?;
     let receiver = network.host(
         far,
         link(FAST, SHORT),
@@ -72,9 +72,9 @@ fn run(
         Ok(run.node(nodes.switches[0]).port(0).counters())
     };
     let (before, after) = (counters(FROM)?, counters(TO)?);
-    let carried = (after.bytes - before.bytes) as f64 * BYTE.as_ps() as f64;
+    let busy = SPEED.time(after.bytes - before.bytes);
     Ok((
-        carried / (TO - FROM).as_ps() as f64,
+        busy.as_ps() as f64 / (TO - FROM).as_ps() as f64,
         after.dropped - before.dropped,
     ))
 }

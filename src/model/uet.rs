@@ -902,7 +902,7 @@ impl Uet {
         let first = receiver.rcvd_bytes == 0;
         let psn = receiver.psn(request.psn);
         let duplicate = receiver.arrived.has(psn);
-        if packet.trim.trimmed() && !duplicate {
+        if packet.trim.is_trimmed() && !duplicate {
             let last_hop = packet.trim == Trim::TrimmedLastHop;
             let nack = Nack {
                 src,
@@ -1044,7 +1044,7 @@ impl Uet {
     ) -> Option<u32> {
         let config = self.config.rccc.as_ref()?;
         let known = self.pacer.want(src, target, back, config);
-        if trim.trimmed() {
+        if trim.is_trimmed() {
             self.pacer.trimmed(src, config);
         }
         if !self.pacing {

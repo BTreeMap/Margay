@@ -8,7 +8,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::uet_htsim_65ea315::{self, HEADER, HOP, MSS};
+use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER, MSS};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
@@ -28,8 +28,8 @@ const FAST: Speed = Speed::per_byte(Duration::from_ps(1));
 /// ps to complete each flow, and the packet-hops of the run
 fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64), Box<dyn Error>> {
     let link = |speed, delay| Link::new(speed, delay);
-    let hop = HOP + SPEED.time(PACKET);
-    let base_rtt = (hop + HOP + SPEED.time(HEADER.into())) * 6;
+    let hop = DELAY + SPEED.time(PACKET);
+    let base_rtt = (hop + DELAY + SPEED.time(HEADER.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
     let trimming = Trimming {
         bytes: HEADER,
@@ -47,7 +47,7 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
     let host = |number| (Uet::new(config, Random::new(1, number, 0)), ());
     let mut network = Network::new(1);
-    let slow = link(SPEED, HOP);
+    let slow = link(SPEED, DELAY);
     if core {
         let tree = FatTree {
             k: K,

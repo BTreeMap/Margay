@@ -21,11 +21,11 @@ pub const STAR_RTT: Duration = Duration::from_us(5);
 pub const DUMBBELL_RTT: Duration = Duration::from_us(8);
 
 /// bytes of a full packet
-pub const PACKET: u32 = 1_500;
+pub const PACKET_SIZE: u32 = 1_500;
 /// Ethernet, IPv4, UDP and Bolt
 pub const HEADER: u32 = 18 + 20 + 8 + 9;
 /// an ACK or a notification: the shortest frame of Ethernet
-pub const ACK: u32 = 64;
+pub const ACK_SIZE: u32 = 64;
 
 /// at a host whose link has `speed`, with packets of `packet` bytes. a flow begins with a BDP
 pub fn bolt(speed: Speed, base_rtt: Duration, packet: u32) -> roce::bolt::Config {
@@ -44,7 +44,7 @@ pub const fn switch(packet: u32) -> program::bolt::Config {
     program::bolt::Config {
         threshold: packet as u64,
         mtu: packet,
-        notification: (ACK, 0),
+        notification: (ACK_SIZE, 0),
         proactive_ramp_up: true,
         supply_matching: true,
     }

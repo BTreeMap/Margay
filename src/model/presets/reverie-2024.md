@@ -13,7 +13,7 @@ Addanki, Bai, Schmid and Apostolaki, "Reverie: Low Pass Filter-Based Switch Buff
 | `reverie.lossless` | class 3, and class 2, which has no traffic | The program sets headroom aside for a second class as well, that of control packets, whose bytes it does not count |
 | `reverie.alpha` | 1 | Section 4.1, and `alphas` |
 | `gamma` and `congested` | 0.999 and 20,480 bytes | Section 4.1, and `congestionIndicator` in `switch-mmu.cc` |
-| `unscheduled` and `reverie.unscheduled_alpha` | the first 100 packets of a TCP flow, and 1,024 | `RTTBytes` in the program, and `SetABMalphaHigh`. The paper does not mention it, and `reverie` leaves it out |
+| `is_unscheduled` and `reverie.unscheduled_alpha` | the first 100 packets of a TCP flow, and 1,024 | `RTTBytes` in the program, and `SetABMalphaHigh`. The paper does not mention it, and `reverie` leaves it out |
 | `reverie.resume` and `.xon` | 2,496 and 1,248 bytes | `xon_offset` and `xon` there |
 | `sonic` | lossy queues share 80% of the pool | Section 4.1, and `egresslossyFrac` in the script |
 | `ROCE`, `DCQCN` | those of `ns3-datacenter-4dd55d8`, without a window | `rdmaWindowCheck`, which is off |

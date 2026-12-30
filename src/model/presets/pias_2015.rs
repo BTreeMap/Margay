@@ -15,16 +15,16 @@ pub const SOURCE: Source = Source {
 
 /// what a host adds each time a packet enters or leaves it. the rest of the network is that of
 /// `pfabric-2013`
-pub const HOST: Duration = Duration::from_us(20);
+pub const HOST_DELAY: Duration = Duration::from_us(20);
 
 /// DCTCP as the paper compares with it
-pub const DCTCP: Config = Config {
+pub const TCP_DCTCP: Config = Config {
     initial_window: 70,
     persistent_connections: Some(IdleRestart::Ns2),
     receive_window: Some(239),
     min_rto: Duration::from_ms(2),
     max_rto: Duration::from_ms(2),
-    ..pfabric_2013::DCTCP
+    ..pfabric_2013::TCP_DCTCP
 };
 
 /// of each class, under DCTCP and PIAS
@@ -40,15 +40,15 @@ pub const QUEUE: Queue = Queue {
 };
 
 /// `Config::demotion` for eight classes at 50%, 60%, 70%, 80% and 90% load, with the flows of
-/// `pfabric_2013::WEB_SEARCH` and of `DATA_MINING`
-pub const WEB_SEARCH: [[u64; 7]; 5] = after([
+/// `pfabric_2013::WEB_SEARCH` and of `DATA_MINING` there
+pub const WEB_SEARCH_THRESHOLDS: [[u64; 7]; 5] = after([
     [1_059, 1_412, 1_643, 1_869, 2_008, 2_115, 2_184],
     [956, 1_381, 1_718, 2_028, 2_297, 2_551, 2_660],
     [999, 1_305, 1_564, 1_763, 1_956, 2_149, 2_309],
     [909, 1_329, 1_648, 1_960, 2_143, 2_337, 2_484],
     [759, 1_132, 1_456, 1_737, 2_010, 2_199, 2_325],
 ]);
-pub const DATA_MINING: [[u64; 7]; 5] = after([
+pub const DATA_MINING_THRESHOLDS: [[u64; 7]; 5] = after([
     [805, 1_106, 1_401, 10_693, 11_970, 21_162, 22_272],
     [840, 1_232, 1_617, 11_950, 12_238, 21_494, 25_720],
     [907, 1_301, 1_619, 12_166, 12_915, 21_313, 26_374],

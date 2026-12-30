@@ -7,7 +7,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::low_2000::{BOTTLENECK, DELAYS, HOST, TCP, VEGAS};
+use margay::model::presets::low_2000::{BASE_RTTS, BOTTLENECK_SPEED, HOST_SPEED, TCP, VEGAS};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Flow, HostId, Link, Network, Queue, Speed};
 use options::numbers;
@@ -28,16 +28,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let queue = [Queue::new(1 << 40)];
     let mut network = Network::new(1);
     let routers = [(); 2].map(|()| network.switch(Duration::ZERO));
-    network.link(routers[0], routers[1], link(BOTTLENECK, BETWEEN), &queue)?;
+    network.link(
+        routers[0],
+        routers[1],
+        link(BOTTLENECK_SPEED, BETWEEN),
+        &queue,
+    )?;
     for router in routers {
-        for delay in DELAYS {
+        for delay in BASE_RTTS {
             let own = (delay - BETWEEN * 2).as_ps() / 4;
-            let link = link(HOST, Duration::from_ps(own));
+            let link = link(HOST_SPEED, Duration::from_ps(own));
             let tcp = Tcp::new(TCP, VEGAS);
             network.host(router, link, (&queue, &queue), tcp, ())?;
         }
     }
-    let flows = DELAYS.len() as u32;
+    let flows = BASE_RTTS.len() as u32;
     for host in 0..flows {
         let flow = Flow::new(HostId(flows + host), 0, 1 << 40);
         network.start(Time::ZERO, HostId(host), flow)?;
@@ -45,12 +50,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, 1);
     let (from, until) = (WARM_UP * SAMPLES, seconds.max(WARM_UP + 1) * SAMPLES);
-    let (mut queued, mut windows) = (0, [0; DELAYS.len()]);
-    let mut began = [0; DELAYS.len()];
+    let (mut queued, mut windows) = (0, [0; BASE_RTTS.len()]);
+    let mut began = [0; BASE_RTTS.len()];
     let mut done = began;
     for sample in from..=until {
         run.run(Time::ZERO + Duration::from_ms(sample), &mut ())?;
-        for (flow, host) in nodes.hosts[..DELAYS.len()].iter().enumerate() {
+        for (flow, host) in nodes.hosts[..BASE_RTTS.len()].iter().enumerate() {
             let tcp = run.node(*host).host().ok_or("a host")?.transport();
             done[flow] = tcp.snd_una(0).ok_or("a flow")?;
             windows[flow] += tcp.cwnd(0).ok_or("a flow")?;
@@ -63,7 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         queued += port.queue_length();
     }
     let samples = (until - from + 1) as f64;
-    for (flow, host) in nodes.hosts[..DELAYS.len()].iter().enumerate() {
+    for (flow, host) in nodes.hosts[..BASE_RTTS.len()].iter().enumerate() {
         let tcp = run.node(*host).host().ok_or("a host")?.transport();
         let Some(Algorithm::Vegas(vegas)) = tcp.congestion(0) else {
             return Err("not Vegas".into());

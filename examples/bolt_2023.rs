@@ -19,7 +19,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bolt_2023::{
-    ACK, DUMBBELL_RTT, HEADER, PACKET, SPEED, STAR_RTT, bolt, switch,
+    ACK_SIZE, DUMBBELL_RTT, HEADER, PACKET_SIZE, SPEED, STAR_RTT, bolt, switch,
 };
 use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019};
 use margay::model::program::{self, Program, telemetry::Telemetry};
@@ -65,7 +65,7 @@ impl Scenario {
     /// the delay of each link on the way. a full packet and its ACK take the base RTT
     fn delays(&self) -> Vec<Duration> {
         let there = |links: u64| {
-            let bytes = links * u64::from(self.packet + ACK);
+            let bytes = links * u64::from(self.packet + ACK_SIZE);
             (self.base_rtt.as_ps() - SPEED.time(bytes).as_ps()) / 2
         };
         match self.host_delay {
@@ -93,7 +93,7 @@ impl Scenario {
         let config = Config {
             mss: self.packet - HEADER,
             header: HEADER,
-            ack_size: ACK,
+            ack_size: ACK_SIZE,
             class: 1,
             classes: 1,
             ack_class: 0,
@@ -150,7 +150,7 @@ impl Scenario {
             done: done.collect(),
             answer: delays[1]
                 + Scenario::time(self.packet, &delays[2..])
-                + Scenario::time(ACK, &delays),
+                + Scenario::time(ACK_SIZE, &delays),
         })
     }
 
@@ -205,7 +205,7 @@ fn percentile(of: &mut [f64], percent: usize) -> f64 {
 fn incast(options: &Options) -> Result<(), Fail> {
     let (senders, size) = (50, 500_000);
     let scenario = Scenario {
-        packet: options.number("packet", PACKET.into())? as u32,
+        packet: options.number("packet", PACKET_SIZE.into())? as u32,
         base_rtt: STAR_RTT,
         senders,
         host_delay: None,
@@ -247,7 +247,7 @@ fn completions(options: &Options) -> Result<(), Fail> {
                 )
             };
             let scenario = Scenario {
-                packet: options.number("packet", PACKET.into())? as u32,
+                packet: options.number("packet", PACKET_SIZE.into())? as u32,
                 base_rtt: STAR_RTT,
                 senders: 5,
                 host_delay: None,
@@ -278,7 +278,7 @@ fn pair(event: &str, late: Duration, options: &Options) -> Result<(Seen, Time), 
     let endless = 1 << 40;
     let host_delay = Duration::from_ns(options.number("host_ns", 1_000)?);
     let mut scenario = Scenario {
-        packet: options.number("packet", PACKET.into())? as u32,
+        packet: options.number("packet", PACKET_SIZE.into())? as u32,
         base_rtt: DUMBBELL_RTT,
         senders: 2,
         host_delay: Some(host_delay),

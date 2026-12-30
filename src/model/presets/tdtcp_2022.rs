@@ -19,7 +19,7 @@ pub const SLOTS: u64 = 7;
 pub const DAY: Duration = Duration::from_us(180);
 pub const NIGHT: Duration = Duration::from_us(20);
 pub const HOSTS_PER_RACK: u32 = 16;
-pub const HOST: Speed = Speed::gbps(40);
+pub const HOST_SPEED: Speed = Speed::gbps(40);
 
 /// two networks, each a rate and a delay: across a circuit, and across one of the two links of
 /// the packet network
@@ -32,12 +32,12 @@ pub const BANDWIDTH: Networks = networks((100, 10), (10, 5));
 pub const DELAY_FAST: Networks = networks((100, 10), (100, 20));
 pub const DELAY_SLOW: Networks = networks((10, 10), (10, 20));
 
-/// packets a rack holds for another, and from `AHEAD` before a circuit until it goes
-pub const SMALL: usize = 16;
-pub const LARGE: usize = 50;
-pub const AHEAD: Duration = Duration::from_us(150);
+/// packets a rack holds for another, and from `RESIZE_AHEAD` before a circuit until it goes
+pub const VOQ_PACKETS: usize = 16;
+pub const RESIZED_VOQ_PACKETS: usize = 50;
+pub const RESIZE_AHEAD: Duration = Duration::from_us(150);
 /// packets from which a rack marks them for DCTCP
-pub const MARK: usize = 10;
+pub const MARKING_THRESHOLD: usize = 10;
 
 pub const TCP: Config = retcp_2020::TCP;
 

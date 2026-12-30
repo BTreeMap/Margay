@@ -15,11 +15,11 @@ pub const SOURCE: Source = Source {
 
 pub const SPEED: Speed = Speed::gbps(1);
 /// of a full segment and its ACK
-pub const RTT: Duration = Duration::from_us(100);
+pub const BASE_RTT: Duration = Duration::from_us(100);
 /// bytes of an output port of the switch, the packet on the wire among them
-pub const BUFFER: u64 = 33_000;
+pub const BUFFER_SIZE: u64 = 33_000;
 /// bytes that the client asks for at once
-pub const BLOCK: u64 = 1_000_000;
+pub const BLOCK_SIZE: u64 = 1_000_000;
 /// a server answers after up to this
 pub const JITTER: Duration = Duration::from_us(20);
 

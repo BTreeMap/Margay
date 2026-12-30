@@ -13,8 +13,8 @@ pub const SOURCE: Source = Source {
     notes: include_str!("bfc-ns3-nsdi2022-2d3a229.md"),
 };
 
-pub const SWITCH: bfc::Config = bfc::Config {
-    first: 1,
+pub const BFC: bfc::Config = bfc::Config {
+    first_class: 1,
     threshold: Duration::from_us(3),
     pause_single: false,
     sticky: Duration::from_us(6),

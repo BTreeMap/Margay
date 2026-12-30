@@ -22,9 +22,10 @@ schema=$tree/extern/graph_frontend/chakra/schema/protobuf
 [ -e "$schema/et_def.pb.cc" ] || protoc --proto_path="$schema" --cpp_out="$schema" et_def.proto
 
 cargo build --release --locked --manifest-path "$root/bindings/c/Cargo.toml"
+library=$(cd "${CARGO_TARGET_DIR:-$root/bindings/c/target}" && pwd)/release/libmargay_c.a
 mkdir -p "$build"
 cmake -S "$root/bindings/astra-sim" -B "$build" -DCMAKE_BUILD_TYPE=Release -DASTRA_SIM="$tree" \
-    -DMARGAY_C="$root/bindings/c/target/release/libmargay_c.a" >"$build/configure.log" 2>&1 ||
+    -DMARGAY_C="$library" >"$build/configure.log" 2>&1 ||
     { echo "cmake failed: $build/configure.log" >&2; exit 1; }
 cmake --build "$build" -j "$(nproc)" >"$build/build.log" 2>&1 ||
     { echo "build failed: $build/build.log" >&2; exit 1; }

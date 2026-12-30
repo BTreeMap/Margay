@@ -21,17 +21,17 @@ pub const HEADER: u32 = 138;
 pub const EVS: u16 = 128;
 
 /// from the last bit into a switch to its egress queue
-pub const SWITCH: Duration = Duration::from_ns(600);
+pub const LATENCY: Duration = Duration::from_ns(600);
 /// a link between a NIC and its T0 switch, with what the NIC takes at that end
-pub const NIC_LINK: Duration = Duration::from_ns(2_232);
+pub const HOST_LINK_DELAY: Duration = Duration::from_ns(2_232);
 /// a link between a T0 and a T1 switch
-pub const FABRIC_LINK: Duration = Duration::from_ns(112);
+pub const FABRIC_LINK_DELAY: Duration = Duration::from_ns(112);
 
 /// a full packet across a T1 and its ACK back, over ports of `port` with nothing queued
 pub const fn base_rtt(port: Speed) -> Duration {
     let wire = port.time((8 + MSS + HEADER) as u64).as_ps() + port.time(8 + HEADER as u64).as_ps();
-    let links = NIC_LINK.as_ps() + FABRIC_LINK.as_ps();
-    Duration::from_ps(4 * (wire + links) + 6 * SWITCH.as_ps())
+    let links = HOST_LINK_DELAY.as_ps() + FABRIC_LINK_DELAY.as_ps();
+    Duration::from_ps(4 * (wire + links) + 6 * LATENCY.as_ps())
 }
 
 /// MRC on a NIC with `planes` ports of `port`, where a full packet and its ACK take

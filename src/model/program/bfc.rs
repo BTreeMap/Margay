@@ -18,7 +18,7 @@ use std::convert::Infallible;
 pub struct Config {
     /// flows go in this class and those after it. packets of the classes before it, such as
     /// ACKs, are forwarded and no more
-    pub first: u8,
+    pub first_class: u8,
     /// Th as time: what a queue takes to drain at its share of the link
     pub threshold: Duration,
     /// a packet can cause a pause though it is the only one of its flow queued here. without
@@ -83,7 +83,7 @@ impl Bfc {
 
     /// a queue of `port` that is empty and not paused, or any if there is none
     fn assign<H, X: Asic<H, Bfc>>(&self, port: u32, asic: &mut X) -> u8 {
-        let first = self.config.first;
+        let first = self.config.first_class;
         let count = asic.ports()[port as usize].classes() as u8 - first;
         let empty = |asic: &X, class: &u8| {
             let port = &asic.ports()[port as usize];
@@ -103,7 +103,7 @@ impl Bfc {
     fn is_long(&self, port: &Port, class: u8) -> bool {
         let queued = port.class_queue_length(class);
         let drains = |queues| port.speed().time(queued * queues) <= self.config.threshold;
-        let classes = self.config.first..port.classes() as u8;
+        let classes = self.config.first_class..port.classes() as u8;
         if drains(classes.len() as u64) {
             return false;
         }
@@ -131,12 +131,12 @@ impl<H> Program<H> for Bfc {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        if packet.class < self.config.first {
+        if packet.class < self.config.first_class {
             asic.send(port, packet);
             return;
         }
         if self.table.is_empty() {
-            let flows = u32::MAX << self.config.first;
+            let flows = u32::MAX << self.config.first_class;
             assert!(
                 asic.ports().iter().all(|port| port.is_fifo(flows)),
                 "a queue of a flow is first in, first out, and does not trim"
@@ -177,7 +177,7 @@ impl<H> Program<H> for Bfc {
     }
 
     fn dequeued<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
-        if class < self.config.first {
+        if class < self.config.first_class {
             return;
         }
         let queue = &mut self.queued[slot(port, class)];

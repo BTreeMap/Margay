@@ -303,7 +303,7 @@ fn bfc_ends_every_flow() {
         let switch = program::bfc::Config {
             threshold: case.base_rtt,
             pause_single: case.seed % 3 == 0,
-            ..bfc_2022::SWITCH
+            ..bfc_2022::BFC
         };
         let mut queues = [Queue::new(case.queue); 4];
         queues[0].size = 1 << 30;
@@ -463,7 +463,7 @@ fn phost_and_dcpim_end_every_flow() {
         let config = dcpim::Config {
             slot,
             round: case.base_rtt * 2,
-            free: bdp,
+            short: bdp,
             window: bdp * 2,
             pause: slot * u64::from(bdp),
             resend: slot * u64::from(bdp),

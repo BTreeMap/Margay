@@ -9,7 +9,7 @@
 //! 1,000 Mb/s, a window of 32 packets, counted from 100 s to 300 s, and seed 1
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::enachescu_2006::{PACED, PACKET, RENO};
+use margay::model::presets::enachescu_2006::{PACKET_SIZE, TCP, TCP_PACED};
 use margay::model::tcp::{Algorithm, Config, Tcp};
 use margay::model::{Flow, Link, Network, Queue, Random, Speed};
 use std::error::Error;
@@ -47,7 +47,7 @@ impl Scenario {
             )
         };
         // `buffer` packets wait, and one more is on the wire
-        let queue = [Queue::new((self.buffer + 1) * PACKET)];
+        let queue = [Queue::new((self.buffer + 1) * PACKET_SIZE)];
         let mut network = Network::new(self.seed);
         let [near, far] = [(); 2].map(|()| network.switch(Duration::ZERO));
         network.link(near, far, link(self.link, SHORT), &queue)?;
@@ -82,7 +82,7 @@ impl Scenario {
 fn main() -> Result<(), Fail> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let base = Scenario {
-        config: RENO,
+        config: TCP,
         flows: 40,
         link: 100_000,
         access: 1_000_000,
@@ -99,8 +99,8 @@ fn main() -> Result<(), Fail> {
             .map(|n| n.parse())
             .collect::<Result<_, _>>()?;
         let config = match scheme.as_str() {
-            "reno" => RENO,
-            "paced" => PACED,
+            "reno" => TCP,
+            "paced" => TCP_PACED,
             other => return Err(format!("{other}: reno or paced").into()),
         };
         let one = Scenario {
@@ -128,7 +128,7 @@ fn main() -> Result<(), Fail> {
     if wanted("1") {
         println!("Figure 1: utilization, 40 flows, 100 Mb/s\nbuffer, packets  NewReno  paced");
         for buffer in [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000] {
-            let [reno, paced] = [RENO, PACED].map(|config| {
+            let [reno, paced] = [TCP, TCP_PACED].map(|config| {
                 Scenario {
                     config,
                     buffer,
@@ -153,7 +153,8 @@ fn main() -> Result<(), Fail> {
                 to,
                 ..base
             };
-            let [reno, paced] = [RENO, PACED].map(|config| Scenario { config, ..scenario }.run());
+            let [reno, paced] =
+                [TCP, TCP_PACED].map(|config| Scenario { config, ..scenario }.run());
             let slow = Scenario {
                 access: 5_000,
                 ..scenario
@@ -170,7 +171,7 @@ fn main() -> Result<(), Fail> {
             print!("{buffer:>15}");
             for flows in [20, 40, 100, 200] {
                 let scenario = Scenario {
-                    config: PACED,
+                    config: TCP_PACED,
                     buffer,
                     flows,
                     ..base
@@ -189,7 +190,7 @@ fn main() -> Result<(), Fail> {
             for flows in [100, 200] {
                 let config = Config {
                     receive_window: Some(10_000),
-                    ..RENO
+                    ..TCP
                 };
                 let scenario = Scenario {
                     config,

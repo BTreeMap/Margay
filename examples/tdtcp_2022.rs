@@ -17,8 +17,8 @@ use etalon::{Retcp, Testbed, Tor};
 use margay::kernel::Duration;
 use margay::model::presets::linux_6_18;
 use margay::model::presets::tdtcp_2022::{
-    AHEAD, BANDWIDTH, BOTH, DAY, DELAY_FAST, DELAY_SLOW, HOST, HOSTS_PER_RACK, LARGE, MARK, NIGHT,
-    SLOTS, SMALL, TCP,
+    BANDWIDTH, BOTH, DAY, DELAY_FAST, DELAY_SLOW, HOST_SPEED, HOSTS_PER_RACK, MARKING_THRESHOLD,
+    NIGHT, RESIZE_AHEAD, RESIZED_VOQ_PACKETS, SLOTS, TCP, VOQ_PACKETS,
 };
 use margay::model::tcp::{Config, EcnMode};
 use options::numbers;
@@ -41,12 +41,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         night: NIGHT,
         day: DAY,
         hosts_per_rack: HOSTS_PER_RACK,
-        host: HOST,
+        host: HOST_SPEED,
         packet,
         circuit,
     };
     let mut tor = Tor {
-        room: [(SMALL, usize::MAX); 2],
+        room: [(VOQ_PACKETS, usize::MAX); 2],
         ahead: Duration::ZERO,
         echo: false,
         tells: false,
@@ -60,14 +60,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         "dctcp" => {
             let ecn = EcnMode::Dctcp(linux_6_18::DCTCP);
-            tor.room = [(SMALL, MARK); 2];
+            tor.room = [(VOQ_PACKETS, MARKING_THRESHOLD); 2];
             let tcp = Config { ecn, ..TCP };
             etalon::run(testbed, (tcp, linux_6_18::RENO), tor, weeks)
         }
         "retcp" | "retcpdyn" => {
             tor.echo = true;
             if congestion == "retcpdyn" {
-                (tor.room[1].0, tor.ahead) = (LARGE, AHEAD);
+                (tor.room[1].0, tor.ahead) = (RESIZED_VOQ_PACKETS, RESIZE_AHEAD);
             }
             etalon::run(testbed, (TCP, Retcp::default()), tor, weeks)
         }

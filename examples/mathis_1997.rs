@@ -10,7 +10,7 @@
 //! acknowledged, segments of 1,460 bytes, 30 ms each way and seed 1
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::mathis_1997::{ONE_WAY, PERIODIC, RANDOM, SEGMENTS};
+use margay::model::presets::mathis_1997::{DELAYS, MSS, PERIODIC, RANDOM};
 use margay::model::tcp::{Algorithm, Config, Increase, Reno, Tcp};
 use margay::model::{Flow, Link, LossModel, Network, Queue, Speed};
 use std::error::Error;
@@ -176,8 +176,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // the law says C does not depend on the segment or on the round trip
     let (mut least, mut most) = (f64::MAX, 0f64);
-    for segment in SEGMENTS {
-        for one_way in [ONE_WAY.0, Duration::from_ms(30), ONE_WAY.1] {
+    for segment in MSS {
+        for one_way in [DELAYS.0, Duration::from_ms(30), DELAYS.1] {
             let case = Case {
                 chance: false,
                 one_in: 1_000,

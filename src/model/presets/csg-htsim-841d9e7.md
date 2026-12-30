@@ -4,7 +4,7 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `QUEUE` | 15 packets | `DEFAULT_QUEUE_SIZE` in `main_ndp.cpp` |
+| `QUEUE_PACKETS` | 15 packets | `DEFAULT_QUEUE_SIZE` in `main_ndp.cpp` |
 | `ndp(..).mss` | 9,000 bytes | `packet_size` in `main_ndp.cpp` |
 | `ndp(..).header` | 64 bytes | `ACKSIZE` in `cbrpacket.h`, the size of a packet without its payload |
 | `ndp(..).initial_window` | 15 packets | `cwnd` in `main_ndp.cpp` |

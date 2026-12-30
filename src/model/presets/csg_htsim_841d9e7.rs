@@ -18,7 +18,7 @@ pub const SOURCE: Source = Source {
 };
 
 /// packets a queue of a switch holds
-pub const QUEUE: u64 = 15;
+pub const QUEUE_PACKETS: u64 = 15;
 
 /// NDP on links of `speed`: packets of 9,000 bytes, headers of 64, a first
 /// window of 15 packets, and pulls at 99% of the link

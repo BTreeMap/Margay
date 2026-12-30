@@ -32,7 +32,7 @@ const CONFIG: Config = Config {
     resume_extra: Duration::from_us(16),
     resume_default: Duration::from_us(200),
     control_class: 0,
-    control_bytes: 64,
+    control_size: 64,
 };
 
 /// when a flow starts, which host of the first leaf sends it to which of the second, and its

@@ -35,8 +35,8 @@ pub const ROCE: Config = hpcc_2019::roce(48, 60, false, true);
 pub const IRN: Config = Config {
     rto: Some(Duration::from_us(320)),
     irn: Some(Irn {
-        cap: 110,
-        few: 3,
+        bdp_cap: 110,
+        rto_low_packets: 3,
         rto_low: Duration::from_us(100),
     }),
     ..ROCE

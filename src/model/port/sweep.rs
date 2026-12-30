@@ -278,7 +278,7 @@ impl Port {
                     speed: profile.link.speed,
                     class: packet.class(),
                     bytes: packet.bytes(),
-                    trimmed: packet.trim().trimmed(),
+                    trimmed: packet.trim().is_trimmed(),
                     queue_length: queued,
                     tx_bytes: *port_bytes + sent,
                 };

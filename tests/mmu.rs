@@ -59,7 +59,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
         lossy: 1 << LOSSY,
         headroom: HEADROOM,
         alpha: Alpha(1, 1),
-        unscheduled: |_| false,
+        is_unscheduled: |_| false,
         unscheduled_alpha: Alpha(1, 1),
         sharing,
         resume: 2 * PACKET,

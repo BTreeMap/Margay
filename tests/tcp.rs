@@ -1490,17 +1490,19 @@ fn cubic_is_no_slower_than_reno_where_reno_is_faster() {
 #[cfg(not(debug_assertions))]
 fn used(flows: u32, buffer: u64) -> f64 {
     use margay::model::Random;
-    use margay::model::presets::appenzeller_2004::{BYTE, MIN_RTO, PACKET};
+    use margay::model::presets::appenzeller_2004::{MIN_RTO, PACKET_SIZE, SPEED};
     let short = Duration::from_ms(1);
     let fast = Duration::from_ps(8_000);
-    let queue = [Queue::new((buffer + 1) * PACKET)];
+    let queue = [Queue::new((buffer + 1) * PACKET_SIZE)];
     let config = Config::new(MIN_RTO);
     let mut network = Network::new(1);
     let (near, far) = (
         network.switch(Duration::ZERO),
         network.switch(Duration::ZERO),
     );
-    network.link(near, far, link(BYTE, short), &queue).unwrap();
+    network
+        .link(near, far, Link::new(SPEED, short), &queue)
+        .unwrap();
     let receiver = network.host(
         far,
         link(fast, short),
@@ -1532,7 +1534,8 @@ fn used(flows: u32, buffer: u64) -> f64 {
         node.port(0).counters().bytes
     };
     let (before, after) = (bytes(100), bytes(400));
-    (after - before) as f64 * BYTE.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
+    let busy = SPEED.time(after - before);
+    busy.as_ps() as f64 / Duration::from_s(300).as_ps() as f64 * 100.0
 }
 
 /// Appenzeller, Keslassy and McKeown, SIGCOMM 2004: n long flows keep a link busy behind a

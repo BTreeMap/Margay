@@ -26,7 +26,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcpim_2022::{self, DCPIM};
 use margay::model::presets::pfabric_2013::{
-    DATA_MINING, DCTCP, DCTCP_QUEUE, FABRIC, HOST_DELAY, PFABRIC, QUEUE, RENO, WEB_SEARCH,
+    DATA_MINING, DCTCP_QUEUE, FABRIC, HOST_DELAY, PFABRIC, QUEUE, RENO, TCP_DCTCP, WEB_SEARCH,
 };
 use margay::model::presets::phost_2015::{self, IMC10};
 use margay::model::presets::pias_2015;
@@ -61,7 +61,7 @@ fn paper(name: &str) -> Option<Paper> {
         fabric: (FABRIC, HOST_DELAY),
         queue: QUEUE.size,
         pfabric: (PFABRIC, QUEUE),
-        dctcp: (DCTCP, DCTCP_QUEUE),
+        dctcp: (TCP_DCTCP, DCTCP_QUEUE),
     };
     Some(match name {
         "pfabric-2013" => pfabric,
@@ -71,14 +71,14 @@ fn paper(name: &str) -> Option<Paper> {
             ..pfabric
         },
         "pias-2015" => Paper {
-            fabric: (FABRIC, pias_2015::HOST),
+            fabric: (FABRIC, pias_2015::HOST_DELAY),
             queue: pias_2015::PFABRIC_QUEUE.size,
             pfabric: (pias_2015::PFABRIC, pias_2015::PFABRIC_QUEUE),
-            dctcp: (pias_2015::DCTCP, pias_2015::QUEUE),
+            dctcp: (pias_2015::TCP_DCTCP, pias_2015::QUEUE),
         },
         "dcpim-2022" => Paper {
             fabric: (dcpim_2022::FABRIC, Duration::ZERO),
-            queue: dcpim_2022::QUEUE,
+            queue: dcpim_2022::QUEUE_SIZE,
             ..pfabric
         },
         _ => return None,
@@ -349,13 +349,13 @@ fn main() -> Result<(), Fail> {
         "dctcp" => tcp(window(paper.dctcp.0)?, paper.dctcp.1)?,
         "pias" => {
             let thresholds = match options.word("workload") {
-                Some("data-mining") => &pias_2015::DATA_MINING,
-                _ => &pias_2015::WEB_SEARCH,
+                Some("data-mining") => &pias_2015::DATA_MINING_THRESHOLDS,
+                _ => &pias_2015::WEB_SEARCH_THRESHOLDS,
             };
             let load = options.number("load", 600)?.clamp(500, 900);
             let config = Config {
                 demotion: &thresholds[(load as usize - 450) / 100],
-                ..pias_2015::DCTCP
+                ..pias_2015::TCP_DCTCP
             };
             tcp(window(config)?, pias_2015::QUEUE)?
         }

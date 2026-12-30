@@ -34,7 +34,7 @@ pub struct Config {
     pub resume_default: Duration,
     /// of what the ToRs send each other
     pub control_class: u8,
-    pub control_bytes: u32,
+    pub control_size: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -357,7 +357,7 @@ fn answer<H: Clone, X: Asic<H, ConWeave<H>>>(config: Config, message: Message, a
     if count > 0 {
         let pick = asic.random().below(count) as usize;
         let port = asic.next_hops(message.flow.src)[pick];
-        asic.send_message(port, config.control_class, config.control_bytes, message);
+        asic.send_message(port, config.control_class, config.control_size, message);
     }
 }
 

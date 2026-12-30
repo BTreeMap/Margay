@@ -48,8 +48,8 @@ pub const fn queues(packet: u32) -> [Queue; QUEUES] {
     queues
 }
 
-pub const SWITCH: bfc::Config = bfc::Config {
-    first: 1,
+pub const BFC: bfc::Config = bfc::Config {
+    first_class: 1,
     threshold: HOP_RTT,
     pause_single: true,
     sticky: Duration::from_us(4),

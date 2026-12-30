@@ -2,6 +2,7 @@
 
 use super::Source;
 use crate::kernel::Duration;
+use crate::model::Speed;
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -11,14 +12,14 @@ pub const SOURCE: Source = Source {
     notes: include_str!("appenzeller-2004.md"),
 };
 
-/// time of a byte on the link of 155 Mb/s, to the picosecond
-pub const BYTE: Duration = Duration::from_ps(51_613);
+/// 155 Mb/s, with a byte in a whole number of ps
+pub const SPEED: Speed = Speed::per_byte(Duration::from_ps(51_613));
 
 /// bytes of a packet
-pub const PACKET: u64 = 1_500;
+pub const PACKET_SIZE: u64 = 1_500;
 
 /// packets a round trip of the link holds: RTT x C
-pub const PIPE: u64 = 1_291;
+pub const BDP_PACKETS: u64 = 1_291;
 
 /// the least a sender waits for an acknowledgement: ns-2's default from 2001
 pub const MIN_RTO: Duration = Duration::from_s(1);

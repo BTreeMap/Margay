@@ -64,9 +64,9 @@ pub struct Config {
 pub struct Irn {
     /// BDP-FC: a new packet leaves with fewer than this many in flight, counted from the first
     /// not acknowledged to the last sent
-    pub cap: u32,
+    pub bdp_cap: u32,
     /// with this many in flight, or fewer, the RTO is `rto_low`, and `Config::rto` with more
-    pub few: u32,
+    pub rto_low_packets: u32,
     pub rto_low: Duration,
 }
 
@@ -512,7 +512,7 @@ impl<C: RateControl> Sending<C> {
         }
         let flight = self.next - self.unacknowledged;
         let open = self.control.window().is_none_or(|window| flight < window)
-            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.cap.into());
+            && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.bdp_cap.into());
         (self.next < self.flow.size && open).then_some(self.next)
     }
 
@@ -529,7 +529,7 @@ impl<C: RateControl> Sending<C> {
     }
 
     fn rto(&self, config: &Config) -> Option<Duration> {
-        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.few.into());
+        let few = (config.irn).filter(|irn| self.in_flight(config) <= irn.rto_low_packets.into());
         few.map(|irn| irn.rto_low).or(config.rto)
     }
 

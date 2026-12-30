@@ -70,7 +70,7 @@ pub enum Trim {
 }
 
 impl Trim {
-    pub fn trimmed(self) -> bool {
+    pub fn is_trimmed(self) -> bool {
         matches!(self, Trim::Trimmed | Trim::TrimmedLastHop)
     }
 }

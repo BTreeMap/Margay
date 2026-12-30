@@ -74,7 +74,7 @@ pub const DCTCP_QUEUE: Queue = Queue {
 };
 
 /// DCTCP as the paper compares with it: no fast retransmit, since switches spray packets
-pub const DCTCP: Config = Config {
+pub const TCP_DCTCP: Config = Config {
     initial_window: 12,
     receive_window: Some(149),
     max_rto: Duration::from_us(200),

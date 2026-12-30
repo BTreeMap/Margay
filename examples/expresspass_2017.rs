@@ -53,7 +53,7 @@ fn config(options: &Options) -> Result<Config, Fail> {
 
 fn queues_with(options: &Options) -> Result<[Queue; 2], Fail> {
     let [mut credits, data] = queues(LINK.speed);
-    credits.size = options.number("credits", 8)? * u64::from(EXPRESSPASS.credit);
+    credits.size = options.number("credits", 8)? * u64::from(EXPRESSPASS.credit_size);
     Ok([credits, data])
 }
 

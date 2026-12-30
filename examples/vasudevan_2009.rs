@@ -7,7 +7,9 @@
 //! arguments it prints one of them
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::vasudevan_2009::{BLOCK, BUFFER, JITTER, RTT, SPEED, tcp};
+use margay::model::presets::vasudevan_2009::{
+    BASE_RTT, BLOCK_SIZE, BUFFER_SIZE, JITTER, SPEED, tcp,
+};
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{Application, Flow, Host, HostId, Link, Network, Queue, Random, Record};
 use std::error::Error;
@@ -103,7 +105,7 @@ fn run(
     let packet = u64::from(config.mss + config.header);
     let ack = u64::from(config.header);
     // what is left of the RTT after a segment and its ACK have crossed two links each
-    let delays = RTT - SPEED.time(2 * packet + 2 * ack);
+    let delays = BASE_RTT - SPEED.time(2 * packet + 2 * ack);
     let link = Link::new(SPEED, Duration::from_ps(delays.as_ps() / 4));
     let (small, roomy) = ([Queue::new(buffer)], [Queue::new(u64::MAX)]);
     let mut network = Network::new(seed);
@@ -114,7 +116,7 @@ fn run(
     };
     // in whole segments, as ns-2 counts
     let mss = u64::from(config.mss);
-    let part = (BLOCK / u64::from(servers)).div_ceil(mss) * mss;
+    let part = (BLOCK_SIZE / u64::from(servers)).div_ceil(mss) * mss;
     let answers = (0..servers).map(|server| {
         let random = Random::new(seed, server, u32::MAX);
         host(Storage::Server { part, random })
@@ -160,7 +162,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         for rto in [200_000, 10_000, 1_000, 200] {
             print!(
                 " {:>8.0}",
-                run(servers, Duration::from_us(rto), 200, BUFFER, 1)?
+                run(servers, Duration::from_us(rto), 200, BUFFER_SIZE, 1)?
             );
         }
         println!();

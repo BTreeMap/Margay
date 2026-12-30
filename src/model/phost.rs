@@ -22,13 +22,13 @@ pub struct Config {
     /// header bytes of a data packet
     pub header: u32,
     /// bytes of an RTS, a token and an ACK
-    pub control: u32,
+    pub control_size: u32,
     /// a receiver sends a token each: the time a full packet takes on its link
     pub slot: Duration,
     /// a token is void this long after it has arrived
     pub expiry: Duration,
     /// a flow of up to as many packets begins with a token for each
-    pub free: u32,
+    pub free_tokens: u32,
     /// a flow gets no more tokens while a packet came for none of its last `window`, but one
     /// each `pause`
     pub window: u32,
@@ -173,7 +173,7 @@ impl Phost {
 
     /// tokens that a flow of `packets` begins with
     fn free(&self, packets: u32) -> u32 {
-        if packets <= self.config.free {
+        if packets <= self.config.free_tokens {
             packets
         } else {
             0
@@ -274,7 +274,7 @@ impl Phost {
             window,
             pause,
             resend,
-            control,
+            control_size,
             ..
         } = self.config;
         let now = nic.now();
@@ -313,7 +313,7 @@ impl Phost {
                 flow.resume = now + resend;
             }
             let to = flow.from;
-            self.packet(to, control, 0, token, nic);
+            self.packet(to, control_size, 0, token, nic);
             return self.next_slot(slot, nic);
         }
         self.due = (next < Time::MAX).then_some(next);
@@ -360,7 +360,7 @@ impl Phost {
         }
         self.receiving.remove(&key);
         let ack = Segment::Ack { flow: flow.id };
-        self.packet(from, self.config.control, 0, ack, nic);
+        self.packet(from, self.config.control_size, 0, ack, nic);
         nic.received(flow.src, flow.id);
     }
 }
@@ -395,7 +395,7 @@ impl Transport for Phost {
             size: flow.size,
             began,
         });
-        self.packet(dst, self.config.control, 0, rts, nic);
+        self.packet(dst, self.config.control_size, 0, rts, nic);
         self.send(nic);
     }
 

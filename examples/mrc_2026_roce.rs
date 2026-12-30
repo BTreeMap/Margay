@@ -12,7 +12,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::mrc_2026::{FABRIC_LINK, NIC_LINK, SWITCH, roce};
+use margay::model::presets::mrc_2026::{FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce};
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{Flow, LeafSpine, Link, Network, Queue, Rate, Roce, Speed};
@@ -49,9 +49,9 @@ where
             spines: 4,
             hosts_per_leaf: 4,
             planes: 1,
-            latency: SWITCH,
-            host_link: link(NIC_LINK),
-            fabric_link: link(FABRIC_LINK),
+            latency: LATENCY,
+            host_link: link(HOST_LINK_DELAY),
+            fabric_link: link(FABRIC_LINK_DELAY),
             switch_queues: &queues,
             host_queues: &queues,
         };

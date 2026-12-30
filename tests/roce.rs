@@ -230,8 +230,8 @@ fn a_loss_sends_a_flow_back() {
 const IRN: Config = Config {
     rto: Some(Duration::from_us(500)),
     irn: Some(Irn {
-        cap: 1_000,
-        few: 3,
+        bdp_cap: 1_000,
+        rto_low_packets: 3,
         rto_low: Duration::from_us(50),
     }),
     ..CONFIG
@@ -271,7 +271,7 @@ fn irn_waits_less_with_few_packets_in_flight() {
 #[test]
 fn irn_has_no_more_in_flight_than_its_cap() {
     let config = Config {
-        irn: IRN.irn.map(|irn| Irn { cap: 10, ..irn }),
+        irn: IRN.irn.map(|irn| Irn { bdp_cap: 10, ..irn }),
         ..IRN
     };
     let flow = [(Duration::ZERO, 100_000)];
@@ -328,8 +328,8 @@ fn a_lost_ack_is_sent_again() {
 fn a_flow_ends_whatever_is_lost() {
     let tenth = LossModel::Bernoulli(u32::MAX / 10);
     let irn = Irn {
-        cap: 40,
-        few: 3,
+        bdp_cap: 40,
+        rto_low_packets: 3,
         rto_low: Duration::from_us(10),
     };
     for (window, ack_every) in [(1_000, 1), (3_000, 1), (5_000, 3_000), (50_000, 20_000)] {

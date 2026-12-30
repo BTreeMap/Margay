@@ -27,8 +27,8 @@ pub const TELEMETRY: u32 = 42;
 /// a timestamp in a data packet, for TIMELY
 pub const TIMESTAMP: u32 = 8;
 /// an ACK without telemetry, and with it
-pub const ACK: u32 = 60;
-pub const TELEMETRY_ACK: u32 = 88;
+pub const ACK_SIZE: u32 = 60;
+pub const TELEMETRY_ACK_SIZE: u32 = 88;
 
 /// longest round trip of the 256 hosts of `topology-256.txt`, for a packet of `MSS` one way
 pub const BASE_RTT: Duration = Duration::from_ns(28_960);

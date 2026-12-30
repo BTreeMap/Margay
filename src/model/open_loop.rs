@@ -233,7 +233,7 @@ impl Transport for OpenLoop {
         if packets.is_some() {
             *total = packets;
         }
-        if packet.trim.trimmed() {
+        if packet.trim.is_trimmed() {
             arrived.trimmed += 1;
             return;
         }

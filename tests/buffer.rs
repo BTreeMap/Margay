@@ -144,7 +144,7 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let abm = |congested: fn(u64, u64) -> u64| {
         Abm::new(abm::Config {
             alphas: Arc::new([Alpha(1, 2); 2]),
-            unscheduled: |_: &Segment| false,
+            is_unscheduled: |_: &Segment| false,
             unscheduled_alpha: Alpha(0, 1),
             interval: Duration::from_us(2),
             congested,

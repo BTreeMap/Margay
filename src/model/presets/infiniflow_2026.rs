@@ -72,7 +72,7 @@ pub const fn infiniflow(channels: u32, buffer: u32) -> infiniflow::Config {
         qmin: 3 * (mss + header),
         qmax: 6 * (mss + header),
         priority_class: ACK_LANE,
-        update: 30,
+        update_size: 30,
     }
 }
 

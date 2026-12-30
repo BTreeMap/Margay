@@ -22,7 +22,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Done;
 use margay::model::presets::mrc_2026::{
-    self, FABRIC_LINK, HEADER, MSS, NIC_LINK, SWITCH, base_rtt,
+    self, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt,
 };
 use margay::model::uet;
 use margay::model::{
@@ -52,9 +52,9 @@ fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSp
         spines: t1s,
         hosts_per_leaf: hosts,
         planes,
-        latency: SWITCH,
-        host_link: link(port, NIC_LINK),
-        fabric_link: link(port, FABRIC_LINK),
+        latency: LATENCY,
+        host_link: link(port, HOST_LINK_DELAY),
+        fabric_link: link(port, FABRIC_LINK_DELAY),
         switch_queues: &[],
         host_queues: &[],
     }

@@ -11,7 +11,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::mrc_2026::{self, FABRIC_LINK, NIC_LINK, SWITCH, roce};
+use margay::model::presets::mrc_2026::{self, FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce};
 use margay::model::roce::dcqcn::Dcqcn;
 use margay::model::{
     Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
@@ -122,9 +122,9 @@ fn fabric(speed: Speed) -> LeafSpine<'static> {
         spines: T1S,
         hosts_per_leaf: HOSTS_PER_T0,
         planes: 1,
-        latency: SWITCH,
-        host_link: link(speed, NIC_LINK),
-        fabric_link: link(speed, FABRIC_LINK),
+        latency: LATENCY,
+        host_link: link(speed, HOST_LINK_DELAY),
+        fabric_link: link(speed, FABRIC_LINK_DELAY),
         switch_queues: &[],
         host_queues: &[],
     }

@@ -29,7 +29,7 @@ pub struct Config {
     /// packets of this class, such as ACKs, have a channel of their own, which goes first
     pub priority_class: u8,
     /// bytes of a credit update, which goes in class 0
-    pub update: u32,
+    pub update_size: u32,
 }
 
 /// none: that which goes first
@@ -234,7 +234,7 @@ impl<H: Clone + Hash> InfiniFlow<H> {
             queued: receiving.queued,
             unlock: std::mem::take(&mut receiving.unlock),
         };
-        asic.send_message(from, 0, self.config.update, update);
+        asic.send_message(from, 0, self.config.update_size, update);
     }
 }
 

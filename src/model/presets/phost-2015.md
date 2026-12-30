@@ -4,10 +4,10 @@ Gao et al., "pHost: Distributed Near-Optimal Datacenter Transport Over Commodity
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `phost(..)`, `mss`, `header` and `control` | 1,460, 40 and 40 bytes | `run/params.cpp`, and Section 4.1 for control packets |
+| `phost(..)`, `mss`, `header` and `control_size` | 1,460, 40 and 40 bytes | `run/params.cpp`, and Section 4.1 for control packets |
 | `slot` | the time of 1,500 bytes on the link | `send_capability` in `ext/capabilityhost.cpp` |
 | `expiry` | 1.5 slots | Section 4.1 |
-| `free` | 8 packets, the BDP | Section 4.1 |
+| `free_tokens` | 8 packets, the BDP | Section 4.1 |
 | `window` | 8 packets | `capability_window` in `run_experiments.py`. Section 3.2 has the BDP |
 | `pause` | 25 slots | `capability_window_timeout` there. Section 4.1 has 24 |
 | `resend` | 9 slots | `capability_resend_timeout` there |

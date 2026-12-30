@@ -55,7 +55,7 @@ pub fn reverie<H>() -> Config<H> {
         lossy: 1 << TCP_CLASS,
         headroom: 18_456,
         alpha: Alpha(1, 1),
-        unscheduled: |_| false,
+        is_unscheduled: |_| false,
         unscheduled_alpha: Alpha(1_024, 1),
         sharing: Sharing::Reverie {
             gamma: 0.999,
@@ -76,7 +76,7 @@ pub fn sonic<H>() -> Config<H> {
 
 /// what the authors' program gives `unscheduled_alpha` under Reverie, and the paper does not
 /// mention: the first 100 packets of a TCP flow
-pub fn unscheduled(segment: &Segment) -> bool {
+pub fn is_unscheduled(segment: &Segment) -> bool {
     matches!(segment, Segment::Data { seq, .. } if *seq < 100_000)
 }
 
@@ -84,7 +84,7 @@ pub fn unscheduled(segment: &Segment) -> bool {
 pub const ROCE: roce::Config = roce::Config {
     class: RDMA_CLASS,
     ack_class: RDMA_CLASS,
-    ..ns3::roce(ns3::HEADER, ns3::ACK, false)
+    ..ns3::roce(ns3::HEADER, ns3::ACK_SIZE, false)
 };
 pub const DCQCN: dcqcn::Config = dcqcn::Config {
     window_rtt: None,
