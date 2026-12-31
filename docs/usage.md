@@ -157,6 +157,8 @@ burst.run(end, &mut with)?;
 network.cable_down(at, (tor, 0), until)?;
 network.switch_down(at, spine, until)?;
 network.link_down(at, (host, 0), until, WhileDown::Hold)?;
+// a cable that goes on at half its speed, as with half of its lanes
+network.cable_speed(at, (tor, 0), Speed::gbps(400))?;
 // 1 packet in 1,000 lost at random
 network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
 ```

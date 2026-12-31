@@ -45,6 +45,9 @@ impl<H, S: Program<H>> Switch<H, S> {
                 break;
             }
             let ports = &data_plane.hardware.ports;
+            // in a switch of two parts one sends at a port, and the other hears what comes in there
+            let is_whole = others.is_none();
+            let sends = |port| others.as_ref().is_none_or(|others| !others.contains(port));
             if now == input {
                 let run = &mut InOrder {
                     effects: Effects::new(now, timers, out),
@@ -57,14 +60,25 @@ impl<H, S: Program<H>> Switch<H, S> {
                         let Some(at) = ports.get(port as usize) else {
                             continue;
                         };
-                        let sends = others.as_ref().is_none_or(|others| !others.contains(port));
-                        // in a switch of two parts the other hears what comes in there
-                        let hears = others.is_none() || !sends;
-                        if let (Outage::CableCut { until }, true) = (outage, hears) {
+                        if let Outage::CableCut { until } = outage
+                            && (is_whole || !sends(port))
+                        {
                             cuts.begin(now, at, port, until);
                         }
-                        if sends {
+                        if sends(port) {
                             data_plane.link_down(now, port, outage, run);
+                        }
+                    }
+                    Some((_, Input::LinkSpeed { port, speed })) => {
+                        let ports = &mut data_plane.hardware.ports;
+                        let Some(at) = ports.get_mut(port as usize) else {
+                            continue;
+                        };
+                        if is_whole || !sends(port) {
+                            at.set_inbound_speed(speed);
+                        }
+                        if sends(port) {
+                            at.set_speed(speed);
                         }
                     }
                     _ => {}

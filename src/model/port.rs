@@ -341,6 +341,8 @@ pub(super) struct Profile {
     link: Link,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
+    /// the speed that the link was made with, and `head` at that
+    made: (Speed, u32),
     /// what the ifg takes
     gap: Duration,
     /// the far end is a host
@@ -417,6 +419,7 @@ impl Profile {
         Profile {
             link,
             head: u32::MAX,
+            made: (link.speed, u32::MAX),
             gap: link.speed.time(link.ifg.into()),
             faces_host: false,
             mark_free: limits
@@ -440,8 +443,31 @@ impl Profile {
     pub(super) fn cut_through(self, bytes: u32) -> Profile {
         Profile {
             head: bytes,
+            made: (self.link.speed, bytes),
             wire: Serialization::new(&self.link, bytes),
             ..self
+        }
+    }
+
+    /// the same on a link that goes on at `speed`. a switch at the far end of a slower one waits for
+    /// all of a packet, since it may send faster than that
+    fn at_speed(&self, speed: Speed) -> Profile {
+        let link = Link { speed, ..self.link };
+        let head = match self.made {
+            (made, head) if made == speed => head,
+            _ => u32::MAX,
+        };
+        Profile {
+            link,
+            head,
+            made: self.made,
+            gap: speed.time(link.ifg.into()),
+            faces_host: self.faces_host,
+            classes: self.classes.clone(),
+            mark_free: self.mark_free,
+            loss_free: self.loss_free,
+            is_plain: self.is_plain,
+            wire: Serialization::new(&link, head),
         }
     }
 
@@ -733,6 +759,17 @@ impl<G: Copy> Port<G> {
     /// the port at the far end sends as this says
     pub(super) fn set_inbound(&mut self, inbound: Arc<Profile>) {
         self.inbound = Some(inbound);
+    }
+
+    /// the link goes on at `speed`, for what the port sends. a packet on the wire goes on as it began
+    pub(super) fn set_speed(&mut self, speed: Speed) {
+        self.tx.profile = Arc::new(self.tx.profile.at_speed(speed));
+    }
+
+    /// and for what comes in
+    pub(super) fn set_inbound_speed(&mut self, speed: Speed) {
+        let inbound = self.inbound.take();
+        self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
     }
 
     /// it leads to an optical circuit switch

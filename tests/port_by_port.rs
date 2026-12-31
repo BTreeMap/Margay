@@ -691,6 +691,7 @@ fn dctcp_down_and_up_again() {
 /// what `Dice::network` draws routes by, and hosts on circuit switches
 const REROUTES: u32 = 9;
 const FIBERS: u32 = 10;
+const SPEEDS: u32 = 11;
 
 /// draws a network
 struct Dice(Random);
@@ -1043,6 +1044,22 @@ impl Dice {
                     let (time, switch) = (dice.time(80), routes.switch());
                     network.reroute(time, switch, routes).unwrap();
                 }
+            }
+        }
+        // some cables get slower, and perhaps faster again
+        let dice = &mut Dice(Random::new(seed, SPEEDS, 0));
+        let changes = dice.some(40, |dice| dice.between(1, 6));
+        for _ in 0..changes.unwrap_or(0) {
+            let port = match dice.is(50) {
+                true => PortId::from((dice.one(&switches), dice.between(0, 6) as u32)),
+                false => PortId::from((dice.one(&hosts), 0)),
+            };
+            // there may be no such port, or a fiber
+            if let Ok(made) = network.link_from(port).map(|link| link.speed.time(8)) {
+                let speeds = [10, 25, 50, 100, 200, 400, 800, 3_200].map(Speed::gbps);
+                let speeds = speeds.into_iter().filter(|speed| speed.time(8) >= made);
+                let speed = dice.one(&speeds.collect::<Vec<_>>());
+                let _ = network.cable_speed(dice.time(60), port, speed);
             }
         }
         network

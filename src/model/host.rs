@@ -499,6 +499,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         match input {
             Input::App(input) => self.start(now, input, out),
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
+            Input::LinkSpeed { port, speed } if port < self.link.ports.all().len() as u32 => {
+                let port = &mut self.link.ports[port].port;
+                port.set_speed(speed);
+                port.set_inbound_speed(speed);
+            }
             _ => {}
         }
     }

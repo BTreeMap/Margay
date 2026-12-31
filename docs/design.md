@@ -151,6 +151,8 @@ Failures are input events with a time. `Network::cable_down` cuts a cable. A pac
 
 `Network::link_down` disables a port, by command or after loss of signal, and holds or drops its packets. The packet on the wire is not affected. PFC pauses and credits get through in both cases, because a real port repeats them until they do. Links can also drop packets at random, with or without link layer retry.
 
+`Network::cable_speed` lets a cable go on at a lower speed, as a link does that has lost some of its lanes. A packet on the wire goes on as it began, and the next one leaves at the new speed. The lookahead of a run depends on the speed that a cable is made with, so a cable cannot become faster than that.
+
 ## Randomness and hashing
 
 All randomness comes from SplitMix64 streams, each derived from the seed, the node and a purpose. The probability that 2 of 10,000 streams overlap after 10^8 numbers each is about 0.05%.

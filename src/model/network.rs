@@ -80,6 +80,7 @@ pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::
     reconfigurations: Vec<(Time, u32, u32, Option<u32>)>,
     /// time, end, port
     outages: Vec<(Time, CableEnd, u32, Outage)>,
+    speeds: Vec<(Time, PortId, Speed)>,
     /// time, switch
     reroutes: Vec<(Time, u32, Routes)>,
 }
@@ -195,6 +196,9 @@ pub enum NetworkError {
     /// `reroute` of this switch by the routes of another, or by some that were made before all
     /// switches were there
     Routes(SwitchId),
+    /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
+    /// optical circuit switch
+    CableSpeed(PortId),
     Input(InputError),
 }
 
@@ -284,6 +288,10 @@ impl std::fmt::Display for NetworkError {
             NetworkError::Routes(switch) => {
                 write!(f, "routes that are not those of switch {} here", switch.0)
             }
+            NetworkError::CableSpeed(port) => write!(
+                f,
+                "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
+            ),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -341,6 +349,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             program_inputs: Vec::new(),
             reconfigurations: Vec::new(),
             outages: Vec::new(),
+            speeds: Vec::new(),
             reroutes: Vec::new(),
         }
     }
@@ -681,6 +690,24 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             CableEnd::Ocs(_, port) => Some(port as usize),
         };
         (far, at.expect("a cable has two ends") as u32)
+    }
+
+    /// from `time` on the cable at `port` goes on at `speed` in both directions, as with fewer lanes. a
+    /// packet that is leaving goes on as it began. it cannot be faster than it was made, and a
+    /// fiber to an optical circuit switch keeps its speed
+    pub fn cable_speed(
+        &mut self,
+        time: Time,
+        port: impl Into<PortId>,
+        speed: Speed,
+    ) -> Result<(), NetworkError> {
+        let port = port.into();
+        self.locate(port)?;
+        if let (CableEnd::Ocs(..), _) = self.far_end(port) {
+            return Err(NetworkError::CableSpeed(port));
+        }
+        self.speeds.push((time, port, speed));
+        Ok(())
     }
 
     /// at `time` the link is down for what `port` sends, until `until`, or up if that is not
@@ -1443,6 +1470,19 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             }
         }
 
+        let mut speeds = Vec::new();
+        for (time, at, speed) in &self.speeds {
+            let ends = [self.locate(*at)?, self.far_end(*at)];
+            let is_no_faster = |(end, port): (CableEnd, u32)| {
+                let made = unit(end).map(|unit| ports[unit][port as usize].speed());
+                made.is_some_and(|made| made.time(8) <= speed.time(8))
+            };
+            if !ends.into_iter().all(is_no_faster) {
+                return Err(NetworkError::CableSpeed(*at));
+            }
+            speeds.push((*time, ends, *speed));
+        }
+
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
         // ports that share nothing, and links that nothing but packets cross
         let is_plain =
@@ -1563,6 +1603,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         for (time, end, port, outage) in self.outages {
             inputs.event(time, node(end), Input::LinkDown { port, outage })?;
+        }
+        for (time, ends, speed) in speeds {
+            for (end, port) in ends {
+                inputs.event(time, node(end), Input::LinkSpeed { port, speed })?;
+            }
         }
         for (time, switch, routes) in self.reroutes {
             inputs.event(time, NodeId(switch), Input::Reroute(routes))?;
