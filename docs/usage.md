@@ -4,7 +4,7 @@ This page shows how to build a network, give it traffic, run it, and add a proto
 
 ## Networks
 
-A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+A `Network` is a list of switches, hosts and links. `LeafSpine`, `FatTree` and `Torus` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. On a torus the program `DimensionOrder` takes a packet around the rings of one dimension after the other, with 2 virtual channels against deadlock. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
 
 ```rust
 let tor = network.switch(Duration::from_ns(250));
