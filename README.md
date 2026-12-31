@@ -57,7 +57,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 24 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 48 ns with 100,000 hosts. On 2 cores it takes 14 and 34 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core and 0.15 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 12 s on 1 core and 7 s on 2. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On 1 core of a 2.3 GHz Xeon a packet takes 24 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 48 ns with 100,000 hosts. On 2 cores it takes 14 and 34 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core and 0.15 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 12 s on 1 core and 7 s on 2. On 4 cores of an Arm Neoverse-N2, runs are 2.8x to 3.5x as fast as on 1. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 

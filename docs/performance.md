@@ -74,7 +74,24 @@ The table shows `examples/ue_1_1.rs` with NSCC on a three-tier fat tree at 100 G
 | 65,536 | 5,120 | 7.4 s | 4.8 s | 1.3 GiB |
 | 101,306 | 6,845 | 11.7 s | 7.4 s | 2.3 GiB |
 
-uet-htsim takes 2.1 s and 113 MiB for the first row, and 32.6 s and 1.8 GiB for the second. We have measured up to 2 threads.
+uet-htsim takes 2.1 s and 113 MiB for the first row, and 32.6 s and 1.8 GiB for the second.
+
+Faster links cost less, because a port has more packets per pass. The traffic of the second row takes half the time at 800 Gb/s.
+
+### Threads
+
+Our VM has 2 cores, so these times are from runners of GitHub with 4 cores (Arm Neoverse-N2, 1 MiB of L2 per core). They are the medians of 3 runners, each with the least of 7 runs. Leaf-spine is `benches/clos.rs`, in ns per packet-hop, and Ultra Ethernet is `examples/ue_1_1.rs` at 400 Gb/s, in seconds for the whole program.
+
+| Network and traffic | 1 thread | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| leaf-spine, 256 hosts | 29 ns | 17 ns | 14 ns | 10 ns |
+| leaf-spine, 2,048 hosts | 34 ns | 18 ns | 13 ns | 9.8 ns |
+| leaf-spine, 8,192 hosts | 35 ns | 23 ns | 16 ns | 12 ns |
+| Ultra Ethernet, 1,024 hosts, 8 MB each | 0.86 s | 0.49 s | 0.37 s | 0.25 s |
+| Ultra Ethernet, 8,192 hosts, 2 MB each | 1.67 s | 1.00 s | 0.76 s | 0.59 s |
+| the same network, 4 MB from each of the first 2,048 hosts to another of them | 0.91 s | 0.53 s | 0.45 s | 0.31 s |
+
+4 threads are 2.8x to 3.5x as fast as 1. The rest goes to headers that are copied between threads, and in small networks to waiting for the last thread. The last row has all its traffic in one corner of the network, as with a job on neighboring racks. We have no measurements with more than 4 threads.
 
 ## The floor
 

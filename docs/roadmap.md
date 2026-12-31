@@ -6,7 +6,7 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [44 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [45 are done](../reproductions/README.md).
 
 ## Reproductions
 
@@ -15,16 +15,19 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. Several circuit switches side by side, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-2. CSIG's delay signal, and a sender that reacts to CSIG.
-3. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. A traffic class for each flow over Ultra Ethernet.
+2. Clocks that differ from node to node, links that go on at another speed, and flows that an application cancels.
+3. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+4. CSIG's delay signal, and a sender that reacts to CSIG.
+5. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 
-1. The target is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
-2. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
-3. Runs on more than 2 cores, which we have not measured.
-4. The candidates in [acceleration.md](acceleration.md#open-questions).
+1. Credit-based flow control takes 4.4x the instructions of plain forwarding, and 6.6x the time. The least is about 3.3x the instructions: each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well.
+2. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
+3. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
+4. Runs on more than 4 cores, which we have not measured.
+5. The candidates in [acceleration.md](acceleration.md#open-questions).
 
 ## Proofs
 
