@@ -14,6 +14,8 @@ pub struct Drill {
     memory: usize,
     /// per switch a packet may be for, the ports kept in mind, shortest queue first
     kept: BTreeMap<SwitchId, Vec<u32>>,
+    /// length and port of those that a packet can choose from, kept for the memory
+    queues: Vec<(u64, u32)>,
 }
 
 impl Drill {
@@ -23,6 +25,7 @@ impl Drill {
             samples,
             memory: memory as usize,
             kept: BTreeMap::new(),
+            queues: Vec::new(),
         }
     }
 }
@@ -54,9 +57,13 @@ impl<H> Program<H> for Drill {
                 ports.push(port);
             }
         }
-        // the sort is stable: one kept in mind goes before one as short
-        ports.sort_by_key(|port| asic.port(*port).queue_length());
-        let port = ports[0];
+        // each is looked at once. the sort is stable: one kept in mind goes before one as short
+        self.queues.clear();
+        let queue = |port: u32| (asic.port(port).queue_length(), port);
+        self.queues.extend(ports.drain(..).map(queue));
+        self.queues.sort_by_key(|(length, _)| *length);
+        let port = self.queues[0].1;
+        ports.extend(self.queues.iter().map(|(_, port)| port));
         ports.dedup();
         ports.truncate(self.memory);
         asic.send(port, packet);

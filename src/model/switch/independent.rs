@@ -4,22 +4,22 @@
 
 use super::asic::Execution;
 use super::data_plane::DataPlane;
-use super::departures::Departures;
+use super::due_ports::DuePorts;
 use super::hardware::Hardware;
-use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
+use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, TimersOf, undeliverable};
 use crate::kernel::{
     Bucket, Delivery, Duration, Effects, Group, InEdge, Key, OutEdge, Slot, SortedGroup, Store,
     Time,
 };
 use crate::model::buffer::{SENT, Shared};
-use crate::model::cbfc::CreditUpdate;
 use crate::model::packet::{Control, Descriptor, Fields, Frame};
 use crate::model::port::{Admission, EgressHandler, Outage, Port, Scratch};
 use crate::model::program::{EgressHop, EgressMetadata, HeadersOf, Program};
 use crate::model::{Loss, Record, Wire};
 
-/// `Bucket::kind` of what is no packet. those of packets are their classes
+/// `Bucket::kind` of what is no packet, and of a CF_Update. those of packets are their classes
 const NO_PACKET: u32 = 63;
+pub(super) const CREDITS: u32 = 62;
 
 /// for fewer packets `Port::run_batch` takes longer than one call for each
 const BATCH: usize = 4;
@@ -29,8 +29,8 @@ const BATCH: usize = 4;
 pub(super) const MANY: usize = 8;
 
 impl<H, S: Program<H>> Switch<H, S> {
-    /// the program has nothing to do but at egress. `SHARED`: the ports have a buffer in common,
-    /// which only counts
+    /// each packet is in the group of its port. the program has nothing to do but at egress.
+    /// `SHARED`: the ports have a buffer in common, which only counts
     #[inline(always)]
     pub(super) fn run_ports<const SHARED: bool, I, R, A>(
         &mut self,
@@ -38,35 +38,6 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let hardware = &mut self.data_plane.hardware;
-        let (routes, turns) = (&hardware.routes, &mut hardware.turns);
-        let ports = hardware.ports.len() as u32;
-        // a packet that goes no further is of no port, and what is no packet is about the port
-        // it comes in at
-        inbox.group_by(ports as usize + 1, |from, frame| {
-            let (nowhere, no_packet) = ((ports, 0, 0), (from.edge().0, NO_PACKET, 0));
-            let (group, kind, size) = match frame {
-                Frame::Packet(packet) => match packet.goes_on() {
-                    true => {
-                        let ends = (packet.src(), packet.dst());
-                        let port = routes.after(ends, packet.entropy_mut(), || {
-                            &mut turns[from.edge().0 as usize]
-                        });
-                        match port {
-                            Some(port) if port < ports => {
-                                (port, packet.class().into(), packet.bytes())
-                            }
-                            _ => {
-                                packet.stays();
-                                nowhere
-                            }
-                        }
-                    }
-                    false => nowhere,
-                },
-                Frame::Control(_) => no_packet,
-            };
-            Bucket { group, kind, size }
-        });
         let part = &mut self.parts[inbox.part() as usize];
         let next = part.run_all::<SHARED, H, S, I, R, A>(hardware, inbox, out);
         next.min(self.timers.next())
@@ -74,6 +45,7 @@ impl<H, S: Program<H>> Switch<H, S> {
 
     /// the program does all that is its in order, and a port is run when the program looks at it.
     /// the rest of each follows at the end
+    #[inline(never)]
     pub(super) fn run_program<const SHARED: bool, const FEW: bool, I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,
@@ -108,7 +80,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             };
             if !is_message {
                 run.out.count_event(now);
-                if let Some(Timer::Program(timer)) = run.timers.pop() {
+                if let Some(timer) = run.timers.pop() {
                     data_plane.timer(now, timer, &mut run);
                 }
             } else if let Some(key) = run.inbox.next_key() {
@@ -148,8 +120,7 @@ impl Part {
                 hardware.drop_undeliverable(&mut arrivals, out);
                 continue;
             }
-            let (word, bit) = (port as usize / 64, 1 << (port % 64));
-            if others.as_ref().is_some_and(|ports| ports[word] & bit != 0) {
+            if others.as_ref().is_some_and(|others| others.contains(port)) {
                 for mut delivery in arrivals.in_order().iter() {
                     if let Frame::Packet(packet) = &mut delivery.message {
                         packet.stays();
@@ -158,22 +129,14 @@ impl Part {
                 }
                 continue;
             }
-            departures.left[word] &= !bit;
+            departures.left.remove(port);
             let due = hardware.run_port::<SHARED, R, A>(port, &mut arrivals, until, out);
             departures.set(port, due);
             next = next.min(due);
         }
-        for word in 0..departures.left.len() {
-            let mut left = departures.left[word];
-            while left != 0 {
-                let port = word as u32 * 64 + left.trailing_zeros();
-                left &= left - 1;
-                let due =
-                    hardware.run_port::<SHARED, R, A>(port, &mut inbox.empty_group(), until, out);
-                departures.set(port, due);
-                next = next.min(due);
-            }
-        }
+        next = next.min(departures.run_left(|port| {
+            hardware.run_port::<SHARED, R, A>(port, &mut inbox.empty_group(), until, out)
+        }));
         if SHARED && let Some(shared) = &mut hardware.buffer {
             shared.settle();
         }
@@ -184,6 +147,42 @@ impl Part {
 impl<H, S: Program<H>> Hardware<H, S> {
     /// for fewer packets `Port::run_uncongested` takes longer than one call for each
     const LEAST: usize = if S::EVENTS.has_egress() { BATCH } else { 2 };
+
+    /// gives each packet to the group of the port that it leaves at
+    #[inline(always)]
+    pub fn group<I>(&mut self, inbox: &mut InboxOf<H, S, I>) {
+        let (routes, turns) = (&self.routes, &mut self.turns);
+        let ports = self.ports.len() as u32;
+        // a packet that goes no further is of no port, and what is no packet is about the port
+        // it comes in at
+        inbox.group_by(ports as usize + 1, |from, frame| {
+            let nowhere = (ports, 0, 0);
+            let (group, kind, size) = match frame {
+                Frame::Packet(packet) => match packet.goes_on() {
+                    true => {
+                        let ends = (packet.src(), packet.dst());
+                        let port = routes.after(ends, packet.entropy_mut(), || {
+                            &mut turns[from.edge().0 as usize]
+                        });
+                        match port {
+                            Some(port) if port < ports => {
+                                (port, packet.class().into(), packet.bytes())
+                            }
+                            _ => {
+                                packet.stays();
+                                nowhere
+                            }
+                        }
+                    }
+                    false => nowhere,
+                },
+                // the edges for control ordered sets come after those for packets
+                Frame::Control(Control::Credits(..)) => (from.edge().0 % ports, CREDITS, 0),
+                Frame::Control(_) => (from.edge().0, NO_PACKET, 0),
+            };
+            Bucket { group, kind, size }
+        });
+    }
 
     /// all that a port does up to the end of the visit, with what comes in for it. returns when it
     /// is due after that
@@ -276,7 +275,7 @@ struct Independent<'a, 'i, const SHARED: bool, const FEW: bool, H, S: Program<H>
     arrived: Option<(Key, Slot)>,
     inbox: &'a mut InboxOf<'i, H, S, I>,
     timers: &'a mut TimersOf<H, S>,
-    departures: &'a mut Departures,
+    departures: &'a mut DuePorts,
     out: &'a mut OutboxOf<H, S, R, A>,
     /// all ports are up to the event. what follows is in order
     is_joined: bool,
@@ -294,24 +293,31 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A>
         hardware.enqueue(self.now, (NOWHERE, port, u64::MAX), packet, self);
     }
 
+    /// `port` has something to do before the event
+    #[inline(never)]
+    fn run_behind(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
+        let mut arrivals = self.inbox.group(port);
+        let arrivals = &mut arrivals.in_order();
+        let due = hardware.run_port_to::<SHARED, R, A>(port, arrivals, self.until, self.out);
+        self.inbox.clear_group();
+        self.departures.set(port, due);
+    }
+
     /// a message that has come to the switch
     #[inline(always)]
     fn receive(&mut self, key: Key, data_plane: &mut DataPlane<H, S>) {
         let (from, headers, frame) = self.inbox.message_at(key.place());
         match (frame, headers) {
             (Frame::Packet(packet), Some(headers)) => {
-                let from = (from.0, packet.class());
-                if packet.goes_on() {
-                    let packet = Descriptor {
-                        fields: *packet,
-                        headers,
-                    };
+                // the copy first: a load right after a store to a part of it takes long
+                let mut fields = *packet;
+                let from = (from.0, fields.class());
+                if fields.goes_on() {
                     self.arrived = Some((key, headers));
-                    return data_plane.handle(self.now, from, packet, self);
+                    return data_plane.handle(self.now, from, Descriptor { fields, headers }, self);
                 }
-                let packet = *packet;
                 self.free(headers);
-                self.lost(self.now, || undeliverable(&packet));
+                self.lost(self.now, || undeliverable(&fields));
             }
             (Frame::Control(Control::Pause { .. }), _) => {
                 let bucket = Bucket {
@@ -341,7 +347,7 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
         self.out.record(now, lane, || Record::Loss(loss()));
     }
 
-    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>) {
+    fn timer(&mut self, delay: Duration, timer: S::Timer) {
         Effects::new(self.now, self.timers, self.out).timer(delay, timer);
     }
 
@@ -352,14 +358,9 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
     #[inline(always)]
     fn catch_up(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
         let has_arrivals = self.inbox.has_messages(port);
-        if !has_arrivals && hardware.ports[port as usize].due().as_ps() > self.until {
-            return;
+        if has_arrivals || hardware.ports[port as usize].due().as_ps() <= self.until {
+            self.run_behind(hardware, port);
         }
-        let mut arrivals = self.inbox.group(port);
-        let arrivals = &mut arrivals.in_order();
-        let due = hardware.run_port_to::<SHARED, R, A>(port, arrivals, self.until, self.out);
-        self.inbox.clear_group();
-        self.departures.set(port, due);
     }
 
     fn join(&mut self, hardware: &mut Hardware<H, S>) {
@@ -441,10 +442,6 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Wire
         self.departures.expect(port);
     }
 
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("ports with credits have an effect on each other");
-    }
-
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
         self.lost_at((now, 0), loss);
     }
@@ -462,8 +459,8 @@ struct PortRun<'a, const SHARED: bool, H, S: Program<H>, R, A> {
 }
 
 /// what such a port needs
-struct PortWire<'a, const SHARED: bool, H, S: Program<H>, R, A> {
-    port: u32,
+pub(super) struct PortWire<'a, const SHARED: bool, H, S: Program<H>, R, A> {
+    pub port: u32,
     registers: &'a mut S::Registers,
     shared: Option<&'a mut Shared>,
     /// bytes that the queues of the port held in this visit
@@ -565,6 +562,22 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
     }
 }
 
+impl<'a, H, S: Program<H>, R, A> PortWire<'a, false, H, S, R, A> {
+    pub fn new(
+        port: u32,
+        registers: &'a mut S::Registers,
+        out: &'a mut OutboxOf<H, S, R, A>,
+    ) -> PortWire<'a, false, H, S, R, A> {
+        PortWire {
+            port,
+            registers,
+            shared: None,
+            most: 0,
+            out,
+        }
+    }
+}
+
 impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for PortWire<'_, SHARED, H, S, R, A> {
     type Shim = S::Shim;
     const EGRESS: bool = S::EVENTS.has_egress();
@@ -579,10 +592,6 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for PortWire<'_, SHARED, H
         headers: Option<Slot>,
     ) {
         self.out.send(times, edge, frame, headers);
-    }
-
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("ports with credits have an effect on each other");
     }
 
     #[inline(always)]

@@ -1,17 +1,18 @@
 //! all of a switch but its program: ports, routes, and the buffer that queues share
 
 use super::asic::Execution;
+use super::windows::Turns;
 use super::{InboxOf, OutboxOf, undeliverable};
 use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
 use crate::model::buffer::Shared;
-use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits};
+use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
 use crate::model::directory::{DeviceId, Directory};
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, Outage, Port, Scratch};
+use crate::model::port_set::PortSet;
 use crate::model::program::{EgressHop, EgressMetadata, Program};
 use crate::model::random::Random;
 use crate::model::routes::Routes;
-use crate::model::uplinks::{PortSet, contains};
 use crate::model::{Loss, Record, Wire};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -42,8 +43,9 @@ pub(super) struct Hardware<H, S: Program<H>> {
     pub turns: Box<[u16]>,
     /// ports of this switch by number, for a packet whose destination attaches here
     pub local_ports: Vec<u32>,
-    /// kept for their memory
+    /// kept for their memory: of a port, and of the ports in `Switch::run_windows`
     pub scratch: Scratch,
+    pub turns_of_ports: Turns,
     pub buffer: Option<Box<Shared>>,
     pub credits: Option<Box<Credits>>,
     /// a port leads to an optical circuit switch
@@ -92,6 +94,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             registers: all.clone().map(registers).collect(),
             local_ports: all.collect(),
             scratch: Scratch::default(),
+            turns_of_ports: Turns::default(),
             on_circuits: ports.iter().any(Port::is_on_circuits),
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
@@ -115,13 +118,18 @@ impl<H, S: Program<H>> Hardware<H, S> {
             return true;
         };
         let mut bytes = 0;
+        let credited = shared.credited();
         for delivery in inbox.messages() {
             match &delivery.message {
                 Frame::Packet(packet) => {
-                    bytes += u64::from(packet.bytes());
+                    if credited == 0 || credited >> packet.class() & 1 == 0 {
+                        bytes += u64::from(packet.bytes());
+                    }
                     shared.longest = shared.longest.max(packet.bytes());
                 }
-                Frame::Control(Control::Pause { .. }) => {}
+                Frame::Control(
+                    Control::Pause { .. } | Control::Credits(CreditUpdate::Freed, _),
+                ) => {}
                 // a port that drops all it has queued gives that back in order alone
                 Frame::Control(
                     Control::LossOfSignal { .. } | Control::Credits(..) | Control::Connect(_),
@@ -129,6 +137,12 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         shared.leaves_ports_apart(bytes)
+    }
+
+    /// how long the credits of a packet take after it has left, if any have credits
+    #[inline(always)]
+    pub fn credit_latency(&self) -> Option<Duration> {
+        self.credits.as_ref().map(|credits| credits.latency())
     }
 
     /// the program is told as a circuit of a port goes down or comes up
@@ -189,7 +203,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let mut turn = self.turns[from as usize];
         let ends = (packet.src(), packet.dst());
         let port = (self.routes).after(ends, packet.entropy_mut(), || &mut turn);
-        port.is_some_and(|port| (port as usize) < self.ports.len() && contains(ports, port))
+        port.is_some_and(|port| (port as usize) < self.ports.len() && ports.contains(port))
     }
 
     /// the port a packet that came in at port `from` leaves at
@@ -260,10 +274,18 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let limit = |class, held| shared.limit(class, held).min(within(class));
         let admission = match &mut self.credits {
             None => port.admit(now, class, packet, limit, wire),
-            Some(credits) => credits.admit(now, to, port, packet, limit, wire),
+            Some(credits) => {
+                credits.catch_up(now, to, port, wire);
+                credits.admit(now, to, port, packet, limit, wire)
+            }
         };
         let after = port.queue_length();
         shared.changed(class, before, after);
+        if let Some(credits) = &mut self.credits
+            && after > before
+        {
+            credits.queues(to, class);
+        }
         if admission == Admission::Accepted
             && after > before
             && shared.stored(from, (to, class), bytes)
@@ -285,6 +307,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) {
         let programs = self.paused.get(port as usize).copied().unwrap_or(0);
         if programs >> class & 1 == 0 {
+            self.catch_up(now, port, out);
             let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
@@ -304,6 +327,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         *programs = *programs & !(1 << class) | u32::from(paused) << class;
         let shared = self.buffer.as_ref();
         if !shared.is_some_and(|shared| shared.pauses(port, class)) {
+            self.catch_up(now, port, out);
             let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
@@ -321,9 +345,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
         (class, paused): (u8, bool),
         out: &mut impl Execution<H, S>,
     ) {
-        self.dequeue(now, port, out, |port, wire| {
-            port.pause(now, class, paused, wire)
-        });
+        self.catch_up(now, port, out);
+        let at = &self.ports[port as usize];
+        let credits = self.credits.as_mut();
+        if credits.is_none_or(|credits| credits.pause(port, (class, paused), at)) {
+            self.dequeue(now, port, out, |port, wire| {
+                port.pause(now, class, paused, wire)
+            });
+        }
         if self.notify[port as usize] {
             self.ports[port as usize].call_back(now, out);
         }
@@ -344,17 +373,18 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let Some(shared) = &mut self.buffer else {
             return next(at, wire);
         };
+        if let Some(credits) = &mut self.credits {
+            credits.catch_up(now, port, at, wire);
+        }
         let before = at.queue_length();
         let done = next(at, wire);
         let after = at.queue_length();
         if after < before {
             let (class, _) = at.last_sent();
             shared.changed(class, before, after);
-            if let Some(credits) = &mut self.credits
-                && let Some(freed) = credits.dequeued(now, port, at, wire)
-                && let Some(from) = self.ports.get_mut(freed.0 as usize)
-            {
-                credits.free(now, freed, from, wire);
+            if let Some(credits) = &mut self.credits {
+                credits.unqueues(now, port, class);
+                credits.sent(now, port, at);
             }
             if let Some(from) = shared.released(port, class) {
                 self.pause_by_pfc(now, from, false, out);
@@ -371,12 +401,30 @@ impl<H, S: Program<H>> Hardware<H, S> {
     }
 
     /// that packet is handled: unless it is queued it has left the buffer
-    pub fn passed(&mut self, now: Time, out: &mut impl Execution<H, S>) {
-        if let Some(credits) = &mut self.credits
-            && let Some(freed) = credits.passed()
-        {
-            credits.free(now, freed, &mut self.ports[freed.0 as usize], out);
+    pub fn passes(&mut self, now: Time) {
+        if let Some(credits) = &mut self.credits {
+            credits.passes(now);
         }
+    }
+
+    /// `Credits::catch_up`
+    #[inline(always)]
+    pub fn catch_up(&mut self, now: Time, port: u32, out: &mut impl Execution<H, S>) {
+        if let Some(credits) = &mut self.credits {
+            credits.catch_up(now, port, &mut self.ports[port as usize], out);
+        }
+    }
+
+    /// brings the credits of all ports up to the end of `until`. returns when they go on
+    pub fn finish_credits(&mut self, until: Time, out: &mut impl Execution<H, S>) -> Time {
+        let Hardware { credits, ports, .. } = self;
+        let Some(credits) = credits else {
+            return Time::MAX;
+        };
+        if credits.next() <= until {
+            credits.catch_up_all(after(until), ports, out);
+        }
+        credits.next()
     }
 
     /// a CF_Update has come to `port`. whether the port may send
@@ -387,34 +435,16 @@ impl<H, S: Program<H>> Hardware<H, S> {
         counts: CreditCounts,
         out: &mut impl Execution<H, S>,
     ) -> bool {
-        if let Some(credits) = &mut self.credits {
-            credits.returned(port, &mut self.ports[port as usize], counts);
-        }
-        self.dequeue(now, port, out, |port, wire| port.resume(now, wire))
+        let at = &mut self.ports[port as usize];
+        let credits = self.credits.as_mut();
+        credits.is_some_and(|credits| credits.returned(port, at, counts))
+            && self.dequeue(now, port, out, |port, wire| port.resume(now, wire))
     }
 
     /// a CC_Update has come in at port `from`
-    pub fn synchronized(
-        &mut self,
-        now: Time,
-        from: u32,
-        counts: CreditCounts,
-        out: &mut impl Execution<H, S>,
-    ) {
+    pub fn synchronized(&mut self, now: Time, from: u32, counts: CreditCounts) {
         if let Some(credits) = &mut self.credits {
-            credits.synchronized(now, from, &mut self.ports[from as usize], counts, out);
-        }
-    }
-
-    pub fn update_credits(
-        &mut self,
-        now: Time,
-        port: u32,
-        update: CreditUpdate,
-        out: &mut impl Execution<H, S>,
-    ) {
-        if let Some(credits) = &mut self.credits {
-            credits.due(now, port, update, &mut self.ports[port as usize], out);
+            credits.synchronized(now, from, counts);
         }
     }
 
@@ -430,6 +460,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
                 port.link_down(now, outage, wire)
             });
         }
+        self.catch_up(now, port, out);
         let at = &mut self.ports[port as usize];
         if let Some(shared) = &mut self.buffer {
             for class in 0..at.classes() as u8 {
@@ -446,11 +477,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let wire = &mut Hardware::<H, S>::egress_port(registers, port, out);
         let freed = at.link_down(now, outage, wire);
         if let Some(credits) = &mut self.credits {
-            while let Some(freed) = credits.emptied(port) {
-                if let Some(from) = self.ports.get_mut(freed.0 as usize) {
-                    credits.free(now, freed, from, wire);
-                }
-            }
+            credits.empties(now, port);
         }
         if let Some(shared) = &mut self.buffer {
             let lifted: Vec<_> = std::iter::from_fn(|| shared.emptied(port)).collect();
@@ -459,6 +486,13 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         freed
+    }
+}
+
+impl<G: Copy> PortsOf<G> for Vec<Port<G>> {
+    #[inline(always)]
+    fn port(&mut self, number: u32) -> &mut Port<G> {
+        &mut self[number as usize]
     }
 }
 
@@ -479,10 +513,6 @@ impl<H, S: Program<H>, E: Execution<H, S>> Wire for EgressPort<'_, H, S, E> {
     #[inline(always)]
     fn due(&mut self, at: Time, port: u32) {
         self.out.due(at, port);
-    }
-
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.out.credit_update(delay, port, update);
     }
 
     #[inline(always)]

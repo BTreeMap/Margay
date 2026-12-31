@@ -3,6 +3,7 @@
 //! ends
 
 use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Transmitter};
+use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
 use crate::model::packet::{Descriptor, Fields, Frame};
@@ -119,16 +120,6 @@ fn packet_mut<'a, G: Copy>(
 fn packet_at<G: Copy>(arrivals: &mut SortedGroup<Frame<G>>, place: Place) -> (Fields<G>, Slot) {
     let (packet, headers) = packet_mut(arrivals, place);
     (*packet, headers)
-}
-
-/// the numbers of the bits that are set
-#[inline(always)]
-pub(in crate::model) fn ones(mut bits: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        let bit = bits.trailing_zeros();
-        bits &= bits.wrapping_sub(1);
-        (bit < u64::BITS).then_some(bit as usize)
-    })
 }
 
 impl<G: Copy> Port<G> {

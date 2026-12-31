@@ -2,7 +2,7 @@ use super::super::packet::{Address, SwitchId};
 use super::*;
 use crate::kernel::Store;
 use crate::model::presets::ieee_802_3dj_2026::ethernet;
-use crate::model::{CreditUpdate, Packet, Rate};
+use crate::model::{Packet, Rate};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -26,10 +26,6 @@ impl Wire for Log {
 
     fn due(&mut self, at: Time, _: u32) {
         self.dues.push(at);
-    }
-
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("no credits here");
     }
 
     fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {
@@ -313,10 +309,6 @@ impl Wire for Far {
 
     fn due(&mut self, at: Time, _: u32) {
         self.dues.push(Reverse(at));
-    }
-
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("no credits here");
     }
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {

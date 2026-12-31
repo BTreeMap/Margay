@@ -1,11 +1,10 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
-use super::cbfc::CreditUpdate;
 use super::packet::{Control, Frame, Headers, SwitchId};
 use super::port::{LossModel, Outage, Speed, WhileDown};
 use super::random::Random;
-use super::{Input, Loss, PortTimer, Wire};
+use super::{Input, Loss, Wire};
 use crate::kernel::{
     Delivery, Duration, Effects, Handler, Inbox, OutEdge, Outbox, Slot, Time, Timers, handle,
 };
@@ -70,12 +69,6 @@ pub struct Ocs {
 /// it goes on to the next matching
 #[derive(Clone)]
 pub(super) struct Rotate;
-
-impl PortTimer for Rotate {
-    fn credits(_: u32, _: CreditUpdate) -> Rotate {
-        unreachable!("an optical switch has no buffer")
-    }
-}
 
 /// all of the switch but its timers
 #[derive(Clone, Debug)]
@@ -531,7 +524,6 @@ mod tests {
             self.0.push((edge.0, delay, until));
         }
 
-        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {}
         fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {}
         fn free(&mut self, _: Slot) {}
     }

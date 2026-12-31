@@ -16,7 +16,7 @@ use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
 use super::routes::{Multipath, Routes, Table, TableBuilder};
 use super::switch::{Specification, Switch};
-use super::uplinks::{Direction, contains, uplinks};
+use super::uplinks::{Direction, uplinks};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1306,8 +1306,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                     }
                 };
                 let number = ports[unit].len() as u32;
-                if cbfc.is_some() {
-                    let delay = link.speed.time(SET.into()) + propagation;
+                if let Some(cbfc) = cbfc {
+                    let delay = link.speed.time(SET.into()) + propagation + cbfc.latency;
                     sets[unit].push(delay);
                     set_edges.push((node(near), node(far), delay));
                 }
@@ -1385,7 +1385,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 CableEnd::Switch(switch) => up[switch as usize].as_ref(),
                 _ => None,
             };
-            let number = up.map_or(0, |up| u32::from(contains(up, port) != sends));
+            let number = up.map_or(0, |up| u32::from(up.contains(port) != sends));
             let node = node(end);
             Part { node, number }
         };

@@ -24,6 +24,7 @@ mod packet;
 mod peers;
 pub mod phost;
 mod port;
+mod port_set;
 pub mod presets;
 pub mod program;
 mod psn;
@@ -77,7 +78,6 @@ pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
 use crate::kernel::{Duration, Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
-use cbfc::CreditUpdate;
 use packet::Frame;
 use program::{EgressMetadata, HeadersOf};
 use std::convert::Infallible;
@@ -172,8 +172,6 @@ trait Wire {
     /// `Port::due` of `port` is `at` now, for a node that does not ask each port before it goes on
     #[inline(always)]
     fn due(&mut self, _at: Time, _port: u32) {}
-    /// asks for `Credits::due` of `port` after `delay`
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate);
     /// for the records of the run
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
@@ -199,12 +197,7 @@ trait Wire {
     fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }
 
-/// a timer of a node that has ports
-trait PortTimer {
-    fn credits(port: u32, update: CreditUpdate) -> Self;
-}
-
-impl<G: Copy, H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame<G>, H, T, Record<R, A, S>> {
+impl<G: Copy, H, T, R, A, S> Wire for Effects<'_, Frame<G>, H, T, Record<R, A, S>> {
     type Shim = G;
 
     #[inline(always)]
@@ -216,10 +209,6 @@ impl<G: Copy, H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame<G>, H, T, Rec
         headers: Option<Slot>,
     ) {
         self.outbox().send(times, edge, frame, headers);
-    }
-
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.timer(delay, T::credits(port, update));
     }
 
     #[inline]

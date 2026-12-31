@@ -37,7 +37,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
             out.lost(now, || undeliverable(&fields));
         }
         if has_credits {
-            self.hardware.passed(now, out);
+            self.hardware.passes(now);
         }
         self.report_dequeued(now, out);
     }
@@ -106,7 +106,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         out: &mut impl Execution<H, S>,
     ) {
         match update {
-            CreditUpdate::Consumed => self.hardware.synchronized(now, from, counts, out),
+            CreditUpdate::Consumed => self.hardware.synchronized(now, from, counts),
             CreditUpdate::Freed => {
                 // the edges for control ordered sets come after those for packets
                 let port = from - self.hardware.ports.len() as u32;

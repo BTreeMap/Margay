@@ -29,8 +29,8 @@ meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1
    100         100.0%             0          100.0%             0
    150         100.0%             0          100.0%             0
    200         100.0%            35          100.0%             0
-   300         100.0%         31508           73.7%             0
-   500         100.0%         81869           45.8%             0
+   300         100.0%         31508           71.5%             0
+   500         100.0%         81869           45.0%             0
 $ mrc_2026 ports >ports && tail -n 6 ports
 2.1 ms   381.7  381.7  EVs retired 0
 2.2 ms   381.4  381.4  EVs retired 0
@@ -373,7 +373,7 @@ size flows mean p99
 all: 300 2.10 4.8
 to 10 kB: 8 1.02 1.1
 to 100 kB: 65 1.63 3.1
-to 1 MB: 227 2.27 4.8
+to 1 MB: 227 2.28 4.8
 size flows mean p99
 all: 300 1.69 3.4
 to 10 kB: 8 1.04 1.2

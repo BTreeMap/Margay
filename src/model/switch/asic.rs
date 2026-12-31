@@ -1,7 +1,7 @@
 //! the switch as its program sees it, and the ways in which its events are carried out
 
+use super::NOWHERE;
 use super::hardware::Hardware;
-use super::{NOWHERE, Timer};
 use crate::kernel::{Duration, Store, Time};
 use crate::model::directory::Destination;
 use crate::model::packet::{
@@ -18,9 +18,9 @@ pub(super) trait Execution<H, S: Program<H>>: Wire<Shim = S::Shim> {
     fn headers(&mut self) -> &mut Store<HeadersOf<H, S>>;
     /// `Wire::lost` with a lane for the record
     fn lost_at(&mut self, at: (Time, u32), loss: impl Fn() -> Loss);
-    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>);
+    fn timer(&mut self, delay: Duration, timer: S::Timer);
     fn record(&mut self, record: impl Fn() -> S::Record);
-    /// brings `port` up to the event that is being handled
+    /// brings `port` up to the event that is being handled: what comes before that is done
     #[inline(always)]
     fn catch_up(&mut self, _: &mut Hardware<H, S>, _port: u32) {}
     /// brings all ports up to it. from here on they have an effect on each other
@@ -266,12 +266,13 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
             S::EVENTS.has_port_idle(),
             "a program that waits for `port_idle` says so in its `EVENTS`"
         );
+        self.out.catch_up(self.hardware, port);
         self.hardware.notify[port as usize] = true;
         self.hardware.ports[port as usize].call_back(self.now, self.out);
     }
 
     fn timer(&mut self, delay: Duration, timer: S::Timer) {
-        self.out.timer(delay, Timer::Program(timer));
+        self.out.timer(delay, timer);
     }
 
     fn random(&mut self) -> &mut Random {

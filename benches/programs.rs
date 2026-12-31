@@ -3,11 +3,12 @@
 //! with options:
 //!
 //!   programs [program=none] [leaves=16] [each=16] [packets=20000] [bytes=4096] [busy=1]
-//!            [credits=0] [threads=1]
+//!            [credits=0] [latency=50] [threads=1]
 //!
 //! `program`: none, csig (at egress), pass (at ingress, forwards as is), dequeued (the same, and
 //! hears of each packet that leaves its queue), drill, tables (picks the port at ingress from a
-//! table of its own). `busy=n`: one host in n sends. `credits=1`: CBFC with room for 2 BDP.
+//! table of its own). `busy=n`: one host in n sends. `credits=1`: CBFC with room for 2 BDP, and
+//! `latency` ns at each end to count credits.
 //! `buffer=1`: dynamic thresholds in a buffer of `size` bytes, 2^30 unless it is given.
 //! `buffer=2`: and PFC
 
@@ -16,8 +17,8 @@
 mod fabric;
 
 use fabric::{HOST, LATENCY, SEED, TO_HOST, TRUNK, timed};
-use margay::kernel::{Parallel, Time};
-use margay::model::presets::ue_1_1::CSIG_INTERVAL;
+use margay::kernel::{Duration, Parallel, Time};
+use margay::model::presets::ue_1_1::{CSIG_INTERVAL, cbfc};
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::program::drill::Drill;
 use margay::model::program::{Asic, Events, Program};
@@ -120,15 +121,11 @@ where
     let mut network = Network::with_program(SEED, program);
     if options.get("credits", 0) > 0 {
         // 800 Gb/s for the longest link and back, twice
-        let credits = 4 * 260 * 100 / 64;
+        let credits = CreditLimit::PerClass(4 * 260 * 100 / 64);
         network.buffer(Buffer {
             cbfc: Some(Cbfc {
-                classes: 0b10,
-                credit_size: 64,
-                overhead: 0,
-                limit: CreditLimit::PerClass(credits),
-                cf_min_timer: 128,
-                cc_msg_timer: margay::kernel::Duration::from_us(10),
+                latency: Duration::from_ns(options.get("latency", 50)),
+                ..cbfc(0b10, 64, credits)
             }),
             ..Buffer::new(1 << 30)
         });

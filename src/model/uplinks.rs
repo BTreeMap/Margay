@@ -4,6 +4,7 @@
 //! of the kernel is as long as the way from a host to its switch and back. (Dally and Seitz,
 //! 1987, look at loops of channels in the same way, for deadlocks)
 
+use super::port_set::PortSet;
 use super::routes::Routes;
 use crate::kernel::Duration;
 use std::collections::{BTreeMap, VecDeque};
@@ -15,14 +16,6 @@ pub(super) struct Direction {
     pub from: (Option<u32>, u32),
     /// what a message takes at least
     pub minimum: Duration,
-}
-
-/// a bit for each port of a switch
-pub(super) type PortSet = Box<[u64]>;
-
-#[inline(always)]
-pub(super) fn contains(ports: &[u64], port: u32) -> bool {
-    ports[port as usize / 64] >> (port % 64) & 1 == 1
 }
 
 /// by switch: the ports that lead away from the hosts. none if it is best taken whole.
@@ -117,11 +110,11 @@ impl Tiers {
     }
 
     fn up(&self, at: usize, ports: usize) -> PortSet {
-        let mut bits = vec![0; ports.div_ceil(64)];
+        let mut up = PortSet::new(ports);
         for (port, ..) in self.away(at) {
-            bits[*port as usize / 64] |= 1 << (port % 64);
+            up.insert(*port);
         }
-        bits.into()
+        up
     }
 
     fn round_trip(&self, at: usize) -> Duration {
@@ -134,7 +127,7 @@ impl Tiers {
     fn rule_out(&self, routes: &[Routes], up: &[PortSet], may: &mut [bool]) {
         let goes = |at: usize, to: u32, away: bool| {
             let mut ports = routes[at].next_hops(to).iter();
-            ports.any(|port| contains(&up[at], *port) == away)
+            ports.any(|port| up[at].contains(*port) == away)
         };
         for (at, own) in routes.iter().enumerate() {
             let nearer = |to: usize| self.tier[to] < self.tier[at] && may[to];

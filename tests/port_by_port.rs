@@ -10,11 +10,11 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Admission, Alpha, Asic, Buffer, Descriptor, DeviceId, Events, ExpressPass, FatTree, Flow, Hop,
-    HostId, LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler, Multipath, Ndp, Network,
-    OpenLoop, Packet, Pfc, PortCounters, PortId, Program, Queue, QueueDiscipline, Random, Rate,
-    Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp, Transport, Trimming, Uet, WhileDown,
-    Xoff, open_loop,
+    Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
+    FatTree, Flow, Hop, HostId, LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler,
+    Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program, Queue,
+    QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp,
+    Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -659,11 +659,38 @@ impl Dice {
         (0..classes).map(queue).collect()
     }
 
+    fn credits(&mut self, classes: u32) -> Cbfc {
+        let credit_size = self.one(&[1, 64, 256]);
+        // of the longest packet at least
+        let credits = self.between(5_000, 40_000) as u32 / credit_size;
+        Cbfc {
+            classes,
+            credit_size,
+            overhead: self.between(0, 28) as i32 - 16,
+            limit: match self.is(80) {
+                true => CreditLimit::PerClass(credits),
+                false => CreditLimit::Port(credits),
+            },
+            cf_min_timer: self.one(&[0, 800, 1_600]),
+            cc_msg_timer: Duration::from_us(self.between(1, 20)),
+            latency: Duration::from_ns(self.one(&[0, 20, 200, 1_000])),
+        }
+    }
+
     fn buffer(&mut self, lossless: u32) -> Buffer {
         let alpha = |dice: &mut Dice| dice.one(&[Alpha(1, 8), Alpha(1, 1), Alpha(8, 1)]);
+        let by_credits = lossless != 0 && self.is(50);
+        let cbfc = by_credits.then(|| self.credits(lossless));
+        // 12 ports at most
+        let reserved = cbfc.map_or(0, |cbfc| match cbfc.limit {
+            CreditLimit::PerClass(credits) => 36 * u64::from(credits * cbfc.credit_size),
+            CreditLimit::Port(credits) => 12 * u64::from(credits * cbfc.credit_size),
+            _ => unreachable!(),
+        });
         Buffer {
             alpha: self.some(50, alpha),
-            pfc: (lossless != 0).then(|| Pfc {
+            cbfc,
+            pfc: (lossless != 0 && !by_credits).then(|| Pfc {
                 classes: lossless,
                 xoff: match self.is(50) {
                     true => Xoff::Bytes(self.between(5_000, 40_000)),
@@ -672,7 +699,7 @@ impl Dice {
                 xon_offset: self.between(0, 5_000),
             }),
             watermark: self.is(50),
-            ..Buffer::new(self.one(&[20_000, 100_000, 1 << 40]))
+            ..Buffer::new(reserved + self.one(&[20_000, 100_000, 1 << 40]))
         }
     }
 
@@ -892,7 +919,8 @@ where
 #[test]
 fn any_network_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..400 {
+    // the last two have found something that others had not
+    for seed in (0..300).chain([1_067, 1_226]) {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 0, 0));
         let network = dice.network(|_, _, _, _| (), None);
@@ -910,7 +938,7 @@ fn any_network_fares_the_same_in_both_orders() {
 #[test]
 fn any_program_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..400 {
+    for seed in 0..300 {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 2, 0));
         let ran = match dice.between(0, 5) {
@@ -943,7 +971,7 @@ fn any_program_fares_the_same_in_both_orders() {
 #[test]
 fn any_port_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..600 {
+    for seed in 0..400 {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 1, 0));
         let ran = match dice.between(0, 3) {

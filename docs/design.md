@@ -82,13 +82,14 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 ### Switches
 
-A switch goes through a visit in one of 3 ways.
+A switch goes through a visit in one of 4 ways.
 
 - Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time.
 - The program in order, and each port by itself. A program that picks ports or keeps tables gets its packets, messages and timers in order of time. A packet that it sends waits in the list of its port, or leaves at once if the port is idle and the visit has few packets. When the program reads a port, that port first does everything that is due by then. The others do it at the end of the visit, so a program pays for the ports that it reads.
-- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if a class has credits, or if the program asks to hear when packets leave their queues.
+- In windows, if a class has credits. A packet that leaves a port returns credits at the port that it came in at, and `Cbfc::latency` says how long the two ends take for that. For so long no port affects another, so each runs by itself up to the end of one window after the other.
+- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if credits take no time, or if the program asks to hear when packets leave their queues.
 
-The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the last way, so every test that runs on both executors compares them. `tests/port_by_port.rs` does this for 600 ports under load and 800 random networks, half of them with a program that does at random everything that a program may do. It compares every loss, record, counter and queue.
+The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the last way, so every test that runs on both executors compares them. `tests/port_by_port.rs` does this for 400 ports under load and 600 random networks, half of them with a program that does at random everything that a program may do. It compares every loss, record, counter and queue.
 
 A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later.
 

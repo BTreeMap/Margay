@@ -89,6 +89,7 @@ fn cbfc(classes: u32, limit: u32) -> Buffer {
         limit: CreditLimit::PerClass(limit),
         cf_min_timer: 0,
         cc_msg_timer: Duration::from_us(10),
+        latency: Duration::ZERO,
     };
     let all = 2 * u64::from(limit * classes.count_ones());
     Buffer {

@@ -4,30 +4,30 @@
 
 mod asic;
 mod data_plane;
-mod departures;
+mod due_ports;
 mod hardware;
 mod in_order;
 mod independent;
+mod windows;
 
-use super::cbfc::CreditUpdate;
 use super::cuts::Cuts;
 use super::packet::{Fields, Frame};
 use super::port::Port;
+use super::port_set::PortSet;
 use super::program::{HeadersOf, Program};
-use super::uplinks::{PortSet, contains};
 use super::{Input, Loss, NO_PORT, Record};
 use crate::kernel::{Effects, Inbox, Outbox, Time, Timers};
 use data_plane::DataPlane;
-use departures::Departures;
+use due_ports::DuePorts;
 use hardware::Hardware;
 pub(super) use hardware::Specification;
 
 /// a switch and the program it runs. what happens at one time comes in the order: inputs, what
-/// comes in by link, ports that may send by number, and timers as they were set
+/// comes in by link, ports that may send by number, timers as they were set, and credits
 #[derive(Clone)]
 pub struct Switch<H, S: Program<H> = ()> {
     data_plane: DataPlane<H, S>,
-    timers: Timers<Timer<S::Timer>>,
+    timers: Timers<S::Timer>,
     /// one for each part (`uplinks`)
     parts: [Part; 2],
 }
@@ -35,18 +35,11 @@ pub struct Switch<H, S: Program<H> = ()> {
 /// what a part of a switch keeps
 #[derive(Clone)]
 struct Part {
-    departures: Departures,
+    departures: DuePorts,
     /// the ports that are not of this part. none: all are
     others: Option<PortSet>,
     /// of the cables whose packets it hears: those of the other's ports, if there is another part
     cuts: Cuts,
-}
-
-/// `S`: of the program
-#[derive(Clone)]
-enum Timer<S> {
-    Credits(u32, CreditUpdate),
-    Program(S),
 }
 
 // of a node in a network whose hosts have the inputs `I` and the records `R` and `A`
@@ -54,12 +47,12 @@ type FrameOf<H, S> = Frame<<S as Program<H>>::Shim>;
 type InboxOf<'a, H, S, I> = Inbox<'a, FrameOf<H, S>, Input<I, <S as Program<H>>::Input>>;
 type OutboxOf<H, S, R, A> =
     Outbox<FrameOf<H, S>, HeadersOf<H, S>, Record<R, A, <S as Program<H>>::Record>>;
-type TimersOf<H, S> = Timers<Timer<<S as Program<H>>::Timer>>;
+type TimersOf<H, S> = Timers<<S as Program<H>>::Timer>;
 type EffectsOf<'a, H, S, R, A> = Effects<
     'a,
     FrameOf<H, S>,
     HeadersOf<H, S>,
-    Timer<<S as Program<H>>::Timer>,
+    <S as Program<H>>::Timer,
     Record<R, A, <S as Program<H>>::Record>,
 >;
 
@@ -91,9 +84,9 @@ impl<H, S: Program<H>> Switch<H, S> {
 
     pub(super) fn new(program: S, specification: Specification<S::Shim>) -> Switch<H, S> {
         let up = specification.up.clone();
-        let down = (up.as_ref()).map(|up| up.iter().map(|ports| !ports).collect());
+        let down = up.as_ref().map(PortSet::others);
         let part = |others| Part {
-            departures: Departures::new(specification.ports.len()),
+            departures: DuePorts::new(specification.ports.len()),
             others,
             cuts: Cuts::default(),
         };
@@ -109,12 +102,8 @@ impl<H, S: Program<H>> Switch<H, S> {
 
     /// the part that has a port
     pub(super) fn part(&self, port: u32) -> u32 {
-        let is_beyond = |ports: &PortSet| {
-            ports
-                .get(port as usize / 64)
-                .is_some_and(|_| contains(ports, port))
-        };
-        u32::from(self.parts[0].others.as_ref().is_some_and(is_beyond))
+        let others = self.parts[0].others.as_ref();
+        u32::from(others.is_some_and(|others| others.contains(port)))
     }
 
     pub fn ports(&self) -> &[Port<S::Shim>] {
@@ -158,19 +147,26 @@ impl<H, S: Program<H>> Switch<H, S> {
         {
             return self.run_in_order(inbox, out);
         }
-        let shares = hardware.buffer.is_some();
         let has_work = S::EVENTS.has_ingress()
             || is_possible::<S::Timer>() && self.timers.next() <= inbox.until()
             || (is_possible::<S::Message>() || hardware.hears_of_circuits())
                 && hardware.has_news(inbox);
-        match (has_work, shares) {
-            (false, false) => self.run_ports::<false, I, R, A>(inbox, out),
-            (false, true) => self.run_ports::<true, I, R, A>(inbox, out),
-            (true, false) if inbox.count() < independent::MANY * hardware.ports.len() => {
-                self.run_program::<false, true, I, R, A>(inbox, out)
-            }
-            (true, false) => self.run_program::<false, false, I, R, A>(inbox, out),
-            (true, true) => self.run_program::<true, false, I, R, A>(inbox, out),
+        let latency = hardware.credit_latency();
+        let shares = hardware.buffer.is_some();
+        if !has_work {
+            hardware.group(inbox);
+            return match latency {
+                Some(latency) => self.run_windows(latency, inbox, out),
+                None if shares => self.run_ports::<true, I, R, A>(inbox, out),
+                None => self.run_ports::<false, I, R, A>(inbox, out),
+            };
+        }
+        let are_few = inbox.count() < independent::MANY * hardware.ports.len();
+        match (latency, shares) {
+            (Some(_), _) => self.run_in_order(inbox, out),
+            (None, true) => self.run_program::<true, false, I, R, A>(inbox, out),
+            (None, false) if are_few => self.run_program::<false, true, I, R, A>(inbox, out),
+            (None, false) => self.run_program::<false, false, I, R, A>(inbox, out),
         }
     }
 }

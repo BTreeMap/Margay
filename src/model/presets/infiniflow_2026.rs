@@ -45,6 +45,7 @@ pub const fn cbfc(lanes: u8, each: u32) -> Buffer {
             cf_min_timer: 0,
             // no packet is corrupted
             cc_msg_timer: Duration::from_us(10),
+            latency: Duration::ZERO,
         }),
         ..Buffer::new(u64::MAX)
     }

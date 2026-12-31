@@ -46,6 +46,11 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
         Effects { now, timers, out }
     }
 
+    #[inline(always)]
+    pub(crate) fn now(&self) -> Time {
+        self.now
+    }
+
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     #[inline(always)]
     pub fn send(&mut self, edge: OutEdge, delay: Duration, message: M, body: Option<Slot>) {

@@ -8,8 +8,8 @@ use super::NO_PORT;
 use super::cbfc::Cbfc;
 use super::packet::Frame;
 use super::port::Port;
-use super::port::ones;
-use crate::kernel::{Group, Time};
+use crate::bits::ones;
+use crate::kernel::{Duration, Group, Time};
 use std::collections::VecDeque;
 
 /// the buffer every switch has
@@ -172,9 +172,21 @@ impl Shared {
         (pfc.classes >> class & 1 != 0).then_some(pfc)
     }
 
+    /// PFC keeps `class` lossless
+    pub(super) fn is_paused_by_pfc(&self, class: u8) -> bool {
+        self.lossless(class).is_some()
+    }
+
+    /// the classes for which room is set aside, a bit each
+    #[inline(always)]
+    pub(super) fn credited(&self) -> u32 {
+        self.buffer.cbfc.map_or(0, |cbfc| cbfc.classes)
+    }
+
     /// room for `class` is set aside
+    #[inline(always)]
     fn is_credited(&self, class: u8) -> bool {
-        self.buffer.cbfc.is_some_and(|cbfc| cbfc.is_lossless(class))
+        self.credited() >> class & 1 != 0
     }
 
     /// bytes that no queue has, of what they share
@@ -219,7 +231,8 @@ impl Shared {
             Xoff::Bytes(bytes) => most <= bytes,
             Xoff::Free(alpha) => within(alpha),
         };
-        self.buffer.cbfc.is_none()
+        let has_windows = |cbfc: Cbfc| cbfc.latency > Duration::ZERO && !self.buffer.watermark;
+        self.buffer.cbfc.is_none_or(has_windows)
             && self.paused == 0
             && most <= self.size
             && self.buffer.alpha.is_none_or(within)

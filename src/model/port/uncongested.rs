@@ -3,8 +3,9 @@
 //! order for each class, and the port goes by strict priority between these. if the bytes are also
 //! no more than any class may have without marks, how long a queue is does not matter at all
 
-use super::batch::{Serialization, ones};
+use super::batch::Serialization;
 use super::{CLASSES, ClassQueue, Port, Profile};
+use crate::bits::ones;
 use crate::kernel::{Group, Key, OutEdge, Outbox, Slot, Store, Time};
 use crate::model::packet::{Descriptor, Fields, Frame};
 use crate::model::program::EgressMetadata;

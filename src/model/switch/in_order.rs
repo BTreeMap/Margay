@@ -2,19 +2,18 @@
 //! and for programs that ask when packets leave
 
 use super::asic::Execution;
-use super::departures::Departures;
-use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
+use super::due_ports::DuePorts;
+use super::hardware::Hardware;
+use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
-use crate::model::cbfc::CreditUpdate;
 use crate::model::packet::Frame;
 use crate::model::port::Outage;
 use crate::model::program::{HeadersOf, Program};
-use crate::model::uplinks::contains;
 use crate::model::{Input, Loss, Record, Wire};
 
 struct InOrder<'a, H, S: Program<H>, R, A> {
     effects: EffectsOf<'a, H, S, R, A>,
-    departures: &'a mut Departures,
+    departures: &'a mut DuePorts,
 }
 
 impl<H, S: Program<H>> Switch<H, S> {
@@ -36,7 +35,8 @@ impl<H, S: Program<H>> Switch<H, S> {
         } = &mut parts[inbox.part() as usize];
         let until = inbox.until();
         inbox.sort();
-        departures.begin(until, &data_plane.hardware.ports);
+        let hardware = &data_plane.hardware;
+        departures.begin(until, |port| hardware.ports[port as usize].due());
         while !out.has_violation() {
             let (input, message) = (inbox.next_input(), inbox.next_message());
             let (departure, timer) = (departures.next(), timers.next());
@@ -56,7 +56,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                         let Some(at) = ports.get(port as usize) else {
                             continue;
                         };
-                        let sends = others.as_ref().is_none_or(|others| !contains(others, port));
+                        let sends = others.as_ref().is_none_or(|others| !others.contains(port));
                         // in a switch of two parts the other hears what comes in there
                         let hears = others.is_none() || !sends;
                         if let (Outage::CableCut { until }, true) = (outage, hears) {
@@ -108,18 +108,19 @@ impl<H, S: Program<H>> Switch<H, S> {
                     effects: Effects::new(now, timers, out),
                     departures,
                 };
-                match timer {
-                    Some(Timer::Credits(port, update)) => {
-                        (data_plane.hardware).update_credits(now, port, update, run);
-                    }
-                    Some(Timer::Program(timer)) => data_plane.timer(now, timer, run),
-                    None => {}
+                if let Some(timer) = timer {
+                    data_plane.timer(now, timer, run);
                 }
             }
         }
-        departures
-            .end(&data_plane.hardware.ports)
-            .min(timers.next())
+        let run = &mut InOrder {
+            effects: Effects::new(until, timers, out),
+            departures,
+        };
+        let credits = data_plane.hardware.finish_credits(until, run);
+        let hardware = &data_plane.hardware;
+        let next = departures.end(|port| hardware.ports[port as usize].due());
+        next.min(credits).min(timers.next())
     }
 }
 
@@ -134,12 +135,17 @@ impl<H, S: Program<H>, R, A> Execution<H, S> for InOrder<'_, H, S, R, A> {
         (self.effects.outbox()).record(now, lane, || Record::Loss(loss()));
     }
 
-    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>) {
+    fn timer(&mut self, delay: Duration, timer: S::Timer) {
         self.effects.timer(delay, timer);
     }
 
     fn record(&mut self, record: impl Fn() -> S::Record) {
         self.effects.record(|| Record::Program(record()));
+    }
+
+    #[inline(always)]
+    fn catch_up(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
+        hardware.catch_up(self.effects.now(), port, self);
     }
 }
 
@@ -160,10 +166,6 @@ impl<H, S: Program<H>, R, A> Wire for InOrder<'_, H, S, R, A> {
     #[inline(always)]
     fn due(&mut self, at: Time, port: u32) {
         self.departures.push(at, port);
-    }
-
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.effects.timer(delay, Timer::Credits(port, update));
     }
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
