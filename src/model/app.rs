@@ -37,6 +37,9 @@ pub trait Application<M = Infallible>: Sized {
     type Input: Hash + Clone;
     type Record;
 
+    /// `link_changed` is called. without that a link that comes up is no event
+    const LINK_CHANGED: bool = true;
+
     fn input<H: Host<Self, M>>(&mut self, input: Self::Input, host: &mut H);
     fn timer<H: Host<Self, M>>(&mut self, timer: Self::Timer, host: &mut H);
     /// the transport is done with `flow`, which this application started: the last byte is
@@ -46,12 +49,18 @@ pub trait Application<M = Infallible>: Sized {
     fn received<H: Host<Self, M>>(&mut self, _arrival: ReceivedFlow, _host: &mut H) {}
     /// a message for this host, which the transport has passed on
     fn message<H: Host<Self, M>>(&mut self, _from: Source, _message: M, _host: &mut H) {}
+    /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
+    /// `Host::is_up` says which. so a host on an optical circuit switch hears of its circuits, if
+    /// loss of signal is detected there
+    fn link_changed<H: Host<Self, M>>(&mut self, _port: u32, _host: &mut H) {}
 }
 
 /// a host as its application sees it: what the application may do during one call
 pub trait Host<A: Application<M>, M = Infallible> {
     fn now(&self) -> Time;
     fn id(&self) -> HostId;
+    /// the link of `port` is up, for what the host sends
+    fn is_up(&self, port: u32) -> bool;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
     /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
@@ -67,6 +76,8 @@ impl<M> Application<M> for () {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Infallible;
+
+    const LINK_CHANGED: bool = false;
 
     fn input<H: Host<(), M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
@@ -181,6 +192,8 @@ impl<M> Application<M> for RingAllReduce {
     type Input = ();
     type Record = Completion;
 
+    const LINK_CHANGED: bool = false;
+
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
             self.began = Some(host.now());
@@ -230,6 +243,9 @@ mod tests {
         }
         fn id(&self) -> HostId {
             unreachable!("a member knows its neighbors alone")
+        }
+        fn is_up(&self, _: u32) -> bool {
+            true
         }
         fn start(&mut self, flow: Flow) {
             self.flows.push(flow.id);

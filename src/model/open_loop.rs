@@ -7,7 +7,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -49,7 +49,8 @@ struct Waiting {
     began: Time,
     /// that lead to its receiver, by bit
     ports: u64,
-    /// where port 0 of its receiver attaches: read once, since most hosts have one port
+    /// where its receiver attaches for port 0, if that is one of them: read once, since most hosts
+    /// have one port
     first: Address,
 }
 
@@ -168,7 +169,7 @@ impl OpenLoop {
             }
             let dst = match port {
                 0 => first,
-                port => resolve(flow.dst, port, nic),
+                port => resolve(nic, port, flow.dst),
             };
             let Config {
                 mss, header, class, ..
@@ -214,26 +215,26 @@ impl OpenLoop {
     }
 }
 
-fn resolve<N: Nic<OpenLoop>>(host: HostId, port: u32, nic: &N) -> Address {
-    (nic.directory().address(host, port))
-        .unwrap_or_else(|| panic!("a flow to host {}, which has no port {port}", host.0))
-}
-
 impl Transport for OpenLoop {
     type Header = Header;
     type Timer = ();
     type Record = Completion;
 
     const FLOW_CLASSES: bool = true;
+    const FLOW_PORTS: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
-        let first = resolve(flow.dst, 0, nic);
-        let ports = match nic.ports() {
-            1 => 1,
-            _ => {
-                (nic.directory().ports(nic.host(), flow.dst)).fold(0, |bits, port| bits | 1 << port)
-            }
+        let ports: u64 = match (nic.ports(), flow.port) {
+            (1, _) => 1,
+            (_, Some(_)) => 1 << port_of(&flow, nic),
+            _ => (ports_to(nic, flow.dst).iter()).fold(0, |bits, port| bits | 1 << port),
+        };
+        let first = match ports.trailing_zeros() {
+            // no port leads there, which `resolve` says
+            0 | u64::BITS => resolve(nic, 0, flow.dst),
+            _ => Address::LINK,
         };
         self.waiting.push_back(Waiting {
             flow,

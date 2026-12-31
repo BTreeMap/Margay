@@ -26,6 +26,9 @@ pub struct Flow {
     /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
     /// transport's own
     pub class: Option<u8>,
+    /// port of the host that it leaves at, for a transport with `Transport::FLOW_PORTS`. none: the
+    /// transport picks
+    pub port: Option<u32>,
     /// what it means to the applications, which get it with the flow
     pub tag: u64,
 }
@@ -37,6 +40,7 @@ impl Flow {
             id,
             size,
             class: None,
+            port: None,
             tag: 0,
         }
     }
@@ -46,6 +50,11 @@ impl Flow {
         assert!(
             self.class.is_none() || T::FLOW_CLASSES,
             "flow {} asks for a traffic class, and its transport picks them itself",
+            self.id
+        );
+        assert!(
+            self.port.is_none() || T::FLOW_PORTS,
+            "flow {} asks for a port, and its transport picks that itself",
             self.id
         );
     }
@@ -71,6 +80,11 @@ pub trait Transport: Sized + Send {
     const SYMMETRIC_ROUTING: bool = false;
     /// data goes in the class that `Flow::class` names. without it a flow that names one panics
     const FLOW_CLASSES: bool = false;
+    /// a flow leaves at the port that `Flow::port` names. without it a flow that names one panics
+    const FLOW_PORTS: bool = false;
+    /// it sends and receives at every port of its host. without it it knows port 0 alone, and
+    /// `PerPort` gives each port one
+    const USES_ALL_PORTS: bool = false;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
@@ -106,6 +120,11 @@ pub trait Nic<T: Transport> {
     fn ports(&self) -> u32;
     /// where `port` attaches: the source address of what it sends
     fn address(&self, port: u32) -> Address;
+    /// where `host` attaches on the network of `port`: the destination address of what is sent to
+    /// it from there. none if it does not
+    fn remote_address(&self, port: u32, host: HostId) -> Option<Address> {
+        self.directory().remote_address(self.address(port), host)
+    }
     fn directory(&self) -> &Directory;
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
     /// sends the answer to the packet being received, which reflects that packet's signal. in
@@ -136,11 +155,46 @@ pub trait Nic<T: Transport> {
     fn received(&mut self, flow: ReceivedFlow);
 }
 
+/// `Nic::remote_address`, where a flow needs one
+pub(super) fn resolve<T: Transport>(nic: &impl Nic<T>, port: u32, host: HostId) -> Address {
+    nic.remote_address(port, host).unwrap_or_else(|| {
+        let own = nic.host().0;
+        panic!(
+            "a flow from host {own} to host {}, which is not on the network of port {port}",
+            host.0
+        )
+    })
+}
+
+/// the port that `flow` leaves at: the one that it names, or one that leads to its destination, by its
+/// id if there are several
+pub(super) fn port_of<T: Transport>(flow: &Flow, nic: &impl Nic<T>) -> u32 {
+    match flow.port {
+        // a host with one port has no choice
+        Some(port) if nic.ports() > 1 => port,
+        _ => {
+            let ports = ports_to(nic, flow.dst);
+            let place = (flow.id as usize).checked_rem(ports.len());
+            place.map_or(0, |place| ports[place])
+        }
+    }
+}
+
+/// the ports that lead to `host`, by the numbers that the transport knows (`Directory::ports`)
+pub(super) fn ports_to<T: Transport>(nic: &impl Nic<T>, host: HostId) -> Vec<u32> {
+    match nic.ports() {
+        1 => nic.remote_address(0, host).map(|_| 0).into_iter().collect(),
+        _ => nic.directory().ports(nic.host(), host).collect(),
+    }
+}
+
 /// `T` and `A`: of the transport and of the application
 #[derive(Clone)]
 enum Timer<T, A> {
     Transport(T),
     App(A),
+    /// the link of this port is up again, unless another outage has come since
+    LinkUp(u32),
 }
 
 type TimerOf<T, A, M> = Timer<<T as Transport>::Timer, <A as Application<M>>::Timer>;
@@ -543,6 +597,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         out: &mut EffectsOf<T, A, S>,
     ) {
         let (now, port) = (delivery.time, delivery.from.0);
+        if let Frame::Control(Control::LossOfSignal { until, packets }) = delivery.message {
+            let until = until.into();
+            return self.link_down(now, port, Outage::Disabled { until, packets }, out);
+        }
         let (_, mut host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
@@ -558,7 +616,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             Frame::Control(Control::Credits(update, counts)) => {
                 host.nic.credits(port, update, counts, host.transport);
             }
-            // no host has a fiber to an optical circuit switch
             Frame::Control(Control::Connect(_) | Control::LossOfSignal { .. })
             | Frame::Packet(_) => {}
         }
@@ -573,6 +630,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         match timer {
             Timer::Transport(timer) => host.transport.timer(timer, &mut host.nic),
             Timer::App(timer) => app.timer(timer, &mut host),
+            Timer::LinkUp(port) => {
+                if host.nic.link.ports[port].port.up_at() == now {
+                    app.link_changed(port, &mut host);
+                }
+            }
         }
         self.settle(now, out);
     }
@@ -593,7 +655,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     }
 
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
-        let (_, mut host) = self.parts(now, out);
+        let (app, mut host) = self.parts(now, out);
         if port >= host.nic.ports() {
             return;
         }
@@ -608,6 +670,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         let emptied = freed || outage.drops(now);
         host.nic.freed(port, emptied, host.transport);
         host.transport.link_changed(port, &mut host.nic);
+        if A::LINK_CHANGED {
+            let up_at = host.nic.link.ports[port].port.up_at();
+            if now < up_at && up_at < Time::MAX {
+                host.nic.out.timer(up_at - now, Timer::LinkUp(port));
+            }
+            app.link_changed(port, &mut host);
+        }
         self.settle(now, out);
     }
 }
@@ -846,6 +915,10 @@ where
 
     fn id(&self) -> HostId {
         self.nic.link.id
+    }
+
+    fn is_up(&self, port: u32) -> bool {
+        Nic::is_up(&self.nic, port)
     }
 
     fn start(&mut self, flow: Flow) {
