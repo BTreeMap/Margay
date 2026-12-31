@@ -73,7 +73,7 @@ fn finish(network: Network<OpenLoop>) -> Ran {
     };
     for (time, _, record) in trace {
         match record {
-            Record::Transport(open_loop::Done { src, flow, .. }) => {
+            Record::Transport(open_loop::Completion { src, flow, .. }) => {
                 ran.done.push((src, flow, time));
             }
             Record::Loss(Loss::Corrupted { .. }) => ran.lost.0 += 1,
@@ -546,7 +546,7 @@ fn a_network_that_cannot_be_lossless_is_refused() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(0),
-        resume: 0,
+        xon_offset: 0,
     };
     let paused = Buffer {
         pfc: Some(pfc),

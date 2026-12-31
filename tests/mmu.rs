@@ -62,7 +62,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
         is_unscheduled: |_| false,
         unscheduled_alpha: Alpha(1, 1),
         sharing,
-        resume: 2 * PACKET,
+        xon_offset: 2 * PACKET,
         xon: PACKET,
     });
     let mut network = Network::with_program(1, mmu);

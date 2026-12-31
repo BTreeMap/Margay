@@ -98,15 +98,15 @@ Switch latency is added to the delay of the incoming edge. It costs nothing and 
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
-A switch program has a function for each stage of a packet that it takes part in. The names are those of P4 where P4 has one.
+A switch program handles events, as in [event-driven packet processing](https://doi.org/10.1145/3365609.3365848) (Ibanez et al., 2019). What P4 has a word for has that name here too.
 
-| Stage | When | What it can do |
+| Event | When | What it can do |
 | --- | --- | --- |
 | `ingress` | a packet has come in | everything in the table [above](#interfaces) |
 | `egress` | a packet starts on the wire | read the time, the queue length and the bytes that the port has sent, which INT calls metadata of the hop, keep registers per port, and change the packet and its header |
 | `dequeued`, `port_idle` | a packet has left its queue, a port has sent everything | the same as at ingress |
 
-A program names its stages in `STAGES`, and a switch does not call the others. Messages, timers, inputs and links that go down or come up are not stages, and every program can handle them.
+A program names these in `EVENTS`, and a switch does not call the others. Messages, timers, inputs and links that go down or come up are events too, and every program can handle them.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 

@@ -92,7 +92,7 @@ impl<'a, H, S: Program<H>, E: Execution<H, S>> AsicContext<'a, H, S, E> {
         let (port, dst) = match to {
             Destination::Port(port) => (Some(port), Address::LINK),
             Destination::Device(device) => {
-                let dst = self.hardware.find(device);
+                let dst = self.hardware.attachment(device);
                 let number = self.hardware.number;
                 let dst = dst.unwrap_or_else(|| panic!("switch {number} has no way to {device:?}"));
                 (None, dst)
@@ -121,7 +121,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
             return hardware.routes.next_hops(dst.switch().0);
         }
         let port = dst.port() as usize;
-        hardware.here.get(port..=port).unwrap_or(&[])
+        hardware.local_ports.get(port..=port).unwrap_or(&[])
     }
 
     #[inline(always)]
@@ -204,12 +204,12 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         }
     }
 
-    fn pause(&mut self, port: u32, class: u8) {
+    fn pause_upstream(&mut self, port: u32, class: u8) {
         self.out.catch_up(self.hardware, port);
         (self.hardware).pause_by_program(self.now, (port, class), true, self.out);
     }
 
-    fn resume(&mut self, port: u32, class: u8) {
+    fn resume_upstream(&mut self, port: u32, class: u8) {
         self.out.catch_up(self.hardware, port);
         (self.hardware).pause_by_program(self.now, (port, class), false, self.out);
     }
@@ -239,7 +239,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         let ocs = ocs.into();
         let there = match ocs {
             Destination::Port(port) => Some(port),
-            Destination::Device(device) => (self.hardware.find(device))
+            Destination::Device(device) => (self.hardware.attachment(device))
                 .filter(|at| at.switch().0 == self.hardware.number)
                 .map(Address::port),
         };
@@ -258,8 +258,8 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
 
     fn notify_idle(&mut self, port: u32) {
         assert!(
-            S::STAGES.has_port_idle(),
-            "a program that waits for `port_idle` says so in its `STAGES`"
+            S::EVENTS.has_port_idle(),
+            "a program that waits for `port_idle` says so in its `EVENTS`"
         );
         self.hardware.notify[port as usize] = true;
         self.hardware.ports[port as usize].call_back(self.now, self.out);

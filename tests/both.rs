@@ -162,11 +162,11 @@ fn without_flows_the_other_changes_nothing() {
     let flows = poisson(3, 8, WEB_SEARCH, rate, until);
     assert!(flows.len() > 20);
     let roce_done = |record| match record {
-        roce::Record::Done { flow, .. } => Some(flow),
+        roce::Record::Completion { flow, .. } => Some(flow),
         _ => None,
     };
     let tcp_done = |record| match record {
-        tcp::Record::Done { flow, .. } => Some(flow),
+        tcp::Record::Completion { flow, .. } => Some(flow),
         _ => None,
     };
     let both = || Both::new(rdma(1), tcp(), is_even);

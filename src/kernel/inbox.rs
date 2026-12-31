@@ -75,7 +75,7 @@ impl<M: Copy> Item<M> {
     }
 }
 
-/// messages that a visit can have for `Inbox::divide`: a key has 16 bits for the place of one
+/// messages that a visit can have for `Inbox::group_by`: a key has 16 bits for the place of one
 const PLACES: usize = 1 << 16;
 
 /// the order in which a node gets its messages. kept from visit to visit for its memory
@@ -86,10 +86,10 @@ pub(super) struct Order {
     places: u64,
     /// the last key, or that of the groups given
     last: u64,
-    /// for `Inbox::divide`, by group
-    lanes: Vec<Lanes>,
+    /// for `Inbox::group_by`, by group
+    groups: Vec<Kinds>,
     /// a bit for each group that has a message and was not given yet, and the word to go on at
-    busy: Vec<u64>,
+    nonempty: Vec<u64>,
     word: usize,
     /// the group given last, whose messages are still there. `usize::MAX`: none
     given: usize,
@@ -100,26 +100,26 @@ pub(super) struct Order {
 /// kinds of messages in a group
 const KINDS: usize = 64;
 
-struct Lanes {
+struct Kinds {
     /// a bit for each kind that has a message
     kinds: u64,
-    by_kind: [Lane; KINDS],
+    by_kind: [KeyList; KINDS],
 }
 
-impl Default for Lanes {
-    fn default() -> Lanes {
-        Lanes {
+impl Default for Kinds {
+    fn default() -> Kinds {
+        Kinds {
             kinds: 0,
-            by_kind: std::array::from_fn(|_| Lane::default()),
+            by_kind: std::array::from_fn(|_| KeyList::default()),
         }
     }
 }
 
 /// the messages of one kind in a group
 #[derive(Default)]
-struct Lane {
-    dues: Vec<Due>,
-    /// the sum of `Sort::size`
+struct KeyList {
+    keys: Vec<Key>,
+    /// the sum of `Bucket::size`
     size: u64,
 }
 
@@ -127,30 +127,30 @@ impl Order {
     #[inline(always)]
     fn clear(&mut self) {
         let given = std::mem::replace(&mut self.given, usize::MAX);
-        if let Some(Lanes { kinds, by_kind }) = self.lanes.get_mut(given) {
+        if let Some(Kinds { kinds, by_kind }) = self.groups.get_mut(given) {
             while *kinds != 0 {
-                by_kind[kinds.trailing_zeros() as usize].dues.clear();
+                by_kind[kinds.trailing_zeros() as usize].keys.clear();
                 *kinds &= *kinds - 1;
             }
         }
     }
 
     #[inline(always)]
-    fn assign(&mut self, due: Due, Sort { group, kind, size }: Sort) {
-        let lanes = &mut self.lanes[group as usize];
-        let lane = &mut lanes.by_kind[kind as usize];
-        if lane.dues.is_empty() {
-            lanes.kinds |= 1 << kind;
-            self.busy[group as usize / 64] |= 1 << (group % 64);
+    fn assign(&mut self, key: Key, Bucket { group, kind, size }: Bucket) {
+        let Kinds { kinds, by_kind } = &mut self.groups[group as usize];
+        let list = &mut by_kind[kind as usize];
+        if list.keys.is_empty() {
+            *kinds |= 1 << kind;
+            self.nonempty[group as usize / 64] |= 1 << (group % 64);
         }
-        lane.size += u64::from(size);
-        lane.dues.push(due);
+        list.size += u64::from(size);
+        list.keys.push(key);
     }
 }
 
-/// what a node says of a message in `Inbox::divide`
+/// what a node says of a message in `Inbox::group_by`
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Sort {
+pub struct Bucket {
     pub group: u32,
     /// below 64
     pub kind: u32,
@@ -175,15 +175,15 @@ impl Origin {
 /// when a message is due: its time in ps after the base, and in the lower 32 bits its rank and
 /// its place among `Inbox::items`. of two in a visit the lesser comes first
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct Due(u64);
+pub struct Key(u64);
 
 /// where a message of a group is
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Place(u32);
 
-impl Due {
+impl Key {
     /// later than any message
-    pub const NEVER: Due = Due(u64::MAX);
+    pub const NEVER: Key = Key(u64::MAX);
 
     #[inline(always)]
     pub fn place(self) -> Place {
@@ -204,10 +204,9 @@ impl Place {
     }
 }
 
-/// the messages of one group that a node has made with `Inbox::divide`
+/// the messages of one group that a node has made with `Inbox::group_by`
 pub struct Group<'a, M> {
-    /// by kind
-    lanes: &'a mut [Lane; KINDS],
+    by_kind: &'a mut [KeyList; KINDS],
     kinds: u64,
     count: usize,
     size: u64,
@@ -223,7 +222,7 @@ impl<M: Copy> Group<'_, M> {
         self.kinds
     }
 
-    /// what `Sort::size` adds up to
+    /// what `Bucket::size` adds up to
     #[inline(always)]
     pub fn size(&self) -> u64 {
         self.size
@@ -231,8 +230,8 @@ impl<M: Copy> Group<'_, M> {
 
     /// the messages of one kind in order
     #[inline(always)]
-    pub fn dues(&self, kind: usize) -> &[Due] {
-        &self.lanes[kind].dues
+    pub fn keys(&self, kind: usize) -> &[Key] {
+        &self.by_kind[kind].keys
     }
 
     #[inline(always)]
@@ -253,8 +252,8 @@ impl<M: Copy> Group<'_, M> {
 
     /// when a message comes
     #[inline(always)]
-    pub fn time(&self, due: Due) -> Time {
-        Time::from_ps(self.base + due.after())
+    pub fn time(&self, key: Key) -> Time {
+        Time::from_ps(self.base + key.after())
     }
 
     /// a message where it is, and its body
@@ -277,14 +276,14 @@ impl<M: Copy> Group<'_, M> {
 
     /// all kinds together
     #[inline(always)]
-    pub fn in_order(&mut self) -> InOrder<'_, M> {
+    pub fn in_order(&mut self) -> SortedGroup<'_, M> {
         let first = self.kinds.trailing_zeros() as usize;
         let others = self.kinds & self.kinds.wrapping_sub(1);
         if others != 0 {
-            self.put_together();
+            self.merge_kinds();
         }
-        InOrder {
-            dues: &self.lanes[first % KINDS].dues,
+        SortedGroup {
+            keys: &self.by_kind[first % KINDS].keys,
             items: self.items,
             base: self.base,
             codes: self.codes,
@@ -292,13 +291,13 @@ impl<M: Copy> Group<'_, M> {
     }
 
     #[inline(never)]
-    fn put_together(&mut self) {
+    fn merge_kinds(&mut self) {
         let first = self.kinds.trailing_zeros() as usize;
-        let (before, others) = self.lanes.split_at_mut(first + 1);
-        let all = &mut before[first].dues;
+        let (before, others) = self.by_kind.split_at_mut(first + 1);
+        let all = &mut before[first].keys;
         let mut left = self.kinds >> first >> 1;
         while left != 0 {
-            all.append(&mut others[left.trailing_zeros() as usize].dues);
+            all.append(&mut others[left.trailing_zeros() as usize].keys);
             left &= left - 1;
         }
         all.sort_unstable();
@@ -307,35 +306,35 @@ impl<M: Copy> Group<'_, M> {
 }
 
 /// the messages of a group in order
-pub struct InOrder<'a, M> {
-    dues: &'a [Due],
+pub struct SortedGroup<'a, M> {
+    keys: &'a [Key],
     items: &'a mut [Item<M>],
     base: u64,
     codes: Codes,
 }
 
-impl<M: Copy> InOrder<'_, M> {
+impl<M: Copy> SortedGroup<'_, M> {
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.dues.len()
+        self.keys.len()
     }
 
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.dues.is_empty()
+        self.keys.is_empty()
     }
 
     /// when message `nth` comes, and where it is
     #[inline(always)]
     pub fn get(&self, nth: usize) -> Option<(Time, Place)> {
-        let due = self.dues.get(nth)?;
-        Some((Time::from_ps(self.base + due.after()), due.place()))
+        let key = self.keys.get(nth)?;
+        Some((Time::from_ps(self.base + key.after()), key.place()))
     }
 
     /// the place of message `nth` among all that the node gets at that time, in any group
     #[inline(always)]
     pub(crate) fn rank(&self, nth: usize) -> u32 {
-        self.dues[nth].0 as u32
+        self.keys[nth].0 as u32
     }
 
     /// a place that no message has, and none after it
@@ -366,17 +365,17 @@ impl<M: Copy> InOrder<'_, M> {
 
     #[inline(always)]
     pub fn delivery(&self, nth: usize) -> Option<Delivery<M>> {
-        self.dues.get(nth).map(|due| self.delivers(*due))
+        self.keys.get(nth).map(|key| self.delivers(*key))
     }
 
     #[inline(always)]
     pub fn iter(&self) -> impl Iterator<Item = Delivery<M>> {
-        self.dues.iter().map(|due| self.delivers(*due))
+        self.keys.iter().map(|key| self.delivers(*key))
     }
 
     #[inline(always)]
-    fn delivers(&self, due: Due) -> Delivery<M> {
-        self.items[due.place().index()].at(self.base, self.codes)
+    fn delivers(&self, key: Key) -> Delivery<M> {
+        self.items[key.place().index()].at(self.base, self.codes)
     }
 }
 
@@ -521,11 +520,11 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.items.iter().filter_map(|item| item.body)
     }
 
-    /// whether it can `divide`: messages alone are due. never if the visit is for one time, as
+    /// whether it can `group_by`: messages alone are due. never if the visit is for one time, as
     /// all of `Sequential` are: so a node does everything in order there, and tests compare that
     /// with what it does here
     #[inline(always)]
-    pub fn can_divide(&self) -> bool {
+    pub fn can_group(&self) -> bool {
         self.from < self.until && self.input == END && self.items.len() <= PLACES
     }
 
@@ -539,9 +538,9 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     /// each, and `next_group` gives one group after the other. that takes less than to put them
     /// all in order. `which` may change a message. it gets those over one edge as they were sent
     #[inline(always)]
-    pub fn divide(&mut self, groups: usize, mut which: impl FnMut(Origin, &mut M) -> Sort) {
+    pub fn group_by(&mut self, groups: usize, mut which: impl FnMut(Origin, &mut M) -> Bucket) {
         let (first, codes) = (self.first_key(), self.codes);
-        self.make_groups(groups);
+        self.set_groups(groups);
         self.taken = self.items.len();
         let order = &mut *self.order;
         order.last = 0;
@@ -550,29 +549,29 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
                 code: item.code,
                 codes,
             };
-            let sort = which(from, &mut item.message);
-            order.assign(Due(key(first + place, item)), sort);
+            let bucket = which(from, &mut item.message);
+            order.assign(Key(key(first + place, item)), bucket);
         }
         order.grouped = self.items.len();
     }
 
     /// makes room for so many groups, all without a message
     #[inline(always)]
-    pub fn make_groups(&mut self, groups: usize) {
+    pub fn set_groups(&mut self, groups: usize) {
         let order = &mut *self.order;
         order.clear();
         (order.word, order.grouped) = (0, 0);
-        if order.lanes.len() < groups {
-            order.lanes.resize_with(groups, Lanes::default);
-            order.busy.resize(groups.div_ceil(64), 0);
+        if order.groups.len() < groups {
+            order.groups.resize_with(groups, Kinds::default);
+            order.nonempty.resize(groups.div_ceil(64), 0);
         }
     }
 
     /// the next message in order, after `sort`. it stays where it is, for `message_at` and
     /// `assign`
     #[inline(always)]
-    pub fn take(&mut self) -> Option<Due> {
-        let due = match self.plain {
+    pub fn next_key(&mut self) -> Option<Key> {
+        let key = match self.plain {
             true => {
                 let item = self.items.get(self.taken)?;
                 key(self.first_key() + self.taken as u64, item)
@@ -582,7 +581,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         };
         self.taken += 1;
         self.next = self.time(self.taken);
-        Some(Due(due))
+        Some(Key(key))
     }
 
     /// a message that was taken: the edge that brought it, its body, and itself, to be changed
@@ -593,20 +592,20 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     }
 
     #[inline(always)]
-    pub fn delivery(&self, due: Due) -> Delivery<M> {
-        self.items[due.place().index()].at(self.base, self.codes)
+    pub fn delivery(&self, key: Key) -> Delivery<M> {
+        self.items[key.place().index()].at(self.base, self.codes)
     }
 
     /// whether a group has messages now
     #[inline(always)]
-    pub fn has_group(&self, group: u32) -> bool {
-        self.order.busy[group as usize / 64] >> (group % 64) & 1 != 0
+    pub fn has_messages(&self, group: u32) -> bool {
+        self.order.nonempty[group as usize / 64] >> (group % 64) & 1 != 0
     }
 
-    /// puts a message that was taken in a group (`make_groups`), for `next_group` or `group`
+    /// puts a message that was taken in a group (`set_groups`), for `next_group` or `group`
     #[inline(always)]
-    pub fn assign(&mut self, due: Due, sort: Sort) {
-        self.order.assign(due, sort);
+    pub fn assign(&mut self, key: Key, bucket: Bucket) {
+        self.order.assign(key, bucket);
         self.order.grouped += 1;
     }
 
@@ -615,8 +614,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     pub fn group(&mut self, group: u32) -> Group<'_, M> {
         self.order.clear();
         let (word, bit) = (group as usize / 64, 1 << (group % 64));
-        self.order.busy[word] &= !bit;
-        self.give(group as usize)
+        self.order.nonempty[word] &= !bit;
+        self.open_group(group as usize)
     }
 
     /// the group that was given is dealt with
@@ -632,40 +631,40 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         if self.order.grouped == 0 {
             return None;
         }
-        let Order { busy, word, .. } = &mut *self.order;
-        while busy[*word] == 0 {
+        let Order { nonempty, word, .. } = &mut *self.order;
+        while nonempty[*word] == 0 {
             *word += 1;
         }
-        let group = *word * 64 + busy[*word].trailing_zeros() as usize;
-        busy[*word] &= busy[*word] - 1;
-        Some((group as u32, self.give(group)))
+        let group = *word * 64 + nonempty[*word].trailing_zeros() as usize;
+        nonempty[*word] &= nonempty[*word] - 1;
+        Some((group as u32, self.open_group(group)))
     }
 
     #[inline(always)]
-    fn give(&mut self, group: usize) -> Group<'_, M> {
+    fn open_group(&mut self, group: usize) -> Group<'_, M> {
         let Order {
-            lanes,
+            groups,
             given,
             last,
             grouped,
             ..
         } = &mut *self.order;
         *given = group;
-        let Lanes { kinds, by_kind } = &mut lanes[group];
+        let Kinds { kinds, by_kind } = &mut groups[group];
         let (mut left, mut count, mut size) = (*kinds, 0, 0);
         while left != 0 {
-            let Lane { dues, size: add } = &mut by_kind[left.trailing_zeros() as usize];
-            if dues.len() > 1 {
-                dues.sort_unstable();
+            let KeyList { keys, size: add } = &mut by_kind[left.trailing_zeros() as usize];
+            if keys.len() > 1 {
+                keys.sort_unstable();
             }
-            count += dues.len();
+            count += keys.len();
             size += std::mem::take(add);
-            *last = dues.last().map_or(0, |due| due.0).max(*last);
+            *last = keys.last().map_or(0, |key| key.0).max(*last);
             left &= left - 1;
         }
         *grouped -= count;
         Group {
-            lanes: by_kind,
+            by_kind,
             kinds: *kinds,
             count,
             size,
@@ -676,13 +675,13 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     }
 
     /// a group without messages, for what a node has kept
-    pub fn no_group(&mut self) -> Group<'_, M> {
+    pub fn empty_group(&mut self) -> Group<'_, M> {
         self.order.clear();
-        if self.order.lanes.is_empty() {
-            self.order.lanes.push(Lanes::default());
+        if self.order.groups.is_empty() {
+            self.order.groups.push(Kinds::default());
         }
         Group {
-            lanes: &mut self.order.lanes[0].by_kind,
+            by_kind: &mut self.order.groups[0].by_kind,
             kinds: 0,
             count: 0,
             size: 0,

@@ -29,7 +29,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::infiniflow_2026::{self as preset, cbfc, pfc, queues};
 use margay::model::program::infiniflow::{self, InfiniFlow};
 use margay::model::roce::control::FixedRate;
-use margay::model::roce::{self, Header, Record as Done};
+use margay::model::roce::{self, Header, Record as Completion};
 use margay::model::{
     Buffer, Flow, HostId, LeafSpine, Link, MessageHandler, Multipath, Network, Program, Queue,
     Rate, Record, Roce, Speed, SwitchId,
@@ -81,7 +81,7 @@ where
     let hosts: BTreeMap<_, _> = nodes.hosts.iter().copied().zip(0..).collect();
     for (_, node, record) in trace {
         match record {
-            Record::Transport(Done::Done {
+            Record::Transport(Completion::Completion {
                 dst,
                 flow,
                 size,

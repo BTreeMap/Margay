@@ -35,7 +35,7 @@ fn switch(packets: u64) -> [Queue; 2] {
 }
 
 struct Ran {
-    done: Vec<(Time, NodeId, ndp::Done)>,
+    done: Vec<(Time, NodeId, ndp::Completion)>,
     trimmed: u64,
     dropped: u64,
     checksum: String,
@@ -241,8 +241,9 @@ fn a_flow_that_lost_a_packet_is_left_unfinished() {
             unfinished,
             "every {nth}th packet lost"
         );
-        let done =
-            |(.., record): &&(_, _, Record<ndp::Done>)| matches!(record, Record::Transport(_));
+        let done = |(.., record): &&(_, _, Record<ndp::Completion>)| {
+            matches!(record, Record::Transport(_))
+        };
         assert_eq!(trace.iter().filter(done).count(), 1 - unfinished);
     }
 }

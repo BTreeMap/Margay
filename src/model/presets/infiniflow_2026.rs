@@ -57,7 +57,7 @@ pub const fn pfc(lanes: u8, each: u32) -> Buffer {
         pfc: Some(Pfc {
             classes: lossless(lanes),
             xoff: Xoff::Bytes(xoff),
-            resume: xoff - each as u64 / 3,
+            xon_offset: xoff - each as u64 / 3,
         }),
         ..Buffer::new(u64::MAX)
     }

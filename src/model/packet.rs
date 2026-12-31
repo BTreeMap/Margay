@@ -475,21 +475,24 @@ pub enum Control {
     Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    LossOfSignal { until: Halves, packets: WhileDown },
+    LossOfSignal {
+        until: PackedTime,
+        packets: WhileDown,
+    },
 }
 
 /// a time in 2 words of 4 bytes, for a frame without gaps
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Halves(u32, u32);
+pub struct PackedTime(u32, u32);
 
-impl From<Time> for Halves {
-    fn from(time: Time) -> Halves {
-        Halves((time.as_ps() >> u32::BITS) as u32, time.as_ps() as u32)
+impl From<Time> for PackedTime {
+    fn from(time: Time) -> PackedTime {
+        PackedTime((time.as_ps() >> u32::BITS) as u32, time.as_ps() as u32)
     }
 }
 
-impl From<Halves> for Time {
-    fn from(Halves(high, low): Halves) -> Time {
+impl From<PackedTime> for Time {
+    fn from(PackedTime(high, low): PackedTime) -> Time {
         Time::from_ps(u64::from(high) << u32::BITS | u64::from(low))
     }
 }

@@ -1,7 +1,7 @@
 //! DRILL (Ghorbani et al., SIGCOMM 2017): every switch sends every packet to the shortest of
 //! a few of its queues, some picked at random and some it kept in mind
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::model::packet::SwitchId;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -35,7 +35,7 @@ impl<H> Program<H> for Drill {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {

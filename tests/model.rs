@@ -47,7 +47,7 @@ fn burst(spray: bool) -> OpenLoop {
     OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP })
 }
 
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
+type Trace = Vec<(Time, NodeId, Record<open_loop::Completion>)>;
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
@@ -79,10 +79,11 @@ impl Ran {
 
     /// flows that have arrived: when, from where, their ids and FCTs
     fn received(&self) -> Vec<(Time, HostId, u32, Duration)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<open_loop::Done>)| match record {
-            Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
-            _ => None,
-        };
+        let received =
+            |(time, _, record): &(Time, NodeId, Record<open_loop::Completion>)| match record {
+                Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
+                _ => None,
+            };
         self.trace.iter().filter_map(received).collect()
     }
 

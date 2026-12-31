@@ -6,7 +6,7 @@
 //! each switch on the way.
 //! simplified: packets that are held take no room in the buffer that the queues share
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
@@ -137,7 +137,7 @@ struct Receiving {
 
 /// since the start of the run, at one switch
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counts {
+pub struct Counters {
     /// flows moved to another path: TAILs sent
     pub rerouted: u64,
     /// packets held
@@ -157,7 +157,7 @@ pub struct ConWeave {
     receiving: Flows<Receiving>,
     /// by the ToR it leads to, until when a path is busy
     busy: BTreeMap<(SwitchId, u32), Time>,
-    counts: Counts,
+    counters: Counters,
 }
 
 /// state per flow. forgets flows that have paused for twice `inactive`
@@ -195,12 +195,12 @@ impl ConWeave {
             sending: Flows::new(),
             receiving: Flows::new(),
             busy: BTreeMap::new(),
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// the flows of which packets are held now: to which host, how many and their bytes
@@ -258,7 +258,7 @@ impl ConWeave {
             Kind::First
         } else if late {
             (flow.cutoff, flow.tail) = (None, Some(now));
-            self.counts.rerouted += u64::from(other != flow.path);
+            self.counters.rerouted += u64::from(other != flow.path);
             Kind::Tail
         } else {
             flow.tail.map_or(Kind::Data, Kind::Rerouted)
@@ -331,13 +331,13 @@ impl ConWeave {
         // the first packet to be held sets the timer, and later ones over the old path do
         let waits = early == flow.held.is_empty();
         if early {
-            self.counts.held += 1;
+            self.counters.held += 1;
             flow.held.push(packet);
         } else {
             asic.forward(packet);
         }
         if tag.kind == Kind::Tail {
-            self.counts.cleared += u64::from(!flow.held.is_empty());
+            self.counters.cleared += u64::from(!flow.held.is_empty());
             flow.release(asic);
         } else if waits {
             let expected = match flow.old {
@@ -346,7 +346,7 @@ impl ConWeave {
                 None => now + config.resume_default,
             };
             flow.resume = expected + config.resume_extra;
-            flow.wait(key, &mut self.counts, asic);
+            flow.wait(key, &mut self.counters, asic);
         }
     }
 }
@@ -370,10 +370,15 @@ impl Receiving {
     }
 
     /// holds packets until `resume`
-    fn wait<H, X: Asic<H, ConWeave>>(&mut self, key: FlowKey, counts: &mut Counts, asic: &mut X) {
+    fn wait<H, X: Asic<H, ConWeave>>(
+        &mut self,
+        key: FlowKey,
+        counters: &mut Counters,
+        asic: &mut X,
+    ) {
         let now = asic.now();
         if self.resume <= now {
-            counts.timed_out += 1;
+            counters.timed_out += 1;
             self.release(asic);
         } else if self.timer.is_none_or(|timer| timer > self.resume) {
             self.timer = Some(self.resume);
@@ -392,7 +397,7 @@ impl<H> Program<H> for ConWeave {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Tagged, asic: &mut X) {
         let here = asic.switch();
@@ -437,7 +442,7 @@ impl<H> Program<H> for ConWeave {
         {
             flow.timer = None;
             if !flow.held.is_empty() {
-                flow.wait(key, &mut self.counts, asic);
+                flow.wait(key, &mut self.counters, asic);
             }
         }
     }

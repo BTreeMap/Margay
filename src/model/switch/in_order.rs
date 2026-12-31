@@ -9,7 +9,7 @@ use crate::model::cbfc::CreditUpdate;
 use crate::model::packet::Frame;
 use crate::model::port::Outage;
 use crate::model::program::{HeadersOf, Program};
-use crate::model::uplinks::has;
+use crate::model::uplinks::contains;
 use crate::model::{Input, Loss, Record, Wire};
 
 struct InOrder<'a, H, S: Program<H>, R, A> {
@@ -31,7 +31,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         } = self;
         let Part {
             departures,
-            beyond,
+            others,
             cuts,
         } = &mut parts[inbox.part() as usize];
         let until = inbox.until();
@@ -56,9 +56,9 @@ impl<H, S: Program<H>> Switch<H, S> {
                         let Some(at) = ports.get(port as usize) else {
                             continue;
                         };
-                        let sends = beyond.as_ref().is_none_or(|beyond| !has(beyond, port));
+                        let sends = others.as_ref().is_none_or(|others| !contains(others, port));
                         // in a switch of two parts the other hears what comes in there
-                        let hears = beyond.is_none() || !sends;
+                        let hears = others.is_none() || !sends;
                         if let (Outage::CableCut { until }, true) = (outage, hears) {
                             cuts.begin(now, at, port, until);
                         }
@@ -73,7 +73,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                     continue;
                 };
                 let port = delivery.from.0;
-                if cuts.matter(now)
+                if cuts.may_hit(now)
                     && let (Frame::Packet(packet), Some(headers)) =
                         (&delivery.message, delivery.body)
                     && let Some(at) = ports.get(port as usize)
@@ -83,8 +83,8 @@ impl<H, S: Program<H>> Switch<H, S> {
                     out.record(now, 0, || Record::Loss(Loss::corrupted(packet)));
                     continue;
                 }
-                if let Some(beyond) = beyond
-                    && (data_plane.hardware).leaves_at(beyond, &delivery.message, port)
+                if let Some(others) = others
+                    && (data_plane.hardware).leaves_at(others, &delivery.message, port)
                 {
                     out.pass_on(&delivery);
                     continue;

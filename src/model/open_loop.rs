@@ -5,7 +5,7 @@
 //! on a host with several ports, the entropy value of a packet picks one that leads to the
 //! receiver
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet, Trim};
@@ -55,7 +55,7 @@ struct Waiting {
 
 /// header of a packet. `flow` is `Flow::id`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Segment {
+pub struct Header {
     src: HostId,
     flow: u32,
     /// a packet has 65,535 bytes at most
@@ -86,7 +86,7 @@ pub struct Received {
 /// written by a receiver when every packet of a flow has arrived whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -177,7 +177,7 @@ impl OpenLoop {
             let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
             let last = *left == 0;
-            let segment = Segment {
+            let segment = Header {
                 src: nic.host(),
                 flow: flow.id,
                 payload: payload as u16,
@@ -220,9 +220,9 @@ fn resolve<N: Nic<OpenLoop>>(host: HostId, port: u32, nic: &N) -> Address {
 }
 
 impl Transport for OpenLoop {
-    type Header = Segment;
+    type Header = Header;
     type Timer = ();
-    type Record = Done;
+    type Record = Completion;
 
     const FLOW_CLASSES: bool = true;
 
@@ -254,8 +254,8 @@ impl Transport for OpenLoop {
         }
     }
 
-    fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
-        let Segment {
+    fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
+        let Header {
             src,
             flow,
             payload,
@@ -279,13 +279,13 @@ impl Transport for OpenLoop {
         if total.is_some_and(|total| arrived.packets == u64::from(total)) {
             let fct = nic.now() - began;
             let size = arrived.bytes;
-            nic.record(|| Done {
+            nic.record(|| Completion {
                 flow,
                 src,
                 size,
                 fct,
             });
-            nic.received(Arrival::new(src, flow, tag));
+            nic.received(ReceivedFlow::new(src, flow, tag));
         }
     }
 

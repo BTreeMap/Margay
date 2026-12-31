@@ -30,7 +30,7 @@ pub use reno::{Increase, Reno};
 pub use repath::Repathing;
 pub use vegas::Vegas;
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
@@ -217,7 +217,7 @@ pub enum Reduction {
 /// flow's packets until it moves to another path
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     Data {
         flow: u32,
         /// first payload byte carried
@@ -307,7 +307,7 @@ pub enum Record {
     CwndRestored { flow: u32, cwnd: u64 },
     /// the last byte of a flow is acknowledged
     #[non_exhaustive]
-    Done {
+    Completion {
         flow: u32,
         dst: HostId,
         size: u64,
@@ -570,7 +570,7 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
 fn send_ack<C: CongestionControl>(
     config: &Config,
     (src, entropy): (Address, u32),
-    ack: Segment,
+    ack: Header,
     nic: &mut impl Nic<Tcp<C>>,
 ) {
     let packet = Packet {
@@ -587,11 +587,11 @@ impl Receiver {
     fn on_data<C: CongestionControl, N: Nic<Tcp<C>>>(
         &mut self,
         config: &Config,
-        packet: &Packet<Segment>,
+        packet: &Packet<Header>,
         tdn: Tdn,
         nic: &mut N,
     ) -> bool {
-        let Segment::Data {
+        let Header::Data {
             flow,
             seq,
             len,
@@ -613,7 +613,7 @@ impl Receiver {
         }
         let to = (packet.src, self.acks.value);
         let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
-            let ack = Segment::Ack {
+            let ack = Header::Ack {
                 flow,
                 ack,
                 sack,
@@ -682,7 +682,7 @@ impl Receiver {
         let Some(delayed) = self.delayed.take_if(|delayed| delayed.due <= now) else {
             return false;
         };
-        let ack = Segment::Ack {
+        let ack = Header::Ack {
             flow,
             ack: self.rcv_nxt,
             sack: (0, 0),
@@ -696,8 +696,8 @@ impl Receiver {
 }
 
 impl<C: CongestionControl> Tcp<C> {
-    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
-        let Segment::Data {
+    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Header>, nic: &mut N) {
+        let Header::Data {
             flow, seq, ts, tag, ..
         } = packet.header
         else {
@@ -709,7 +709,7 @@ impl<C: CongestionControl> Tcp<C> {
             Entry::Vacant(new) => match self.arrived.get_mut(&key) {
                 Some(Arrived { size, acks }) => {
                     acks.duplicate(config);
-                    let ack = Segment::Ack {
+                    let ack = Header::Ack {
                         flow,
                         ack: *size,
                         sack: dsack(*size, seq),
@@ -730,13 +730,13 @@ impl<C: CongestionControl> Tcp<C> {
             self.arrived.insert(key, arrived);
         }
         if complete && let Some(src) = nic.directory().host(packet.src) {
-            nic.received(Arrival::new(src, flow, tag));
+            nic.received(ReceivedFlow::new(src, flow, tag));
         }
     }
 }
 
 impl<C: CongestionControl> Transport for Tcp<C> {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
     type Record = Record;
 
@@ -755,16 +755,16 @@ impl<C: CongestionControl> Transport for Tcp<C> {
         self.senders.insert(flow.id, Box::new(sender));
     }
 
-    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header {
-            Segment::Data { .. } => self.on_data(packet, nic),
-            ack @ Segment::Ack { flow, .. } => {
+            Header::Data { .. } => self.on_data(packet, nic),
+            ack @ Header::Ack { flow, .. } => {
                 let Some(sender) = self.senders.get_mut(&flow) else {
                     return;
                 };
                 sender.use_tdn(self.tdn);
                 if sender.on_ack(&self.config, ack, nic) {
-                    let done = Record::Done {
+                    let done = Record::Completion {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,

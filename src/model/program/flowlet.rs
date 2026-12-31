@@ -2,7 +2,7 @@
 //! delays of its paths differ can go on over another path in order. LetFlow then picks one
 //! at random: a flow on a crowded path pauses more often, and so leaves it more often
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::Address;
 use crate::rapid;
@@ -70,7 +70,7 @@ impl<H> Program<H> for LetFlow {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let count = asic.next_hops(packet.dst()).len() as u64;

@@ -4,7 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::open_loop::Segment;
+use margay::model::open_loop::Header;
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
@@ -38,7 +38,7 @@ const QUEUES: [Queue; 2] = [Queue {
     ..Queue::new(1 << 40)
 }; 2];
 
-struct Ran<S: Program<Segment, Message = Infallible> = ()> {
+struct Ran<S: Program<Header, Message = Infallible> = ()> {
     run: Both<Device<OpenLoop, (), S>>,
     nodes: NodeMap,
     /// when each flow had arrived in full
@@ -59,8 +59,8 @@ fn run_program<S>(
     until: Time,
 ) -> Ran<S>
 where
-    S: Program<Segment, Message = Infallible, Record: Copy + PartialEq + Debug>,
-    S: Program<Segment>,
+    S: Program<Header, Message = Infallible, Record: Copy + PartialEq + Debug>,
+    S: Program<Header>,
 {
     let mut network = Network::with_program(1, program);
     network.buffer(buffer);
@@ -145,7 +145,7 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let abm = |congested: fn(u64, u64) -> u64| {
         Abm::new(abm::Config {
             alphas: Arc::new([Alpha(1, 2); 2]),
-            is_unscheduled: |_: &Segment| false,
+            is_unscheduled: |_: &Header| false,
             unscheduled_alpha: Alpha(0, 1),
             interval: Duration::from_us(2),
             congested,
@@ -200,7 +200,7 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(xoff),
-            resume: 10 * PACKET,
+            xon_offset: 10 * PACKET,
         }),
         watermark: true,
         ..Buffer::new(1 << 20)
@@ -226,7 +226,7 @@ fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(0),
-        resume: 0,
+        xon_offset: 0,
     };
     std::panic::catch_unwind(|| {
         let mut network: Network<OpenLoop> = Network::new(1);
@@ -295,7 +295,7 @@ fn a_pause_stops_flows_that_meet_no_congestion() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 8)),
-        resume: 2 * PACKET,
+        xon_offset: 2 * PACKET,
     };
     // host 1 and 2 send to 0. host 1 sends to 3 after that
     let flows = [(1, 0, 3_000), (2, 0, 3_000), (1, 3, 100)];
@@ -319,7 +319,7 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
             pfc: Some(Pfc {
                 classes: 1 << 1,
                 xoff: Xoff::Free(Alpha(1, 8)),
-                resume: 0,
+                xon_offset: 0,
             }),
             watermark: true,
             ..Buffer::new(size)
@@ -355,7 +355,7 @@ fn a_buffer_fares_the_same_in_both_orders() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 4)),
-            resume: 20_000,
+            xon_offset: 20_000,
         }),
         watermark: true,
         ..Buffer::new(1_500_000)

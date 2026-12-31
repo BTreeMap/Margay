@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Inputs, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
 use margay::model::program::{Asic, Program};
 use margay::model::tcp::{
-    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, IdleRestart,
-    Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Segment, Tcp, Tdn, Window, bbr,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Header,
+    IdleRestart, Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
@@ -151,7 +151,7 @@ impl Dumbbell {
 
 fn done(trace: &Trace) -> Vec<(u32, u32, Duration)> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(tcp::Record::Done {
+        Record::Transport(tcp::Record::Completion {
             retransmits,
             timeouts,
             fct,
@@ -233,7 +233,9 @@ fn a_host_with_one_queue_sends_acks_in_turn() {
         let mut run = Sequential::new(network.build().unwrap().0);
         run.run(Time::MAX, &mut trace).unwrap();
         let of_one = trace.iter().find_map(|(_, node, record)| match record {
-            Record::Transport(tcp::Record::Done { fct, .. }) if *node == NodeId(3) => Some(*fct),
+            Record::Transport(tcp::Record::Completion { fct, .. }) if *node == NodeId(3) => {
+                Some(*fct)
+            }
             _ => None,
         });
         of_one.unwrap()
@@ -526,7 +528,7 @@ struct Meddler {
     next: u64,
 }
 
-impl Program<Segment> for Meddler {
+impl Program<Header> for Meddler {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
@@ -534,13 +536,13 @@ impl Program<Segment> for Meddler {
     type Record = Wire;
     type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
         let ecn = packet.ecn();
         let Some(header) = asic.header(&packet) else {
             return;
         };
         let (seen, drops) = match *header {
-            Segment::Data { seq, flags, .. } => {
+            Header::Data { seq, flags, .. } => {
                 let number = seq / 1_460;
                 let first = number >= self.next;
                 self.next = self.next.max(number + 1);
@@ -550,7 +552,7 @@ impl Program<Segment> for Meddler {
                 let drops = first && self.drops.contains(&number);
                 (Wire::Segment(number, ecn, flags.cwr()), drops)
             }
-            Segment::Ack { ack, ece, .. } => {
+            Header::Ack { ack, ece, .. } => {
                 let drops = ece && self.deaf > 0;
                 self.deaf -= u32::from(drops);
                 (Wire::Ack(ack / 1_460, ece), drops)
@@ -1550,7 +1552,7 @@ fn many_flows_fill_a_line_behind_a_small_buffer_as_in_ns_2() {
 fn ended(tcp: Dumbbell) -> (u32, u32, Duration) {
     let (trace, ..) = tcp.finish();
     let done = trace.iter().find_map(|(.., record)| match record {
-        Record::Transport(tcp::Record::Done {
+        Record::Transport(tcp::Record::Completion {
             retransmits,
             timeouts,
             fct,
@@ -1905,7 +1907,7 @@ fn flows_by_rank_end_one_after_another() {
     run.run(Time::MAX, &mut trace).unwrap();
     let mut ends: Vec<_> = (trace.iter())
         .filter_map(|(at, _, record)| match record {
-            Record::Transport(tcp::Record::Done { flow, .. }) => Some((*flow, *at)),
+            Record::Transport(tcp::Record::Completion { flow, .. }) => Some((*flow, *at)),
             _ => None,
         })
         .collect();
@@ -1944,7 +1946,9 @@ fn a_rank_can_count_what_was_sent() {
         // in packet times
         let took = |id: u32| {
             let mut fcts = trace.iter().filter_map(|(_, _, record)| match record {
-                Record::Transport(tcp::Record::Done { flow, fct, .. }) if *flow == id => Some(fct),
+                Record::Transport(tcp::Record::Completion { flow, fct, .. }) if *flow == id => {
+                    Some(fct)
+                }
                 _ => None,
             });
             fcts.next().unwrap().as_ps() / DATA.as_ps()
@@ -1965,7 +1969,7 @@ fn a_rank_can_count_what_was_sent() {
 #[derive(Clone)]
 struct Classes;
 
-impl Program<Segment> for Classes {
+impl Program<Header> for Classes {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
@@ -1973,9 +1977,9 @@ impl Program<Segment> for Classes {
     type Record = (u64, u8);
     type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let class = packet.class();
-        if let Some(&mut Segment::Data { seq, .. }) = asic.header(&packet) {
+        if let Some(&mut Header::Data { seq, .. }) = asic.header(&packet) {
             asic.record(|| (seq / 1_460, class));
         }
         asic.forward(packet);
@@ -2016,7 +2020,7 @@ fn a_flow_goes_down_the_classes_as_it_sends() {
 #[derive(Clone)]
 struct Closed(Time);
 
-impl Program<Segment> for Closed {
+impl Program<Header> for Closed {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
@@ -2024,9 +2028,9 @@ impl Program<Segment> for Closed {
     type Record = u32;
     type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let bytes = packet.bytes();
-        if let Some(Segment::Data { .. }) = asic.header(&packet) {
+        if let Some(Header::Data { .. }) = asic.header(&packet) {
             asic.record(|| bytes);
         }
         if asic.now() < self.0 {
@@ -2063,7 +2067,7 @@ fn a_sender_that_hears_nothing_probes() {
     for (_, _, record) in trace {
         match record {
             Record::Program(bytes) => sent.push(bytes),
-            Record::Transport(tcp::Record::Done { timeouts, fct, .. }) => {
+            Record::Transport(tcp::Record::Completion { timeouts, fct, .. }) => {
                 ended = Some((timeouts, fct));
             }
             _ => {}
@@ -2101,7 +2105,7 @@ fn a_connection_keeps_its_window() {
             .unwrap();
         let (trace, ..) = tcp.finish();
         let done = trace.iter().find_map(|(at, _, record)| match record {
-            Record::Transport(tcp::Record::Done { flow: 1, .. }) => Some(*at),
+            Record::Transport(tcp::Record::Completion { flow: 1, .. }) => Some(*at),
             _ => None,
         });
         done.unwrap() - at
@@ -2157,7 +2161,7 @@ fn an_idle_connection_begins_again() {
 #[derive(Clone)]
 struct Tells(Time);
 
-impl Program<Segment> for Tells {
+impl Program<Header> for Tells {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
@@ -2165,9 +2169,9 @@ impl Program<Segment> for Tells {
     type Record = Infallible;
     type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let now = asic.now();
-        if let Some(Segment::Ack { ece, .. }) = asic.header(&packet) {
+        if let Some(Header::Ack { ece, .. }) = asic.header(&packet) {
             *ece = now >= self.0;
         }
         asic.forward(packet);
@@ -2226,7 +2230,7 @@ fn a_switch_tells_a_sender_with_an_ack() {
 #[derive(Clone)]
 struct Turns(Tdn);
 
-impl Program<Segment> for Turns {
+impl Program<Header> for Turns {
     type Shim = ();
     type Message = Tdn;
     type Timer = Infallible;
@@ -2234,12 +2238,12 @@ impl Program<Segment> for Turns {
     type Record = Infallible;
     type Registers = ();
 
-    fn input<X: Asic<Segment, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
+    fn input<X: Asic<Header, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
         self.0 = tdn;
         asic.send_message(2, 0, 40, tdn);
     }
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, from: u32, packet: Descriptor, asic: &mut X) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, from: u32, packet: Descriptor, asic: &mut X) {
         let to = if from == 2 { self.0.0.into() } else { 2 };
         asic.send(to, packet);
     }
@@ -2247,9 +2251,9 @@ impl Program<Segment> for Turns {
 
 /// a window that stays, and that a loss halves. how many losses there were
 #[derive(Clone)]
-struct Halves(u32);
+struct PackedTime(u32);
 
-impl CongestionControl for Halves {
+impl CongestionControl for PackedTime {
     fn on_ack(&mut self, _: &mut Window, _: &Ack) {}
 
     fn reduce(&mut self, _: Cause, window: &Window, _: u64, _: u64) -> u64 {
@@ -2257,7 +2261,7 @@ impl CongestionControl for Halves {
         window.cwnd / 2
     }
 
-    fn undo(&mut self, before: &Halves) {
+    fn undo(&mut self, before: &PackedTime) {
         self.0 = before.0;
     }
 }
@@ -2270,7 +2274,7 @@ struct Holds {
     held: Vec<Descriptor>,
 }
 
-impl Program<Segment> for Holds {
+impl Program<Header> for Holds {
     type Shim = ();
     type Message = Infallible;
     type Timer = ();
@@ -2278,8 +2282,8 @@ impl Program<Segment> for Holds {
     type Record = Infallible;
     type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
-        let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if self.seq.contains(seq) && *ts == Time::ZERO);
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let first = |header: &Header| matches!(header, Header::Data { seq, ts, .. } if self.seq.contains(seq) && *ts == Time::ZERO);
         match asic.header(&packet) {
             Some(header) if first(header) => {
                 self.held.push(packet);
@@ -2289,7 +2293,7 @@ impl Program<Segment> for Holds {
         }
     }
 
-    fn timer<X: Asic<Segment, Self>>(&mut self, (): (), asic: &mut X) {
+    fn timer<X: Asic<Header, Self>>(&mut self, (): (), asic: &mut X) {
         asic.forward(self.held.remove(0));
     }
 }
@@ -2357,7 +2361,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
         };
         for _ in 0..2 {
             let queues = (&ROOMY[..], &ROOMY[..]);
-            let tcp = Tcp::new(config, Halves(0));
+            let tcp = Tcp::new(config, PackedTime(0));
             (network.host(switch, link(BYTE, Duration::from_us(5)), queues, tcp, ())).unwrap();
         }
         let flow = Flow::new(HostId(1), 0, 100 * 1_460);
@@ -2393,7 +2397,7 @@ fn a_reduction_for_what_was_only_late_is_taken_back() {
         let last = trace.last().map(|(.., record)| record);
         assert!(matches!(
             last,
-            Some(Record::Transport(tcp::Record::Done {
+            Some(Record::Transport(tcp::Record::Completion {
                 retransmits: 1,
                 timeouts: 0,
                 ..
@@ -2442,7 +2446,7 @@ fn a_loss_is_not_taken_for_a_late_segment() {
         for (.., record) in &trace {
             match record {
                 Record::Transport(tcp::Record::CwndReduced { .. }) => reduced += 1,
-                Record::Transport(tcp::Record::Done {
+                Record::Transport(tcp::Record::Completion {
                     retransmits,
                     timeouts,
                     ..
@@ -2517,7 +2521,7 @@ fn a_sender_has_a_window_and_losses_for_each_tdn() {
         }
         run.run(Time::MAX, &mut trace).unwrap();
         let retransmits = trace.iter().find_map(|(.., record)| match record {
-            Record::Transport(tcp::Record::Done { retransmits, .. }) => Some(*retransmits),
+            Record::Transport(tcp::Record::Completion { retransmits, .. }) => Some(*retransmits),
             _ => None,
         });
         (retransmits.unwrap(), windows)

@@ -52,7 +52,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         out: &mut impl Execution<H, S>,
     ) {
         let DataPlane { program, hardware } = self;
-        if packet.is_message() && hardware.is_for(packet.dst()) {
+        if packet.is_message() && hardware.is_local(packet.dst()) {
             let device = hardware.directory.device(packet.src());
             let source = Source {
                 port: from.0,
@@ -62,7 +62,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
                 let asic = &mut AsicContext::new(now, NOWHERE, hardware, out);
                 program.message(source, message, asic);
             }
-        } else if S::STAGES.has_ingress() {
+        } else if S::EVENTS.has_ingress() {
             program.ingress(
                 from.0,
                 packet,
@@ -156,7 +156,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
     /// the program hears of what has left, and of what leaves as it does so
     #[inline(always)]
     fn report_dequeued(&mut self, now: Time, out: &mut impl Execution<H, S>) {
-        if !S::STAGES.has_dequeued() {
+        if !S::EVENTS.has_dequeued() {
             return;
         }
         let mut next = 0;
@@ -171,7 +171,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
     /// the program hears of a port that is idle, if it asked for that
     #[inline(always)]
     fn report_idle(&mut self, now: Time, port: u32, freed: bool, out: &mut impl Execution<H, S>) {
-        if !S::STAGES.has_port_idle() || !freed {
+        if !S::EVENTS.has_port_idle() || !freed {
             return;
         }
         let Hardware { notify, ports, .. } = &mut self.hardware;

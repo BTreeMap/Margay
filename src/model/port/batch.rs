@@ -3,7 +3,7 @@
 //! ends
 
 use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Transmitter};
-use crate::kernel::{Duration, InOrder, OutEdge, Place, Slot, Time};
+use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
 use crate::model::packet::{Descriptor, Fields, Frame};
 use crate::model::program::EgressMetadata;
@@ -96,7 +96,7 @@ fn note<G>(packet: &Fields<G>) -> u32 {
 }
 
 #[inline(always)]
-fn noted<G: Copy>(arrivals: &InOrder<Frame<G>>, place: Place) -> u32 {
+fn noted<G: Copy>(arrivals: &SortedGroup<Frame<G>>, place: Place) -> u32 {
     match arrivals.message(place).0 {
         Frame::Packet(packet) => note(packet),
         Frame::Control(_) => NO_PACKET << 16,
@@ -106,7 +106,7 @@ fn noted<G: Copy>(arrivals: &InOrder<Frame<G>>, place: Place) -> u32 {
 /// of what is known to be a packet
 #[inline(always)]
 fn packet_mut<'a, G: Copy>(
-    arrivals: &'a mut InOrder<Frame<G>>,
+    arrivals: &'a mut SortedGroup<Frame<G>>,
     place: Place,
 ) -> (&'a mut Fields<G>, Slot) {
     match arrivals.message_mut(place) {
@@ -116,7 +116,7 @@ fn packet_mut<'a, G: Copy>(
 }
 
 #[inline(always)]
-fn packet_at<G: Copy>(arrivals: &mut InOrder<Frame<G>>, place: Place) -> (Fields<G>, Slot) {
+fn packet_at<G: Copy>(arrivals: &mut SortedGroup<Frame<G>>, place: Place) -> (Fields<G>, Slot) {
     let (packet, headers) = packet_mut(arrivals, place);
     (*packet, headers)
 }
@@ -135,7 +135,7 @@ impl<G: Copy> Port<G> {
     /// `run_uncongested` and `run_batch` are for such a port alone
     #[inline(always)]
     pub(in crate::model) fn is_plain(&self) -> bool {
-        self.tx.profile.is_plain && !self.tx.is_rare
+        self.tx.profile.is_plain && !self.tx.is_slow
     }
 
     /// does what `admit` and `tx_done` do, for `arrivals` from number `next` on and up to `until`.
@@ -144,7 +144,7 @@ impl<G: Copy> Port<G> {
     #[inline(always)]
     pub(in crate::model) fn run_batch<W: Wire<Shim = G>>(
         &mut self,
-        arrivals: &mut InOrder<Frame<G>>,
+        arrivals: &mut SortedGroup<Frame<G>>,
         mut next: usize,
         until: u64,
         Scratch { lines, links }: &mut Scratch,

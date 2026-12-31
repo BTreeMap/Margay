@@ -7,7 +7,7 @@
 //! a port as well, for which one that is asked for takes a time drawn up to a round. it lacks
 //! the mark that its packet got in the queue. neither buffer takes room from the queues
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
@@ -104,7 +104,7 @@ enum Event {
 
 /// since the start of the run, at one switch
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counts {
+pub struct Counters {
     /// packets it asked for, and those of them that a copy has replaced
     pub lost: u64,
     pub recovered: u64,
@@ -124,7 +124,7 @@ pub struct LinkGuardian {
     receiving: BTreeMap<(u32, u8), Receiving>,
     /// by port, what is queued in the last class: an ACK for this class, or a dummy
     idle: BTreeMap<u32, VecDeque<Option<u8>>>,
-    counts: Counts,
+    counters: Counters,
 }
 
 type Protected = Descriptor<Shim>;
@@ -222,12 +222,12 @@ impl LinkGuardian {
             sending: BTreeMap::new(),
             receiving: BTreeMap::new(),
             idle: BTreeMap::new(),
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// to the port that leads on
@@ -296,7 +296,7 @@ impl LinkGuardian {
         let lost = receiving.next..seen.start;
         receiving.next = receiving.next.max(seen.end);
         if !lost.is_empty() {
-            self.counts.lost += lost.end - lost.start;
+            self.counters.lost += lost.end - lost.start;
             let kind = Kind::Lost {
                 first: lost.start,
                 next: lost.end,
@@ -336,7 +336,7 @@ impl LinkGuardian {
             }
             (receiving.turn, receiving.since) = (number + 1, now);
         }
-        self.counts.recovered += u64::from(receiving.missing.remove(&number));
+        self.counters.recovered += u64::from(receiving.missing.remove(&number));
         self.depart(packet, asic);
     }
 
@@ -357,13 +357,13 @@ impl LinkGuardian {
             asic.timer(reordering.timeout, Timer { port, class, event });
         }
         let queued = receiving.waiting.queue_length(now);
-        self.counts.max_queued = self.counts.max_queued.max(queued);
+        self.counters.max_queued = self.counters.max_queued.max(queued);
         if !receiving.is_paused && queued >= reordering.pause_threshold {
             receiving.is_paused = true;
-            asic.pause(at.0, at.1);
+            asic.pause_upstream(at.0, at.1);
         } else if receiving.is_paused && queued <= reordering.resume_threshold {
             receiving.is_paused = false;
-            asic.resume(at.0, at.1);
+            asic.resume_upstream(at.0, at.1);
         }
     }
 
@@ -454,7 +454,7 @@ impl<H: Clone> Program<H> for LinkGuardian {
     /// whether the link is protected
     type Registers = bool;
 
-    const STAGES: Stages = Stages::NONE.ingress().dequeued();
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
@@ -534,7 +534,7 @@ impl<H: Clone> Program<H> for LinkGuardian {
                     return;
                 };
                 if now >= receiving.since + reordering.timeout && receiving.turn < receiving.next {
-                    self.counts.timeouts += 1;
+                    self.counters.timeouts += 1;
                     receiving.missing.remove(&receiving.turn);
                     (receiving.turn, receiving.since) = (receiving.turn + 1, now);
                 }
@@ -565,7 +565,7 @@ impl<H: Clone> Program<H> for LinkGuardian {
         let place = (sending.queued - sending.first) as usize;
         if let Some(Some(copy)) = sending.copies.get(place) {
             sending.bytes += u64::from(copy.bytes());
-            self.counts.max_copied = self.counts.max_copied.max(sending.bytes);
+            self.counters.max_copied = self.counters.max_copied.max(sending.bytes);
         }
         sending.queued += 1;
         if sending.queued == sending.next {

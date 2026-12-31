@@ -4,16 +4,16 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::app::Done;
+use margay::model::app::Completion;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
 use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Arrival, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel,
-    Ndp, Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, Record, RingAllReduce,
-    Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
+    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
+    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, ReceivedFlow, Record,
+    RingAllReduce, Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -101,7 +101,9 @@ fn sprayed(planes: u32, packets: u64) -> (Run<OpenLoop, ()>, Vec<HostId>) {
     (run(network), fabric.hosts)
 }
 
-fn done<A>(trace: &[(Time, NodeId, Record<open_loop::Done, A>)]) -> Vec<open_loop::Done> {
+fn done<A>(
+    trace: &[(Time, NodeId, Record<open_loop::Completion, A>)],
+) -> Vec<open_loop::Completion> {
     let done = trace.iter().filter_map(|(.., record)| match record {
         Record::Transport(done) => Some(*done),
         _ => None,
@@ -333,8 +335,8 @@ impl Application for Listener {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener>>(&mut self, arrival: Arrival, host: &mut H) {
-        host.record(|| Heard::Received(arrival.src, arrival.id));
+    fn received<H: Host<Listener>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        host.record(|| Heard::Received(flow.src, flow.id));
     }
 }
 
@@ -409,7 +411,7 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
     assert_eq!((by, second), (hosts[0], Heard::Sent(4)));
     assert!(arrived < Duration::from_ms(1) && ended > Duration::from_ms(1));
     let done = trace.iter().find_map(|(.., record)| match record {
-        Record::Transport(tcp::Record::Done {
+        Record::Transport(tcp::Record::Completion {
             retransmits,
             timeouts,
             ..
@@ -540,9 +542,9 @@ fn flows_that_start_together_all_leave() {
 }
 
 /// steps of each member that is done, and how long they took
-fn ring_done<R>(trace: &[(Time, NodeId, Record<R, Done>)]) -> Vec<(u32, Duration)> {
+fn ring_done<R>(trace: &[(Time, NodeId, Record<R, Completion>)]) -> Vec<(u32, Duration)> {
     let done = trace.iter().filter_map(|(.., record)| match record {
-        Record::App(done) => Some((done.steps, done.took)),
+        Record::App(done) => Some((done.steps, done.cct)),
         _ => None,
     });
     done.collect()
@@ -610,7 +612,7 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
         let flows = trace.iter().filter(|(.., record)| {
             matches!(
                 record,
-                Record::Transport(tcp::Record::Done { timeouts: 0, .. })
+                Record::Transport(tcp::Record::Completion { timeouts: 0, .. })
             )
         });
         assert_eq!(flows.count(), 2 * 3);
@@ -652,7 +654,7 @@ fn a_ring_over_ndp_ends() {
     assert!(rings.iter().all(|ring| ring.0 == steps));
     let flows = trace
         .iter()
-        .filter(|(.., record)| matches!(record, Record::Transport(ndp::Done { .. })));
+        .filter(|(.., record)| matches!(record, Record::Transport(ndp::Completion { .. })));
     assert_eq!(flows.count(), (members * steps) as usize);
     let losses = trace.iter().filter(|(.., record)| {
         matches!(

@@ -6,7 +6,7 @@
 //! a flow is what has the same addresses and entropy value.
 //! simplified: pause frames are not lost, so none is repeated
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::Address;
 use crate::model::port::{Admission, CLASSES, Port};
@@ -119,7 +119,7 @@ impl<H> Program<H> for Bfc {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress().dequeued();
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
@@ -166,7 +166,7 @@ impl<H> Program<H> for Bfc {
         if let Some(slot) = pauses {
             self.pauses[slot] += 1;
             if self.pauses[slot] == 1 {
-                asic.pause(from, before);
+                asic.pause_upstream(from, before);
             }
         }
     }
@@ -183,7 +183,7 @@ impl<H> Program<H> for Bfc {
             self.pauses[slot] -= 1;
             if self.pauses[slot] == 0 {
                 let (from, class) = (slot / CLASSES, slot % CLASSES);
-                asic.resume(from as u32, class as u8);
+                asic.resume_upstream(from as u32, class as u8);
             }
         }
     }

@@ -77,7 +77,7 @@ where
 
 fn phost(room: u64, flows: Flows) -> (Vec<Duration>, u64) {
     let host = Phost::new(phost_2015::phost(SPEED));
-    let fct = |done: phost::Done| (done.flow, done.fct);
+    let fct = |done: phost::Completion| (done.flow, done.fct);
     run((|_| host.clone(), fct), (room, LossModel::None), flows)
 }
 
@@ -87,7 +87,7 @@ fn fastpass(loss: LossModel, flows: Flows) -> Vec<Duration> {
         0..5 => Fastpass::endpoint(config, HostId(5)),
         _ => Fastpass::arbiter(config),
     };
-    let fct = |done: fastpass::Done| (done.flow, done.fct);
+    let fct = |done: fastpass::Completion| (done.flow, done.fct);
     run((host, fct), (1 << 30, loss), flows).0
 }
 

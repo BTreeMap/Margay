@@ -93,7 +93,7 @@ pub struct Directory {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Wiring {
     /// by switch and port: the switch at the far end, over a circuit too
-    pub beyond: Vec<Vec<Option<u32>>>,
+    pub neighbors: Vec<Vec<Option<u32>>>,
     /// by switch: the network it is part of
     pub planes: Vec<u32>,
     /// by switch, once asked for: how many hops each switch is from there
@@ -101,10 +101,10 @@ pub(super) struct Wiring {
 }
 
 impl Wiring {
-    pub(super) fn new(beyond: Vec<Vec<Option<u32>>>, planes: Vec<u32>) -> Wiring {
+    pub(super) fn new(neighbors: Vec<Vec<Option<u32>>>, planes: Vec<u32>) -> Wiring {
         Wiring {
-            hops: vec![OnceLock::new(); beyond.len()],
-            beyond,
+            hops: vec![OnceLock::new(); neighbors.len()],
+            neighbors,
             planes,
         }
     }
@@ -112,16 +112,16 @@ impl Wiring {
     /// how far each switch is from `to`
     fn hops(&self, to: u32) -> &[u32] {
         self.hops[to as usize].get_or_init(|| {
-            let mut hops = vec![u32::MAX; self.beyond.len()];
+            let mut hops = vec![u32::MAX; self.neighbors.len()];
             hops[to as usize] = 0;
             let mut reached = vec![to];
             let mut next = 0;
             while let Some(switch) = reached.get(next).map(|switch| *switch as usize) {
                 next += 1;
-                for beyond in self.beyond[switch].iter().flatten() {
-                    if hops[*beyond as usize] == u32::MAX {
-                        hops[*beyond as usize] = hops[switch] + 1;
-                        reached.push(*beyond);
+                for neighbor in self.neighbors[switch].iter().flatten() {
+                    if hops[*neighbor as usize] == u32::MAX {
+                        hops[*neighbor as usize] = hops[switch] + 1;
+                        reached.push(*neighbor);
                     }
                 }
             }
@@ -169,13 +169,13 @@ impl Directory {
     }
 
     /// the port of `from` that leads to `to`, and where that attaches
-    pub(super) fn way(&self, from: HostId, to: DeviceId) -> Option<(u32, Address)> {
+    pub(super) fn port_to(&self, from: HostId, to: DeviceId) -> Option<(u32, Address)> {
         let mut ports = (0..).zip(self.addresses(from));
-        ports.find_map(|(port, here)| Some((port, self.find(here.switch(), to)?)))
+        ports.find_map(|(port, here)| Some((port, self.attachment(here.switch(), to)?)))
     }
 
     /// where `to` attaches on the network that switch `here` is part of
-    pub(super) fn find(&self, here: SwitchId, to: DeviceId) -> Option<Address> {
+    pub(super) fn attachment(&self, here: SwitchId, to: DeviceId) -> Option<Address> {
         let plane = |switch: SwitchId| self.wiring.planes.get(switch.0 as usize);
         let there = match to {
             DeviceId::Host(host) => self.addresses(host),
@@ -197,15 +197,15 @@ impl Directory {
     }
 
     /// the ports of `here` on the shortest paths to switch `to`, for its own address
-    pub(super) fn toward(&self, here: SwitchId, to: SwitchId) -> Vec<u32> {
+    pub(super) fn next_hops_to(&self, here: SwitchId, to: SwitchId) -> Vec<u32> {
         let (here, to) = (here.0 as usize, to.0);
-        if to as usize >= self.wiring.beyond.len() {
+        if to as usize >= self.wiring.neighbors.len() {
             return Vec::new();
         }
         let hops = self.wiring.hops(to);
-        let ports = (0..).zip(&self.wiring.beyond[here]);
-        let nearer = |beyond: u32| hops[beyond as usize].checked_add(1) == Some(hops[here]);
-        let ports = ports.filter(|(_, beyond)| beyond.is_some_and(nearer));
+        let ports = (0..).zip(&self.wiring.neighbors[here]);
+        let nearer = |neighbor: u32| hops[neighbor as usize].checked_add(1) == Some(hops[here]);
+        let ports = ports.filter(|(_, neighbor)| neighbor.is_some_and(nearer));
         ports.map(|(port, _)| port).collect()
     }
 

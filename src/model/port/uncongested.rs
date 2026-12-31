@@ -4,8 +4,8 @@
 //! no more than any class may have without marks, how long a queue is does not matter at all
 
 use super::batch::{Serialization, ones};
-use super::{CLASSES, Class, Port, Profile};
-use crate::kernel::{Due, Group, OutEdge, Outbox, Slot, Store, Time};
+use super::{CLASSES, ClassQueue, Port, Profile};
+use crate::kernel::{Group, Key, OutEdge, Outbox, Slot, Store, Time};
 use crate::model::packet::{Descriptor, Fields, Frame};
 use crate::model::program::EgressMetadata;
 use crate::model::random::Random;
@@ -15,7 +15,7 @@ use std::cell::Cell;
 const MOST: usize = 8;
 
 /// what a program does with each packet as it leaves. it may change its size
-pub(in crate::model) trait EgressStage<G, B> {
+pub(in crate::model) trait EgressHandler<G, B> {
     /// it does nothing
     const IS_EMPTY: bool;
     fn apply(
@@ -51,7 +51,7 @@ struct Sent<'a> {
     last: (u32, u8),
     /// bytes that have come and stay, without those that were there and have left
     stay: u64,
-    /// bytes that an egress stage has added
+    /// bytes that `egress` of a program has added
     added: u64,
     marked: &'a mut u64,
     random: &'a mut Random,
@@ -61,7 +61,7 @@ struct Sent<'a> {
 #[derive(Clone, Copy, Default)]
 struct Behind<'a> {
     /// what comes after the last packet has left
-    later: &'a [Due],
+    later: &'a [Key],
     /// of what came before
     bytes: u64,
 }
@@ -71,7 +71,7 @@ struct Backlog {
     /// that have come to a queue, and that have left one
     came: u64,
     left: u64,
-    /// that an egress stage has added to those
+    /// that `egress` of a program has added to those
     added: u64,
     /// by class, how many of those that come in the visit are counted
     counted: [u32; CLASSES],
@@ -81,12 +81,12 @@ impl<G: Copy> Port<G> {
     /// all that a plain port does up to `until`, if it is such a visit. else it does nothing, and
     /// returns false
     #[inline(never)]
-    pub(in crate::model) fn run_uncongested<B, R, E: EgressStage<G, B>>(
+    pub(in crate::model) fn run_uncongested<B, R, E: EgressHandler<G, B>>(
         &mut self,
         arrivals: &Group<Frame<G>>,
         until: Time,
         out: &mut Outbox<Frame<G>, B, R>,
-        stage: &mut E,
+        handler: &mut E,
     ) -> bool {
         let Port {
             waiting,
@@ -100,7 +100,7 @@ impl<G: Copy> Port<G> {
         let here = arrivals.kinds() | u64::from(*waiting);
         let all = *queued + arrivals.size() + u64::from(tx.on_wire);
         // the first says that one is no packet, or has no queue
-        if here >> profile.classes.len() != 0 || all > profile.room {
+        if here >> profile.classes.len() != 0 || all > profile.loss_free {
             return false;
         }
         let base = arrivals.base().as_ps();
@@ -128,29 +128,30 @@ impl<G: Copy> Port<G> {
         let open = here & !u64::from(*held);
         let others = open & open.wrapping_sub(1);
         let more = others & others.wrapping_sub(1);
-        match (others == 0, more == 0, all > profile.quiet) {
+        match (others == 0, more == 0, all > profile.mark_free) {
             (true, _, _) if open == 0 => {}
             (true, _, false) if E::IS_EMPTY => visit.one_class(queues, open, &mut sent, out),
-            (true, _, false) => visit.one_class_staged(queues, open, &mut sent, out, stage),
+            (true, _, false) => visit.one_class_handled(queues, open, &mut sent, out, handler),
             (true, _, true) => {
-                visit.by_priority::<1, true, _, _, _>(queues, open, &mut sent, out, stage)
+                visit.by_priority::<1, true, _, _, _>(queues, open, &mut sent, out, handler)
             }
             (_, true, false) => {
-                visit.by_priority::<2, false, _, _, _>(queues, open, &mut sent, out, stage);
+                visit.by_priority::<2, false, _, _, _>(queues, open, &mut sent, out, handler);
             }
             (_, true, true) => {
-                visit.by_priority::<2, true, _, _, _>(queues, open, &mut sent, out, stage);
+                visit.by_priority::<2, true, _, _, _>(queues, open, &mut sent, out, handler);
             }
             _ if open.count_ones() as usize > MOST => return false,
             (.., false) => {
-                visit.by_priority::<MOST, false, _, _, _>(queues, open, &mut sent, out, stage);
+                visit.by_priority::<MOST, false, _, _, _>(queues, open, &mut sent, out, handler);
             }
             (.., true) => {
-                visit.by_priority::<MOST, true, _, _, _>(queues, open, &mut sent, out, stage);
+                visit.by_priority::<MOST, true, _, _, _>(queues, open, &mut sent, out, handler);
             }
         }
         for class in ones(arrivals.kinds() & !open) {
-            sent.stay += visit.stay(&mut queues[class], arrivals.dues(class));
+            let stay = visit.stay(&mut queues[class], arrivals.keys(class));
+            sent.stay = sent.stay.wrapping_add(stay);
         }
         if *waiting != 0 || sent.packets < arrivals.len() {
             for class in ones(here) {
@@ -208,16 +209,16 @@ impl Backlog {
 
     /// bytes there as a packet leaves at `now`, which `left` has. `at_once`: it came then, and has
     /// not waited
-    fn behind<G: Copy>(&mut self, now: u64, at_once: Option<Due>, visit: &Visit<G>) -> u64 {
-        let has_come = |due: &Due| match at_once {
-            Some(own) => *due <= own,
-            None => due.after() <= now,
+    fn behind<G: Copy>(&mut self, now: u64, at_once: Option<Key>, visit: &Visit<G>) -> u64 {
+        let has_come = |key: &Key| match at_once {
+            Some(own) => *key <= own,
+            None => key.after() <= now,
         };
         for class in ones(visit.arrivals.kinds()) {
-            let dues = visit.arrivals.dues(class);
+            let keys = visit.arrivals.keys(class);
             let counted = &mut self.counted[class];
-            while let Some(due) = dues.get(*counted as usize).filter(|due| has_come(due)) {
-                self.came += u64::from(visit.packet(*due).bytes());
+            while let Some(key) = keys.get(*counted as usize).filter(|key| has_come(key)) {
+                self.came += u64::from(visit.packet(*key).bytes());
                 *counted += 1;
             }
         }
@@ -228,7 +229,7 @@ impl Backlog {
 /// the class that sends next and when, and whether that packet has waited. `heads`: when the first
 /// packet of each comes
 #[inline(always)]
-fn pick<const K: usize>(heads: &[Due; K], free_at: u64) -> Option<(usize, u64, bool)> {
+fn pick<const K: usize>(heads: &[Key; K], free_at: u64) -> Option<(usize, u64, bool)> {
     let (mut at, mut next) = (0, heads[0]);
     for (other, head) in heads.iter().enumerate().skip(1) {
         if *head < next {
@@ -254,8 +255,8 @@ impl<G: Copy> Visit<'_, G> {
 
     /// a packet that comes. all do that are here
     #[inline(always)]
-    fn packet(&self, due: Due) -> Descriptor<G> {
-        match self.arrivals.message(due.place()) {
+    fn packet(&self, key: Key) -> Descriptor<G> {
+        match self.arrivals.message(key.place()) {
             (Frame::Packet(packet), Some(headers)) => Descriptor {
                 fields: *packet,
                 headers,
@@ -265,10 +266,10 @@ impl<G: Copy> Visit<'_, G> {
     }
 
     /// queues packets of a class. returns their bytes
-    fn stay(&self, queue: &mut Class<G>, line: &[Due]) -> u64 {
+    fn stay(&self, queue: &mut ClassQueue<G>, line: &[Key]) -> u64 {
         let before = queue.bytes;
-        queue.packets.extend(line.iter().map(|due| {
-            let queued = self.packet(*due);
+        queue.packets.extend(line.iter().map(|key| {
+            let queued = self.packet(*key);
             queue.bytes += u64::from(queued.bytes());
             queued
         }));
@@ -279,10 +280,10 @@ impl<G: Copy> Visit<'_, G> {
     #[inline(always)]
     fn egress<B>(
         &self,
-        (now, at_once): (u64, Option<Due>),
+        (now, at_once): (u64, Option<Key>),
         (packet, headers): (&mut Fields<G>, Slot),
         backlog: &mut Backlog,
-        (stage, store): (&mut impl EgressStage<G, B>, &mut Store<B>),
+        (handler, store): (&mut impl EgressHandler<G, B>, &mut Store<B>),
     ) {
         let metadata = EgressMetadata {
             now: Time::from_ps(self.base + now),
@@ -293,7 +294,7 @@ impl<G: Copy> Visit<'_, G> {
         let bytes = u64::from(packet.bytes());
         backlog.left += bytes;
         let queue_length = || backlog.behind(now, at_once, self);
-        stage.apply(metadata, queue_length, (&mut *packet, headers), store);
+        handler.apply(metadata, queue_length, (&mut *packet, headers), store);
         let added = u64::from(packet.bytes()).wrapping_sub(bytes);
         backlog.added = backlog.added.wrapping_add(added);
     }
@@ -303,14 +304,14 @@ impl<G: Copy> Visit<'_, G> {
     #[inline(never)]
     fn one_class<B, R>(
         &self,
-        queues: &mut [Class<G>],
+        queues: &mut [ClassQueue<G>],
         open: u64,
         sent: &mut Sent,
         out: &mut Outbox<Frame<G>, B, R>,
     ) {
         let class = open.trailing_zeros() as usize;
         let queue = &mut queues[class];
-        let line = self.arrivals.dues(class);
+        let line = self.arrivals.keys(class);
         let mut free_at = self.base + sent.free_at;
         let until = self.base + self.until;
         let mut is_empty = true;
@@ -362,27 +363,32 @@ impl<G: Copy> Visit<'_, G> {
         }
     }
 
-    /// the same with an egress stage. written by itself, for what that needs takes registers
+    /// the same with an egress handler. written by itself, for what that needs takes registers
     #[inline(never)]
-    fn one_class_staged<B, R, E: EgressStage<G, B>>(
+    fn one_class_handled<B, R, E: EgressHandler<G, B>>(
         &self,
-        queues: &mut [Class<G>],
+        queues: &mut [ClassQueue<G>],
         open: u64,
         sent: &mut Sent,
         out: &mut Outbox<Frame<G>, B, R>,
-        stage: &mut E,
+        handler: &mut E,
     ) {
         let class = open.trailing_zeros() as usize;
         let queue = &mut queues[class];
-        let line = self.arrivals.dues(class);
+        let line = self.arrivals.keys(class);
         let free_at = Cell::new(sent.free_at);
         let mut last = 0;
         let mut backlog = Backlog::new(self);
         let mut store = std::mem::take(&mut out.bodies);
         // sends a packet at `now`, and returns how long it takes
         let mut send = |now, at_once, (packet, headers): (&mut Fields<G>, Slot)| {
-            let stage = (&mut *stage, &mut store);
-            self.egress((now, at_once), (&mut *packet, headers), &mut backlog, stage);
+            let handler = (&mut *handler, &mut store);
+            self.egress(
+                (now, at_once),
+                (&mut *packet, headers),
+                &mut backlog,
+                handler,
+            );
             last = packet.bytes();
             let (takes, delay) = self.wire.of(last);
             free_at.set(now + takes);
@@ -437,19 +443,19 @@ impl<G: Copy> Visit<'_, G> {
 
     /// it is of `K` classes at most: `open` has a bit for each. `MARKS`: some may be marked
     #[inline(never)]
-    fn by_priority<const K: usize, const MARKS: bool, B, R, E: EgressStage<G, B>>(
+    fn by_priority<const K: usize, const MARKS: bool, B, R, E: EgressHandler<G, B>>(
         &self,
-        queues: &mut [Class<G>],
+        queues: &mut [ClassQueue<G>],
         open: u64,
         sent: &mut Sent,
         out: &mut Outbox<Frame<G>, B, R>,
-        stage: &mut E,
+        handler: &mut E,
     ) {
-        let first = |line: &[Due]| line.first().copied().unwrap_or(Due::NEVER);
+        let first = |line: &[Key]| line.first().copied().unwrap_or(Key::NEVER);
         let (mut classes, mut lines) = ([0; K], [&[][..]; K]);
         let (mut behind, mut left) = ([Behind::default(); K], 0);
         for (at, class) in (0..K).zip(ones(open)) {
-            (classes[at], lines[at]) = (class, self.arrivals.dues(class));
+            (classes[at], lines[at]) = (class, self.arrivals.keys(class));
             let mut bytes = 0;
             if self.waits(class) {
                 left += queues[class].packets.len();
@@ -489,7 +495,7 @@ impl<G: Copy> Visit<'_, G> {
                         ((0..K).find(is_there)?, free_at, true)
                     }
                 };
-                // `Due::NEVER` is later than any
+                // `Key::NEVER` is later than any
                 if now > self.until {
                     return None;
                 }
@@ -530,8 +536,13 @@ impl<G: Copy> Visit<'_, G> {
                     }
                 }
                 if !E::IS_EMPTY {
-                    let stage = (&mut *stage, &mut store);
-                    self.egress((now, at_once), (&mut packet, headers), &mut backlog, stage);
+                    let handler = (&mut *handler, &mut store);
+                    self.egress(
+                        (now, at_once),
+                        (&mut packet, headers),
+                        &mut backlog,
+                        handler,
+                    );
                     last.0 = packet.bytes();
                 }
                 let (takes, delay) = self.wire.of(last.0);

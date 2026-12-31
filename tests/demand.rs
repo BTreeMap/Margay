@@ -34,7 +34,7 @@ type Program = DemandAware;
 type Trace = Vec<(
     Time,
     NodeId,
-    Record<open_loop::Done, Infallible, NewMatching>,
+    Record<open_loop::Completion, Infallible, NewMatching>,
 )>;
 
 struct Ran {

@@ -9,19 +9,19 @@ use std::convert::Infallible;
 use std::hash::Hash;
 
 /// a flow that has arrived in full, as the application at its receiver hears of it. it may get a
-/// field: make one with `Arrival::new`
+/// field: make one with `ReceivedFlow::new`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Arrival {
+pub struct ReceivedFlow {
     pub src: HostId,
     /// `Flow::id` and `Flow::tag` at its sender
     pub id: u32,
     pub tag: u64,
 }
 
-impl Arrival {
-    pub const fn new(src: HostId, id: u32, tag: u64) -> Arrival {
-        Arrival { src, id, tag }
+impl ReceivedFlow {
+    pub const fn new(src: HostId, id: u32, tag: u64) -> ReceivedFlow {
+        ReceivedFlow { src, id, tag }
     }
 }
 
@@ -43,7 +43,7 @@ pub trait Application<M = Infallible>: Sized {
     /// acknowledged, or it has left if the transport has no acknowledgements (Homa, open loop)
     fn sent<H: Host<Self, M>>(&mut self, _flow: Flow, _host: &mut H) {}
     /// a flow has arrived in full. nothing tells its sender so but the ACK, one way later
-    fn received<H: Host<Self, M>>(&mut self, _arrival: Arrival, _host: &mut H) {}
+    fn received<H: Host<Self, M>>(&mut self, _arrival: ReceivedFlow, _host: &mut H) {}
     /// a message for this host, which the transport has passed on
     fn message<H: Host<Self, M>>(&mut self, _from: Source, _message: M, _host: &mut H) {}
 }
@@ -102,10 +102,10 @@ pub struct RingAllReduce {
 /// written by a member when its last step ends. what it sent in that may still be on its way
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub steps: u32,
     /// from the start to the end of the last step
-    pub took: Duration,
+    pub cct: Duration,
 }
 
 impl RingAllReduce {
@@ -164,8 +164,8 @@ impl RingAllReduce {
         while !self.computing && self.step < self.steps && self.can_end() {
             self.step += 1;
             if self.step == self.steps {
-                let (steps, took) = (self.steps, host.now() - began);
-                host.record(|| Done { steps, took });
+                let (steps, cct) = (self.steps, host.now() - began);
+                host.record(|| Completion { steps, cct });
             } else if self.compute > Duration::ZERO {
                 self.computing = true;
                 host.timer(self.compute, ());
@@ -179,7 +179,7 @@ impl RingAllReduce {
 impl<M> Application<M> for RingAllReduce {
     type Timer = ();
     type Input = ();
-    type Record = Done;
+    type Record = Completion;
 
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
@@ -200,8 +200,8 @@ impl<M> Application<M> for RingAllReduce {
         self.advance(host);
     }
 
-    fn received<H: Host<RingAllReduce, M>>(&mut self, arrival: Arrival, host: &mut H) {
-        let Arrival { src, id, .. } = arrival;
+    fn received<H: Host<RingAllReduce, M>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        let ReceivedFlow { src, id, .. } = flow;
         if src == self.prev {
             self.arrived.insert(id);
             self.advance(host);
@@ -221,7 +221,7 @@ mod tests {
         now: Time,
         flows: Vec<u32>,
         timers: Vec<Duration>,
-        done: Option<Done>,
+        done: Option<Completion>,
     }
 
     impl Host<RingAllReduce> for Desk {
@@ -243,7 +243,7 @@ mod tests {
         fn timer(&mut self, delay: Duration, (): ()) {
             self.timers.push(delay);
         }
-        fn record(&mut self, record: impl Fn() -> Done) {
+        fn record(&mut self, record: impl Fn() -> Completion) {
             assert!(self.done.replace(record()).is_none());
         }
     }
@@ -277,7 +277,7 @@ mod tests {
             match what {
                 What::Start => member.input((), &mut desk),
                 What::Compute => member.timer((), &mut desk),
-                What::Arrived(id) => member.received(Arrival::new(before, id, 0), &mut desk),
+                What::Arrived(id) => member.received(ReceivedFlow::new(before, id, 0), &mut desk),
                 What::Acknowledged(id) => member.sent(flow(id), &mut desk),
             }
             for id in desk.flows {
@@ -292,7 +292,7 @@ mod tests {
                 .map(|delay| Reverse((now + delay.as_ps(), at, What::Compute)));
             events.extend(computed);
             if let Some(done) = desk.done {
-                took[at] = done.took.as_ps();
+                took[at] = done.cct.as_ps();
             }
         }
         took
@@ -365,9 +365,9 @@ mod tests {
             done: None,
         };
         member.input((), &mut desk);
-        member.received(Arrival::new(HostId(3), 0, 0), &mut desk);
+        member.received(ReceivedFlow::new(HostId(3), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (0, &[0][..]));
-        member.received(Arrival::new(HostId(1), 0, 0), &mut desk);
+        member.received(ReceivedFlow::new(HostId(1), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (1, &[0, 1][..]));
     }
 }

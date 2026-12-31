@@ -21,12 +21,12 @@ use margay::model::presets::abm_2022::{self, BASE_RTT, BUFFER_SIZE, FABRIC, LINK
 use margay::model::presets::ns3_datacenter_4dd55d8::{self as ns3_datacenter, TCP};
 use margay::model::presets::{hpcc_2019::WEB_SEARCH, rfc_9438};
 use margay::model::program::abm::Abm;
-use margay::model::program::{Asic, Program, Stages};
-use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Segment, Tcp};
+use margay::model::program::{Asic, Events, Program};
+use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Header, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Address, Alpha, Application, Arrival, Buffer, Descriptor, Flow, Host, LeafSpine, Network,
-    Random, Record,
+    Address, Alpha, Application, Buffer, Descriptor, Flow, Host, LeafSpine, Network, Random,
+    ReceivedFlow, Record,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -63,7 +63,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, ReceivedFlow { id, .. }: ReceivedFlow, host: &mut H) {
         host.record(|| id);
     }
 }
@@ -76,7 +76,7 @@ struct Fab {
     flows: BTreeMap<(Address, u32), (u64, Time)>,
 }
 
-impl Program<Segment> for Fab {
+impl Program<Header> for Fab {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
@@ -84,17 +84,17 @@ impl Program<Segment> for Fab {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X)
     where
-        X: Asic<Segment, Self>,
+        X: Asic<Header, Self>,
     {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
         let flow = match asic.header(&packet) {
-            Some(Segment::Data { flow, .. }) => Some((packet.src(), *flow)),
+            Some(Header::Data { flow, .. }) => Some((packet.src(), *flow)),
             _ => None,
         };
         // an ACK is one of a short flow
@@ -189,7 +189,7 @@ fn simulate<S, C>(
     (seed, threads): (u64, usize),
 ) -> Result<Vec<Duration>, Fail>
 where
-    S: Program<Segment, Message = Infallible, Input = Infallible, Record = Infallible>,
+    S: Program<Header, Message = Infallible, Input = Infallible, Record = Infallible>,
     C: CongestionControl + Send,
 {
     let mut network = Network::with_program(seed, program);

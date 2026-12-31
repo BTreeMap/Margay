@@ -14,7 +14,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::opera_sim_c098613 as preset;
-use margay::model::program::Stages;
+use margay::model::program::Events;
 use margay::model::program::scheduled::RoutingSchedule;
 use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::{
@@ -94,7 +94,7 @@ impl<H> Program<H> for Routing {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,
@@ -239,14 +239,16 @@ fn main() -> Result<(), Fail> {
     let indirect = options.number("indirect", 0)? > 0;
     if options.number("bulk", 0)? > 0 {
         let network = direct(&topology, how.seed, indirect)?;
-        return run(network, flows, &how, |record: rotor_lb::Done| record.flow);
+        return run(network, flows, &how, |record: rotor_lb::Completion| {
+            record.flow
+        });
     }
     if indirect {
         return Err("indirect=1 is for bulk=1".into());
     }
     let labels = (options.number("paths", 0)? != 0).then(|| topology.labels.clone());
     let network = expander(&topology, &how, labels)?;
-    run(network, flows, &how, |record: ndp::Done| record.flow)
+    run(network, flows, &how, |record: ndp::Completion| record.flow)
 }
 
 struct How {

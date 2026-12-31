@@ -10,7 +10,7 @@
 //! simplified: a ToR with nothing to say leaves its slot empty, where the paper has a dummy by
 //! which the far end notices a failed link. nothing is sent again
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::network::{Network, NetworkError};
@@ -113,11 +113,11 @@ pub struct Header {
     /// predefined phase: the sender requests, and it grants these of its ports, a bit each
     request: bool,
     grants: u64,
-    data: Option<Piece>,
+    data: Option<Data>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Piece {
+struct Data {
     /// `Flow::id`, its bytes, `Flow::tag` and `Transport::start` of it
     flow: u32,
     size: u64,
@@ -136,7 +136,7 @@ pub enum Timer {
 /// written by a receiver when every byte of a flow has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -179,14 +179,14 @@ pub struct Negotiator {
 struct Backlog {
     levels: Vec<VecDeque<u32>>,
     /// by `Flow::id`, each with its next byte
-    flows: BTreeMap<u32, (Piece, u64)>,
+    flows: BTreeMap<u32, (Data, u64)>,
     bytes: u64,
 }
 
 impl Backlog {
     fn add(&mut self, flow: &Flow, began: Time, demotion: &[u64]) {
         self.levels.resize(demotion.len() + 1, VecDeque::new());
-        let piece = Piece {
+        let piece = Data {
             flow: flow.id,
             size: flow.size,
             tag: flow.tag,
@@ -203,7 +203,7 @@ impl Backlog {
     }
 
     /// up to `most` bytes of the flow that is first. their first byte counts for the priority
-    fn take(&mut self, most: u32, demotion: &[u64]) -> Option<Piece> {
+    fn take(&mut self, most: u32, demotion: &[u64]) -> Option<Data> {
         for (level, until) in (self.levels.iter_mut()).zip(demotion.iter().chain([&u64::MAX])) {
             while let Some(flow) = level.front() {
                 let flow = self.flows.get_mut(flow);
@@ -214,7 +214,7 @@ impl Backlog {
                 let payload = u64::from(most).min(piece.size - *next);
                 *next += payload;
                 self.bytes -= payload;
-                let piece = Piece {
+                let piece = Data {
                     payload: payload as u32,
                     ..*piece
                 };
@@ -478,7 +478,7 @@ impl Negotiator {
 impl Transport for Negotiator {
     type Header = Header;
     type Timer = Timer;
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {
         let now = nic.now();
@@ -516,13 +516,13 @@ impl Transport for Negotiator {
         }
         self.incoming.remove(&key);
         let fct = nic.now() - piece.began;
-        nic.record(|| Done {
+        nic.record(|| Completion {
             flow: piece.flow,
             src,
             size: piece.size,
             fct,
         });
-        nic.received(Arrival::new(src, piece.flow, piece.tag));
+        nic.received(ReceivedFlow::new(src, piece.flow, piece.tag));
     }
 
     fn timer<N: Nic<Negotiator>>(&mut self, _: Timer, nic: &mut N) {

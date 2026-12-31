@@ -6,7 +6,7 @@
 //! still come go to the headroom of the queue. a lossy queue is what one egress port has of a
 //! class, and a packet for which it has no room is dropped
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::model::buffer::Alpha;
 use crate::model::port::{Admission, CLASSES};
 use std::collections::VecDeque;
@@ -30,7 +30,7 @@ pub struct Config<H> {
     pub sharing: Sharing,
     /// a pause is lifted once the queue has nothing in headroom, and is this many bytes under
     /// its threshold
-    pub resume: u64,
+    pub xon_offset: u64,
     /// or holds less than this
     pub xon: u64,
 }
@@ -211,7 +211,7 @@ impl<H: Clone> Mmu<H> {
         }
         let level = self.level(at);
         let lifted = level < self.config.xon
-            || level + self.config.resume <= self.threshold(at, self.config.alpha);
+            || level + self.config.xon_offset <= self.threshold(at, self.config.alpha);
         self.queues[at].paused = !lifted;
         lifted
     }
@@ -225,7 +225,7 @@ impl<H: Clone> Program<H> for Mmu<H> {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress().dequeued();
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
@@ -269,7 +269,7 @@ impl<H: Clone> Program<H> for Mmu<H> {
         self.packets[slot(port, class)].push_back((at as u32, bytes));
         if self.stored(at, class, bytes.into()) {
             self.pauses += 1;
-            asic.pause(from, class);
+            asic.pause_upstream(from, class);
         }
     }
 
@@ -280,7 +280,7 @@ impl<H: Clone> Program<H> for Mmu<H> {
         let queue = &mut self.packets[slot(port, class)];
         let (at, bytes) = queue.pop_front().expect("sent before it left");
         if self.released(at as usize, class, bytes.into()) {
-            asic.resume(at / CLASSES as u32, class);
+            asic.resume_upstream(at / CLASSES as u32, class);
         }
     }
 }

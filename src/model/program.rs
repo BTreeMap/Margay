@@ -35,33 +35,34 @@ pub struct Signal {
     pub port: u32,
 }
 
-/// the steps of a packet through a switch that a program has a part in. what is not named is not
-/// called. `timer`, `message`, `input` and `link_changed` always are
+/// the events of a packet and a port that a program handles, named as in "Event-Driven Packet
+/// Processing" (Ibanez et al., HotNets 2019). what is not named is not called. `timer`, `message`,
+/// `input` and `link_changed` always are
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Stages(u8);
+pub struct Events(u8);
 
-impl Stages {
-    pub const NONE: Stages = Stages(0);
-    pub const ALL: Stages = Stages::NONE.ingress().egress().dequeued().port_idle();
+impl Events {
+    pub const NONE: Events = Events(0);
+    pub const ALL: Events = Events::NONE.ingress().egress().dequeued().port_idle();
 
     /// `Program::ingress`
-    pub const fn ingress(self) -> Stages {
-        Stages(self.0 | 1)
+    pub const fn ingress(self) -> Events {
+        Events(self.0 | 1)
     }
 
     /// `Program::egress`
-    pub const fn egress(self) -> Stages {
-        Stages(self.0 | 2)
+    pub const fn egress(self) -> Events {
+        Events(self.0 | 2)
     }
 
     /// `Program::dequeued`. slower: a switch then does all that happens at its ports in one order
-    pub const fn dequeued(self) -> Stages {
-        Stages(self.0 | 4)
+    pub const fn dequeued(self) -> Events {
+        Events(self.0 | 4)
     }
 
     /// `Program::port_idle`. slower as well
-    pub const fn port_idle(self) -> Stages {
-        Stages(self.0 | 8)
+    pub const fn port_idle(self) -> Events {
+        Events(self.0 | 8)
     }
 
     pub(super) const fn has_ingress(self) -> bool {
@@ -101,7 +102,7 @@ pub trait Program<H>: Clone + Send {
     /// what `egress` keeps of each port from packet to packet, as the registers of P4
     type Registers: Clone + Default + Send;
 
-    const STAGES: Stages = Stages::ALL;
+    const EVENTS: Events = Events::ALL;
     /// `false`: every packet takes the port of `Asic::forward`. a transport that has
     /// `Transport::SYMMETRIC_ROUTING` goes with no other program
     const PICKS_NEXT_HOPS: bool = true;
@@ -250,9 +251,9 @@ pub trait Asic<H, S: Program<H>> {
     fn replicate(&mut self, packet: &Descriptor<S::Shim>) -> Descriptor<S::Shim>
     where
         H: Clone;
-    /// pauses `class` at the far end of `port` until `resume`
-    fn pause(&mut self, port: u32, class: u8);
-    fn resume(&mut self, port: u32, class: u8);
+    /// pauses `class` at the far end of `port` until `resume_upstream`
+    fn pause_upstream(&mut self, port: u32, class: u8);
+    fn resume_upstream(&mut self, port: u32, class: u8);
     /// bytes left of the buffer that the queues share, if they share one
     fn free_buffer(&mut self) -> Option<u64>;
     /// the packet ends here and is not lost, as one that has come twice, or whose contents the
@@ -291,7 +292,7 @@ impl<H> Program<H> for () {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE;
+    const EVENTS: Events = Events::NONE;
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 }
@@ -314,7 +315,7 @@ impl<H, M: Clone + Hash + Send> Program<H> for Forwarding<M> {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE;
+    const EVENTS: Events = Events::NONE;
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 }

@@ -8,7 +8,7 @@
 //! lacks credits to give.
 //! simplified: the credits of a packet that a link loses do not come back
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use std::collections::{BTreeMap, VecDeque};
@@ -245,7 +245,7 @@ impl<H> Program<H> for InfiniFlow {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress().port_idle();
+    const EVENTS: Events = Events::NONE.ingress().port_idle();
     const PICKS_NEXT_HOPS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor<bool>, asic: &mut X) {

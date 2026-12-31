@@ -4,7 +4,7 @@
 //! the queue drains. packets of a flow's first RTT, which no congestion control holds back,
 //! have an alpha of their own
 
-use super::{Asic, Descriptor, Hop, Program, Stages};
+use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
 use std::convert::Infallible;
@@ -118,7 +118,7 @@ impl<H: Clone> Program<H> for Abm<H> {
     /// bytes sent, by class
     type Registers = Vec<u64>;
 
-    const STAGES: Stages = Stages::NONE.ingress().egress();
+    const EVENTS: Events = Events::NONE.ingress().egress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 

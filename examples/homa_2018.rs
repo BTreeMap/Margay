@@ -16,9 +16,9 @@
 mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
-use margay::model::homa::{Done, Homa};
+use margay::model::homa::{Completion, Homa};
 use margay::model::presets::homa_2018::{FABRIC, SCHEDULED_CLASSES, homa};
-use margay::model::program::{Asic, Hop, Program, Stages};
+use margay::model::program::{Asic, Events, Hop, Program};
 use margay::model::workload::exponential;
 use margay::model::{Application, Descriptor, Device, Flow, Host, HostId, Network, Random, Record};
 use options::Options;
@@ -176,7 +176,7 @@ impl<H> Program<H> for Watch {
     /// when the packet on the wire will have left
     type Registers = Time;
 
-    const STAGES: Stages = Stages::NONE.ingress().egress();
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let ports = asic.next_hops(packet.dst()).len() as u64;
@@ -220,7 +220,7 @@ fn carried(run: &Run) -> u64 {
 /// moves what the trace says of messages, size and slowdown, to `slowdowns`. `first` is the
 /// node of host 0
 fn arrived(
-    trace: &mut Vec<(Time, NodeId, Record<Done, Infallible>)>,
+    trace: &mut Vec<(Time, NodeId, Record<Completion, Infallible>)>,
     (first, each): (u32, bool),
     slowdowns: &mut Vec<(u64, f32)>,
 ) {

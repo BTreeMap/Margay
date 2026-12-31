@@ -1,7 +1,7 @@
 //! two transports at every host, such as TCP beside RoCEv2: each flow goes by one of them. a
 //! port has the packets of both in its queues, and the scheduler of its classes shares it
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -11,8 +11,8 @@ use crate::kernel::{Duration, Time};
 
 #[derive(Clone)]
 pub struct Both<A, B> {
-    first: Side<A>,
-    second: Side<B>,
+    first: Member<A>,
+    second: Member<B>,
     is_first: fn(&Flow) -> bool,
 }
 
@@ -24,7 +24,7 @@ pub enum Either<A, B> {
 }
 
 #[derive(Clone)]
-struct Side<T> {
+struct Member<T> {
     transport: T,
     /// bit `c`: it has sent packets of class `c`
     classes: u32,
@@ -33,7 +33,7 @@ struct Side<T> {
 }
 
 /// the host as one of the transports sees it. `W`: the whole
-struct Below<'a, T: Transport, W: Transport, N> {
+struct SharedNic<'a, T: Transport, W: Transport, N> {
     nic: &'a mut N,
     classes: &'a mut u32,
     waits: &'a mut Vec<(u32, Option<u32>)>,
@@ -59,8 +59,8 @@ impl<A, B> Both<A, B> {
     /// traffic classes of its own, or one waits behind the packets of the other
     pub fn new(first: A, second: B, is_first: fn(&Flow) -> bool) -> Both<A, B> {
         Both {
-            first: Side::new(first),
-            second: Side::new(second),
+            first: Member::new(first),
+            second: Member::new(second),
             is_first,
         }
     }
@@ -74,9 +74,9 @@ impl<A, B> Both<A, B> {
     }
 }
 
-impl<T> Side<T> {
-    fn new(transport: T) -> Side<T> {
-        Side {
+impl<T> Member<T> {
+    fn new(transport: T) -> Member<T> {
+        Member {
             transport,
             classes: 0,
             waits: Vec::new(),
@@ -87,17 +87,17 @@ impl<T> Side<T> {
         &'a mut self,
         wrap: Wrap<T, W>,
         nic: &'a mut N,
-    ) -> (&'a mut T, Below<'a, T, W, N>)
+    ) -> (&'a mut T, SharedNic<'a, T, W, N>)
     where
         T: Transport,
     {
-        let below = Below {
+        let shared = SharedNic {
             nic,
             classes: &mut self.classes,
             waits: &mut self.waits,
             wrap,
         };
-        (&mut self.transport, below)
+        (&mut self.transport, shared)
     }
 
     /// a packet has left `port`
@@ -105,18 +105,18 @@ impl<T> Side<T> {
     where
         T: Transport,
     {
-        let (transport, mut below) = self.parts(wrap, nic);
-        let Some(place) = below.waits.iter().position(|(at, _)| *at == port) else {
+        let (transport, mut shared) = self.parts(wrap, nic);
+        let Some(place) = shared.waits.iter().position(|(at, _)| *at == port) else {
             return;
         };
-        let is_empty = |class: &u8| Nic::<T>::class_queue_length(&below, port, *class) == 0;
-        let comes = match below.waits[place].1 {
+        let is_empty = |class: &u8| Nic::<T>::class_queue_length(&shared, port, *class) == 0;
+        let comes = match shared.waits[place].1 {
             Some(classes) => each(classes).any(|class| is_empty(&class)),
-            None => Nic::<T>::queue_length(&below, port) == 0,
+            None => Nic::<T>::queue_length(&shared, port) == 0,
         };
         if comes {
-            below.waits.swap_remove(place);
-            transport.port_idle(port, &mut below);
+            shared.waits.swap_remove(place);
+            transport.port_idle(port, &mut shared);
         }
     }
 
@@ -128,10 +128,10 @@ impl<T> Side<T> {
         T: Transport,
     {
         let all = nic.queue_length(port);
-        let below = self.parts(wrap, nic).1;
-        match below.waits.iter().find(|(at, _)| *at == port) {
+        let shared = self.parts(wrap, nic).1;
+        match shared.waits.iter().find(|(at, _)| *at == port) {
             Some((_, Some(classes))) => *classes,
-            Some((_, None)) if all > Nic::<T>::queue_length(&below, port) => *below.classes,
+            Some((_, None)) if all > Nic::<T>::queue_length(&shared, port) => *shared.classes,
             _ => 0,
         }
     }
@@ -184,12 +184,12 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
         if (self.is_first)(&flow) {
             flow.check::<A>();
-            let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-            transport.start(flow, &mut below);
+            let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
+            transport.start(flow, &mut shared);
         } else {
             flow.check::<B>();
-            let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-            transport.start(flow, &mut below);
+            let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
+            transport.start(flow, &mut shared);
         }
         self.ask(nic);
     }
@@ -198,12 +198,12 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
         let bare = packet.with(());
         match packet.header {
             Either::First(header) => {
-                let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-                transport.receive(port, bare.with(header), &mut below);
+                let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
+                transport.receive(port, bare.with(header), &mut shared);
             }
             Either::Second(header) => {
-                let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-                transport.receive(port, bare.with(header), &mut below);
+                let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
+                transport.receive(port, bare.with(header), &mut shared);
             }
         }
         self.ask(nic);
@@ -212,12 +212,12 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     fn timer<N: Nic<Self>>(&mut self, timer: Self::Timer, nic: &mut N) {
         match timer {
             Either::First(timer) => {
-                let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-                transport.timer(timer, &mut below);
+                let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
+                transport.timer(timer, &mut shared);
             }
             Either::Second(timer) => {
-                let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-                transport.timer(timer, &mut below);
+                let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
+                transport.timer(timer, &mut shared);
             }
         }
         self.ask(nic);
@@ -230,22 +230,22 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     }
 
     fn link_changed<N: Nic<Self>>(&mut self, port: u32, nic: &mut N) {
-        let (transport, mut below) = self.first.parts(Self::FIRST, nic);
-        transport.link_changed(port, &mut below);
-        let (transport, mut below) = self.second.parts(Self::SECOND, nic);
-        transport.link_changed(port, &mut below);
+        let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
+        transport.link_changed(port, &mut shared);
+        let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
+        transport.link_changed(port, &mut shared);
         self.ask(nic);
     }
 }
 
-impl<T: Transport, W: Transport, N: Nic<W>> Below<'_, T, W, N> {
+impl<T: Transport, W: Transport, N: Nic<W>> SharedNic<'_, T, W, N> {
     fn notify(&mut self, port: u32, classes: Option<u32>) {
         self.waits.retain(|(at, _)| *at != port);
         self.waits.push((port, classes));
     }
 }
 
-impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for Below<'_, T, W, N> {
+impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for SharedNic<'_, T, W, N> {
     fn now(&self) -> Time {
         self.nic.now()
     }
@@ -320,7 +320,7 @@ impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for Below<'_, T, W, N> {
         self.nic.sent(flow);
     }
 
-    fn received(&mut self, arrival: Arrival) {
-        self.nic.received(arrival);
+    fn received(&mut self, flow: ReceivedFlow) {
+        self.nic.received(flow);
     }
 }

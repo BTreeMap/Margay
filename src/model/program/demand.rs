@@ -7,7 +7,7 @@
 //! says again what a ToR or the circuit switch has missed.
 //! simplified: one circuit switch, with one fiber to each rack
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::Duration;
 use crate::model::directory::Source;
 use crate::model::host::MessageHandler;
@@ -248,7 +248,7 @@ impl<H> Program<H> for DemandAware {
     type Record = NewMatching;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress().port_idle();
+    const EVENTS: Events = Events::NONE.ingress().port_idle();
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {

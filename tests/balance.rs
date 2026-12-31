@@ -24,12 +24,12 @@ const OPEN_LOOP: open_loop::Config = open_loop::Config {
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);
 
-type Segment = open_loop::Segment;
+type Header = open_loop::Header;
 type Node<S> = Device<OpenLoop, (), S>;
 
-type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, R>)>;
+type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Completion, Infallible, R>)>;
 
-struct Fabric<S: Program<Segment, Message = Infallible> + Send> {
+struct Fabric<S: Program<Header, Message = Infallible> + Send> {
     run: Both<Node<S>>,
     leaves: Vec<NodeId>,
     trace: Trace<S::Record>,
@@ -38,7 +38,7 @@ struct Fabric<S: Program<Segment, Message = Infallible> + Send> {
 /// two spines, and two hosts on each of `leaves` leaves. a flow: when, from, to, packets
 fn fabric<S>(program: S, leaves: u32, flows: &[(Duration, u32, u32, u64)]) -> Fabric<S>
 where
-    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible>,
+    S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::with_program(1, program);
@@ -73,7 +73,7 @@ where
 
 impl<S> Fabric<S>
 where
-    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible>,
+    S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     /// packets that `leaf` has sent to each spine by `until`

@@ -4,7 +4,7 @@
 //! path to every other leaf, and a flowlet takes the least loaded
 
 use super::flowlet::FlowletTable;
-use super::{Asic, Descriptor, Hop, Program, Stages};
+use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
@@ -192,7 +192,7 @@ impl<H> Program<H> for Conga {
     type Record = Infallible;
     type Registers = Dre;
 
-    const STAGES: Stages = Stages::NONE.ingress().egress();
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
     fn registers(&self, _: SwitchId, _: u32) -> Dre {
         Dre::new(self.config)

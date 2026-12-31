@@ -12,7 +12,7 @@ use margay::model::presets::vasudevan_2009::{
 };
 use margay::model::tcp::{Algorithm, Tcp};
 use margay::model::{
-    Application, Arrival, Flow, Host, HostId, Link, Network, Queue, Random, Record,
+    Application, Flow, Host, HostId, Link, Network, Queue, Random, ReceivedFlow, Record,
 };
 use std::error::Error;
 
@@ -69,8 +69,8 @@ impl Application for Storage {
         }
     }
 
-    fn received<H: Host<Storage>>(&mut self, arrival: Arrival, host: &mut H) {
-        let Arrival { src, id, .. } = arrival;
+    fn received<H: Host<Storage>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        let ReceivedFlow { src, id, .. } = flow;
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());

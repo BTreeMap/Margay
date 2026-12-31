@@ -1,6 +1,6 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Arrival, Host};
+use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
@@ -133,7 +133,7 @@ pub trait Nic<T: Transport> {
     /// tells the application that the transport is done with `flow`, which it started
     fn sent(&mut self, flow: Flow);
     /// tells the application that a flow has arrived in full
-    fn received(&mut self, arrival: Arrival);
+    fn received(&mut self, flow: ReceivedFlow);
 }
 
 /// `T` and `A`: of the transport and of the application
@@ -263,7 +263,7 @@ impl<G: Copy> std::ops::IndexMut<u32> for Ports<G> {
 #[derive(Clone, Copy)]
 enum Notice {
     Sent(Flow),
-    Received(Arrival),
+    Received(ReceivedFlow),
 }
 
 type EffectsOf<'a, T, A, S> = Effects<
@@ -392,7 +392,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                 if now == due {
                     stack.tx_done(now, port, &mut Effects::new(now, timers, out));
                 } else if let Some(timer) = timers.pop() {
-                    stack.goes_off(now, timer, &mut Effects::new(now, timers, out));
+                    stack.timer(now, timer, &mut Effects::new(now, timers, out));
                 }
             }
         }
@@ -446,7 +446,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
                     host.flows.sent += 1;
                     app.sent(flow, &mut host);
                 }
-                Notice::Received(arrival) => app.received(arrival, &mut host),
+                Notice::Received(flow) => app.received(flow, &mut host),
             }
         }
         self.link.notices.clear();
@@ -464,7 +464,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         let headers = out.bodies().take(headers);
         let LinkLayer { cuts, ports, .. } = &self.link;
         if let Some(cuts) = cuts
-            && cuts.matter(now)
+            && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
             return out.lost(now, || Loss::corrupted(packet));
@@ -525,12 +525,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         self.settle(now, out);
     }
 
-    fn goes_off(
-        &mut self,
-        now: Time,
-        timer: TimerOf<T, A, S::Message>,
-        out: &mut EffectsOf<T, A, S>,
-    ) {
+    fn timer(&mut self, now: Time, timer: TimerOf<T, A, S::Message>, out: &mut EffectsOf<T, A, S>) {
         let (app, mut host) = self.parts(now, out);
         match timer {
             Timer::Transport(timer) => host.transport.timer(timer, &mut host.nic),
@@ -603,7 +598,7 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
     /// the port to `device`, and where it attaches
     fn way(&self, device: DeviceId) -> (u32, Address) {
         let LinkLayer { id, directory, .. } = &*self.link;
-        let way = directory.way(*id, device);
+        let way = directory.port_to(*id, device);
         way.unwrap_or_else(|| panic!("host {} has no way to {device:?}", id.0))
     }
 
@@ -801,8 +796,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
         self.link.notices.push(Notice::Sent(flow));
     }
 
-    fn received(&mut self, arrival: Arrival) {
-        self.link.notices.push(Notice::Received(arrival));
+    fn received(&mut self, flow: ReceivedFlow) {
+        self.link.notices.push(Notice::Received(flow));
     }
 }
 

@@ -10,10 +10,10 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Admission, Alpha, Asic, Buffer, Descriptor, DeviceId, ExpressPass, FatTree, Flow, Hop, HostId,
-    LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler, Multipath, Ndp, Network, OpenLoop,
-    Packet, Pfc, PortCounters, PortId, Program, Queue, QueueDiscipline, Random, Rate, Record,
-    RoundRobin, Shaper, Source, Speed, Stages, SwitchId, Tcp, Transport, Trimming, Uet, WhileDown,
+    Admission, Alpha, Asic, Buffer, Descriptor, DeviceId, Events, ExpressPass, FatTree, Flow, Hop,
+    HostId, LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler, Multipath, Ndp, Network,
+    OpenLoop, Packet, Pfc, PortCounters, PortId, Program, Queue, QueueDiscipline, Random, Rate,
+    Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp, Transport, Trimming, Uet, WhileDown,
     Xoff, open_loop,
 };
 use std::convert::Infallible;
@@ -95,9 +95,9 @@ impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
     /// packets sent
     type Registers = u32;
 
-    const STAGES: Stages = match EGRESS {
-        true => Stages::NONE.ingress().egress(),
-        false => Stages::NONE.ingress(),
+    const EVENTS: Events = match EGRESS {
+        true => Events::NONE.ingress().egress(),
+        false => Events::NONE.ingress(),
     };
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<u32>, asic: &mut X) {
@@ -146,7 +146,7 @@ impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
                 asic.send(port, packet);
             }
             Some(6) => {
-                asic.pause(from, class);
+                asic.pause_upstream(from, class);
                 asic.timer(Duration::from_ns(ns), Later::Resume(from, class));
                 asic.forward(packet);
             }
@@ -211,7 +211,7 @@ impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
 
     fn timer<X: Asic<H, Self>>(&mut self, timer: Later, asic: &mut X) {
         match timer {
-            Later::Resume(port, class) => asic.resume(port, class),
+            Later::Resume(port, class) => asic.resume_upstream(port, class),
             Later::Send => {
                 let place = asic.random().below(self.held.len() as u64) as usize;
                 let (port, packet) = self.held.swap_remove(place);
@@ -634,7 +634,7 @@ impl Dice {
                     true => Xoff::Bytes(self.between(5_000, 40_000)),
                     false => Xoff::Free(alpha(self)),
                 },
-                resume: self.between(0, 5_000),
+                xon_offset: self.between(0, 5_000),
             }),
             watermark: self.is(50),
             ..Buffer::new(self.one(&[20_000, 100_000, 1 << 40]))
@@ -689,7 +689,7 @@ impl Dice {
     /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
     /// flows, outages and changes of circuits
     /// `make`: the program, for as many classes, switches and circuit switches
-    fn network<S: Program<open_loop::Segment, Input = Infallible>>(
+    fn network<S: Program<open_loop::Header, Input = Infallible>>(
         &mut self,
         make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
     ) -> Network<OpenLoop, (), S> {
@@ -795,7 +795,7 @@ impl Dice {
 /// packets lost, marked and paused of all ports
 fn fares_the_same<S>(network: Network<OpenLoop, (), S>, dice: &mut Dice, us: u64) -> [u64; 3]
 where
-    S: Program<open_loop::Segment, Input = Infallible>,
+    S: Program<open_loop::Header, Input = Infallible>,
     S::Record: Clone + PartialEq + Debug,
     OpenLoop: MessageHandler<S::Message>,
 {

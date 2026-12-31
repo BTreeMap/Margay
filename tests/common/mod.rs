@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use margay::kernel::{
-    Checksum, Delivery, Duration, EffectsOf, Events, Handler, InEdge, InputError, Inputs, Node,
-    NodeId, OutEdge, Parallel, Sequential, Sink, Time, Violation,
+    Checksum, Delivery, Duration, EffectsOf, Handler, HandlerNode, InEdge, InputError, Inputs,
+    Node, NodeId, OutEdge, Parallel, Sequential, Sink, Time, Violation,
 };
 use std::fmt::Debug;
 
@@ -329,7 +329,7 @@ impl Chatty {
 }
 
 /// a random graph of `nodes` nodes, each with `degree` outgoing edges and one input event
-pub fn chatter(seed: u64, nodes: u32, degree: u32) -> Inputs<Events<Chatty>> {
+pub fn chatter(seed: u64, nodes: u32, degree: u32) -> Inputs<HandlerNode<Chatty>> {
     let delay = |_, _, drawn| Duration::from_ps(1 + drawn);
     chatter_with(seed, nodes, degree, delay, |_| None)
 }
@@ -342,7 +342,7 @@ pub fn chatter_with(
     degree: u32,
     delay: impl Fn(u32, u32, u64) -> Duration,
     breaks: impl Fn(u32) -> Option<(u64, Break)>,
-) -> Inputs<Events<Chatty>> {
+) -> Inputs<HandlerNode<Chatty>> {
     let mut dice = Chatty {
         random: seed,
         out: vec![],
@@ -377,7 +377,7 @@ pub fn chatter_with(
             sent: 0,
             breaks: breaks(node as u32),
         };
-        inputs.node(Events::new(chatty)).unwrap();
+        inputs.node(HandlerNode::new(chatty)).unwrap();
     }
     for (from, edges) in (0..).zip(&edges) {
         for (to, minimum) in edges {

@@ -65,7 +65,7 @@ pub struct Pfc {
     pub classes: u32,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
-    pub resume: u64,
+    pub xon_offset: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -253,7 +253,7 @@ impl Shared {
         for class in ones(pfc.classes.into()).filter(|class| *class < classes) {
             let came = match arrivals.kinds() >> class & 1 {
                 0 => &[][..],
-                _ => arrivals.dues(class),
+                _ => arrivals.keys(class),
             };
             let (slot, class) = (self.slot(number, class as u8), class as u8);
             let (there, after) = (self.queued[slot].len(), port.packets(class));
@@ -266,9 +266,9 @@ impl Shared {
                 self.released(number, class);
             }
             let stay = after - (there - left);
-            for due in &came[came.len() - stay..] {
-                let from = arrivals.from(due.place()).0;
-                let (frame, _) = arrivals.message(due.place());
+            for key in &came[came.len() - stay..] {
+                let from = arrivals.from(key.place()).0;
+                let (frame, _) = arrivals.message(key.place());
                 self.stored((from, class), (number, class), frame.bytes());
             }
         }
@@ -332,7 +332,8 @@ impl Shared {
         let xoff = self.xoff(pfc);
         let ingress = self.ingress.get_mut(from as usize)?;
         ingress.bytes -= u64::from(bytes);
-        let resume = ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.resume <= xoff);
+        let resume =
+            ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.xon_offset <= xoff);
         ingress.paused &= !resume;
         self.paused -= u32::from(resume);
         let classes = self.classes as u32;

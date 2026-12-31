@@ -50,17 +50,17 @@ pub(super) struct Table {
 }
 
 /// a table in the making
-pub(super) struct Draft {
+pub(super) struct TableBuilder {
     table: Table,
     /// where each set of next hops is, by the ports and the shortest paths from each
     sets: BTreeMap<Vec<(u32, u32)>, (u32, u32)>,
 }
 
-impl Draft {
+impl TableBuilder {
     /// in a network of this many switches
-    pub(super) fn new(switches: usize) -> Draft {
+    pub(super) fn new(switches: usize) -> TableBuilder {
         let next_hops = vec![(0, 0); switches];
-        Draft {
+        TableBuilder {
             table: Table {
                 next_hops,
                 ..Table::default()

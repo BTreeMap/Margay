@@ -86,7 +86,7 @@ where
 {
     fn done(&self) -> Vec<Duration> {
         let done = |(_, record): &(Time, Record)| match record {
-            Record::Done { fct, .. } => Some(*fct),
+            Record::Completion { fct, .. } => Some(*fct),
             _ => None,
         };
         self.trace.iter().filter_map(done).collect()
@@ -95,7 +95,7 @@ where
     /// of each flow that is done
     fn retransmits(&self) -> Vec<u32> {
         let done = |(_, record): &(Time, Record)| match record {
-            Record::Done { retransmits, .. } => Some(*retransmits),
+            Record::Completion { retransmits, .. } => Some(*retransmits),
             _ => None,
         };
         self.trace.iter().filter_map(done).collect()
@@ -189,7 +189,7 @@ fn a_flow_of_a_higher_class_goes_first() {
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let fct = trace.iter().map(|(.., record)| match record {
-        model::Record::Transport(Record::Done { flow, fct, .. }) => (*flow, *fct),
+        model::Record::Transport(Record::Completion { flow, fct, .. }) => (*flow, *fct),
         _ => panic!("{record:?}"),
     });
     let fct: Vec<_> = fct.collect();
@@ -363,7 +363,7 @@ fn a_lossless_class_loses_nothing() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 16)),
-        resume: 0,
+        xon_offset: 0,
     };
     let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);
     let ran = run((CONFIG, FixedRate(LINE)), &flows, lossless, Time::MAX);
@@ -396,7 +396,7 @@ fn a_paused_flow_stays_in_order() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(20_000),
-            resume: 0,
+            xon_offset: 0,
         }),
         ..Buffer::new(1 << 24)
     });

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// one way of a link between two devices
 #[derive(Clone, Copy)]
-pub(super) struct Way {
+pub(super) struct Direction {
     /// the switch that sends, none for a host, and its port
     pub from: (Option<u32>, u32),
     /// what a message takes at least
@@ -18,38 +18,42 @@ pub(super) struct Way {
 }
 
 /// a bit for each port of a switch
-pub(super) type Ports = Box<[u64]>;
+pub(super) type PortSet = Box<[u64]>;
 
 #[inline(always)]
-pub(super) fn has(ports: &[u64], port: u32) -> bool {
+pub(super) fn contains(ports: &[u64], port: u32) -> bool {
     ports[port as usize / 64] >> (port % 64) & 1 == 1
 }
 
 /// by switch: the ports that lead away from the hosts. none if it is best taken whole.
 /// `links`: both ways of each. `ports`: how many each switch has
 pub(super) fn uplinks(
-    links: &[[Way; 2]],
+    links: &[[Direction; 2]],
     routes: &[Routes],
     ports: &[usize],
-) -> Vec<Option<Ports>> {
+) -> Vec<Option<PortSet>> {
     let tiers = Tiers::new(links, routes.len());
-    let up: Vec<Ports> = (0..)
+    let up: Vec<PortSet> = (0..)
         .zip(ports)
         .map(|(at, count)| tiers.up(at, *count))
         .collect();
     // the shortest loop with a switch further from the hosts, and of those that stay
-    let around: Vec<Duration> = (0..routes.len()).map(|at| tiers.around(at)).collect();
+    let round_trip: Vec<Duration> = (0..routes.len()).map(|at| tiers.round_trip(at)).collect();
     let mut shortest = tiers.shortest;
-    let mut may: Vec<bool> = around.iter().map(|around| *around < shortest).collect();
+    let mut may: Vec<bool> = round_trip
+        .iter()
+        .map(|round_trip| *round_trip < shortest)
+        .collect();
     if may.contains(&true) {
         tiers.rule_out(routes, &up, &mut may);
     }
-    for (_, around) in may.iter().zip(&around).filter(|(may, _)| !**may) {
-        shortest = shortest.min(*around);
+    for (_, round_trip) in may.iter().zip(&round_trip).filter(|(may, _)| !**may) {
+        shortest = shortest.min(*round_trip);
     }
-    let best =
-        |((up, around), may): ((Ports, Duration), bool)| (may && around < shortest).then_some(up);
-    up.into_iter().zip(around).zip(may).map(best).collect()
+    let best = |((up, round_trip), may): ((PortSet, Duration), bool)| {
+        (may && round_trip < shortest).then_some(up)
+    };
+    up.into_iter().zip(round_trip).zip(may).map(best).collect()
 }
 
 struct Tiers {
@@ -62,8 +66,8 @@ struct Tiers {
 }
 
 impl Tiers {
-    fn new(ways: &[[Way; 2]], switches: usize) -> Tiers {
-        let around = |[there, back]: &[Way; 2]| {
+    fn new(ways: &[[Direction; 2]], switches: usize) -> Tiers {
+        let round_trip = |[there, back]: &[Direction; 2]| {
             let time = there.minimum.as_ps().saturating_add(back.minimum.as_ps());
             Duration::from_ps(time)
         };
@@ -73,12 +77,12 @@ impl Tiers {
         for both @ [there, back] in ways {
             match (there.from, back.from) {
                 ((Some(a), to_b), (Some(b), to_a)) => {
-                    links[a as usize].push((to_b, b as usize, around(both)));
-                    links[b as usize].push((to_a, a as usize, around(both)));
+                    links[a as usize].push((to_b, b as usize, round_trip(both)));
+                    links[b as usize].push((to_a, a as usize, round_trip(both)));
                 }
                 ((Some(switch), _), _) | (_, (Some(switch), _)) => {
                     tier[switch as usize] = 0;
-                    shortest = shortest.min(around(both));
+                    shortest = shortest.min(round_trip(both));
                 }
                 _ => {}
             }
@@ -93,9 +97,9 @@ impl Tiers {
             }
         }
         for (at, links) in links.iter().enumerate() {
-            for (_, to, around) in links {
+            for (_, to, round_trip) in links {
                 if tier[*to] == tier[at] {
-                    shortest = shortest.min(*around);
+                    shortest = shortest.min(*round_trip);
                 }
             }
         }
@@ -112,7 +116,7 @@ impl Tiers {
         (self.links[at].iter()).filter(move |(_, to, _)| self.tier[*to] > own)
     }
 
-    fn up(&self, at: usize, ports: usize) -> Ports {
+    fn up(&self, at: usize, ports: usize) -> PortSet {
         let mut bits = vec![0; ports.div_ceil(64)];
         for (port, ..) in self.away(at) {
             bits[*port as usize / 64] |= 1 << (port % 64);
@@ -120,17 +124,17 @@ impl Tiers {
         bits.into()
     }
 
-    fn around(&self, at: usize) -> Duration {
-        let around = self.away(at).map(|(.., around)| *around);
-        around.min().unwrap_or(Duration::MAX)
+    fn round_trip(&self, at: usize) -> Duration {
+        let round_trip = self.away(at).map(|(.., round_trip)| *round_trip);
+        round_trip.min().unwrap_or(Duration::MAX)
     }
 
     /// `may`, by switch: whether it can be divided. that ends where a packet that has come back
     /// goes away again, or where its port may not be asked for twice, as the parts do
-    fn rule_out(&self, routes: &[Routes], up: &[Ports], may: &mut [bool]) {
+    fn rule_out(&self, routes: &[Routes], up: &[PortSet], may: &mut [bool]) {
         let goes = |at: usize, to: u32, away: bool| {
             let mut ports = routes[at].next_hops(to).iter();
-            ports.any(|port| has(&up[at], *port) == away)
+            ports.any(|port| contains(&up[at], *port) == away)
         };
         for (at, own) in routes.iter().enumerate() {
             let nearer = |to: usize| self.tier[to] < self.tier[at] && may[to];

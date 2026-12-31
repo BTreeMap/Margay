@@ -18,8 +18,8 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, Arrival, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler,
-    Network, Phost, Program, Queue, Random, Rate, Record, Roce, Speed, Transport, Trimming,
+    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
+    Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Speed, Transport, Trimming,
 };
 use margay::model::{dcpim, expresspass};
 use std::collections::BTreeMap;
@@ -56,7 +56,11 @@ impl<M> Application<M> for Listener {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener, M>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
+    fn received<H: Host<Listener, M>>(
+        &mut self,
+        ReceivedFlow { id, .. }: ReceivedFlow,
+        host: &mut H,
+    ) {
         host.record(|| Heard::Received(id));
     }
 }

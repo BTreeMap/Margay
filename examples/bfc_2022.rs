@@ -177,7 +177,7 @@ impl Scenario {
         let (mut fcts, mut lost) = (vec![None; self.flows.len()], 0);
         for (.., record) in &trace {
             match record {
-                Record::Transport(roce::Record::Done { flow, fct, .. }) => {
+                Record::Transport(roce::Record::Completion { flow, fct, .. }) => {
                     fcts[*flow as usize] = Some(*fct);
                 }
                 Record::Loss(_) => lost += 1,

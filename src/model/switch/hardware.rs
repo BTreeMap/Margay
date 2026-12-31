@@ -11,7 +11,7 @@ use crate::model::port::{Admission, Outage, Port, Scratch};
 use crate::model::program::{EgressHop, EgressMetadata, Program};
 use crate::model::random::Random;
 use crate::model::routes::Routes;
-use crate::model::uplinks::{Ports, has};
+use crate::model::uplinks::{PortSet, contains};
 use crate::model::{Loss, Record, Wire};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ pub(in crate::model) struct Specification<Shim> {
     pub random: Random,
     pub turns: Box<[u16]>,
     /// the ports of the first part, if it has two
-    pub up: Option<Ports>,
+    pub up: Option<PortSet>,
     pub directory: Arc<Directory>,
 }
 
@@ -41,7 +41,7 @@ pub(super) struct Hardware<H, S: Program<H>> {
     /// that for packets of the switch itself
     pub turns: Box<[u16]>,
     /// ports of this switch by number, for a packet whose destination attaches here
-    pub here: Vec<u32>,
+    pub local_ports: Vec<u32>,
     /// kept for their memory
     pub scratch: Scratch,
     pub buffer: Option<Box<Shared>>,
@@ -88,7 +88,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         Hardware {
             number,
             registers: all.clone().map(registers).collect(),
-            here: all.collect(),
+            local_ports: all.collect(),
             scratch: Scratch::default(),
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
@@ -129,16 +129,16 @@ impl<H, S: Program<H>> Hardware<H, S> {
     }
 
     /// whether a message for the switch itself is among those that have come
-    pub fn hears<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
+    pub fn has_local_message<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
         inbox.messages().any(|delivery| match &delivery.message {
-            Frame::Packet(packet) => packet.is_message() && self.is_for(packet.dst()),
+            Frame::Packet(packet) => packet.is_message() && self.is_local(packet.dst()),
             Frame::Control(_) => false,
         })
     }
 
     /// a packet to `dst` goes no further
     #[inline(always)]
-    pub fn is_for(&self, dst: Address) -> bool {
+    pub fn is_local(&self, dst: Address) -> bool {
         dst == Address::LINK || dst == Address::of(SwitchId(self.number))
     }
 
@@ -190,7 +190,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     }
 
     /// whether the frame is a packet that leaves at one of `ports`
-    pub fn leaves_at(&self, ports: &Ports, frame: &Frame<S::Shim>, from: u32) -> bool {
+    pub fn leaves_at(&self, ports: &PortSet, frame: &Frame<S::Shim>, from: u32) -> bool {
         let Frame::Packet(mut packet) = *frame else {
             return false;
         };
@@ -200,7 +200,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let mut turn = self.turns[from as usize];
         let ends = (packet.src(), packet.dst());
         let port = (self.routes).after(ends, packet.entropy_mut(), || &mut turn);
-        port.is_some_and(|port| (port as usize) < self.ports.len() && has(ports, port))
+        port.is_some_and(|port| (port as usize) < self.ports.len() && contains(ports, port))
     }
 
     /// the port a packet that came in at port `from` leaves at
@@ -220,14 +220,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
     /// for a packet to a switch itself, to which hosts may not attach
     #[cold]
     fn route_to_switch(&self, ends: (Address, Address), entropy: u32) -> Option<u32> {
-        let ports = (self.directory).toward(SwitchId(self.number), ends.1.switch());
+        let ports = (self.directory).next_hops_to(SwitchId(self.number), ends.1.switch());
         let pick = self.routes.draw(ends, entropy, ports.len() as u32);
         ports.get(pick as usize).copied()
     }
 
     /// where a device attaches
-    pub fn find(&self, device: DeviceId) -> Option<Address> {
-        self.directory.find(SwitchId(self.number), device)
+    pub fn attachment(&self, device: DeviceId) -> Option<Address> {
+        self.directory.attachment(SwitchId(self.number), device)
     }
 
     fn egress_port<'a, E>(
@@ -447,7 +447,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
                 shared.changed(class, at.class_queue_length(class), 0);
             }
         }
-        if S::STAGES.has_dequeued() {
+        if S::EVENTS.has_dequeued() {
             for class in 0..at.classes() as u8 {
                 let lost = std::iter::repeat_n((port, class), at.packets(class));
                 self.dequeued.extend(lost);
@@ -514,10 +514,10 @@ impl<H, S: Program<H>, E: Execution<H, S>> Wire for EgressPort<'_, H, S, E> {
         packet: &mut Fields<S::Shim>,
         headers: Slot,
     ) {
-        if S::STAGES.has_dequeued() {
+        if S::EVENTS.has_dequeued() {
             self.dequeued.push((metadata.port, packet.class()));
         }
-        if S::STAGES.has_egress() {
+        if S::EVENTS.has_egress() {
             let registers = &mut self.registers[metadata.port as usize];
             let hop = &mut EgressHop {
                 metadata,

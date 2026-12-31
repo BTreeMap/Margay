@@ -31,7 +31,7 @@ use margay::model::roce::{self, dcqcn::Dcqcn};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Application, Arrival, Both, Either, Flow, Host, Multipath, Network, Random, Record, Roce,
+    Application, Both, Either, Flow, Host, Multipath, Network, Random, ReceivedFlow, Record, Roce,
     Transport,
 };
 use options::Options;
@@ -72,7 +72,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, Arrival { id, .. }: Arrival, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, ReceivedFlow { id, .. }: ReceivedFlow, host: &mut H) {
         host.record(|| id);
     }
 }
@@ -226,13 +226,15 @@ fn simulate(
                     let place = id as usize / 16;
                     fcts[place] = Some(time - flows[place].at);
                 }
-                Record::Transport(Either::First(roce::Record::Done { flow, fct, .. })) => {
+                Record::Transport(Either::First(roce::Record::Completion {
+                    flow, fct, ..
+                })) => {
                     fcts[flow as usize / 16] = Some(fct);
                 }
                 Record::Transport(Either::Second(
                     Either::First(record) | Either::Second(record),
                 )) => {
-                    let tcp::Record::Done { timeouts: some, .. } = record else {
+                    let tcp::Record::Completion { timeouts: some, .. } = record else {
                         continue;
                     };
                     timeouts += some;

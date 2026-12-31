@@ -21,7 +21,7 @@ use margay::model::presets::linkguardian_2023::{
     DELAY, LINKGUARDIAN, LOOPBACK, REORDERING_10G, REORDERING_100G,
 };
 use margay::model::presets::{hpcc_2019, linux_6_18};
-use margay::model::program::linkguardian::{Config, Counts, LinkGuardian};
+use margay::model::program::linkguardian::{Config, Counters, LinkGuardian};
 use margay::model::roce::{self, control::FixedRate};
 use margay::model::tcp::{self, Recovery, Tcp};
 use margay::model::{
@@ -112,10 +112,10 @@ impl Testbed {
 
 impl<T: Transport<Header: Clone>> Run<T> {
     /// of the switch before the link, and of that behind it
-    fn counts(&self) -> [Counts; 2] {
+    fn counters(&self) -> [Counters; 2] {
         [0, 1].map(|at| {
             let switch = self.run.node(self.nodes.switches[at]).switch();
-            switch.expect("a switch").program().counts()
+            switch.expect("a switch").program().counters()
         })
     }
 }
@@ -159,7 +159,7 @@ fn paced(options: &Options, one_in: Option<u64>, protection: Config, packets: u6
     run.run.run(end, &mut ())?;
     let bits = (out(&run) - before) * 1_538 * 8;
     let speed = bits as f64 / (end - half).as_ps() as f64 * 1e3;
-    let [near, far] = run.counts();
+    let [near, far] = run.counters();
     println!(
         "{:>7} | {:>6} | {:<14} | {speed:>12.2} | {:>13.1} | {:>11.1} | {:>6} | {:>9} | {:>8}",
         one_in.map_or("none".into(), |one_in| one_in.to_string()),
@@ -368,7 +368,7 @@ fn flows(options: &Options) -> Fallible<()> {
                 Duration::from_us(30),
                 flows,
                 |record| match record {
-                    tcp::Record::Done { fct, .. } => Some(*fct),
+                    tcp::Record::Completion { fct, .. } => Some(*fct),
                     _ => None,
                 },
             ),
@@ -378,7 +378,7 @@ fn flows(options: &Options) -> Fallible<()> {
                 Duration::from_us(16),
                 flows,
                 |record| match record {
-                    roce::Record::Done { fct, .. } => Some(*fct),
+                    roce::Record::Completion { fct, .. } => Some(*fct),
                     _ => None,
                 },
             ),
@@ -414,7 +414,7 @@ fn loss(options: &Options) -> Fallible<()> {
             },
         )?;
         run.run.run(Time::MAX, &mut ())?;
-        let [_, far] = run.counts();
+        let [_, far] = run.counters();
         let lost = (far.lost - far.recovered) as f64 / packets as f64 * 1e6;
         let expected = (1.0 / one_in as f64).powi(copies as i32 + 1) * 1e6;
         println!("{one_in:>7} | {copies:>6} | {lost:>16.1} | {expected:>10.1}");

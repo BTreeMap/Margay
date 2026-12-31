@@ -7,7 +7,7 @@
 //! simplified: the arbiter takes no time, and it does not choose paths, so switches spray
 //! packets. a request or an allocation that is lost is not sent again
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
@@ -39,7 +39,7 @@ pub struct Config {
 /// header of a Fastpass packet. `flow` is `Flow::id`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     /// to the arbiter: the flow needs so many timeslots, 0 once it has ended
     Request {
         src: HostId,
@@ -66,7 +66,7 @@ pub enum Segment {
 /// written by the sender of a flow when the last ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub dst: HostId,
     pub size: u64,
@@ -199,7 +199,7 @@ impl Fastpass {
         &mut self,
         dst: Address,
         payload: u32,
-        header: Segment,
+        header: Header,
         nic: &mut N,
     ) {
         self.sent = self.sent.wrapping_add(1);
@@ -215,7 +215,7 @@ impl Fastpass {
         let Role::Endpoint { arbiter, .. } = self.role else {
             unreachable!("the arbiter has no flows");
         };
-        let request = Segment::Request {
+        let request = Header::Request {
             src: nic.host(),
             dst: flow.dst,
             flow: flow.id,
@@ -242,7 +242,7 @@ impl Fastpass {
         }
         let sent = u64::from(packet) * u64::from(mss);
         let payload = (state.flow.size - sent).min(mss.into()) as u32;
-        let data = Segment::Data {
+        let data = Header::Data {
             src: nic.host(),
             flow: id,
             packets: state.packets,
@@ -271,9 +271,9 @@ pub enum Timer {
 }
 
 impl Transport for Fastpass {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<Fastpass>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
@@ -294,11 +294,11 @@ impl Transport for Fastpass {
         self.request(flow, packets, nic);
     }
 
-    fn receive<N: Nic<Fastpass>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Fastpass>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let (config, epoch) = (self.config, self.epoch());
         match (packet.header, &mut self.role) {
             (
-                Segment::Request {
+                Header::Request {
                     src,
                     dst,
                     flow,
@@ -314,7 +314,7 @@ impl Transport for Fastpass {
                     nic.timer(epoch - Duration::from_ps(since), Timer::Epoch);
                 }
             }
-            (Segment::Allocation(flows), Role::Endpoint { .. }) => {
+            (Header::Allocation(flows), Role::Endpoint { .. }) => {
                 for (timeslot, flow) in (0..).zip(flows) {
                     match flow {
                         Some(flow) if timeslot == 0 => self.data(flow, nic),
@@ -326,7 +326,7 @@ impl Transport for Fastpass {
                 }
             }
             (
-                Segment::Data {
+                Header::Data {
                     src,
                     flow,
                     packets,
@@ -339,17 +339,17 @@ impl Transport for Fastpass {
                 if state.arrived.insert(number) {
                     state.count += 1;
                     if state.count == packets {
-                        nic.received(Arrival::new(src, flow, tag));
+                        nic.received(ReceivedFlow::new(src, flow, tag));
                     }
                 }
-                let ack = Segment::Ack {
+                let ack = Header::Ack {
                     flow,
                     packet: number,
                 };
                 self.packet(packet.src, 0, ack, nic);
             }
             (
-                Segment::Ack {
+                Header::Ack {
                     flow,
                     packet: number,
                 },
@@ -364,7 +364,7 @@ impl Transport for Fastpass {
                 }
                 let state = sending.remove(&flow).expect("it is there");
                 self.request(state.flow, 0, nic);
-                let done = Done {
+                let done = Completion {
                     flow,
                     dst: state.flow.dst,
                     size: state.flow.size,
@@ -396,7 +396,7 @@ impl Transport for Fastpass {
                 }
                 for (host, allocation) in allocations {
                     let to = address(host, nic);
-                    self.packet(to, 0, Segment::Allocation(allocation), nic);
+                    self.packet(to, 0, Header::Allocation(allocation), nic);
                 }
             }
             (timer, _) => unreachable!("{timer:?} at the wrong kind of host"),

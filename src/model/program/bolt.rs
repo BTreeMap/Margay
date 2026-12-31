@@ -4,7 +4,7 @@
 //! one for each packet that ends a flow (proactive ramp-up), and one for each full packet that
 //! the link could have sent on top (supply matching)
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::Time;
 use crate::model::packet::Packet;
 use crate::model::roce::{self, bolt};
@@ -57,7 +57,7 @@ impl Program<Header> for Bolt {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 

@@ -7,6 +7,7 @@ mod cbfc;
 mod cuts;
 pub mod dcpim;
 mod directory;
+mod drr;
 pub mod expresspass;
 pub mod fastpass;
 mod fat_tree;
@@ -35,12 +36,11 @@ mod scheduler;
 mod switch;
 pub mod tcp;
 mod topology;
-mod turns;
 pub mod uet;
 mod uplinks;
 pub mod workload;
 
-pub use app::{Application, Arrival, Host, RingAllReduce};
+pub use app::{Application, Host, ReceivedFlow, RingAllReduce};
 pub use both::{Both, Either};
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};
@@ -64,7 +64,7 @@ pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Forwarding, Hop, Program, Signal, Stages};
+pub use program::{Asic, Events, Forwarding, Hop, Program, Signal};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;

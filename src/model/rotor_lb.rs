@@ -9,13 +9,13 @@
 //! simplified: hosts have the clock of the rotor switches and know their schedule. nothing is
 //! sent again, as the switches of a rack hold every packet of a slot
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::ocs::CircuitSchedule;
 use super::packet::{Address, Descriptor, Packet, SwitchId};
 use super::port::Speed;
-use super::program::{Asic, Program, Stages};
+use super::program::{Asic, Events, Program};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -43,8 +43,8 @@ pub struct Config {
 /// header of a RotorLB packet, whose entropy value is the uplink that it takes
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
-    Data(Piece),
+pub enum Header {
+    Data(Data),
     Offer {
         /// packets the host sends to this one in the slot in any case, how many more it has
         /// for it, and how many more its quota has room for
@@ -63,7 +63,7 @@ pub enum Segment {
 /// a data packet of a flow
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Piece {
+pub struct Data {
     pub from: HostId,
     pub to: HostId,
     /// `Flow::id`, how many packets and how many bytes it has, `Flow::tag`, and
@@ -91,7 +91,7 @@ pub enum Timer {
 /// written by a receiver when every packet of a flow has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -109,7 +109,7 @@ pub struct RotorLb {
     own: BTreeMap<HostId, Backlog>,
     near: Backlog,
     /// what it has stored for others, by host
-    stored: BTreeMap<HostId, VecDeque<Piece>>,
+    stored: BTreeMap<HostId, VecDeque<Data>>,
     uplinks: Vec<Uplink>,
     /// by rack, those not yet answered
     offers: BTreeMap<SwitchId, Vec<Offer>>,
@@ -135,7 +135,7 @@ impl Backlog {
     }
 
     /// the next packet, and the flow if it is the last of it
-    fn take(&mut self, mss: u32, from: HostId) -> Option<(Piece, Option<Flow>)> {
+    fn take(&mut self, mss: u32, from: HostId) -> Option<(Data, Option<Flow>)> {
         let (flow, began, sent) = self.flows.front_mut()?;
         let (flow, began) = (*flow, *began);
         let left = flow.size - u64::from(*sent) * u64::from(mss);
@@ -145,7 +145,7 @@ impl Backlog {
         if last {
             self.flows.pop_front();
         }
-        let piece = Piece {
+        let piece = Data {
             from,
             to: flow.dst,
             flow: flow.id,
@@ -165,7 +165,7 @@ fn take(
     host: HostId,
     mss: u32,
     from: HostId,
-) -> Option<(Piece, Option<Flow>)> {
+) -> Option<(Data, Option<Flow>)> {
     let backlog = own.get_mut(&host)?;
     let piece = backlog.take(mss, from);
     if backlog.packets == 0 {
@@ -378,7 +378,7 @@ impl RotorLb {
             for ((host, stored), gets) in hosts.iter().zip(&stored).zip(&gets) {
                 let more = own(host) - gets;
                 if more > 0 || !others.is_empty() {
-                    let offer = Segment::Offer {
+                    let offer = Header::Offer {
                         sends: stored + gets,
                         more,
                         room,
@@ -413,10 +413,10 @@ impl RotorLb {
         self.serve(nic);
     }
 
-    fn control(&self, to: HostId, uplink: u32, segment: Segment, nic: &mut impl Nic<RotorLb>) {
+    fn control(&self, to: HostId, uplink: u32, segment: Header, nic: &mut impl Nic<RotorLb>) {
         let entries = match &segment {
-            Segment::Offer { others, .. } | Segment::Accept { others, .. } => others.len(),
-            Segment::Data(_) => 0,
+            Header::Offer { others, .. } | Header::Accept { others, .. } => others.len(),
+            Header::Data(_) => 0,
         };
         let dst = nic.directory().address(to, 0).expect("a host of that rack");
         let bytes = self.config.header + 4 * entries as u32;
@@ -507,7 +507,7 @@ impl RotorLb {
                 && (more > 0 || !others.is_empty())
             {
                 let others = others.into();
-                self.control(host, uplink, Segment::Accept { more, others }, nic);
+                self.control(host, uplink, Header::Accept { more, others }, nic);
             }
         }
     }
@@ -546,7 +546,7 @@ impl RotorLb {
 
     /// the next packet for one of the uplink's hosts and that host, and the flow if it is its
     /// last
-    fn next(&mut self, number: usize, from: HostId) -> Option<(HostId, Piece, Option<Flow>)> {
+    fn next(&mut self, number: usize, from: HostId) -> Option<(HostId, Data, Option<Flow>)> {
         let (own, mss) = (&mut self.own, self.config.mss);
         let uplink = &mut self.uplinks[number];
         let hosts = uplink.grants.len();
@@ -624,7 +624,7 @@ impl RotorLb {
         &mut self,
         host: HostId,
         uplink: u32,
-        (piece, ended): (Piece, Option<Flow>),
+        (piece, ended): (Data, Option<Flow>),
         nic: &mut impl Nic<RotorLb>,
     ) {
         let dst = nic.directory().address(host, 0).expect("a host it knows");
@@ -632,7 +632,7 @@ impl RotorLb {
         let packet = Packet {
             entropy: uplink,
             class: self.config.class,
-            ..Packet::new(dst, nic.address(0), bytes, Segment::Data(piece))
+            ..Packet::new(dst, nic.address(0), bytes, Header::Data(piece))
         };
         nic.send(0, packet);
         self.busy = true;
@@ -642,8 +642,8 @@ impl RotorLb {
         }
     }
 
-    fn on_data(&mut self, piece: Piece, nic: &mut impl Nic<RotorLb>) {
-        let Piece {
+    fn on_data(&mut self, piece: Data, nic: &mut impl Nic<RotorLb>) {
+        let Data {
             from,
             to,
             flow,
@@ -661,22 +661,22 @@ impl RotorLb {
         *came += 1;
         if *came == packets {
             self.incoming.remove(&(from, flow));
-            let done = Done {
+            let done = Completion {
                 flow,
                 src: from,
                 size,
                 fct: nic.now() - began,
             };
             nic.record(|| done);
-            nic.received(Arrival::new(from, flow, tag));
+            nic.received(ReceivedFlow::new(from, flow, tag));
         }
     }
 }
 
 impl Transport for RotorLb {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<RotorLb>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = (nic.directory().address(flow.dst, 0))
@@ -691,11 +691,11 @@ impl Transport for RotorLb {
         self.arm(nic);
     }
 
-    fn receive<N: Nic<RotorLb>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<RotorLb>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let from = packet.src;
         match packet.header {
-            Segment::Data(piece) => self.on_data(piece, nic),
-            Segment::Offer {
+            Header::Data(piece) => self.on_data(piece, nic),
+            Header::Offer {
                 sends,
                 more,
                 room,
@@ -713,7 +713,7 @@ impl Transport for RotorLb {
                     nic.timer(self.config.patience, Timer::Decide(from.switch()));
                 }
             }
-            Segment::Accept { more, others } => self.accepted(from, (more, &others), nic),
+            Header::Accept { more, others } => self.accepted(from, (more, &others), nic),
         }
     }
 
@@ -744,7 +744,7 @@ impl<H> Program<H> for Direct {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let (here, dst) = (asic.switch(), packet.dst());

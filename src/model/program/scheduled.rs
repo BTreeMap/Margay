@@ -3,7 +3,7 @@
 //! switch writes down in which time slice the packet came, and the others keep to the
 //! routes of that slice
 
-use super::{Asic, Descriptor, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::{Fields, SwitchId};
 use crate::model::routes::Routes;
@@ -71,7 +71,7 @@ impl<H> Program<H> for ScheduledRouting {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(

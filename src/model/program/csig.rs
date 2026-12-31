@@ -5,7 +5,7 @@
 //! simplified: every packet has a tag, a tag takes no bytes on the wire, and values are not
 //! quantized. not written: max(Delay), and queue depth, which the standard leaves optional
 
-use super::{Hop, Program, Signal, Stages};
+use super::{Events, Hop, Program, Signal};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
@@ -83,7 +83,7 @@ impl<H> Program<H> for Csig {
     type Record = Infallible;
     type Registers = Meter;
 
-    const STAGES: Stages = Stages::NONE.egress();
+    const EVENTS: Events = Events::NONE.egress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 

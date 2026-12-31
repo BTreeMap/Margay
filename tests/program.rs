@@ -7,8 +7,9 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Address, Application, Arrival, Asic, Descriptor, DeviceId, Flow, Hop, Host, HostId, LeafSpine,
-    Link, MessageHandler, Network, OpenLoop, Program, Queue, Record, Source, SwitchId, open_loop,
+    Address, Application, Asic, Descriptor, DeviceId, Flow, Hop, Host, HostId, LeafSpine, Link,
+    MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow, Record, Source, SwitchId,
+    open_loop,
 };
 use std::convert::Infallible;
 
@@ -61,7 +62,7 @@ enum Order {
     Tell(u32),
 }
 
-impl Program<open_loop::Segment> for Watch {
+impl Program<open_loop::Header> for Watch {
     type Shim = Trail;
     type Message = Said;
     type Timer = ();
@@ -70,7 +71,7 @@ impl Program<open_loop::Segment> for Watch {
     /// packets the port sent
     type Registers = u32;
 
-    fn ingress<X: Asic<open_loop::Segment, Watch>>(
+    fn ingress<X: Asic<open_loop::Header, Watch>>(
         &mut self,
         _: u32,
         packet: Descriptor<Trail>,
@@ -88,7 +89,7 @@ impl Program<open_loop::Segment> for Watch {
         asic.send(port, packet);
     }
 
-    fn message<X: Asic<open_loop::Segment, Watch>>(
+    fn message<X: Asic<open_loop::Header, Watch>>(
         &mut self,
         from: Source,
         said: Said,
@@ -97,18 +98,18 @@ impl Program<open_loop::Segment> for Watch {
         asic.record(|| Seen::Heard(from.port, said.0));
     }
 
-    fn timer<X: Asic<open_loop::Segment, Watch>>(&mut self, _: (), asic: &mut X) {
+    fn timer<X: Asic<open_loop::Header, Watch>>(&mut self, _: (), asic: &mut X) {
         asic.forward(self.held.take().unwrap());
     }
 
-    fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
+    fn input<X: Asic<open_loop::Header, Watch>>(&mut self, order: Order, asic: &mut X) {
         let Order::Tell(port) = order;
         let (number, sent) = (Said(asic.switch().0), *asic.registers(port));
         asic.send_message(port, 0, 64, number);
         asic.record(|| Seen::Sent(sent));
     }
 
-    fn egress<P: Hop<open_loop::Segment, Trail>>(sent: &mut u32, hop: &mut P) {
+    fn egress<P: Hop<open_loop::Header, Trail>>(sent: &mut u32, hop: &mut P) {
         let (queue_length, tx_bytes) = (hop.queue_length(), hop.tx_bytes());
         let packet = hop.packet();
         assert_eq!(tx_bytes, u64::from(*sent) * u64::from(packet.bytes()));
@@ -141,8 +142,8 @@ impl Application<Said> for Listener {
         match timer {}
     }
 
-    fn received<H: Host<Listener, Said>>(&mut self, arrival: Arrival, host: &mut H) {
-        host.record(|| (arrival.src.into(), arrival.id));
+    fn received<H: Host<Listener, Said>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        host.record(|| (flow.src.into(), flow.id));
     }
 
     fn message<H: Host<Listener, Said>>(&mut self, from: Source, said: Said, host: &mut H) {
@@ -150,7 +151,11 @@ impl Application<Said> for Listener {
     }
 }
 
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done, (DeviceId, u32), Seen>)>;
+type Trace = Vec<(
+    Time,
+    NodeId,
+    Record<open_loop::Completion, (DeviceId, u32), Seen>,
+)>;
 
 /// two leaves of four hosts and two spines. each `(from, to, packets)` starts at zero
 fn run(flows: &[(u32, u32, u64)], told: &[(Time, u32, u32)]) -> (Trace, Vec<u64>) {

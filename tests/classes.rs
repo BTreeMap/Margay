@@ -122,7 +122,7 @@ fn a_pause_names_the_class_that_a_packet_came_in_with() {
         pfc: Some(Pfc {
             classes,
             xoff: Xoff::Bytes(20_000),
-            resume: 10_000,
+            xon_offset: 10_000,
         }),
         watermark: true,
         ..Buffer::new(100_000)

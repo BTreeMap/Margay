@@ -6,9 +6,9 @@
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::linux_6_18;
-use margay::model::program::{Asic, Program, Stages};
+use margay::model::program::{Asic, Events, Program};
 use margay::model::tcp::{
-    Ack, Algorithm, Cause, Config, CongestionControl, Segment, Tcp, Tdn, Window,
+    Ack, Algorithm, Cause, Config, CongestionControl, Header, Tcp, Tdn, Window,
 };
 use margay::model::{Descriptor, Flow, HostId, Link, Network, Queue, RotorSchedule, Speed};
 use std::collections::VecDeque;
@@ -188,7 +188,7 @@ struct Rack {
 }
 
 impl Rack {
-    fn serve<X: Asic<Segment, Rack>>(&mut self, asic: &mut X) {
+    fn serve<X: Asic<Header, Rack>>(&mut self, asic: &mut X) {
         let now = asic.now();
         let Some((port, end)) = self.week.and_then(|week| week.way(now)) else {
             return;
@@ -208,7 +208,7 @@ impl Rack {
     }
 
     /// until the next circuit comes or goes
-    fn wait<X: Asic<Segment, Rack>>(week: Week, asic: &mut X) {
+    fn wait<X: Asic<Header, Rack>>(week: Week, asic: &mut X) {
         let (_, within) = week.at(asic.now());
         let next = if within < week.night {
             week.night
@@ -218,8 +218,8 @@ impl Rack {
         asic.timer(Duration::from_ps(next - within), ());
     }
 
-    fn count(&mut self, week: Week, now: Time, header: &Segment, from: u32) {
-        let Segment::Data { seq, len, .. } = *header else {
+    fn count(&mut self, week: Week, now: Time, header: &Header, from: u32) {
+        let Header::Data { seq, len, .. } = *header else {
             return;
         };
         let (at, flow) = (
@@ -235,7 +235,7 @@ impl Rack {
     }
 }
 
-impl Program<Segment> for Rack {
+impl Program<Header> for Rack {
     /// when the packet came to the ToR of its rack
     type Shim = Time;
     type Message = Tdn;
@@ -244,14 +244,14 @@ impl Program<Segment> for Rack {
     type Record = Infallible;
     type Registers = ();
 
-    const STAGES: Stages = Stages::NONE.ingress().port_idle();
+    const EVENTS: Events = Events::NONE.ingress().port_idle();
 
-    fn input<X: Asic<Segment, Self>>(&mut self, week: Week, asic: &mut X) {
+    fn input<X: Asic<Header, Self>>(&mut self, week: Week, asic: &mut X) {
         self.week = Some(week);
         Rack::wait(week, asic);
     }
 
-    fn ingress<X: Asic<Segment, Self>>(
+    fn ingress<X: Asic<Header, Self>>(
         &mut self,
         from: u32,
         mut packet: Descriptor<Time>,
@@ -263,11 +263,11 @@ impl Program<Segment> for Rack {
         };
         if from <= BACK {
             match header {
-                Segment::Data { .. } => {
+                Header::Data { .. } => {
                     let delay = (now - packet.shim).as_ps() / 1_000;
                     self.delays.push(delay as u32);
                 }
-                Segment::Ack { ece, .. } if week.tor.echo => *ece = week.ready(now),
+                Header::Ack { ece, .. } if week.tor.echo => *ece = week.ready(now),
                 _ => {}
             }
             return asic.forward(packet);
@@ -285,7 +285,7 @@ impl Program<Segment> for Rack {
         self.serve(asic);
     }
 
-    fn timer<X: Asic<Segment, Self>>(&mut self, (): (), asic: &mut X) {
+    fn timer<X: Asic<Header, Self>>(&mut self, (): (), asic: &mut X) {
         let Some(week) = self.week else {
             return;
         };
@@ -298,7 +298,7 @@ impl Program<Segment> for Rack {
         Rack::wait(week, asic);
     }
 
-    fn port_idle<X: Asic<Segment, Self>>(&mut self, port: u32, asic: &mut X) {
+    fn port_idle<X: Asic<Header, Self>>(&mut self, port: u32, asic: &mut X) {
         self.busy[port as usize] = false;
         self.serve(asic);
     }

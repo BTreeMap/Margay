@@ -14,7 +14,7 @@ use super::cuts::Cuts;
 use super::packet::{Fields, Frame};
 use super::port::Port;
 use super::program::{HeadersOf, Program};
-use super::uplinks::{Ports, has};
+use super::uplinks::{PortSet, contains};
 use super::{Input, Loss, NO_PORT, Record};
 use crate::kernel::{Effects, Inbox, Outbox, Time, Timers};
 use data_plane::DataPlane;
@@ -37,7 +37,7 @@ pub struct Switch<H, S: Program<H> = ()> {
 struct Part {
     departures: Departures,
     /// the ports that are not of this part. none: all are
-    beyond: Option<Ports>,
+    others: Option<PortSet>,
     /// of the cables whose packets it hears: those of the other's ports, if there is another part
     cuts: Cuts,
 }
@@ -83,8 +83,8 @@ fn undeliverable<G>(packet: &Fields<G>) -> Loss {
 
 impl<H, S: Program<H>> Switch<H, S> {
     /// ports share nothing that the program changes
-    pub(super) const IS_DIVISIBLE: bool = S::STAGES.leaves_ports_apart()
-        && !S::STAGES.has_ingress()
+    pub(super) const IS_DIVISIBLE: bool = S::EVENTS.leaves_ports_apart()
+        && !S::EVENTS.has_ingress()
         && !is_possible::<S::Message>()
         && !is_possible::<S::Timer>()
         && !is_possible::<S::Input>();
@@ -92,9 +92,9 @@ impl<H, S: Program<H>> Switch<H, S> {
     pub(super) fn new(program: S, specification: Specification<S::Shim>) -> Switch<H, S> {
         let up = specification.up.clone();
         let down = (up.as_ref()).map(|up| up.iter().map(|ports| !ports).collect());
-        let part = |beyond| Part {
+        let part = |others| Part {
             departures: Departures::new(specification.ports.len()),
-            beyond,
+            others,
             cuts: Cuts::default(),
         };
         Switch {
@@ -109,12 +109,12 @@ impl<H, S: Program<H>> Switch<H, S> {
 
     /// the part that has a port
     pub(super) fn part(&self, port: u32) -> u32 {
-        let is_beyond = |ports: &Ports| {
+        let is_beyond = |ports: &PortSet| {
             ports
                 .get(port as usize / 64)
-                .is_some_and(|_| has(ports, port))
+                .is_some_and(|_| contains(ports, port))
         };
-        u32::from(self.parts[0].beyond.as_ref().is_some_and(is_beyond))
+        u32::from(self.parts[0].others.as_ref().is_some_and(is_beyond))
     }
 
     pub fn ports(&self) -> &[Port<S::Shim>] {
@@ -151,17 +151,17 @@ impl<H, S: Program<H>> Switch<H, S> {
     ) -> Time {
         let hardware = &mut self.data_plane.hardware;
         let cuts = &self.parts[inbox.part() as usize].cuts;
-        if !S::STAGES.leaves_ports_apart()
-            || !inbox.can_divide()
-            || cuts.matter(inbox.since())
+        if !S::EVENTS.leaves_ports_apart()
+            || !inbox.can_group()
+            || cuts.may_hit(inbox.since())
             || !hardware.leaves_ports_apart(inbox)
         {
             return self.run_in_order(inbox, out);
         }
         let shares = hardware.buffer.is_some();
-        let has_work = S::STAGES.has_ingress()
+        let has_work = S::EVENTS.has_ingress()
             || is_possible::<S::Timer>() && self.timers.next() <= inbox.until()
-            || is_possible::<S::Message>() && hardware.hears(inbox);
+            || is_possible::<S::Message>() && hardware.has_local_message(inbox);
         match (has_work, shares) {
             (false, false) => self.run_ports::<false, I, R, A>(inbox, out),
             (false, true) => self.run_ports::<true, I, R, A>(inbox, out),

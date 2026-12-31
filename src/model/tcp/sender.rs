@@ -6,8 +6,8 @@ use super::congestion::{
 };
 use super::repath::Entropy;
 use super::{
-    Cause, Config, EcnMode, Flags, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule,
-    Segment, Tcp, Tdn, Timer,
+    Cause, Config, EcnMode, Flags, Header, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule,
+    Tcp, Tdn, Timer,
 };
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
@@ -318,10 +318,10 @@ impl<C: CongestionControl> Sender<C> {
         Duration::from_ps(self.path.srtt_rttvar.map_or(0, |(srtt, _)| srtt))
     }
 
-    fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Segment> {
+    fn packet(&self, config: &Config, seq: u64, nic: &impl Nic<Tcp<C>>) -> Packet<Header> {
         let len = u64::from(config.mss).min(self.flow.size - seq) as u32;
         let is_new = seq >= self.snd_max;
-        let data = Segment::Data {
+        let data = Header::Data {
             flow: self.flow.id,
             seq,
             len: len as u16,
@@ -718,8 +718,8 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// returns whether the flow is done
-    pub fn on_ack(&mut self, config: &Config, header: Segment, nic: &mut impl Nic<Tcp<C>>) -> bool {
-        let Segment::Ack {
+    pub fn on_ack(&mut self, config: &Config, header: Header, nic: &mut impl Nic<Tcp<C>>) -> bool {
+        let Header::Ack {
             ack,
             sack,
             ts_echo,
@@ -1057,7 +1057,7 @@ impl<C: CongestionControl> Sender<C> {
             self.record(Cause::Timeout, self.path.cwnd, nic);
             self.silent += 1;
             if self.probes(config) {
-                let probe = Segment::Data {
+                let probe = Header::Data {
                     flow: self.flow.id,
                     seq: self.snd_una,
                     len: 0,

@@ -12,7 +12,7 @@ pub mod powertcp;
 pub mod swift;
 pub mod timely;
 
-use super::app::Arrival;
+use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
@@ -223,7 +223,7 @@ pub enum Timer {
 pub enum Record {
     /// the last byte of a flow is acknowledged
     #[non_exhaustive]
-    Done {
+    Completion {
         flow: u32,
         dst: HostId,
         size: u64,
@@ -395,7 +395,7 @@ impl<C: RateControl> Roce<C> {
         if ended {
             self.receiving.remove(&(from, id));
             self.arrived.insert((from, id), size);
-            nic.received(Arrival::new(from, id, tag));
+            nic.received(ReceivedFlow::new(from, id, tag));
         }
     }
 
@@ -426,7 +426,7 @@ impl<C: RateControl> Roce<C> {
             if let Ok(place) = serving.find(id) {
                 serving.flows.remove(place);
             }
-            nic.record(|| Record::Done {
+            nic.record(|| Record::Completion {
                 flow: flow.id,
                 dst: flow.dst,
                 size: flow.size,

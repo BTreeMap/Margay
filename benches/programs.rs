@@ -18,7 +18,7 @@ use margay::kernel::{Parallel, Time};
 use margay::model::presets::ue_1_1::CSIG_INTERVAL;
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::program::drill::Drill;
-use margay::model::program::{Asic, Program, Stages};
+use margay::model::program::{Asic, Events, Program};
 use margay::model::{
     Alpha, Buffer, Cbfc, CreditLimit, Descriptor, Device, Flow, Network, OpenLoop, Pfc, Queue,
     Xoff, open_loop,
@@ -41,7 +41,7 @@ impl<H> Program<H> for Pass {
     type Input = Infallible;
     type Record = Infallible;
     type Registers = ();
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
@@ -63,7 +63,7 @@ impl<H> Program<H> for Tables {
     type Input = Infallible;
     type Record = Infallible;
     type Registers = ();
-    const STAGES: Stages = Stages::NONE.ingress();
+    const EVENTS: Events = Events::NONE.ingress();
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
@@ -89,7 +89,7 @@ impl Options {
     }
 }
 
-fn run<S: Program<open_loop::Segment>>(options: &Options, program: S)
+fn run<S: Program<open_loop::Header>>(options: &Options, program: S)
 where
     OpenLoop: margay::model::MessageHandler<S::Message>,
     Device<OpenLoop, (), S>:
@@ -128,7 +128,7 @@ where
         let pfc = Pfc {
             classes: 0b10,
             xoff: Xoff::Free(Alpha(1, 1)),
-            resume: 1 << 16,
+            xon_offset: 1 << 16,
         };
         network.buffer(Buffer {
             alpha: Some(Alpha(1, 1)),
