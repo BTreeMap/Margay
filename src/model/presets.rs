@@ -52,6 +52,7 @@ pub mod rotornet_2017;
 pub mod tdtcp_2022;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
+pub mod ucmp_2024;
 pub mod ue_1_1;
 pub mod uet_htsim_65ea315;
 pub mod vasudevan_2009;
@@ -72,7 +73,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 50] = [
+pub const ALL: [&Source; 51] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -120,6 +121,7 @@ pub const ALL: [&Source; 50] = [
     &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
+    &ucmp_2024::SOURCE,
     &ue_1_1::SOURCE,
     &uet_htsim_65ea315::SOURCE,
     &vasudevan_2009::SOURCE,

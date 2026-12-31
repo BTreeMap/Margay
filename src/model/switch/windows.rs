@@ -234,7 +234,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         for key in &line_of(groups, port, class)[turn.taken..] {
             if let (Frame::Packet(fields), Some(headers)) = groups.message(key.place()) {
                 let fields = *fields;
-                at.queue(class, Queued { fields, headers });
+                at.append(class, Queued { fields, headers });
                 credits.arrives(groups.from(key.place()).0, class, fields.bytes());
                 credits.queues(port, class);
             }

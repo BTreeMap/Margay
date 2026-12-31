@@ -484,6 +484,22 @@ $ negotiator_2024 ms=1
 FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodput 65.0%, 63.3% of grants accepted, 48025 flows
 $ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
 FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
+$ ucmp_2024 scheme=paths
+opera: 1.00 paths of 3.11 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 3.11 hops, and 3.11 with aging
+ksp: 1.00 paths of 2.80 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 2.81 hops, and 2.81 with aging
+ucmp: 4.01 paths of 2.38 hops in a group, 94.4% have more than 1 and 18.5% more than 5. a byte takes 1.56 hops, and 1.95 with aging
+$ ucmp_2024 ms=1 drain=10
+from 0 kB: 1033 of 1033 flows, FCT median 10.3 us, mean 12.7, 99th percentile 45.3
+from 100 kB: 279 of 279 flows, FCT median 66.3 us, mean 86.1, 99th percentile 263.4
+from 1000 kB: 515 of 515 flows, FCT median 917.0 us, mean 1358.0, 99th percentile 6019.6
+from 15000 kB: 12 of 34 flows, FCT median 8068.6 us, mean 7756.2, 99th percentile 9480.4
+bandwidth efficiency 0.479, 2.38% of packets diverted, 3.09% rerouted, 87089 trimmed, 0 dropped, 29399150 events
+$ ucmp_2024 ms=1 drain=10 transport=dctcp sizes=known
+from 0 kB: 1033 of 1033 flows, FCT median 12.1 us, mean 34.9, 99th percentile 114.3
+from 100 kB: 279 of 279 flows, FCT median 73.4 us, mean 142.1, 99th percentile 472.3
+from 1000 kB: 510 of 515 flows, FCT median 1555.0 us, mean 2193.5, 99th percentile 7998.4
+from 15000 kB: 1 of 34 flows, FCT median 8986.8 us, mean 8986.8, 99th percentile 8986.8
+bandwidth efficiency 0.629, 3.24% of packets diverted, 2.04% rerouted, 0 trimmed, 30781 dropped, 22246434 events
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
 179 pauses, 716 packets dropped, 3 timeouts of TCP
 99th percentile in the buffer of a leaf: 1597 kB of RDMA, 316 kB of TCP

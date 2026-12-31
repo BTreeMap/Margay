@@ -1150,9 +1150,8 @@ impl<G: Copy> Port<G> {
         self.send(now, class, (&mut first.fields, first.headers), out);
     }
 
-    /// it queues a packet
     #[inline(always)]
-    pub(super) fn queue(&mut self, class: u8, packet: Queued<G>) {
+    pub(super) fn append(&mut self, class: u8, packet: Queued<G>) {
         let bytes = u64::from(packet.bytes());
         let queue = &mut self.queues[usize::from(class)];
         queue.packets.push_back(packet);
@@ -1423,6 +1422,11 @@ impl<G: Copy> Port<G> {
         self.tx.profile.link.speed
     }
 
+    /// how the queue of `class` is set up. a class that the port does not have panics
+    pub fn queue(&self, class: u8) -> &Queue {
+        &self.limits(class).config
+    }
+
     /// whether a host is at the far end
     pub fn faces_host(&self) -> bool {
         self.tx.profile.faces_host
@@ -1521,6 +1525,14 @@ impl<G: Copy> Port<G> {
     /// a packet would go on the wire at once
     pub fn is_idle(&self, now: Time) -> bool {
         now >= self.tx.free_at && !self.tx.armed
+    }
+
+    /// when all that is queued at `now` has been sent, if nothing is paused and no more comes
+    pub fn clears_at(&self, now: Time) -> Time {
+        let link = &self.tx.profile.link;
+        let packets: usize = self.queues.iter().map(|class| class.packets.len()).sum();
+        let between = u64::from(link.preamble + link.ifg) * packets as u64;
+        self.tx.free_at.max(now) + link.speed.time(self.queued + between)
     }
 
     /// the far end or the program of the switch has paused `class`, or it has no credits

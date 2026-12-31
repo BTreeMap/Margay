@@ -69,6 +69,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 2%, mean within 3% at 1%, 5% and 10% load |
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
+| [UCMP](ucmp-2024/README.md), SIGCOMM 2024 | the paper, 108 ToRs | the same share of ToR pairs with more than 1 path, paths with 2.38 hops and 2.32 in the paper, bandwidth efficiency of the paths 0.64 and 0.63. In runs 0.57 to 0.58 |
 | [NegotiaToR](negotiator-2024/README.md), SIGCOMM 2024 | the paper, 128 ToRs | 99th percentile FCT of short flows within 6% at 10% to 75% load, and 9% to 11% lower at 100%. Goodput within 1.2 points |
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
 | [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |

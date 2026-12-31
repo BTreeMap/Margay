@@ -17,6 +17,7 @@ pub mod managed;
 pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;
+pub mod ucmp;
 
 pub use managed::{Managed, Queues, TrafficManager};
 
