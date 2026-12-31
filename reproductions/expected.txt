@@ -184,15 +184,15 @@ answers             1280    7.95    8.00   11.46
 up to 100 kB         121    0.98    1.54    6.46
 from 1 MB             62    2.54    2.89   11.17
 $ retcp_2020 cubic 16 16 0 100
-circuit utilization 47.7%, goodput 10.95 Gb/s, latency 137 us and 99th percentile 139 us, retransmissions per circuit 7 (90th percentile 10, max 12), 0 met no circuit
+circuit utilization 48.1%, goodput 10.96 Gb/s, latency 139 us and 99th percentile 139 us, retransmissions per circuit 8 (90th percentile 11, max 14), 0 met no circuit
 $ retcp_2020 retcp 16 50 150 100
-circuit utilization 86.1%, goodput 12.07 Gb/s, latency 123 us and 99th percentile 160 us, retransmissions per circuit 2 (90th percentile 8, max 12), 0 met no circuit
+circuit utilization 91.3%, goodput 12.24 Gb/s, latency 132 us and 99th percentile 159 us, retransmissions per circuit 4 (90th percentile 8, max 14), 0 met no circuit
 $ tdtcp_2022 tdtcp both 100
-circuit utilization 74.7%, goodput 17.50 Gb/s, latency 41 us and 99th percentile 168 us, retransmissions per circuit 7 (90th percentile 16, max 57), 0 met no circuit
+circuit utilization 68.2%, goodput 16.51 Gb/s, latency 54 us and 99th percentile 168 us, retransmissions per circuit 11 (90th percentile 22, max 72), 0 met no circuit
 $ tdtcp_2022 cubic both 100
-circuit utilization 40.0%, goodput 13.56 Gb/s, latency 145 us and 99th percentile 167 us, retransmissions per circuit 7 (90th percentile 10, max 41), 0 met no circuit
+circuit utilization 40.3%, goodput 13.61 Gb/s, latency 145 us and 99th percentile 166 us, retransmissions per circuit 7 (90th percentile 11, max 29), 0 met no circuit
 $ c_through_2010 128 500 3 10 >voq && tail -n 1 voq
-10 ms to 900 Mb/s, 250 ms back to 90 Mb/s, 1656 packets dropped
+10 ms to 900 Mb/s, 130 ms back to 90 Mb/s, 580 packets dropped
 $ dctcp_2010
 flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)
 dctcp-2010:
@@ -356,6 +356,17 @@ $ infiniflow_2026 victim lanes=2
 8 3 10004 5000000 1693255
 0 3 10001 5000000 1694682
 1 2 10000 45000000 4230151
+$ infiniflow_2026 victim fc=infiniflow lanes=2
+6 3 10002 5000000 1728176
+7 3 10003 5000000 1728263
+8 3 10004 5000000 1728349
+0 3 10001 5000000 1729785
+1 2 10000 45000000 4319794
+$ infiniflow_2026 share us=200 qmin=1 qmax=3
+flow 1: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 2: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 3: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 4: 70.0 Gb/s, 0.343 of the buffer in flight or queued, may have 1.000
 $ awk 'BEGIN { print 300; for (i = 0; i < 300; i++) printf "%d %d %d %d %d %.9f\n", 37 * i % 1024, (91 * i + 5) % 1024, 2 + i % 6, 10000 + i, 1000 + i * i * 7919 % 400000, i / 1e7 }' >flows.txt
 $ for fc in cbfc pfc infiniflow; do infiniflow_2026 fabric flows=flows.txt fc=$fc lanes=8 kb=6400 >$fc; infiniflow_2026 table $fc fc=$fc; done
 size flows mean p99
@@ -375,6 +386,43 @@ to 100 kB: 65 1.37 3.9
 to 1 MB: 227 1.63 3.0
 $ infiniflow_2026 prototype us=20 >prototype && tail -n 1 prototype
 20000,44,11,10,56
+$ linkguardian_2023 speed packets=100000
+loss of | copies |                | speed (Gb/s) | reordered (KB) | copies (KB) | lost | recovered | timeouts
+   none |      1 | LinkGuardian   |        98.78 |           0.0 |        19.7 |      0 |         0 |        0
+  69930 |      1 | LinkGuardian   |        98.76 |          59.2 |        21.3 |      1 |         1 |        0
+  10917 |      1 | LinkGuardian   |        99.03 |          59.2 |        22.8 |      5 |         5 |        0
+   1003 |      2 | LinkGuardian   |        92.42 |          60.7 |        22.8 |     82 |        82 |        0
+    862 |      2 | LinkGuardian   |        87.63 |          60.7 |        22.8 |     99 |        99 |        0
+   none |      1 | LinkGuardianNB |        98.78 |           0.0 |        19.7 |      0 |         0 |        0
+  69930 |      1 | LinkGuardianNB |        98.78 |           0.0 |        21.3 |      1 |         1 |        0
+  10917 |      1 | LinkGuardianNB |        98.78 |           0.0 |        22.8 |      7 |         7 |        0
+   1003 |      2 | LinkGuardianNB |        98.78 |           0.0 |        22.8 |     89 |        89 |        0
+    862 |      2 | LinkGuardianNB |        98.77 |           0.0 |        22.8 |    113 |       113 |        0
+$ for t in dctcp roce; do linkguardian_2023 flows transport=$t flows=10000; done
+FCT in us of 10000 dctcp flows of 24387 bytes
+                           |     50% |     99% |   99.9% |  99.99% | 99.999% | over 1 ms
+no loss                    |    61.5 |    61.5 |    61.5 |    61.5 |    61.5 |         0
+loss                       |    61.5 |    61.8 |  1122.4 |  1122.4 |  1122.4 |        19
+retransmission             |    61.5 |    61.5 |  1122.4 |  1122.4 |  1122.4 |        19
+... and order              |    61.5 |    63.7 |    65.2 |  1124.9 |  1125.1 |         8
+... and tail loss: NB      |    61.5 |    61.5 |    63.9 |    64.3 |    64.3 |         0
+all: LinkGuardian          |    61.5 |    63.5 |    65.2 |    65.2 |    65.2 |         0
+FCT in us of 10000 roce flows of 24387 bytes
+                           |     50% |     99% |   99.9% |  99.99% | 99.999% | over 1 ms
+no loss                    |    18.3 |    18.3 |    18.3 |    18.3 |    18.3 |         0
+loss                       |    18.3 |    34.7 |    51.0 |  1034.5 |  1034.5 |        10
+retransmission             |    18.3 |    34.7 |    36.6 |  1034.5 |  1034.5 |         7
+... and order              |    18.3 |    21.1 |    23.3 |  1037.1 |  1037.2 |         8
+... and tail loss: NB      |    18.3 |    34.7 |    34.7 |    37.3 |    51.0 |         0
+all: LinkGuardian          |    18.3 |    21.3 |    23.0 |    23.5 |    23.5 |         0
+$ linkguardian_2023 goodput ms=100
+goodput in Gb/s
+loss of | no protection | LinkGuardian | LinkGuardianNB
+   none |          9.49 |         9.47 |           9.47
+ 100000 |          9.49 |         9.47 |           9.47
+  10000 |          9.33 |         9.47 |           9.47
+   1000 |          3.75 |         9.46 |           9.46
+    100 |          0.97 |         9.21 |           9.21
 $ for lb in ecmp flowbender; do flowbender_2014 flows=16 mb=10 lb=$lb runs=3; done
 16 flows: mean FCT 23 ms (21 to 25), longest 34 ms (33 to 34)
 16 flows: mean FCT 23 ms (23 to 24), longest 28 ms (27 to 30)
@@ -432,18 +480,22 @@ $ rotornet_2017 cycles=6
 pairs 0-10 0-11 1-5 2-13 4-14 5-12 5-14 6-9 6-14 8-7 11-1 12-15 13-4 13-8 14-7 15-8
 one hop 5.50%
 RotorLB 33.59%
+$ negotiator_2024 ms=1
+FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodput 65.0%, 63.3% of grants accepted, 48025 flows
+$ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
+FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
-184 pauses, 824 packets dropped, 2 timeouts of TCP
-99th percentile in the buffer of a leaf: 1597 kB of RDMA, 314 kB of TCP
+179 pauses, 716 packets dropped, 3 timeouts of TCP
+99th percentile in the buffer of a leaf: 1597 kB of RDMA, 316 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.63   26.29
+RDMA, bursts               288   11.50   11.66   26.97
 TCP, up to 100 kB           76    0.76    1.03    5.72
-TCP, from 1 MB              34    1.48    1.88    6.99
+TCP, from 1 MB              34    1.48    1.87    6.67
 $ for sharing in reverie-ns3 sonic; do reverie_2024 flows=flows.txt sharing=$sharing; done
-183 pauses, 743 packets dropped, 2 timeouts of TCP
-99th percentile in the buffer of a leaf: 1598 kB of RDMA, 316 kB of TCP
+183 pauses, 712 packets dropped, 1 timeouts of TCP
+99th percentile in the buffer of a leaf: 1598 kB of RDMA, 322 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.60   26.01
+RDMA, bursts               288   11.50   11.63   26.71
 TCP, up to 100 kB           76    0.76    1.03    5.72
 TCP, from 1 MB              34    1.48    1.89    6.55
 233 pauses, 71 packets dropped, 0 timeouts of TCP

@@ -16,7 +16,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - A switch cuts through only from links that are as fast as its fastest port. From a slower link it stores and forwards.
 - Switch latency is the same for all packets of a switch.
 - A marking threshold has no effect on packets that are not ECN-capable. RED drops them.
-- Packets that a ConWeave switch holds for reordering take no room in its shared buffer.
+- Packets that ConWeave or LinkGuardian holds back to keep the order take no room in the shared buffer of the switch, nor do LinkGuardian's copies.
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
 - InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
@@ -50,6 +50,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - pHost, Fastpass and dcPIM: a lost RTS, request, allocation or ACK is not sent again, as in the simulators of their authors. The arbiter of Fastpass takes no time to compute and picks no paths.
 - PIAS: each class has the whole buffer of a port, where the classes would share it.
 - RotorLB: hosts have the clock of the rotor switches and know their schedule, and nothing is sent again.
+- NegotiaToR: a host stands for a ToR with all its servers, so the way from a server to its ToR is not modeled. All ToRs have one clock, failed links are not noticed, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 
 ## Scale

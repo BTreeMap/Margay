@@ -15,6 +15,7 @@ pub mod homa;
 mod host;
 mod leaf_spine;
 pub mod ndp;
+pub mod negotiator;
 mod network;
 mod ocs;
 pub mod open_loop;
@@ -53,6 +54,7 @@ pub use homa::Homa;
 pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
+pub use negotiator::Negotiator;
 pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
@@ -168,8 +170,8 @@ trait Wire {
     /// `Port::due` of `port` is `at` now, for a node that does not ask each port before it goes on
     #[inline(always)]
     fn due(&mut self, _at: Time, _port: u32) {}
-    /// asks now for `Credits::due` of `port` at another time
-    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate);
+    /// asks for `Credits::due` of `port` after `delay`
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate);
     /// for the records of the run
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
@@ -205,8 +207,8 @@ impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>
         self.outbox().send(times, edge, frame, headers);
     }
 
-    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {
-        self.timer_at(times, T::credits(port, update));
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.timer(delay, T::credits(port, update));
     }
 
     #[inline]

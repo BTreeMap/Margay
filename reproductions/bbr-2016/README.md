@@ -36,8 +36,8 @@ The bottleneck has 100 Mb/s and an RTT of 100 ms and drops packets at random, as
 | 5% | 91.7 | 84.0 to 84.3 | 0.5 to 0.6 |
 | 10% | 86.9 | 73.4 to 74.0 | 0.3 to 0.4 |
 | 15% | 82.1 | 7.0 to 64.8 | 0.2 to 0.3 |
-| 20% | 77.2 | 1.2 to 17.9 | 0.2 |
-| 30% | 67.6 | 0.3 to 0.6 | 0.1 |
+| 20% | 77.2 | 1.3 to 17.9 | 0.2 |
+| 30% | 67.6 | 0.4 to 0.6 | 0.1 |
 
 As in the paper, CUBIC loses 90% of its goodput at 0.1% loss. The paper's BBR stays at the upper bound up to 5% loss and close to it up to 15%. margay's BBR is 8% below the bound at 5% loss and 15% at 10%, which follows from its gains. Probing at 1.25 fills the link, so the estimate is the link rate times 1 - p. The 6 phases with a gain of 1 pace at 99% of that and lose p again. Together with ProbeRTT this gives 90.9, 83.7 and 75.2 Mb/s at 1%, 5% and 10% loss, within 3% of margay. Above a loss rate of 19%, 1 - 1/(1.25 × 0.99), even the probing phase delivers less than the estimate, and the estimate collapses.
 
@@ -51,8 +51,8 @@ The table shows the last 20 of 60 s for flows that start 1 s apart on a link wit
 | --- | --- | --- |
 | 1 | 0.02 | 1 |
 | 2 | 1.01 | 1.000 |
-| 5 | 1.20 | 1.000 |
-| 10 | 1.44 | 0.999 |
+| 5 | 1.21 | 0.998 |
+| 10 | 1.45 | 1.000 |
 
 As in the paper's Figure 6, the flows synchronize their ProbeRTT and converge to equal shares after a few cycles. The queue comes from the max filter: each flow takes the best of 10 rounds, the estimates add up to more than the link rate, and cwnd limits the flows at 2 BDPs.
 
@@ -62,7 +62,7 @@ The table shows the share of a 10 Mb/s link with an RTT of 40 ms that a BBR flow
 
 | Buffer, BDPs | margay | ns-3.49 | ns-3.49, fixed | Model |
 | --- | --- | --- | --- | --- |
-| 2 | 0.45 to 0.47 | 0.62 | 0.51 | 0.78 |
+| 2 | 0.44 to 0.48 | 0.62 | 0.51 | 0.78 |
 | 8 | 0.42 to 0.47 | 0.26 | 0.39 | 0.55 |
 | 64 | 0.03 to 0.05 | 0.08 | 0.15 | 0.37 |
 

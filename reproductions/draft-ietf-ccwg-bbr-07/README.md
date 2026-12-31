@@ -29,7 +29,7 @@ A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multip
 | --- | --- | --- | --- | --- |
 | 0.25 | 0.620 | 0.598 to 0.599 | 0.978 | 0.997 to 1.000 |
 | 0.5 | 0.625 | 0.585 to 0.588 | 0.971 | 0.998 |
-| 1 | 0.618 | 0.579 to 0.589 | 0.974 | 0.988 to 0.997 |
+| 1 | 0.618 | 0.577 to 0.586 | 0.974 | 0.988 to 0.997 |
 | 2 | 0.945 | 0.927 to 0.950 | 0.975 | 0.993 to 0.999 |
 | 4 | 0.923 | 0.940 to 0.951 | 0.963 | 0.993 to 0.999 |
 | 8 | 0.882 | 0.986 to 1.000 | 0.981 | 0.993 to 0.999 |
@@ -37,7 +37,7 @@ A probe lasts until the bandwidth has not grown for 3 RTTs, each of which multip
 
 With buffers up to 1 BDP BBR gets 86 to 88 Mb/s and CUBIC 7 to 9. At 2 BDPs BBR gets 1.6x to 1.8x the goodput of CUBIC, and at 16 BDPs CUBIC gets 1.7x that of BBR. When 2 BBR flows start together they have an index of 0.995 to 1.000, and 0.984 to 0.999 in the paper.
 
-At 2 BDPs the result depends on CUBIC's timer. The queue takes the RTT above 200 ms, and Linux's RTO is always at least 200 ms longer than the smoothed RTT. With the RTO of RFC 6298 and a minimum of 200 ms the timer expires in fast recovery, before the ACK of a retransmission can arrive. The index is then 0.987 to 1.000.
+At 2 BDPs the result depends on CUBIC's timer. The queue takes the RTT above 200 ms, and Linux's RTO is always at least 200 ms longer than the smoothed RTT. With the RTO of RFC 6298 and a minimum of 200 ms the timer expires in fast recovery, before the ACK of a retransmission can arrive. The index is then 0.983 to 1.000.
 
 A late flow converges faster in margay. With 16 BDPs the paper reports more than 4 minutes. In margay the second flow reaches 80% of the first one's goodput after 32 to 50 s, in means over 5 s. The queue of 2 flows never exceeds 1.8 BDPs, so all buffers from 2 BDPs on give the same run. The paper measured a kernel from 2023, and the draft has changed since.
 
@@ -51,7 +51,7 @@ Goodput in Mb/s of 1 flow for 60 s at 100 Mb/s and 100 ms, with random loss on t
 | 0.1% | 94.4 to 94.5 | 88.0 to 88.2 | 5.2 to 6.9 |
 | 1% | 92.0 to 92.5 | 83.7 to 84.5 | 1.3 to 1.7 |
 | 2% | 89.8 to 90.1 | 6.9 to 35.0 | 1.0 |
-| 5% | 84.0 to 84.3 | 2.1 to 3.8 | 0.5 to 0.6 |
+| 5% | 84.0 to 84.3 | 2.1 to 3.9 | 0.5 to 0.6 |
 
 The draft wants version 3 to tolerate 1% loss and treats 2% as the sign that a probe went too high. This is where its goodput collapses.
 

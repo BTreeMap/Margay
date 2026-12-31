@@ -374,7 +374,7 @@ impl<C: CongestionControl> Sender<C> {
         if acked || burst < most {
             self.schedule_probe(config, nic.now());
         }
-        self.arm(nic);
+        self.arm(config, nic);
     }
 
     /// in the probe mode of pFabric
@@ -486,7 +486,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// keeps a timer pending for the first of what is due while anything is unacknowledged
-    fn arm(&mut self, nic: &mut impl Nic<Tcp<C>>) {
+    fn arm(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         if self.snd_una == self.snd_max {
             self.rto_at = None;
         } else if self.rto_at.is_none() {
@@ -496,7 +496,8 @@ impl<C: CongestionControl> Sender<C> {
             return;
         };
         if let Some(rack) = &self.rack {
-            let due = [rack.board.due(), rack.probe_at].into_iter().flatten();
+            let late = rack.board.due().map(|due| due + config.timer_margin);
+            let due = [late, rack.probe_at].into_iter().flatten();
             deadline = due.fold(deadline, Time::min);
         }
         if self.timer.is_none_or(|timer| timer > deadline) {
@@ -507,7 +508,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     /// RFC 8985, 7.2: after two RTTs without an ACK a probe will find a loss at the tail
-    /// that the RTO would have to
+    /// that the RTO would have to. it goes in place of the RTO if that expires first
     fn schedule_probe(&mut self, config: &Config, now: Time) {
         let srtt = self.slowest(|srtt, _| srtt);
         let quiet = matches!(self.path.state, State::Open | State::Cwr | State::Prr(_));
@@ -524,9 +525,13 @@ impl<C: CongestionControl> Sender<C> {
             && !rack.board.has_gap()
         {
             let alone = in_flight <= u64::from(config.mss);
-            let ack_delay = config.delayed_ack.filter(|_| alone);
-            let at = now + srtt * 2 + ack_delay.unwrap_or(Duration::ZERO);
-            rack.probe_at = Some(at).filter(|at| self.rto_at.is_none_or(|rto_at| *at < rto_at));
+            let margin = match (config.rto_rule, config.delayed_ack) {
+                (RtoRule::Linux, _) if alone => config.min_rto,
+                (RtoRule::Rfc6298, Some(delay)) if alone => delay.max(config.timer_margin),
+                _ => config.timer_margin,
+            };
+            let rto_at = self.rto_at.unwrap_or(now + self.rto);
+            rack.probe_at = Some(rto_at.min(now + srtt * 2 + margin));
         }
     }
 
@@ -1005,7 +1010,13 @@ impl<C: CongestionControl> Sender<C> {
         if due(self.timer) {
             self.timer = None;
         }
-        if due(self.rto_at) {
+        let expired = due(self.rto_at);
+        let (late, probe) = self.rack.as_ref().map_or((false, false), |rack| {
+            let late = |margin| due(rack.board.due().map(|at| at + margin));
+            let late = late(config.timer_margin) || expired && late(Duration::ZERO);
+            (late, due(rack.probe_at))
+        });
+        if expired && !late && !probe {
             self.timeouts += 1;
             self.entropy.timeout(config, now);
             if config.recovery == Recovery::Rack
@@ -1061,10 +1072,14 @@ impl<C: CongestionControl> Sender<C> {
                 };
                 nic.send(0, packet);
             }
-        } else if let Some(rack) = &self.rack {
-            let (reorder, probe) = (due(rack.board.due()), due(rack.probe_at));
+        } else {
+            // one of them ran in place of the RTO
+            self.rto_at = self.rto_at.filter(|_| !expired);
+            if let Some(rack) = &mut self.rack {
+                rack.probe_at = rack.probe_at.filter(|_| !probe);
+            }
             let mut lost = false;
-            if reorder {
+            if late {
                 self.in_each_tdn(|sender| {
                     if sender.find_lost(config, nic) > 0 {
                         sender.prr(mss, mss);

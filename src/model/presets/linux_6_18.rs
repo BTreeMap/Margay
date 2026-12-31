@@ -29,6 +29,7 @@ pub const TCP: Config = Config {
     initial_window: 10,
     delayed_ack: Some(Duration::from_ms(40)),
     rto_rule: RtoRule::Linux,
+    timer_margin: Duration::from_ms(2),
     protective_reroute: true,
     ..Config::new(Duration::from_ms(200))
 };

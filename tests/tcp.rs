@@ -1661,6 +1661,36 @@ fn a_probe_finds_a_loss_at_the_tail() {
     assert!(rack < Duration::from_us(500), "{rack:?}");
 }
 
+/// the last of 20 segments is lost, or the one before it. RFC 8985 shows the first two RTTs after
+/// the last ACK, and the other a quarter of an RTT after it is late. Linux waits 2 ms more, or as
+/// long as SACK by count: until the RTO is over. but that does not expire
+#[test]
+fn a_timer_of_linux_is_late_and_no_later_than_the_rto() {
+    let margin = Duration::from_ms(2);
+    let run = |recovery, nth, min_rto, timer_margin| {
+        let config = Config {
+            initial_window: 20,
+            recovery,
+            timer_margin,
+            ..Config::new(min_rto)
+        };
+        let fast = link(BYTE, Duration::from_us(25));
+        let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
+        let from = tcp.network.link_from((tcp.senders[0], 0)).unwrap();
+        from.loss = LossModel::Every(NonZeroU64::new(nth).unwrap());
+        tcp.flow(0, Duration::ZERO, 20 * 1_460);
+        ended(tcp)
+    };
+    for nth in [20, 19] {
+        let (_, _, soon) = run(Recovery::Rack, nth, MIN_RTO, Duration::ZERO);
+        let late = run(Recovery::Rack, nth, MIN_RTO, margin);
+        assert_eq!(late, (1, 0, soon + margin));
+        let low = Duration::from_ms(1);
+        let (_, _, expired) = run(Recovery::Sack, nth, low, Duration::ZERO);
+        assert_eq!(run(Recovery::Rack, nth, low, margin), (1, 0, expired));
+    }
+}
+
 /// the link of a sender is cut 18 us into its window of 20, for 10 us. what it finds lost then
 /// is the last 5 segments. the probe is the last of them again. it has 100 bytes, so that its
 /// RTT is below all others, and its ACK shows the loss of the rest all the same

@@ -27,6 +27,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap or are less than 2% apart |
 | | the paper | 99th percentile FCT of short flows under HPCC 6x to 9x that under BFC with incast, and 5x to 30x in the paper |
 | [InfiniFlow](infiniflow-2026/README.md), SIGCOMM 2026, with credit-based flow control and PFC | the authors' ns-3, 1,024 hosts | mean FCT slowdown within 2% for each |
+| | the paper, 1,024 hosts | mean FCT slowdown within 3% in the 6 cases of Table 1 |
 | | the authors' FPGA | credits and limits within 3 packets, of 64 in the buffer |
 | [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 2% in incasts |
 
@@ -51,14 +52,15 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
-| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 10 of 14 cases, 2% and 4% below it in 2, and 5% and 9% above it under DRILL |
+| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 9 of 14 cases, up to 4% below it in 3, and 5% and 9% above it in the 2 with DRILL |
 | [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave and ECMP, and 2.6% for LetFlow |
-| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 3 of 4 cases, 2% above it in 1 |
+| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 3 of 4 cases, and 2% above it in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
+| [LinkGuardian](linkguardian-2023/README.md), SIGCOMM 2023 | testbed of 2 Tofino switches | speed of a link that corrupts packets within 2% at 100 Gb/s, goodput of CUBIC over it within 0.1% |
 | [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.5, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
 | | the paper, 256 hosts | ABM lowers it by 90% and 92% at 40% and 80% load, and by 90% and 94% in the paper |
-| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 44% to 56% fewer PFC pauses than SONiC, and 43% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
+| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 1.00, with one error of the ns-3 corrected. At the paper's rate of queries Reverie has 57% fewer PFC pauses than SONiC under bursts of RDMA, and 60% in the paper. Up to 60% load bursts of TCP finish 33% sooner, and 33.7% in the paper |
 
 ## Optical circuits
 
@@ -67,8 +69,9 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 2%, mean within 3% at 1%, 5% and 10% load |
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
-| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 28% more throughput than CUBIC, and 24% on the testbed |
-| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.84x the circuit utilization of CUBIC, and 1.91x on the testbed |
+| [NegotiaToR](negotiator-2024/README.md), SIGCOMM 2024 | the paper, 128 ToRs | 99th percentile FCT of short flows within 6% at 10% to 75% load, and 9% to 11% lower at 100%. Goodput within 1.2 points |
+| [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
+| [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
 ## TCP
