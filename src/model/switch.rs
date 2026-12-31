@@ -27,7 +27,7 @@ pub(super) use hardware::Specification;
 #[derive(Clone)]
 pub struct Switch<H, S: Program<H> = ()> {
     data_plane: DataPlane<H, S>,
-    timers: Timers<S::Timer>,
+    timers: TimersOf<H, S>,
     /// one for each part (`uplinks`)
     parts: [Part; 2],
 }
@@ -42,17 +42,24 @@ struct Part {
     cuts: Cuts,
 }
 
+#[derive(Clone)]
+enum Timer<T> {
+    Program(T),
+    /// the link of this port is up again, unless another outage has come since
+    LinkUp(u32),
+}
+
 // of a node in a network whose hosts have the inputs `I` and the records `R` and `A`
 type FrameOf<H, S> = Frame<<S as Program<H>>::Shim>;
 type InboxOf<'a, H, S, I> = Inbox<'a, FrameOf<H, S>, Input<I, <S as Program<H>>::Input>>;
 type OutboxOf<H, S, R, A> =
     Outbox<FrameOf<H, S>, HeadersOf<H, S>, Record<R, A, <S as Program<H>>::Record>>;
-type TimersOf<H, S> = Timers<<S as Program<H>>::Timer>;
+type TimersOf<H, S> = Timers<Timer<<S as Program<H>>::Timer>>;
 type EffectsOf<'a, H, S, R, A> = Effects<
     'a,
     FrameOf<H, S>,
     HeadersOf<H, S>,
-    <S as Program<H>>::Timer,
+    Timer<<S as Program<H>>::Timer>,
     Record<R, A, <S as Program<H>>::Record>,
 >;
 
@@ -78,6 +85,7 @@ impl<H, S: Program<H>> Switch<H, S> {
     /// ports share nothing that the program changes
     pub(super) const IS_DIVISIBLE: bool = S::EVENTS.leaves_ports_apart()
         && !S::EVENTS.has_ingress()
+        && !S::EVENTS.has_link_changed()
         && !is_possible::<S::Message>()
         && !is_possible::<S::Timer>()
         && !is_possible::<S::Input>();
@@ -148,7 +156,8 @@ impl<H, S: Program<H>> Switch<H, S> {
             return self.run_in_order(inbox, out);
         }
         let has_work = S::EVENTS.has_ingress()
-            || is_possible::<S::Timer>() && self.timers.next() <= inbox.until()
+            || (is_possible::<S::Timer>() || S::EVENTS.has_link_changed())
+                && self.timers.next() <= inbox.until()
             || (is_possible::<S::Message>() || hardware.hears_of_circuits())
                 && hardware.has_news(inbox);
         let latency = hardware.credit_latency();

@@ -108,7 +108,14 @@ network.link_down(at, (host, 0), until, WhileDown::Hold)?;
 network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
 ```
 
-A cut loses the packet that is on the cable, what waits at both ends, and what they are given to send before the repair. Routes do not change after a failure. Ultra Ethernet and MRC stop using a path on their own.
+A cut loses the packet that is on the cable, what waits at both ends, and what they are given to send before the repair. Ultra Ethernet and MRC stop using a path on their own. The switches keep their routes until you give them others. Here they all learn of the cable after 50 ms:
+
+```rust
+let without = LinkState::default().cable_down((tor, 0));
+for routes in network.routes(&without)? {
+    network.reroute(at + Duration::from_ms(50), routes.switch(), routes)?;
+}
+```
 
 ## Your own protocol
 

@@ -68,7 +68,7 @@ Each layer sees the one below it through one interface, so every application run
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a queue of its own or a class at the far end of a port, change its routes, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
@@ -99,6 +99,8 @@ Switch latency is added to the delay of the incoming edge. It costs nothing and 
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
+Every switch has a table of next hops to each switch with hosts. It starts with the shortest paths, and `Multipath` says how a packet picks among them. `Network::routes` computes the tables for a network that has lost a cable or a switch, or has other circuits. `Network::reroute` puts one into effect at a time, so a study decides when each switch learns of a change. Until all have, packets can loop or be lost, as in a real network. A program can hold several tables and change from one to the other at any event. A port that is listed twice among the next hops gets 2 shares of the flows, as in WCMP.
+
 A switch program handles events, as in [event-driven packet processing](https://doi.org/10.1145/3365609.3365848) (Ibanez et al., 2019). What P4 has a word for has that name here too.
 
 | Event | When | What it can do |
@@ -108,7 +110,7 @@ A switch program handles events, as in [event-driven packet processing](https://
 | `dequeued`, `port_idle` | a packet has left its queue, a port has sent everything | the same as at ingress |
 | `link_changed` | a link has gone down or come up | the same as at ingress |
 
-A program names these in `EVENTS`, and a switch does not call the others. Messages, timers and inputs are events too, and every program can handle them.
+A program names these in `EVENTS`, and a switch does not call the others. Messages, timers and inputs are events too, and every program can handle them. All switches run the same program with a state each, unless `Network::switch_program` gives one of them its own.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 

@@ -12,7 +12,8 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Switches
 
-- Routes are shortest paths and do not change after a failure. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns, or with `protective_reroute` until an RTO moves it to a path that works.
+- No routing protocol runs. After a failure the routes stay as they are until the study changes them, with `Network::reroute` or in a program. Ultra Ethernet and MRC move away from a failed path at the host. A TCP flow that ECMP maps to a failed link stalls until the link returns or the routes change, or with `protective_reroute` until an RTO moves it to a path that works.
+- New routes do not change what hosts know: the number of paths to another host. A message to a switch without hosts keeps to the first routes, unless `Routes::set_next_hops` names others.
 - A switch cuts through only from links that are as fast as its fastest port. From a slower link it stores and forwards.
 - Switch latency is the same for all packets of a switch.
 - A marking threshold has no effect on packets that are not ECN-capable. RED drops them.
@@ -58,4 +59,4 @@ This page lists what margay leaves out, within each section by how much we expec
 - A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
 - Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
-- If switches share a buffer, use PFC or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.
+- If switches share a buffer, use PFC, get new routes or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

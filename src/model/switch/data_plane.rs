@@ -2,12 +2,12 @@
 
 use super::asic::{AsicContext, Execution};
 use super::hardware::Hardware;
-use super::{FrameOf, NOWHERE, undeliverable};
+use super::{FrameOf, NOWHERE, Timer, undeliverable};
 use crate::kernel::{Delivery, Time};
 use crate::model::cbfc::{CreditCounts, CreditUpdate};
 use crate::model::directory::Source;
 use crate::model::packet::{Control, Descriptor, Frame, Headers};
-use crate::model::port::Outage;
+use crate::model::port::{HeldBy, Outage};
 use crate::model::program::{Asic, Program};
 
 #[derive(Clone)]
@@ -81,7 +81,8 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         let (now, from) = (delivery.time, delivery.from.0);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
-                self.hardware.pause(now, from, (class, paused), out);
+                let port = (from, HeldBy::FarEnd);
+                self.hardware.pause(now, port, (class, paused), out);
                 self.report_dequeued(now, out);
             }
             Frame::Control(Control::LossOfSignal { until, packets }) => {
@@ -124,9 +125,18 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         self.report_dequeued(now, out);
     }
 
-    pub fn timer(&mut self, now: Time, timer: S::Timer, out: &mut impl Execution<H, S>) {
-        let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
-        self.program.timer(timer, asic);
+    pub fn timer(&mut self, now: Time, timer: Timer<S::Timer>, out: &mut impl Execution<H, S>) {
+        match timer {
+            Timer::Program(timer) => {
+                let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+                self.program.timer(timer, asic);
+            }
+            Timer::LinkUp(port) if self.hardware.ports[port as usize].up_at() == now => {
+                let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+                self.program.link_changed(port, asic);
+            }
+            Timer::LinkUp(_) => {}
+        }
         self.report_dequeued(now, out);
     }
 
@@ -147,6 +157,10 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         let freed = self.hardware.link_down(now, port, outage, out);
         self.report_idle(now, port, freed || outage.drops(now), out);
         if S::EVENTS.has_link_changed() {
+            let up_at = self.hardware.ports[port as usize].up_at();
+            if now < up_at && up_at < Time::MAX {
+                out.timer(up_at - now, Timer::LinkUp(port));
+            }
             let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
             self.program.link_changed(port, asic);
         }

@@ -523,6 +523,17 @@ struct Transmitter {
     pauses: u64,
 }
 
+/// who keeps a class of a port from sending
+#[derive(Clone, Copy)]
+pub(super) enum HeldBy {
+    /// the far end, by PFC
+    FarEnd,
+    /// the program of the switch
+    Program,
+    /// its credits, which do not last for the next packet
+    Credits,
+}
+
 /// what every visit needs of a port is in one line of the cache: up to `Transmitter::profile`.
 /// `Shim`: of the switches' program
 #[repr(C, align(64))]
@@ -530,13 +541,15 @@ struct Transmitter {
 pub struct Port<Shim = ()> {
     /// bit `c`: class `c` has packets queued
     waiting: u32,
-    /// bit `c`: class `c` may not send, since the far end has paused it. always set for a
-    /// class with a shaper, of which `scheduler` knows more
+    /// bit `c`: class `c` may not send, since someone holds it. always set for a class with a
+    /// shaper, of which `scheduler` knows more
     held: u32,
     /// bytes queued in all classes
     queued: u64,
     tx: Transmitter,
     queues: Box<[ClassQueue<Shim>]>,
+    /// by `HeldBy`, as `held`
+    holders: [u32; 3],
     slow_path: Option<Box<SlowPath>>,
     /// of the port at the far end. none for an optical circuit switch, which sees to its fibers
     /// itself
@@ -707,6 +720,7 @@ impl<G: Copy> Port<G> {
                 pauses: 0,
             },
             queues: queues.iter().map(|_| ClassQueue::default()).collect(),
+            holders: [0; 3],
             slow_path,
             inbound: None,
         }
@@ -1065,10 +1079,11 @@ impl<G: Copy> Port<G> {
     }
 
     /// whether packets of `classes`, a bit each, that come with so many bytes make it a port that
-    /// sends all in one order: they are of one class with those that wait, which is not among
-    /// `paused`, and none is marked, cut or dropped. which class that is
+    /// sends all in one order: they are of one class with those that wait, which nothing but
+    /// credits holds, and none is marked, cut or dropped. which class that is
     #[inline(always)]
-    pub(super) fn sends_one_class(&self, classes: u64, bytes: u64, paused: u32) -> Option<u8> {
+    pub(super) fn sends_one_class(&self, classes: u64, bytes: u64) -> Option<u8> {
+        let paused = self.holders[HeldBy::FarEnd as usize] | self.holders[HeldBy::Program as usize];
         let profile = &*self.tx.profile;
         let here = classes | u64::from(self.waiting);
         let all = self.queued + bytes + u64::from(self.tx.on_wire);
@@ -1152,17 +1167,17 @@ impl<G: Copy> Port<G> {
         }
     }
 
-    /// the far end pauses `class`, or lets it go on. the packet on the wire goes on
+    /// the far end or the program pauses `class`, or lets it go on. the packet on the wire goes on
     pub(super) fn pause(
         &mut self,
         now: Time,
-        class: u8,
-        paused: bool,
+        by: HeldBy,
+        (class, paused): (u8, bool),
         out: &mut impl Wire<Shim = G>,
     ) {
-        self.hold(class, paused);
+        self.hold(by, class, paused);
         if paused {
-            self.tx.pauses += 1;
+            self.tx.pauses += u64::from(matches!(by, HeldBy::FarEnd));
             self.disarm();
         } else {
             self.resume(now, out);
@@ -1183,12 +1198,23 @@ impl<G: Copy> Port<G> {
 
     /// keeps `class` from sending, or no longer. `resume` follows
     #[inline(always)]
-    pub(super) fn hold(&mut self, class: u8, held: bool) {
-        let paused = match self.scheduler() {
-            Some(scheduler) if scheduler.shapes(class) => &mut scheduler.paused,
-            _ => &mut self.held,
-        };
-        *paused = *paused & !(1 << class) | u32::from(held) << class;
+    pub(super) fn hold(&mut self, by: HeldBy, class: u8, held: bool) {
+        let holder = &mut self.holders[by as usize];
+        if *holder >> class & 1 != u32::from(held) {
+            *holder ^= 1 << class;
+            let held = self.holders();
+            let scheduler = self.scheduler();
+            let shaped = scheduler.map_or(0, |scheduler| {
+                scheduler.paused = held;
+                scheduler.shaped()
+            });
+            self.held = held | shaped;
+        }
+    }
+
+    /// bit `c`: someone holds class `c`
+    fn holders(&self) -> u32 {
+        self.holders.iter().fold(0, |all, classes| all | classes)
     }
 
     /// an idle port sends its next packet, if one may leave. whether it was idle
@@ -1348,7 +1374,12 @@ impl<G: Copy> Port<G> {
     }
 
     pub fn is_up(&self, now: Time) -> bool {
-        self.down().is_none_or(|down| now >= down.until())
+        now >= self.up_at()
+    }
+
+    /// when its link is up again, or was. `Time::MAX`: it stays down for now
+    pub(super) fn up_at(&self) -> Time {
+        self.down().map_or(Time::ZERO, Down::until)
     }
 
     pub fn speed(&self) -> Speed {
@@ -1455,17 +1486,9 @@ impl<G: Copy> Port<G> {
         now >= self.tx.free_at && !self.tx.armed
     }
 
-    /// the far end has paused `class`, or has no credits for it
+    /// the far end or the program of the switch has paused `class`, or it has no credits
     pub fn is_paused(&self, class: u8) -> bool {
-        let scheduler = self
-            .slow_path
-            .as_ref()
-            .and_then(|slow_path| slow_path.scheduler.as_ref());
-        let paused = match scheduler {
-            Some(scheduler) if scheduler.shapes(class) => scheduler.paused,
-            _ => self.held,
-        };
-        paused >> class & 1 != 0
+        self.holders() >> class & 1 != 0
     }
 
     pub fn counters(&self) -> PortCounters {

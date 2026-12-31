@@ -8,7 +8,7 @@
 
 use super::Wire;
 use super::packet::{Control, Fields, Frame};
-use super::port::{Admission, Port};
+use super::port::{Admission, HeldBy, Port};
 use super::port_set::PortSet;
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Slot, Time};
@@ -165,8 +165,6 @@ struct LinkCredits {
     spaced: Time,
     /// bit `c`: the far end has not heard of all credits of class `c` that are free
     news: u32,
-    /// bit `c`: the far end has paused class `c`, whatever its credits
-    paused: u32,
     /// `CreditLimit::PerClass`: all bits. else none, and `Vc::left` of class 0 is for all
     pools: u8,
     /// the class after those the last CF_Update told of, which has the next turn
@@ -313,11 +311,6 @@ impl LinkCredits {
         }
     }
 
-    #[inline(always)]
-    fn is_paused(&self, class: u8) -> bool {
-        self.paused >> class & 1 != 0
-    }
-
     /// does all that is due before `end`. the port sends no packet meanwhile. returns when it goes
     /// on
     #[inline(always)]
@@ -453,7 +446,6 @@ impl Credits {
             cc_update: Time::MAX,
             spaced: Time::ZERO,
             news: 0,
-            paused: 0,
             pools,
             turn: 0,
             placed: false,
@@ -569,31 +561,11 @@ impl Credits {
         for class in ones(classes.into()).map(|class| class as u8) {
             if let Some(bytes) = port.next_bytes(class) {
                 let credits = self.cost(class, bytes);
-                let link = &self.links[at as usize];
-                port.hold(
-                    class,
-                    link.is_paused(class) || !link.suffice(class, credits),
-                );
+                let suffice = self.links[at as usize].suffice(class, credits);
+                port.hold(HeldBy::Credits, class, !suffice);
             }
         }
         port.disarm();
-    }
-
-    /// the far end pauses `class` of port `at`, or lets it go on. whether `Port::pause` is to
-    /// follow: a class that may go on but has no credits still waits
-    pub(super) fn pause<G: Copy>(
-        &mut self,
-        at: u32,
-        (class, paused): (u8, bool),
-        port: &Port<G>,
-    ) -> bool {
-        let credits = match port.next_bytes(class) {
-            Some(bytes) => self.cost(class, bytes),
-            None => 0,
-        };
-        let link = &mut self.links[at as usize];
-        link.paused = link.paused & !(1 << class) | u32::from(paused) << class;
-        paused || link.suffice(class, credits)
     }
 
     /// `Port::admit` at port `to`, which has caught up
@@ -613,11 +585,8 @@ impl Credits {
                 credits <= self.cbfc.limit.credits(),
                 "a packet that takes more credits than a port has"
             );
-            let link = &self.links[to as usize];
-            port.hold(
-                class,
-                link.is_paused(class) || !link.suffice(class, credits),
-            );
+            let suffice = self.links[to as usize].suffice(class, credits);
+            port.hold(HeldBy::Credits, class, !suffice);
         }
         let admission = port.admit(now, class, (packet, headers), limit, out);
         self.sent(now, to, port);
@@ -814,12 +783,6 @@ impl Credits {
     #[inline(always)]
     pub(super) fn next_of(&self, at: u32) -> Time {
         self.links[at as usize].next
-    }
-
-    /// the classes that the far end of port `at` has paused, a bit each
-    #[inline(always)]
-    pub(super) fn paused(&self, at: u32) -> u32 {
-        self.links[at as usize].paused
     }
 }
 

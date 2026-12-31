@@ -19,7 +19,7 @@ pub(super) struct Scheduler {
     drr: Option<Drr>,
     /// by class
     buckets: Box<[Option<Bucket>]>,
-    /// bit `c`: the far end has paused class `c`, which has a bucket
+    /// bit `c`: someone holds class `c` (`HeldBy`)
     pub(super) paused: u32,
 }
 
@@ -71,10 +71,6 @@ impl Scheduler {
         let bits = (0..).zip(&self.buckets);
         bits.map(|(class, bucket)| u32::from(bucket.is_some()) << class)
             .sum()
-    }
-
-    pub(super) fn shapes(&self, class: u8) -> bool {
-        self.buckets[usize::from(class)].is_some()
     }
 
     /// the class that sends now, if one can. `waiting`: a bit for each that has packets. `held`: a

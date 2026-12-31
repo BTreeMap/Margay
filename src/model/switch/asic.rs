@@ -1,15 +1,16 @@
 //! the switch as its program sees it, and the ways in which its events are carried out
 
-use super::NOWHERE;
 use super::hardware::Hardware;
+use super::{NOWHERE, Timer};
 use crate::kernel::{Duration, Store, Time};
 use crate::model::directory::Destination;
 use crate::model::packet::{
     Address, CONTROL, Connections, Control, Descriptor, Fields, Headers, Packet, SwitchId,
 };
-use crate::model::port::{Admission, Port};
+use crate::model::port::{Admission, HeldBy, Port};
 use crate::model::program::{Asic, HeadersOf, Program};
 use crate::model::random::Random;
+use crate::model::routes::Routes;
 use crate::model::{Loss, Wire};
 
 /// how the events of a switch are carried out: all of them in order (`InOrder`), or those of each
@@ -18,7 +19,7 @@ pub(super) trait Execution<H, S: Program<H>>: Wire<Shim = S::Shim> {
     fn headers(&mut self) -> &mut Store<HeadersOf<H, S>>;
     /// `Wire::lost` with a lane for the record
     fn lost_at(&mut self, at: (Time, u32), loss: impl Fn() -> Loss);
-    fn timer(&mut self, delay: Duration, timer: S::Timer);
+    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>);
     fn record(&mut self, record: impl Fn() -> S::Record);
     /// brings `port` up to the event that is being handled: what comes before that is done
     #[inline(always)]
@@ -64,6 +65,12 @@ impl<'a, H, S: Program<H>, E: Execution<H, S>> AsicContext<'a, H, S, E> {
             hardware,
             out,
         }
+    }
+
+    fn hold_queue(&mut self, port: u32, class: u8, held: bool) {
+        self.out.prepare(self.hardware, port);
+        let by = (port, HeldBy::Program);
+        self.hardware.pause(self.now, by, (class, held), self.out);
     }
 
     fn own(&self) -> Address {
@@ -123,10 +130,23 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
     fn next_hops(&self, dst: Address) -> &[u32] {
         let hardware = &self.hardware;
         if dst.switch().0 != hardware.number {
-            return hardware.routes.next_hops(dst.switch().0);
+            return hardware.routes.next_hops(dst.switch());
         }
         let port = dst.port() as usize;
         hardware.local_ports.get(port..=port).unwrap_or(&[])
+    }
+
+    fn routes(&self) -> &Routes {
+        &self.hardware.routes
+    }
+
+    fn set_routes(&mut self, routes: Routes) {
+        assert!(
+            routes.switch() == self.switch()
+                && routes.switches() == self.hardware.routes.switches(),
+            "routes that are not those of this switch"
+        );
+        self.hardware.routes = routes;
     }
 
     #[inline(always)]
@@ -219,6 +239,14 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         (self.hardware).pause_by_program(self.now, (port, class), false, self.out);
     }
 
+    fn pause_queue(&mut self, port: u32, class: u8) {
+        self.hold_queue(port, class, true);
+    }
+
+    fn resume_queue(&mut self, port: u32, class: u8) {
+        self.hold_queue(port, class, false);
+    }
+
     fn free_buffer(&mut self) -> Option<u64> {
         self.out.join(self.hardware);
         Some(self.hardware.buffer.as_ref()?.free())
@@ -272,7 +300,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
     }
 
     fn timer(&mut self, delay: Duration, timer: S::Timer) {
-        self.out.timer(delay, timer);
+        self.out.timer(delay, Timer::Program(timer));
     }
 
     fn random(&mut self) -> &mut Random {

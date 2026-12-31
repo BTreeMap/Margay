@@ -11,9 +11,9 @@ use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, u
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
     Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
-    FatTree, Flow, Hop, HostId, LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler,
-    Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program, Queue,
-    QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp,
+    FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, MarkAt, Marking,
+    MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program,
+    Queue, QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp,
     Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
@@ -31,6 +31,8 @@ impl<H> Program<H> for Whole {
     type Record = Infallible;
     type Registers = ();
 
+    // to hear of a link that comes up would be one event more
+    const EVENTS: Events = Events::NONE.ingress().egress().dequeued().port_idle();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 }
@@ -50,7 +52,7 @@ impl<H> Idle<H> for Whole {}
 #[derive(Clone)]
 struct Anything<const INGRESS: bool, const EGRESS: bool> {
     /// of 1,000 packets, how many it does each thing to
-    odds: [u64; 13],
+    odds: [u64; 15],
     classes: u64,
     switches: u64,
     held: Vec<(u32, Descriptor<u32>)>,
@@ -66,12 +68,13 @@ enum Later {
     Act,
     Send,
     Resume(u32, u8),
+    ResumeQueue(u32, u8),
 }
 
 impl<const INGRESS: bool, const EGRESS: bool> Anything<INGRESS, EGRESS> {
     fn draw(dice: &mut Dice, classes: u64, switches: u64, circuits: u64) -> Self {
         let most = dice.one(&[2, 20, 70]);
-        let mut odds = [(); 13].map(|()| dice.some(50, |dice| dice.between(0, most)).unwrap_or(0));
+        let mut odds = [(); 15].map(|()| dice.some(50, |dice| dice.between(0, most)).unwrap_or(0));
         odds[12] *= circuits;
         // with the TTL below, each packet brings less than one more on its way
         for more in [2, 7, 8] {
@@ -200,6 +203,24 @@ impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<
                 asic.connect(0, [(0, Some(peer))].into());
                 asic.forward(packet);
             }
+            Some(13) => {
+                let other = ns as u32 % asic.ports();
+                asic.pause_queue(other, class);
+                asic.timer(Duration::from_ns(ns), Later::ResumeQueue(other, class));
+                asic.forward(packet);
+            }
+            Some(14) => {
+                let to = packet.dst().switch();
+                if to != asic.switch() {
+                    let mut routes = asic.routes().clone();
+                    let mut ports = hops;
+                    ports.dedup();
+                    ports.push(port);
+                    routes.set_next_hops(to, &ports);
+                    asic.set_routes(routes);
+                }
+                asic.forward(packet);
+            }
             _ => {
                 asic.record(|| [13, packet.shim.into(), packet.bytes().into()]);
                 asic.forward(packet);
@@ -223,10 +244,14 @@ impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<
                 let class = asic.random().below(self.classes) as u8;
                 let ports = asic.ports().into();
                 let port = asic.random().below(ports) as u32;
-                match asic.random().below(5) {
+                match asic.random().below(6) {
                     0 => {
                         asic.pause_upstream(port, class);
                         asic.timer(Duration::from_ns(ns), Later::Resume(port, class));
+                    }
+                    5 => {
+                        asic.pause_queue(port, class);
+                        asic.timer(Duration::from_ns(ns), Later::ResumeQueue(port, class));
                     }
                     1 => {
                         let to = SwitchId((ns % self.switches) as u32);
@@ -247,6 +272,7 @@ impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<
                 }
             }
             Later::Resume(port, class) => asic.resume_upstream(port, class),
+            Later::ResumeQueue(port, class) => asic.resume_queue(port, class),
             Later::Send => {
                 let place = asic.random().below(self.held.len() as u64) as usize;
                 let (port, packet) = self.held.swap_remove(place);
@@ -565,6 +591,9 @@ fn dctcp_down_and_up_again() {
     assert_eq!(step(false), step(true));
 }
 
+/// what `Dice::network` draws routes by
+const REROUTES: u32 = 9;
+
 /// draws a network
 struct Dice(Random);
 
@@ -876,6 +905,26 @@ impl Dice {
         for ocs in ocs.iter().cycle().take(self.between(0, 4) as usize) {
             let to = self.some(70, |dice| dice.between(1, count - 1) as u32);
             network.reconfigure(self.time(80), *ocs, 0, to).unwrap();
+        }
+        // some switches hear that a cable is down, each at a time of its own, if it is or not
+        let dice = &mut Dice(Random::new(seed, REROUTES, 0));
+        let changes = dice.some(40, |dice| dice.between(1, 3));
+        for _ in 0..changes.unwrap_or(0) {
+            let mut links = LinkState::default();
+            links = match dice.is(80) {
+                true => links.cable_down((dice.one(&switches), dice.between(0, 3) as u32)),
+                false => links.switch_down(dice.one(&switches)),
+            };
+            if let (Some(ocs), true) = (ocs, dice.is(50)) {
+                links = links.connected(ocs, 0, dice.between(1, count - 1) as u32);
+            }
+            // there may be no such port
+            for routes in network.routes(&links).into_iter().flatten() {
+                if dice.is(70) {
+                    let (time, switch) = (dice.time(80), routes.switch());
+                    network.reroute(time, switch, routes).unwrap();
+                }
+            }
         }
         network
     }

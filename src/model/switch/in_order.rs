@@ -4,7 +4,7 @@
 use super::asic::Execution;
 use super::due_ports::DuePorts;
 use super::hardware::Hardware;
-use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch};
+use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
 use crate::model::packet::Frame;
 use crate::model::port::Outage;
@@ -52,6 +52,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 };
                 match inbox.input() {
                     Some((_, Input::Program(input))) => data_plane.input(now, input, run),
+                    Some((_, Input::Reroute(routes))) => data_plane.hardware.routes = routes,
                     Some((_, Input::LinkDown { port, outage })) => {
                         let Some(at) = ports.get(port as usize) else {
                             continue;
@@ -135,7 +136,7 @@ impl<H, S: Program<H>, R, A> Execution<H, S> for InOrder<'_, H, S, R, A> {
         (self.effects.outbox()).record(now, lane, || Record::Loss(loss()));
     }
 
-    fn timer(&mut self, delay: Duration, timer: S::Timer) {
+    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>) {
         self.effects.timer(delay, timer);
     }
 

@@ -56,7 +56,7 @@ pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
 pub use negotiator::Negotiator;
-pub use network::{Network, NetworkError, NetworkInputs, NodeMap, PortId};
+pub use network::{LinkState, Network, NetworkError, NetworkInputs, NodeMap, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet, SwitchId, Trim};
@@ -70,7 +70,7 @@ pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
 pub use rotor_lb::RotorLb;
-pub use routes::Multipath;
+pub use routes::{Multipath, Routes};
 pub use scheduler::Shaper;
 pub use switch::Switch;
 pub use tcp::{Mptcp, Tcp};
@@ -93,6 +93,8 @@ pub enum Input<A, S = Infallible> {
     App(A),
     /// to a switch: for its program
     Program(S),
+    /// to a switch: these are its routes now
+    Reroute(Routes),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
     /// to an optical circuit switch: go on to the next matching now, and after every slot

@@ -9,7 +9,7 @@ use crate::kernel::{Delivery, Duration, Groups, Key, SortedGroup, Time};
 use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortCredits, after};
 use crate::model::packet::{Control, Descriptor, Frame};
-use crate::model::port::{Admission, Port};
+use crate::model::port::{Admission, HeldBy, Port};
 use crate::model::program::Program;
 use crate::model::{Record, Wire};
 
@@ -155,7 +155,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             false => 0,
         };
         let size = groups.size(port, one);
-        let class = at.sends_one_class(packets, size, credits.paused(port));
+        let class = at.sends_one_class(packets, size);
         let class =
             class.filter(|class| !S::EVENTS.has_egress() && !shared.is_paused_by_pfc(*class));
         let mut turn = Turn {
@@ -476,9 +476,10 @@ impl<H, S: Program<H>, R, A> CreditedRun<'_, H, S, R, A> {
                 }
             }
             (&Frame::Control(Control::Pause { class, paused }), _) => {
-                if self.credits.pause(port, (class, paused), self.at) {
-                    self.send(now, |at, wire| at.pause(now, class, paused, wire));
-                }
+                let pause = (class, paused);
+                self.send(now, |at, wire| {
+                    at.pause(now, HeldBy::FarEnd, pause, wire);
+                });
             }
             (_, Some(headers)) => self.wire.free(headers),
             (_, None) => {}

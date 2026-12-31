@@ -5,7 +5,7 @@ use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Headers, Packet};
-use super::port::{Admission, Outage, Port};
+use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, Record, RecordOf, Wire};
 use crate::kernel::{Delivery, Duration, Effects, InboxOf, OutboxOf, Time, Timers};
@@ -546,14 +546,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         let (_, mut host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
-                let LinkLayer { ports, credits, .. } = &mut *host.nic.link;
-                let at = &ports[port].port;
-                let queue = at.queue_of(class);
-                let credits = credits.as_mut();
-                if credits.is_none_or(|credits| credits.pause(port, (queue, paused), at)) {
-                    host.nic
-                        .serve(port, |port, wire| port.pause(now, queue, paused, wire));
-                }
+                let pause = (host.nic.link.ports[port].port.queue_of(class), paused);
+                host.nic.serve(port, |port, wire| {
+                    port.pause(now, HeldBy::FarEnd, pause, wire);
+                });
                 let at = &mut host.nic.link.ports[port];
                 if at.notify != Notify::Never {
                     at.port.call_back(now, host.nic.out);

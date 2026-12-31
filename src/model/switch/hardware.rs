@@ -8,7 +8,7 @@ use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
 use crate::model::directory::{DeviceId, Directory};
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
-use crate::model::port::{Admission, Outage, Port, Scratch};
+use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
 use crate::model::port_set::PortSet;
 use crate::model::program::{EgressHop, EgressMetadata, Program};
 use crate::model::random::Random;
@@ -152,10 +152,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
     }
 
     /// whether something is among those that have come of which the program hears without `ingress`:
-    /// a message for the switch itself, or a loss of signal
+    /// a message for the switch itself, or a loss of signal. a message that `group` finds no port
+    /// for counts as well
     pub fn has_news<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
+        let goes_on = |to: Address| !self.routes.next_hops(to.switch()).is_empty();
         inbox.messages().any(|delivery| match &delivery.message {
-            Frame::Packet(packet) => packet.is_message() && self.is_local(packet.dst()),
+            Frame::Packet(packet) => {
+                packet.is_message() && (self.is_local(packet.dst()) || !goes_on(packet.dst()))
+            }
             Frame::Control(control) => matches!(control, Control::LossOfSignal { .. }),
         })
     }
@@ -215,17 +219,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
             &mut turns[(from as usize).min(own)]
         });
         match port.filter(|port| (*port as usize) < self.ports.len()) {
-            None if ends.1.is_own() => self.route_to_switch(ends, *entropy),
+            None => self.routes.to_switch(ends, *entropy, &self.directory),
             port => port,
         }
-    }
-
-    /// for a packet to a switch itself, to which hosts may not attach
-    #[cold]
-    fn route_to_switch(&self, ends: (Address, Address), entropy: u32) -> Option<u32> {
-        let ports = (self.directory).next_hops_to(SwitchId(self.number), ends.1.switch());
-        let pick = self.routes.draw(ends, entropy, ports.len() as u32);
-        ports.get(pick as usize).copied()
     }
 
     /// where a device attaches
@@ -338,21 +334,17 @@ impl<H, S: Program<H>> Hardware<H, S> {
         self.dequeue(now, port, out, |port, wire| port.tx_done(now, wire))
     }
 
+    /// a class of `port` is paused, or goes on
     pub fn pause(
         &mut self,
         now: Time,
-        port: u32,
-        (class, paused): (u8, bool),
+        (port, by): (u32, HeldBy),
+        pause: (u8, bool),
         out: &mut impl Execution<H, S>,
     ) {
-        self.catch_up(now, port, out);
-        let at = &self.ports[port as usize];
-        let credits = self.credits.as_mut();
-        if credits.is_none_or(|credits| credits.pause(port, (class, paused), at)) {
-            self.dequeue(now, port, out, |port, wire| {
-                port.pause(now, class, paused, wire)
-            });
-        }
+        self.dequeue(now, port, out, |port, wire| {
+            port.pause(now, by, pause, wire)
+        });
         if self.notify[port as usize] {
             self.ports[port as usize].call_back(now, out);
         }

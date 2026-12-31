@@ -321,3 +321,170 @@ fn a_program_sees_what_a_paused_class_has() {
     });
     assert_eq!(told.collect::<Vec<_>>(), [40 * 1_000]);
 }
+
+/// at port 0, classes 0 and 1 take turns by the clock, as the slices of a calendar queue do
+#[derive(Clone)]
+struct Calendar {
+    slot: Duration,
+    open: u8,
+}
+
+impl<H> Program<H> for Calendar {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = ();
+    type Input = ();
+    type Record = Infallible;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE;
+
+    fn input<X: Asic<H, Self>>(&mut self, (): (), asic: &mut X) {
+        asic.pause_queue(0, 1);
+        asic.timer(self.slot, ());
+    }
+
+    fn timer<X: Asic<H, Self>>(&mut self, (): (), asic: &mut X) {
+        asic.pause_queue(0, self.open);
+        self.open = 1 - self.open;
+        asic.resume_queue(0, self.open);
+        asic.timer(self.slot, ());
+    }
+}
+
+/// two hosts send in a class each as fast as their link. the third gets packets one right after
+/// the other, and in each slot those of one class alone
+#[test]
+fn a_program_turns_a_calendar_queue() {
+    let (slot, open) = (Duration::from_ns(200), 0);
+    let mut network = Network::with_program(1, Calendar { slot, open });
+    let switch = network.switch(LATENCY);
+    let queues = [Queue::new(1 << 20); 2];
+    let hosts = [0, 0, 1].map(|class| {
+        let config = open_loop::Config { class, ..OPEN_LOOP };
+        let queues = (&queues[..], &queues[..]);
+        (network.host(switch, LINK, queues, OpenLoop::new(config), ())).unwrap()
+    });
+    network.program_input(Time::ZERO, switch, ()).unwrap();
+    // a flow is one packet
+    for id in 0..400 {
+        for from in &hosts[1..] {
+            let flow = Flow::new(hosts[0], id, 936);
+            network.start(Time::ZERO, *from, flow).unwrap();
+        }
+    }
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    let until = Time::ZERO + Duration::from_us(20);
+    (Both::with_checksum(inputs).run(until, &mut trace)).unwrap();
+    // with 20 bytes of preamble and gap
+    let packet = Duration::from_ps(10 * 1_020);
+    let to_host = Duration::from_ps(10 * 1_008) + LINK.delay;
+    let sent: Vec<(Duration, HostId)> = (trace.iter())
+        .filter_map(|(time, _, record)| match record {
+            Record::Transport(done) => Some((*time - (Time::ZERO + to_host), done.src)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 800);
+    for (at, src) in &sent {
+        let open = at.as_ps() / slot.as_ps() % 2;
+        assert_eq!(*src, hosts[1 + open as usize], "at {at:?}");
+    }
+    // while both classes have packets
+    let after = |pair: &[(Duration, HostId)]| pair[1].0 - pair[0].0;
+    assert!(sent[..700].windows(2).all(|pair| after(pair) == packet));
+}
+
+/// says which one it is
+#[derive(Clone)]
+struct Named(u32);
+
+impl<H> Program<H> for Named {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = u32;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE.ingress();
+
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        asic.record(|| self.0);
+        asic.forward(packet);
+    }
+}
+
+#[test]
+fn a_switch_can_run_a_program_of_its_own() {
+    let mut network = Network::with_program(1, Named(7));
+    let switches = [(); 3].map(|()| network.switch(LATENCY));
+    for pair in switches.windows(2) {
+        network.link(pair[0], pair[1], LINK, &QUEUES).unwrap();
+    }
+    let hosts = [switches[0], switches[2]].map(|switch| {
+        let queues = (&QUEUES[..], &QUEUES[..]);
+        let host = OpenLoop::new(OPEN_LOOP);
+        network.host(switch, LINK, queues, host, ()).unwrap()
+    });
+    network.switch_program(switches[1], Named(9)).unwrap();
+    (network.start(Time::ZERO, hosts[0], Flow::new(hosts[1], 0, 1))).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    (Both::with_checksum(inputs).run(Time::MAX, &mut trace)).unwrap();
+    let names = trace.iter().filter_map(|(_, node, record)| match record {
+        Record::Program(name) => Some((*node, *name)),
+        _ => None,
+    });
+    let expected = [(0, 7), (1, 9), (2, 7)].map(|(node, name)| (NodeId(node), name));
+    assert_eq!(names.collect::<Vec<_>>(), expected);
+}
+
+/// tells the switch it is told of, and says who tells it
+#[derive(Clone)]
+struct Relay;
+
+impl<H> Program<H> for Relay {
+    type Shim = ();
+    type Message = Said;
+    type Timer = Infallible;
+    type Input = SwitchId;
+    type Record = DeviceId;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE;
+
+    fn input<X: Asic<H, Self>>(&mut self, to: SwitchId, asic: &mut X) {
+        asic.send_message(to, 0, 100, Said(asic.switch().0));
+    }
+
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, _: Said, asic: &mut X) {
+        asic.record(|| from.device);
+    }
+}
+
+/// hosts attach to the first of 4 switches in a row alone
+#[test]
+fn a_message_crosses_switches_to_one_without_hosts() {
+    let mut network: Network<OpenLoop, (), Relay> = Network::with_program(1, Relay);
+    let switches = [(); 4].map(|()| network.switch(LATENCY));
+    for pair in switches.windows(2) {
+        network.link(pair[0], pair[1], LINK, &QUEUES).unwrap();
+    }
+    let queues = (&QUEUES[..], &QUEUES[..]);
+    let host = OpenLoop::new(OPEN_LOOP);
+    (network.host(switches[0], LINK, queues, host, ())).unwrap();
+    let (first, last) = (switches[0], switches[3]);
+    network.program_input(Time::ZERO, first, last).unwrap();
+    network.program_input(Time::ZERO, last, first).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    (Both::with_checksum(inputs).run(Time::MAX, &mut trace)).unwrap();
+    let heard = trace.iter().filter_map(|(_, node, record)| match record {
+        Record::Program(heard) => Some((*node, *heard)),
+        _ => None,
+    });
+    let expected = [(NodeId(0), last.into()), (NodeId(3), first.into())];
+    assert_eq!(heard.collect::<Vec<_>>(), expected);
+}

@@ -4,6 +4,7 @@
 //! of the kernel is as long as the way from a host to its switch and back. (Dally and Seitz,
 //! 1987, look at loops of channels in the same way, for deadlocks)
 
+use super::packet::SwitchId;
 use super::port_set::PortSet;
 use super::routes::Routes;
 use crate::kernel::Duration;
@@ -126,7 +127,7 @@ impl Tiers {
     /// goes away again, or where its port may not be asked for twice, as the parts do
     fn rule_out(&self, routes: &[Routes], up: &[PortSet], may: &mut [bool]) {
         let goes = |at: usize, to: u32, away: bool| {
-            let mut ports = routes[at].next_hops(to).iter();
+            let mut ports = routes[at].next_hops(SwitchId(to)).iter();
             ports.any(|port| up[at].contains(*port) == away)
         };
         for (at, own) in routes.iter().enumerate() {
@@ -139,7 +140,7 @@ impl Tiers {
                 continue;
             }
             for to in (0..routes.len() as u32).filter(|to| *to as usize != at) {
-                let ports = own.next_hops(to);
+                let ports = own.next_hops(SwitchId(to));
                 for next in ports.iter().filter_map(|port| back.get(port)) {
                     may[*next] &= *next == to as usize || !goes(*next, to, true);
                 }

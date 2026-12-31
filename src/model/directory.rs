@@ -196,10 +196,11 @@ impl Directory {
         }
     }
 
-    /// the ports of `here` on the shortest paths to switch `to`, for its own address
+    /// the ports of `here` on the shortest paths to switch `to`, to which no hosts attach. none if
+    /// some do
     pub(super) fn next_hops_to(&self, here: SwitchId, to: SwitchId) -> Vec<u32> {
         let (here, to) = (here.0 as usize, to.0);
-        if to as usize >= self.wiring.neighbors.len() {
+        if self.edge.get(to as usize) != Some(&u32::MAX) {
             return Vec::new();
         }
         let hops = self.wiring.hops(to);

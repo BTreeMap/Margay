@@ -19,7 +19,7 @@ The table lists what margay models.
 | --- | --- |
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, EQDS, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, NegotiaToR, and any two of them at one host |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
-| Switches | ECMP, source routing, packet spraying, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
+| Switches | ECMP, WCMP, source routing, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, ABM, the buffer model of SONiC, Reverie, BFC, InfiniFlow, LinkGuardian, Bolt, in-band telemetry, CSIG |
 | Optical circuit switches | rotor schedules, demand-aware circuits, tunable lasers (AWGR), reconfiguration and lock time |
 | Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |

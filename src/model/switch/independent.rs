@@ -6,14 +6,14 @@ use super::asic::Execution;
 use super::data_plane::DataPlane;
 use super::due_ports::DuePorts;
 use super::hardware::Hardware;
-use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, TimersOf, undeliverable};
+use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
 use crate::kernel::{
     Bucket, Delivery, Duration, Effects, Group, InEdge, Key, OutEdge, Slot, SortedGroup, Store,
     Time,
 };
 use crate::model::buffer::{SENT, Shared};
 use crate::model::packet::{Control, Descriptor, Fields, Frame};
-use crate::model::port::{Admission, EgressHandler, Outage, Port, Scratch};
+use crate::model::port::{Admission, EgressHandler, HeldBy, Outage, Port, Scratch};
 use crate::model::program::{EgressHop, EgressMetadata, HeadersOf, Program};
 use crate::model::{Loss, Record, Wire};
 
@@ -347,7 +347,7 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
         self.out.record(now, lane, || Record::Loss(loss()));
     }
 
-    fn timer(&mut self, delay: Duration, timer: S::Timer) {
+    fn timer(&mut self, delay: Duration, timer: Timer<S::Timer>) {
         Effects::new(self.now, self.timers, self.out).timer(delay, timer);
     }
 
@@ -535,7 +535,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
                 }
             }
             (&Frame::Control(Control::Pause { class, paused }), _) => {
-                at.pause(now, class, paused, wire);
+                at.pause(now, HeldBy::FarEnd, (class, paused), wire);
                 self.count_sent((now, rank), before);
             }
             (&Frame::Control(Control::LossOfSignal { until, packets }), _) => {

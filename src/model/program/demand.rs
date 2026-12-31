@@ -113,6 +113,8 @@ struct Tor {
     next: Option<Option<u32>>,
     /// the link went down before the controller said so
     ahead: bool,
+    /// it is down
+    is_dark: bool,
     /// a call of `port_idle` is to come: for the fiber, and for the uplink
     busy: [bool; 2],
     /// whose packets the uplink takes next
@@ -174,6 +176,7 @@ impl Tor {
             circuit: None,
             next: None,
             ahead: false,
+            is_dark: false,
             busy: [false; 2],
             turn: 0,
         }
@@ -364,6 +367,12 @@ impl<H> Program<H> for DemandAware {
         if let Role::Tor(tor) = &mut self.role
             && port == tor.rack.fiber.0
         {
+            let now = asic.now();
+            let is_dark = !asic.port(port).is_up(now);
+            // the circuit that began as it went dark is up
+            if std::mem::replace(&mut tor.is_dark, is_dark) && !is_dark {
+                return;
+            }
             let next = tor.next.take();
             tor.ahead = next.is_none();
             tor.connected(next.flatten(), asic);

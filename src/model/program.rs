@@ -21,6 +21,7 @@ use super::directory::{Destination, Source};
 use super::packet::{Address, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
 use super::port::{Admission, Port, Speed};
 use super::random::Random;
+use super::routes::Routes;
 use crate::kernel::{Duration, Slot, Store, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
@@ -140,7 +141,8 @@ pub trait Program<H>: Clone + Send {
     fn dequeued<X: Asic<H, Self>>(&mut self, _port: u32, _class: u8, _asic: &mut X) {}
     /// `port` is idle, after `Asic::notify_idle`
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
-    /// the link of `port` has gone down, or up before its time
+    /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
+    /// `Port::is_up` says which
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// what `egress` starts with at `port` of `switch`
     fn registers(&self, _switch: SwitchId, _port: u32) -> Self::Registers {
@@ -238,8 +240,14 @@ pub trait Asic<H, S: Program<H>> {
     fn now(&self) -> Time;
     /// the one that runs the program
     fn switch(&self) -> SwitchId;
-    /// the ports on the shortest paths to `dst`. where it attaches here, that port
+    /// the ports by which the routes of the switch lead to `dst`. where it attaches here, that
+    /// port
     fn next_hops(&self, dst: Address) -> &[u32];
+    /// what the switch forwards by
+    fn routes(&self) -> &Routes;
+    /// it forwards by these from here on: its own of before with other next hops, or those of
+    /// `Network::routes`
+    fn set_routes(&mut self, routes: Routes);
     /// how many ports the switch has
     fn ports(&self) -> u32;
     /// a port as it is now
@@ -263,6 +271,10 @@ pub trait Asic<H, S: Program<H>> {
     /// pauses `class` at the far end of `port` until `resume_upstream`
     fn pause_upstream(&mut self, port: u32, class: u8);
     fn resume_upstream(&mut self, port: u32, class: u8);
+    /// `class` of `port` sends nothing until `resume_queue`, and may be paused by the far end
+    /// besides. a packet on the wire goes on
+    fn pause_queue(&mut self, port: u32, class: u8);
+    fn resume_queue(&mut self, port: u32, class: u8);
     /// bytes left of the buffer that the queues share, if they share one
     fn free_buffer(&mut self) -> Option<u64>;
     /// the packet ends here and is not lost, as one that has come twice, or whose contents the
