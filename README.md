@@ -9,7 +9,7 @@ margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circ
 - The same seed gives the same events on 1 thread or many, on x86-64 and on ARM64. CI checks this on every commit.
 - Every packet is simulated on every link. There is no global event queue: a switch gets all packets of the next stretch of time at once and serves one port after the other, which makes a run faster on 1 thread as well.
 - A run can be copied at any time. Warm up a network once, then fail a link, add a flow or reconfigure a circuit in each copy.
-- Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state and message its neighbors.
+- Transports, congestion control, applications and switch programs are Rust traits. A switch program can read queues, stamp packets, keep state, and send messages to other switches and to hosts.
 - Presets hold the parameters of papers, standards, kernels and other simulators, with a note that says where each value was read.
 - [Verus](https://github.com/verus-lang/verus) proves, for the code that runs, that no message arrives late in a parallel run. [proof.md](https://github.com/BTreeMap/Margay/blob/main/docs/proof.md) says what else a result rests on.
 
@@ -36,11 +36,11 @@ The first compares margay with the simulators that the papers used or their auth
 | Mechanism | Scenario | Simulator | Agreement | Speedup |
 | --- | --- | --- | --- | --- |
 | Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 4.4x to 36x |
-| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 38x to 48x |
+| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 45x to 63x |
 | Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 23x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
-| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 86x to 138x |
-| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 39x to 88x |
+| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 90x to 141x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 42x to 113x |
 | Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.5x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
