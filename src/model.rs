@@ -8,6 +8,7 @@ mod cuts;
 pub mod dcpim;
 mod directory;
 mod drr;
+mod either;
 pub mod expresspass;
 pub mod fastpass;
 mod fat_tree;
@@ -43,11 +44,12 @@ mod uplinks;
 pub mod workload;
 
 pub use app::{Application, Host, ReceivedFlow, RingAllReduce};
-pub use both::{Both, Either};
+pub use both::Both;
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};
 pub use dcpim::Dcpim;
 pub use directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
+pub use either::Either;
 pub use expresspass::ExpressPass;
 pub use fastpass::Fastpass;
 pub use fat_tree::{FatTree, FatTreeIds};
@@ -67,7 +69,9 @@ pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Events, Forwarding, Hop, Program, Signal};
+pub use program::{
+    Asic, Events, Forwarding, Hop, Managed, Program, Queues, Signal, TrafficManager,
+};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
