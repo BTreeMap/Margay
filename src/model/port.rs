@@ -727,6 +727,11 @@ impl<G: Copy> Port<G> {
         self.inbound = Some(inbound);
     }
 
+    /// it leads to an optical circuit switch
+    pub(super) fn is_on_circuits(&self) -> bool {
+        self.inbound.is_none()
+    }
+
     /// a packet of `bytes` comes in at `arrival`. when the far end sent its first bit, and its last
     pub(super) fn sent_by_peer(&self, arrival: Time, bytes: u32) -> Option<(Time, Time)> {
         let Profile { link, head, .. } = self.inbound.as_deref()?;

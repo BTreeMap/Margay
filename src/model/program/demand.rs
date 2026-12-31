@@ -248,7 +248,7 @@ impl<H> Program<H> for DemandAware {
     type Record = NewMatching;
     type Registers = ();
 
-    const EVENTS: Events = Events::NONE.ingress().port_idle();
+    const EVENTS: Events = Events::NONE.ingress().port_idle().link_changed();
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {

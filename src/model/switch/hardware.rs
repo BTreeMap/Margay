@@ -46,6 +46,8 @@ pub(super) struct Hardware<H, S: Program<H>> {
     pub scratch: Scratch,
     pub buffer: Option<Box<Shared>>,
     pub credits: Option<Box<Credits>>,
+    /// a port leads to an optical circuit switch
+    pub on_circuits: bool,
     /// per port: the program asked for `port_idle`
     pub notify: Vec<bool>,
     /// port and class of packets that have left their queues, for `Program::dequeued`
@@ -90,6 +92,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             registers: all.clone().map(registers).collect(),
             local_ports: all.collect(),
             scratch: Scratch::default(),
+            on_circuits: ports.iter().any(Port::is_on_circuits),
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
             paused: Vec::new(),
@@ -128,11 +131,18 @@ impl<H, S: Program<H>> Hardware<H, S> {
         shared.leaves_ports_apart(bytes)
     }
 
-    /// whether a message for the switch itself is among those that have come
-    pub fn has_local_message<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
+    /// the program is told as a circuit of a port goes down or comes up
+    #[inline(always)]
+    pub fn hears_of_circuits(&self) -> bool {
+        S::EVENTS.has_link_changed() && self.on_circuits
+    }
+
+    /// whether something is among those that have come of which the program hears without `ingress`:
+    /// a message for the switch itself, or a loss of signal
+    pub fn has_news<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
         inbox.messages().any(|delivery| match &delivery.message {
             Frame::Packet(packet) => packet.is_message() && self.is_local(packet.dst()),
-            Frame::Control(_) => false,
+            Frame::Control(control) => matches!(control, Control::LossOfSignal { .. }),
         })
     }
 
@@ -164,27 +174,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
             if let Frame::Packet(packet) = &delivery.message {
                 out.record(delivery.time, 0, || Record::Loss(undeliverable(packet)));
-            }
-        }
-    }
-
-    /// sends `packet` on as a switch without a program does
-    #[inline(always)]
-    pub fn forward(
-        &mut self,
-        now: Time,
-        from: (u32, u8),
-        mut packet: Descriptor<S::Shim>,
-        out: &mut impl Execution<H, S>,
-    ) {
-        let ends = (packet.src(), packet.dst());
-        match self.route(from.0, ends, packet.entropy_mut()) {
-            Some(port) => {
-                self.enqueue(now, (from, port, u64::MAX), packet, out);
-            }
-            None => {
-                out.free(packet.headers);
-                out.lost(now, || Loss::Unroutable { dst: ends.1 });
             }
         }
     }

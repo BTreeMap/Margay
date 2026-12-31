@@ -5,9 +5,11 @@
 //!   programs [program=none] [leaves=16] [each=16] [packets=20000] [bytes=4096] [busy=1]
 //!            [credits=0] [threads=1]
 //!
-//! `program`: none, csig (at egress), pass (at ingress, forwards as is), drill, tables (picks the
-//! port at ingress from a table of its own). `busy=n`: one host in n sends. `credits=1`: CBFC with
-//! room for 2 BDP
+//! `program`: none, csig (at egress), pass (at ingress, forwards as is), dequeued (the same, and
+//! hears of each packet that leaves its queue), drill, tables (picks the port at ingress from a
+//! table of its own). `busy=n`: one host in n sends. `credits=1`: CBFC with room for 2 BDP.
+//! `buffer=1`: dynamic thresholds in a buffer of `size` bytes, 2^30 unless it is given.
+//! `buffer=2`: and PFC
 
 #![allow(clippy::disallowed_methods)]
 
@@ -30,18 +32,21 @@ const HEADER: u32 = 64;
 
 /// looks at each packet, and forwards it as a switch without a program does
 #[derive(Clone, Default)]
-struct Pass {
+struct Pass<const DEQUEUED: bool> {
     packets: u64,
 }
 
-impl<H> Program<H> for Pass {
+impl<H, const DEQUEUED: bool> Program<H> for Pass<DEQUEUED> {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
     type Registers = ();
-    const EVENTS: Events = Events::NONE.ingress();
+    const EVENTS: Events = match DEQUEUED {
+        true => Events::NONE.ingress().dequeued(),
+        false => Events::NONE.ingress(),
+    };
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
@@ -49,6 +54,11 @@ impl<H> Program<H> for Pass {
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         self.packets += 1;
         asic.forward(packet);
+    }
+
+    #[inline(always)]
+    fn dequeued<X: Asic<H, Self>>(&mut self, _: u32, _: u8, _: &mut X) {
+        self.packets -= 1;
     }
 }
 
@@ -123,7 +133,6 @@ where
             ..Buffer::new(1 << 30)
         });
     }
-    // dynamic thresholds, and with `buffer=2` PFC
     if let buffer @ 1.. = options.get("buffer", 0) {
         let pfc = Pfc {
             classes: 0b10,
@@ -133,7 +142,7 @@ where
         network.buffer(Buffer {
             alpha: Some(Alpha(1, 1)),
             pfc: (buffer == 2).then_some(pfc),
-            ..Buffer::new(1 << 30)
+            ..Buffer::new(options.get("size", 1 << 30))
         });
     }
     let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
@@ -201,7 +210,8 @@ fn main() {
                 interval: CSIG_INTERVAL,
             },
         ),
-        "pass" => run(&options, Pass::default()),
+        "pass" => run(&options, Pass::<false>::default()),
+        "dequeued" => run(&options, Pass::<true>::default()),
         "tables" => run(&options, Tables),
         "drill" => run(&options, Drill::new(2, 1)),
         other => panic!("no program {other}"),

@@ -6,7 +6,7 @@ use super::asic::Execution;
 use super::data_plane::DataPlane;
 use super::departures::Departures;
 use super::hardware::Hardware;
-use super::{InboxOf, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
+use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
 use crate::kernel::{
     Bucket, Delivery, Duration, Effects, Group, InEdge, Key, OutEdge, Slot, SortedGroup, Store,
     Time,
@@ -23,6 +23,10 @@ const NO_PACKET: u32 = 63;
 
 /// for fewer packets `Port::run_batch` takes longer than one call for each
 const BATCH: usize = 4;
+
+/// if a port gets so many on average, it takes less for all of them together than for one that
+/// leaves at once and the others
+pub(super) const MANY: usize = 8;
 
 impl<H, S: Program<H>> Switch<H, S> {
     /// the program has nothing to do but at egress. `SHARED`: the ports have a buffer in common,
@@ -70,7 +74,7 @@ impl<H, S: Program<H>> Switch<H, S> {
 
     /// the program does all that is its in order, and a port is run when the program looks at it.
     /// the rest of each follows at the end
-    pub(super) fn run_program<const SHARED: bool, I, R, A>(
+    pub(super) fn run_program<const SHARED: bool, const FEW: bool, I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
@@ -92,7 +96,7 @@ impl<H, S: Program<H>> Switch<H, S> {
             }
             // at one time messages come before what ports send, and timers after
             let is_message = now == message;
-            let mut run = Independent::<SHARED, H, S, I, R, A> {
+            let mut run = Independent::<SHARED, FEW, H, S, I, R, A> {
                 now,
                 until: now.as_ps() - u64::from(is_message),
                 arrived: None,
@@ -178,6 +182,9 @@ impl Part {
 }
 
 impl<H, S: Program<H>> Hardware<H, S> {
+    /// for fewer packets `Port::run_uncongested` takes longer than one call for each
+    const LEAST: usize = if S::EVENTS.has_egress() { BATCH } else { 2 };
+
     /// all that a port does up to the end of the visit, with what comes in for it. returns when it
     /// is due after that
     #[inline(always)]
@@ -196,7 +203,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let has_watermark = shared
             .as_ref()
             .is_some_and(|shared| shared.watermark().is_some());
-        if at.is_plain() && arrivals.len() > 1 && !has_watermark {
+        if at.is_plain() && arrivals.len() >= Self::LEAST && !has_watermark {
             let before = at.queue_length();
             let handler = &mut Egress::<H, S>(&mut self.registers[port as usize]);
             if at.run_uncongested(arrivals, until, out, handler) {
@@ -261,7 +268,7 @@ impl<H, S: Program<H>> EgressHandler<S::Shim, HeadersOf<H, S>> for Egress<'_, H,
 }
 
 /// an event of the program, while the ports are run by themselves
-struct Independent<'a, 'i, const SHARED: bool, H, S: Program<H>, I, R, A> {
+struct Independent<'a, 'i, const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> {
     now: Time,
     /// a port that the program looks at has sent all that was due by then, in ps
     until: u64,
@@ -275,7 +282,18 @@ struct Independent<'a, 'i, const SHARED: bool, H, S: Program<H>, I, R, A> {
     is_joined: bool,
 }
 
-impl<const SHARED: bool, H, S: Program<H>, I, R, A> Independent<'_, '_, SHARED, H, S, I, R, A> {
+impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A>
+    Independent<'_, '_, SHARED, FEW, H, S, I, R, A>
+{
+    /// a packet leaves at an idle port. a function for itself, as the loop of a busy switch needs
+    /// all registers
+    #[inline(never)]
+    fn pass(&mut self, hardware: &mut Hardware<H, S>, port: u32, packet: Descriptor<S::Shim>) {
+        // one that waits for its shaper goes first if that lets it
+        self.catch_up(hardware, port);
+        hardware.enqueue(self.now, (NOWHERE, port, u64::MAX), packet, self);
+    }
+
     /// a message that has come to the switch
     #[inline(always)]
     fn receive(&mut self, key: Key, data_plane: &mut DataPlane<H, S>) {
@@ -311,8 +329,8 @@ impl<const SHARED: bool, H, S: Program<H>, I, R, A> Independent<'_, '_, SHARED, 
     }
 }
 
-impl<const SHARED: bool, H, S: Program<H>, I, R, A> Execution<H, S>
-    for Independent<'_, '_, SHARED, H, S, I, R, A>
+impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H, S>
+    for Independent<'_, '_, SHARED, FEW, H, S, I, R, A>
 {
     #[inline(always)]
     fn headers(&mut self) -> &mut Store<HeadersOf<H, S>> {
@@ -366,9 +384,19 @@ impl<const SHARED: bool, H, S: Program<H>, I, R, A> Execution<H, S>
         }
     }
 
-    /// it stays where it came in
+    /// it stays where it came in, unless it can leave at once
     #[inline(always)]
-    fn defer(&mut self, port: u32, packet: Descriptor<S::Shim>) -> Option<Descriptor<S::Shim>> {
+    fn defer(
+        &mut self,
+        hardware: &mut Hardware<H, S>,
+        port: u32,
+        packet: Descriptor<S::Shim>,
+    ) -> Option<Descriptor<S::Shim>> {
+        if FEW && !self.inbox.has_messages(port) && hardware.ports[port as usize].is_idle(self.now)
+        {
+            self.pass(hardware, port, packet);
+            return None;
+        }
         let arrived = self.arrived.filter(|_| !self.is_joined);
         let Some((key, _)) = arrived.filter(|(_, headers)| *headers == packet.headers) else {
             return Some(packet);
@@ -393,8 +421,8 @@ impl<const SHARED: bool, H, S: Program<H>, I, R, A> Execution<H, S>
     }
 }
 
-impl<const SHARED: bool, H, S: Program<H>, I, R, A> Wire
-    for Independent<'_, '_, SHARED, H, S, I, R, A>
+impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Wire
+    for Independent<'_, '_, SHARED, FEW, H, S, I, R, A>
 {
     type Shim = S::Shim;
 

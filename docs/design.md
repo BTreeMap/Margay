@@ -105,8 +105,9 @@ A switch program handles events, as in [event-driven packet processing](https://
 | `ingress` | a packet has come in | everything in the table [above](#interfaces) |
 | `egress` | a packet starts on the wire | read the time, the queue length and the bytes that the port has sent, which INT calls metadata of the hop, keep registers per port, and change the packet and its header |
 | `dequeued`, `port_idle` | a packet has left its queue, a port has sent everything | the same as at ingress |
+| `link_changed` | a link has gone down or come up | the same as at ingress |
 
-A program names these in `EVENTS`, and a switch does not call the others. Messages, timers, inputs and links that go down or come up are events too, and every program can handle them.
+A program names these in `EVENTS`, and a switch does not call the others. Messages, timers and inputs are events too, and every program can handle them.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 

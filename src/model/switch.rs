@@ -161,12 +161,16 @@ impl<H, S: Program<H>> Switch<H, S> {
         let shares = hardware.buffer.is_some();
         let has_work = S::EVENTS.has_ingress()
             || is_possible::<S::Timer>() && self.timers.next() <= inbox.until()
-            || is_possible::<S::Message>() && hardware.has_local_message(inbox);
+            || (is_possible::<S::Message>() || hardware.hears_of_circuits())
+                && hardware.has_news(inbox);
         match (has_work, shares) {
             (false, false) => self.run_ports::<false, I, R, A>(inbox, out),
             (false, true) => self.run_ports::<true, I, R, A>(inbox, out),
-            (true, false) => self.run_program::<false, I, R, A>(inbox, out),
-            (true, true) => self.run_program::<true, I, R, A>(inbox, out),
+            (true, false) if inbox.count() < independent::MANY * hardware.ports.len() => {
+                self.run_program::<false, true, I, R, A>(inbox, out)
+            }
+            (true, false) => self.run_program::<false, false, I, R, A>(inbox, out),
+            (true, true) => self.run_program::<true, false, I, R, A>(inbox, out),
         }
     }
 }

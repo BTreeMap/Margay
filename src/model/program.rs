@@ -36,14 +36,14 @@ pub struct Signal {
 }
 
 /// the events of a packet and a port that a program handles, named as in "Event-Driven Packet
-/// Processing" (Ibanez et al., HotNets 2019). what is not named is not called. `timer`, `message`,
-/// `input` and `link_changed` always are
+/// Processing" (Ibanez et al., HotNets 2019). what is not named is not called. `timer`, `message`
+/// and `input` always are
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Events(u8);
 
 impl Events {
     pub const NONE: Events = Events(0);
-    pub const ALL: Events = Events::NONE.ingress().egress().dequeued().port_idle();
+    pub const ALL: Events = Events(31);
 
     /// `Program::ingress`
     pub const fn ingress(self) -> Events {
@@ -65,6 +65,11 @@ impl Events {
         Events(self.0 | 8)
     }
 
+    /// `Program::link_changed`
+    pub const fn link_changed(self) -> Events {
+        Events(self.0 | 16)
+    }
+
     pub(super) const fn has_ingress(self) -> bool {
         self.0 & 1 != 0
     }
@@ -79,6 +84,10 @@ impl Events {
 
     pub(super) const fn has_port_idle(self) -> bool {
         self.0 & 8 != 0
+    }
+
+    pub(super) const fn has_link_changed(self) -> bool {
+        self.0 & 16 != 0
     }
 
     /// nothing asks when packets leave, but of a port that the program looks at

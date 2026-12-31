@@ -7,9 +7,9 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Address, Application, Asic, Descriptor, DeviceId, Flow, Hop, Host, HostId, LeafSpine, Link,
-    MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow, Record, Source, SwitchId,
-    open_loop,
+    Address, Application, Asic, Descriptor, DeviceId, Events, Flow, Hop, Host, HostId, LeafSpine,
+    Link, MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow, Record, Source,
+    SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -255,4 +255,69 @@ fn a_program_holds_a_packet_back() {
     });
     let across = hop(1_000).times(4) - LATENCY + Duration::from_us(5);
     assert_eq!(done, Some((Time::ZERO + across, HostId(1), 0, across)));
+}
+
+/// adds up what packets leave behind at each port
+#[derive(Clone)]
+struct Behind;
+
+#[derive(Clone, Copy, Hash)]
+enum Ask {
+    Pause(u32),
+    Tell(u32),
+}
+
+impl<H> Program<H> for Behind {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Ask;
+    type Record = u64;
+    type Registers = u64;
+
+    const EVENTS: Events = Events::NONE.egress();
+
+    fn input<X: Asic<H, Self>>(&mut self, ask: Ask, asic: &mut X) {
+        match ask {
+            Ask::Pause(port) => asic.pause_upstream(port, 0),
+            Ask::Tell(port) => {
+                let bytes = *asic.registers(port);
+                asic.record(|| bytes);
+            }
+        }
+    }
+
+    fn egress<P: Hop<H, ()>>(bytes: &mut u64, hop: &mut P) {
+        *bytes += hop.queue_length();
+    }
+}
+
+/// a packet of a paused class waits, and 40 of another class leave as they come
+#[test]
+fn a_program_sees_what_a_paused_class_has() {
+    let mut network = Network::with_program(1, Behind);
+    let [here, there] = [(); 2].map(|()| network.switch(LATENCY));
+    let queues = [Queue::new(1 << 20); 2];
+    network.link(here, there, LINK, &queues).unwrap();
+    let mut host = |switch, class| {
+        let config = open_loop::Config { class, ..OPEN_LOOP };
+        let queues = (&queues[..], &queues[..]);
+        (network.host(switch, LINK, queues, OpenLoop::new(config), ())).unwrap()
+    };
+    let (waits, goes, to) = (host(here, 0), host(here, 1), host(there, 0));
+    let us = |us| Time::ZERO + Duration::from_us(us);
+    network.program_input(us(0), there, Ask::Pause(0)).unwrap();
+    network.start(us(5), waits, Flow::new(to, 0, 936)).unwrap();
+    network
+        .start(us(10), goes, Flow::new(to, 1, 40 * 936))
+        .unwrap();
+    network.program_input(us(50), here, Ask::Tell(0)).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let mut trace = Vec::new();
+    Both::with_checksum(inputs).run(us(60), &mut trace).unwrap();
+    let told = trace.iter().filter_map(|(.., record)| match record {
+        Record::Program(bytes) => Some(*bytes),
+        _ => None,
+    });
+    assert_eq!(told.collect::<Vec<_>>(), [40 * 1_000]);
 }

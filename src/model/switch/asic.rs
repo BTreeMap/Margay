@@ -31,7 +31,12 @@ pub(super) trait Execution<H, S: Program<H>>: Wire<Shim = S::Shim> {
     fn prepare(&mut self, _: &mut Hardware<H, S>, _port: u32) {}
     /// the packet is for the queues of `port`. gives it back if it is to go there now
     #[inline(always)]
-    fn defer(&mut self, _port: u32, packet: Descriptor<S::Shim>) -> Option<Descriptor<S::Shim>> {
+    fn defer(
+        &mut self,
+        _: &mut Hardware<H, S>,
+        _port: u32,
+        packet: Descriptor<S::Shim>,
+    ) -> Option<Descriptor<S::Shim>> {
         Some(packet)
     }
 }
@@ -180,7 +185,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Descriptor<S::Shim>) {
-        if let Some(packet) = self.out.defer(port, packet) {
+        if let Some(packet) = self.out.defer(self.hardware, port, packet) {
             self.enqueue(port, packet, u64::MAX);
         }
     }

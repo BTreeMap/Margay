@@ -66,14 +66,18 @@ struct Behind<'a> {
     bytes: u64,
 }
 
-/// bytes in all queues of the port, for a program that asks
-struct Backlog {
+/// bytes in all queues of the port, for a program that asks. `ONE`: all that comes is of one class,
+/// which may send
+struct Backlog<'a, const ONE: bool> {
     /// that have come to a queue, and that have left one
     came: u64,
     left: u64,
     /// that `egress` of a program has added to those
     added: u64,
-    /// by class, how many of those that come in the visit are counted
+    /// of the one class, those that are not counted yet, and what the others have, which stays
+    later: &'a [Key],
+    others: u64,
+    /// else by class, how many of those that come in the visit are counted
     counted: [u32; CLASSES],
 }
 
@@ -131,7 +135,12 @@ impl<G: Copy> Port<G> {
         match (others == 0, more == 0, all > profile.mark_free) {
             (true, _, _) if open == 0 => {}
             (true, _, false) if E::IS_EMPTY => visit.one_class(queues, open, &mut sent, out),
-            (true, _, false) => visit.one_class_handled(queues, open, &mut sent, out, handler),
+            (true, _, false) if arrivals.kinds() & !open == 0 => {
+                visit.one_class_handled(queues, open, &mut sent, out, handler);
+            }
+            (true, _, false) => {
+                visit.by_priority::<1, false, _, _, _>(queues, open, &mut sent, out, handler)
+            }
             (true, _, true) => {
                 visit.by_priority::<1, true, _, _, _>(queues, open, &mut sent, out, handler)
             }
@@ -196,20 +205,40 @@ impl Behind<'_> {
     }
 }
 
-impl Backlog {
+impl<const ONE: bool> Backlog<'_, ONE> {
     #[inline(always)]
-    fn new<G>(visit: &Visit<G>) -> Backlog {
+    fn new<'a, G>(visit: &Visit<G>, (later, others): (&'a [Key], u64)) -> Backlog<'a, ONE> {
         Backlog {
+            others,
             came: visit.queued,
             left: 0,
             added: 0,
+            later,
             counted: [0; CLASSES],
         }
     }
 
     /// bytes there as a packet leaves at `now`, which `left` has. `at_once`: it came then, and has
     /// not waited
+    #[inline(always)]
     fn behind<G: Copy>(&mut self, now: u64, at_once: Option<Key>, visit: &Visit<G>) -> u64 {
+        if !ONE {
+            return self.behind_all(now, at_once, visit);
+        }
+        if at_once.is_some() {
+            return self.others;
+        }
+        while let Some((key, later)) = self.later.split_first()
+            && key.after() <= now
+        {
+            self.came += u64::from(visit.packet(*key).bytes());
+            self.later = later;
+        }
+        self.came - self.left
+    }
+
+    #[inline(never)]
+    fn behind_all<G: Copy>(&mut self, now: u64, at_once: Option<Key>, visit: &Visit<G>) -> u64 {
         let has_come = |key: &Key| match at_once {
             Some(own) => *key <= own,
             None => key.after() <= now,
@@ -278,11 +307,11 @@ impl<G: Copy> Visit<'_, G> {
 
     /// a packet leaves at `now`, in ps after `base`. `at_once`: `Backlog::behind`
     #[inline(always)]
-    fn egress<B>(
+    fn egress<const ONE: bool, B>(
         &self,
         (now, at_once): (u64, Option<Key>),
         (packet, headers): (&mut Fields<G>, Slot),
-        backlog: &mut Backlog,
+        backlog: &mut Backlog<ONE>,
         (handler, store): (&mut impl EgressHandler<G, B>, &mut Store<B>),
     ) {
         let metadata = EgressMetadata {
@@ -378,7 +407,8 @@ impl<G: Copy> Visit<'_, G> {
         let line = self.arrivals.keys(class);
         let free_at = Cell::new(sent.free_at);
         let mut last = 0;
-        let mut backlog = Backlog::new(self);
+        let own = if self.waits(class) { queue.bytes } else { 0 };
+        let mut backlog = Backlog::<true>::new(self, (line, self.queued - own));
         let mut store = std::mem::take(&mut out.bodies);
         // sends a packet at `now`, and returns how long it takes
         let mut send = |now, at_once, (packet, headers): (&mut Fields<G>, Slot)| {
@@ -478,7 +508,7 @@ impl<G: Copy> Visit<'_, G> {
                 random,
                 ..
             } = sent;
-            let mut backlog = Backlog::new(self);
+            let mut backlog = Backlog::<false>::new(self, (&[], 0));
             let mut store = match E::IS_EMPTY {
                 true => Store::default(),
                 false => std::mem::take(&mut out.bodies),

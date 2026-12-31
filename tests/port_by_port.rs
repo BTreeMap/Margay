@@ -48,7 +48,7 @@ impl<H> Idle<H> for Whole {}
 
 /// does at random whatever a program may do, and tells what it sees
 #[derive(Clone)]
-struct Anything<const EGRESS: bool> {
+struct Anything<const INGRESS: bool, const EGRESS: bool> {
     /// of 1,000 packets, how many it does each thing to
     odds: [u64; 13],
     classes: u64,
@@ -63,11 +63,12 @@ impl MessageHandler<Count> for OpenLoop {}
 
 #[derive(Clone, Hash)]
 enum Later {
+    Act,
     Send,
     Resume(u32, u8),
 }
 
-impl<const EGRESS: bool> Anything<EGRESS> {
+impl<const INGRESS: bool, const EGRESS: bool> Anything<INGRESS, EGRESS> {
     fn draw(dice: &mut Dice, classes: u64, switches: u64, circuits: u64) -> Self {
         let most = dice.one(&[2, 20, 70]);
         let mut odds = [(); 13].map(|()| dice.some(50, |dice| dice.between(0, most)).unwrap_or(0));
@@ -85,20 +86,26 @@ impl<const EGRESS: bool> Anything<EGRESS> {
     }
 }
 
-impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
+impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<INGRESS, EGRESS> {
     /// a digest of what `egress` has seen at the switches so far
     type Shim = u32;
     type Message = Count;
     type Timer = Later;
-    type Input = Infallible;
+    type Input = ();
     type Record = [u64; 3];
     /// packets sent
     type Registers = u32;
 
-    const EVENTS: Events = match EGRESS {
-        true => Events::NONE.ingress().egress(),
-        false => Events::NONE.ingress(),
+    const EVENTS: Events = match (INGRESS, EGRESS) {
+        (true, true) => Events::NONE.ingress().egress().link_changed(),
+        (true, false) => Events::NONE.ingress().link_changed(),
+        (false, true) => Events::NONE.egress().link_changed(),
+        (false, false) => Events::NONE.link_changed(),
     };
+
+    fn input<X: Asic<H, Self>>(&mut self, (): (), asic: &mut X) {
+        asic.timer(Duration::from_ns(1), Later::Act);
+    }
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<u32>, asic: &mut X) {
         let mut packet = packet;
@@ -211,6 +218,34 @@ impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
 
     fn timer<X: Asic<H, Self>>(&mut self, timer: Later, asic: &mut X) {
         match timer {
+            Later::Act => {
+                let ns = 1 + asic.random().below(3_000);
+                let class = asic.random().below(self.classes) as u8;
+                let ports = asic.ports().into();
+                let port = asic.random().below(ports) as u32;
+                match asic.random().below(5) {
+                    0 => {
+                        asic.pause_upstream(port, class);
+                        asic.timer(Duration::from_ns(ns), Later::Resume(port, class));
+                    }
+                    1 => {
+                        let to = SwitchId((ns % self.switches) as u32);
+                        asic.send_message(to, class, 200, Count(2));
+                    }
+                    2 => {
+                        let free = asic.free_buffer().unwrap_or(0);
+                        asic.record(|| [16, free, 0]);
+                    }
+                    _ => {
+                        let sent = *asic.registers(port);
+                        let queued = asic.port(port).queue_length();
+                        asic.record(|| [17, sent.into(), queued]);
+                    }
+                }
+                if asic.now() < Time::ZERO + Duration::from_us(80) {
+                    asic.timer(Duration::from_ns(ns), Later::Act);
+                }
+            }
             Later::Resume(port, class) => asic.resume_upstream(port, class),
             Later::Send => {
                 let place = asic.random().below(self.held.len() as u64) as usize;
@@ -642,17 +677,39 @@ impl Dice {
     }
 
     /// hosts at one switch that send to the first of them about as much as its link carries, and
-    /// the us that this takes
-    fn port(&mut self) -> (Network<OpenLoop>, u64) {
-        let mut network = Network::new(self.between(0, 1_000));
+    /// the us that this takes. the first may be behind another switch
+    /// `make`, `input`: as for `network`
+    fn port<S: Program<open_loop::Header>>(
+        &mut self,
+        make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
+        input: Option<S::Input>,
+    ) -> (Network<OpenLoop, (), S>, u64) {
+        let (seed, classes) = (self.between(0, 1_000), self.between(1, 3));
+        let switches = self.between(1, 2);
+        let mut network = Network::with_program(seed, make(self, classes, switches, 0));
         // at 128, 3,200 and 12,800 Gb/s a byte takes no whole ps
         let gbps = self.one(&[10, 100, 128, 3_200, 12_800]);
         let mut link = self.cable(gbps);
         if self.is(50) {
             (link.preamble, link.ifg) = (0, 0);
         }
-        let classes = self.between(1, 3);
-        let switch = network.switch(Duration::from_ns(self.between(0, 600)));
+        let switches: Vec<SwitchId> = (0..switches)
+            .map(|_| network.switch(Duration::from_ns(self.between(0, 600))))
+            .collect();
+        for (switch, input) in switches.iter().zip(input.iter().cycle()) {
+            (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
+        }
+        let queues = |dice: &mut Dice| {
+            let mut queues = dice.queues(classes, 0, false);
+            for queue in &mut queues {
+                queue.size = dice.between(4_000, 20_000);
+            }
+            queues
+        };
+        for others in switches.windows(2) {
+            let queues = queues(self);
+            (network.link(others[0], others[1], link, &queues)).unwrap();
+        }
         let mut hosts = Vec::new();
         for _ in 0..self.between(3, 9) {
             let bytes = self.one(&[100, 500, 4_000]);
@@ -663,10 +720,11 @@ impl Dice {
                 class: class as u8,
                 spray: false,
             });
-            let mut queues = self.queues(classes, 0, false);
-            for queue in &mut queues {
-                queue.size = self.between(4_000, 20_000);
-            }
+            let queues = queues(self);
+            let switch = match hosts.is_empty() {
+                true => switches[0],
+                false => switches[switches.len() - 1],
+            };
             hosts.push((network.host(switch, link, (&queues, &queues), host, ())).unwrap());
         }
         let sizes: Vec<u64> = (0..self.between(5, 40))
@@ -689,9 +747,10 @@ impl Dice {
     /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
     /// flows, outages and changes of circuits
     /// `make`: the program, for as many classes, switches and circuit switches
-    fn network<S: Program<open_loop::Header, Input = Infallible>>(
+    fn network<S: Program<open_loop::Header>>(
         &mut self,
         make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
+        input: Option<S::Input>,
     ) -> Network<OpenLoop, (), S> {
         let seed = self.between(0, 1_000);
         let by = match S::FLOWS_BY_ENTROPY {
@@ -723,6 +782,9 @@ impl Dice {
 
         let latency = Duration::from_ns(latency);
         let switches: Vec<SwitchId> = (0..count).map(|_| network.switch(latency)).collect();
+        for (switch, input) in switches.iter().zip(input.iter().cycle()) {
+            (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
+        }
         let ocs = has_circuits.then(|| {
             let ocs = network.ocs(Duration::from_ns(self.between(0, 2_000)));
             for switch in &switches {
@@ -795,7 +857,7 @@ impl Dice {
 /// packets lost, marked and paused of all ports
 fn fares_the_same<S>(network: Network<OpenLoop, (), S>, dice: &mut Dice, us: u64) -> [u64; 3]
 where
-    S: Program<open_loop::Header, Input = Infallible>,
+    S: Program<open_loop::Header>,
     S::Record: Clone + PartialEq + Debug,
     OpenLoop: MessageHandler<S::Message>,
 {
@@ -833,7 +895,7 @@ fn any_network_fares_the_same_in_both_orders() {
     for seed in 0..400 {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 0, 0));
-        let network = dice.network(|_, _, _, _| ());
+        let network = dice.network(|_, _, _, _| (), None);
         let ran = fares_the_same(network, dice, 100);
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
@@ -851,13 +913,21 @@ fn any_program_fares_the_same_in_both_orders() {
     for seed in 0..400 {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 2, 0));
-        let ran = match dice.is(50) {
-            true => {
-                let network = dice.network(Anything::<true>::draw);
+        let ran = match dice.between(0, 5) {
+            0 => {
+                let network = dice.network(Anything::<false, false>::draw, Some(()));
                 fares_the_same(network, dice, 100)
             }
-            false => {
-                let network = dice.network(Anything::<false>::draw);
+            1 => {
+                let network = dice.network(Anything::<false, true>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+            2 | 3 => {
+                let network = dice.network(Anything::<true, false>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+            _ => {
+                let network = dice.network(Anything::<true, true>::draw, Some(()));
                 fares_the_same(network, dice, 100)
             }
         };
@@ -876,8 +946,20 @@ fn any_port_fares_the_same_in_both_orders() {
     for seed in 0..600 {
         println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 1, 0));
-        let (network, us) = dice.port();
-        let ran = fares_the_same(network, dice, us);
+        let ran = match dice.between(0, 3) {
+            0 | 1 => {
+                let (network, us) = dice.port(|_, _, _, _| (), None);
+                fares_the_same(network, dice, us)
+            }
+            2 => {
+                let (network, us) = dice.port(Anything::<false, true>::draw, Some(()));
+                fares_the_same(network, dice, us)
+            }
+            _ => {
+                let (network, us) = dice.port(Anything::<true, true>::draw, Some(()));
+                fares_the_same(network, dice, us)
+            }
+        };
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
     let [lost, marked, _] = counts;

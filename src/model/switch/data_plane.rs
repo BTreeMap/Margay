@@ -8,7 +8,7 @@ use crate::model::cbfc::{CreditCounts, CreditUpdate};
 use crate::model::directory::Source;
 use crate::model::packet::{Control, Descriptor, Frame, Headers};
 use crate::model::port::Outage;
-use crate::model::program::Program;
+use crate::model::program::{Asic, Program};
 
 #[derive(Clone)]
 pub(super) struct DataPlane<H, S: Program<H>> {
@@ -62,14 +62,12 @@ impl<H, S: Program<H>> DataPlane<H, S> {
                 let asic = &mut AsicContext::new(now, NOWHERE, hardware, out);
                 program.message(source, message, asic);
             }
-        } else if S::EVENTS.has_ingress() {
-            program.ingress(
-                from.0,
-                packet,
-                &mut AsicContext::new(now, from, hardware, out),
-            );
-        } else {
-            hardware.forward(now, from, packet, out);
+            return;
+        }
+        let asic = &mut AsicContext::new(now, from, hardware, out);
+        match S::EVENTS.has_ingress() {
+            true => program.ingress(from.0, packet, asic),
+            false => asic.forward(packet),
         }
     }
 
@@ -148,8 +146,10 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         out.catch_up(&mut self.hardware, port);
         let freed = self.hardware.link_down(now, port, outage, out);
         self.report_idle(now, port, freed || outage.drops(now), out);
-        let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
-        self.program.link_changed(port, asic);
+        if S::EVENTS.has_link_changed() {
+            let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+            self.program.link_changed(port, asic);
+        }
         self.report_dequeued(now, out);
     }
 
