@@ -106,7 +106,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         while let Some(next) = keys.get(sent) {
             let line = &keys[sent..keys.len().min(sent + MANY)];
             let nowhere = &mut [*group.item(next.place())];
-            let mut single = nowhere[0];
+            let mut changed = None;
             // once a rule is broken nothing goes the short way
             let to = match self.has_violation() {
                 true => None,
@@ -141,8 +141,10 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
                 let is_right =
                     is_from(came.as_ps(), leaves.as_ps()) && is_from(least, delay.as_ps());
                 if !is_right || time < last || time >= until {
-                    single = if CHANGES { *next } else { *item };
-                    elsewhere = Some((came, (leaves, delay)));
+                    if CHANGES {
+                        changed = Some(*next);
+                    }
+                    elsewhere = Some((came, (leaves, delay), item));
                     break;
                 }
                 if !CHANGES {
@@ -160,10 +162,11 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
                 *count += here;
             }
             sent += here;
-            if let Some((came, times)) = elsewhere {
+            if let Some((came, times, item)) = elsewhere {
+                let item = changed.as_ref().unwrap_or(item);
                 match times.0 < came {
                     true => self.breaks(came.as_ps(), Rule::Past(times.0)),
-                    false => self.send_first(times, number, &single.message, single.body),
+                    false => self.send_first(times, number, &item.message, item.body),
                 }
                 sent += 1;
             } else if here < line.len() {
