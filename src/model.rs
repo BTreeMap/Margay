@@ -4,6 +4,7 @@ pub mod app;
 mod both;
 mod buffer;
 mod cbfc;
+mod clock;
 mod cuts;
 pub mod dcpim;
 mod directory;
@@ -48,6 +49,7 @@ pub use app::{Application, Host, ReceivedFlow, RingAllReduce};
 pub use both::Both;
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};
+pub use clock::{Clock, Clocked};
 pub use dcpim::Dcpim;
 pub use directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 pub use either::Either;
@@ -109,6 +111,8 @@ pub enum Input<A, S = Infallible> {
     Rotate,
     /// the link at `port`. an optical circuit switch sees `Outage::CableCut` alone
     LinkDown { port: u32, outage: Outage },
+    /// the cable at `port` goes on at `speed`, both ways
+    LinkSpeed { port: u32, speed: Speed },
 }
 
 /// a packet that did not get through whole
@@ -316,6 +320,7 @@ where
         match (self, input) {
             // one part sends over the cable and another hears what comes in
             (Device::Switch(_), Input::LinkDown { outage, .. }) if cut(outage) => None,
+            (Device::Switch(_), Input::LinkSpeed { .. }) => None,
             (Device::Switch(switch), Input::LinkDown { port, .. }) => Some(switch.part(*port)),
             _ => Some(0),
         }

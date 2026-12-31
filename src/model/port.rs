@@ -8,6 +8,7 @@ use super::program::EgressMetadata;
 use super::random::Random;
 use super::scheduler::{Scheduler, Shaper};
 use super::{Loss, Wire};
+use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Slot, Time};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -16,9 +17,8 @@ use std::sync::Arc;
 mod batch;
 mod uncongested;
 
-pub(super) use batch::Scratch;
-use batch::Serialization;
-pub(super) use uncongested::EgressHandler;
+pub(super) use batch::{Scratch, Serialization};
+pub(super) use uncongested::{ClassFlowControl, EgressHandler, FlowControl};
 
 /// propagation delay of `metres` of fiber or copper: 5 ns a metre
 pub const fn cable(metres: u64) -> Duration {
@@ -334,6 +334,12 @@ struct SlowPath {
     cut: (u64, Time),
 }
 
+impl SlowPath {
+    fn has_shapers(&self) -> bool {
+        self.scheduler.as_ref().is_some_and(Scheduler::has_shapers)
+    }
+}
+
 /// what the ports have in common that are set up alike. read for every packet, it stays in the
 /// cache
 #[derive(PartialEq, Eq, Debug)]
@@ -341,6 +347,8 @@ pub(super) struct Profile {
     link: Link,
     /// bytes of a packet the far end waits for before it acts on the packet
     head: u32,
+    /// the speed that the link was made with, and `head` at that
+    made: (Speed, u32),
     /// what the ifg takes
     gap: Duration,
     /// the far end is a host
@@ -417,6 +425,7 @@ impl Profile {
         Profile {
             link,
             head: u32::MAX,
+            made: (link.speed, u32::MAX),
             gap: link.speed.time(link.ifg.into()),
             faces_host: false,
             mark_free: limits
@@ -440,8 +449,31 @@ impl Profile {
     pub(super) fn cut_through(self, bytes: u32) -> Profile {
         Profile {
             head: bytes,
+            made: (self.link.speed, bytes),
             wire: Serialization::new(&self.link, bytes),
             ..self
+        }
+    }
+
+    /// the same on a link that goes on at `speed`. a switch at the far end of a slower one waits for
+    /// all of a packet, since it may send faster than that
+    fn at_speed(&self, speed: Speed) -> Profile {
+        let link = Link { speed, ..self.link };
+        let head = match self.made {
+            (made, head) if made == speed => head,
+            _ => u32::MAX,
+        };
+        Profile {
+            link,
+            head,
+            made: self.made,
+            gap: speed.time(link.ifg.into()),
+            faces_host: self.faces_host,
+            classes: self.classes.clone(),
+            mark_free: self.mark_free,
+            loss_free: self.loss_free,
+            is_plain: self.is_plain,
+            wire: Serialization::new(&link, head),
         }
     }
 
@@ -506,15 +538,15 @@ struct Transmitter {
     armed: bool,
     /// of the port
     number: u16,
-    /// what follows `profile` says more, but for the counters
-    is_slow: bool,
+    /// why it has more to do than others, a bit each: `SLOW_PATH`, `CALLS_BACK`, `SETS`. what
+    /// follows `profile` says more, but for the counters
+    slow: u8,
     /// packets put on the wire, and their bytes
     packets: u64,
     bytes: u64,
     profile: Arc<Profile>,
     /// bytes of control ordered sets that go before the next packet
     sets: u32,
-    calls_back: bool,
     random: Random,
     marked: u64,
     trimmed: u64,
@@ -522,6 +554,13 @@ struct Transmitter {
     corrupted: u64,
     pauses: u64,
 }
+
+/// `Port::slow_path` is there
+const SLOW_PATH: u8 = 1;
+/// `Port::call_back` was asked for
+const CALLS_BACK: u8 = 1 << 1;
+/// `Transmitter::sets` are to go
+const SETS: u8 = 1 << 2;
 
 /// who keeps a class of a port from sending
 #[derive(Clone, Copy)]
@@ -567,6 +606,10 @@ impl Transmitter {
         behind: u64,
         out: &mut impl Wire<Shim = G>,
     ) {
+        let sets = match self.slow & SETS {
+            0 => 0,
+            _ => self.take_sets(),
+        };
         let profile = &*self.profile;
         let metadata = EgressMetadata {
             now,
@@ -579,16 +622,23 @@ impl Transmitter {
         self.bytes += u64::from(packet.bytes());
         (self.on_wire, self.class) = (packet.bytes() as u16, class);
         if profile.link.loss != LossModel::None {
-            return self.transmit_slow(now, (packet, headers), out);
+            return self.transmit_slow(now, (packet, headers), sets, out);
         }
         let (mut takes, mut delay) = profile.wire.of(packet.bytes());
-        if self.is_slow && self.sets > 0 {
-            let sets = profile.wire.time(std::mem::take(&mut self.sets).into());
+        if sets > 0 {
+            let sets = profile.wire.time(sets.into());
             (takes, delay) = (takes + sets, delay + Duration::from_ps(sets));
         }
         (self.free_at, self.until) = profile.wire.ends(now.as_ps() + takes);
         let (edge, headers) = (OutEdge(self.number.into()), Some(headers));
         out.send((now, delay), edge, &Frame::Packet(*packet), headers);
+    }
+
+    /// they go now
+    #[inline(always)]
+    fn take_sets(&mut self) -> u32 {
+        self.slow &= !SETS;
+        std::mem::take(&mut self.sets)
     }
 
     /// on a link that corrupts packets
@@ -597,12 +647,13 @@ impl Transmitter {
         &mut self,
         now: Time,
         (packet, headers): (&Fields<G>, Slot),
+        sets: u32,
         out: &mut impl Wire<Shim = G>,
     ) {
         let Profile {
             link, head, gap, ..
         } = *self.profile;
-        let preamble = u64::from(link.preamble + std::mem::take(&mut self.sets));
+        let preamble = u64::from(link.preamble + sets);
         let sent = link.speed.time(preamble + u64::from(packet.bytes()));
         let (begins, whole) = match link.loss {
             LossModel::None => (now, true),
@@ -706,12 +757,11 @@ impl<G: Copy> Port<G> {
                 class: 0,
                 armed: false,
                 number: u16::try_from(number).expect("65,536 ports of a node at most"),
-                is_slow: slow_path.is_some(),
+                slow: if slow_path.is_some() { SLOW_PATH } else { 0 },
                 packets: 0,
                 bytes: 0,
                 profile,
                 sets: 0,
-                calls_back: false,
                 random,
                 marked: 0,
                 trimmed: 0,
@@ -733,6 +783,17 @@ impl<G: Copy> Port<G> {
     /// the port at the far end sends as this says
     pub(super) fn set_inbound(&mut self, inbound: Arc<Profile>) {
         self.inbound = Some(inbound);
+    }
+
+    /// the link goes on at `speed`, for what the port sends. a packet on the wire goes on as it began
+    pub(super) fn set_speed(&mut self, speed: Speed) {
+        self.tx.profile = Arc::new(self.tx.profile.at_speed(speed));
+    }
+
+    /// and for what comes in
+    pub(super) fn set_inbound_speed(&mut self, speed: Speed) {
+        let inbound = self.inbound.take();
+        self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
     }
 
     /// it leads to an optical circuit switch
@@ -778,9 +839,9 @@ impl<G: Copy> Port<G> {
 
     #[inline(always)]
     fn slow_path(&self) -> Option<&SlowPath> {
-        match self.tx.is_slow {
-            true => self.slow_path.as_deref(),
-            false => None,
+        match self.tx.slow & SLOW_PATH {
+            0 => None,
+            _ => self.slow_path.as_deref(),
         }
     }
 
@@ -897,7 +958,7 @@ impl<G: Copy> Port<G> {
     #[inline(always)]
     fn has_next(&self) -> bool {
         match self.slow_path() {
-            Some(slow_path) if slow_path.scheduler.is_some() => self.queued > 0,
+            Some(slow_path) if slow_path.has_shapers() => self.queued > 0,
             _ => self.waiting & !self.held != 0,
         }
     }
@@ -997,9 +1058,7 @@ impl<G: Copy> Port<G> {
             return false;
         }
         self.tx.armed = false;
-        if self.tx.is_slow {
-            self.tx.calls_back = false;
-        }
+        self.tx.slow &= !CALLS_BACK;
         self.serve(now, out);
         true
     }
@@ -1078,69 +1137,6 @@ impl<G: Copy> Port<G> {
         (self.scheduler()).is_some_and(|scheduler| empty && scheduler.passes(now, class, bytes))
     }
 
-    /// whether packets of `classes`, a bit each, that come with so many bytes make it a port that
-    /// sends all in one order: they are of one class with those that wait, which nothing but
-    /// credits holds, and none is marked, cut or dropped. which class that is
-    #[inline(always)]
-    pub(super) fn sends_one_class(&self, classes: u64, bytes: u64) -> Option<u8> {
-        let paused = self.holders[HeldBy::FarEnd as usize] | self.holders[HeldBy::Program as usize];
-        let profile = &*self.tx.profile;
-        let here = classes | u64::from(self.waiting);
-        let all = self.queued + bytes + u64::from(self.tx.on_wire);
-        let class = here.trailing_zeros() % u64::BITS;
-        let is_plain = profile.is_plain && self.slow_path.is_none() && !self.tx.calls_back;
-        let is_one = here & here.wrapping_sub(1) == 0 && (class as usize) < profile.classes.len();
-        (is_plain && is_one && here & u64::from(paused) == 0 && all <= profile.mark_free)
-            .then_some(class as u8)
-    }
-
-    /// it sends a packet that is not queued
-    #[inline(always)]
-    pub(super) fn send(
-        &mut self,
-        now: Time,
-        class: u8,
-        packet: (&mut Fields<G>, Slot),
-        out: &mut impl Wire<Shim = G>,
-    ) {
-        (self.tx).transmit(now, class, packet, self.queued, out);
-    }
-
-    /// it sends the first that is
-    #[inline(always)]
-    pub(super) fn send_first(&mut self, now: Time, class: u8, out: &mut impl Wire<Shim = G>) {
-        let mut first = self.remove(class, 0);
-        self.send(now, class, (&mut first.fields, first.headers), out);
-    }
-
-    /// it queues a packet
-    #[inline(always)]
-    pub(super) fn queue(&mut self, class: u8, packet: Queued<G>) {
-        let bytes = u64::from(packet.bytes());
-        let queue = &mut self.queues[usize::from(class)];
-        queue.packets.push_back(packet);
-        queue.bytes += bytes;
-        self.queued += bytes;
-        self.waiting |= 1 << class;
-    }
-
-    /// when the wire is free
-    #[inline(always)]
-    pub(super) fn free_at(&self) -> Time {
-        self.tx.free_at
-    }
-
-    /// it begins to send in this way, and goes back to `tx_done`
-    #[inline(always)]
-    pub(super) fn begin_line(&mut self) {
-        self.tx.armed = false;
-    }
-
-    #[inline(always)]
-    pub(super) fn end_line(&mut self) {
-        self.tx.armed = self.waiting & !self.held != 0;
-    }
-
     /// the port is idle, and a packet that waits may have to wait for its shaper
     #[inline(always)]
     fn wait(&self, now: Time, out: &mut impl Wire<Shim = G>) {
@@ -1187,13 +1183,35 @@ impl<G: Copy> Port<G> {
     /// `due` is not to say that there is something to do where nothing is left that may go
     #[inline(always)]
     pub(super) fn disarm(&mut self) {
-        self.tx.armed &= self.tx.calls_back || self.has_next();
+        self.tx.armed &= self.tx.slow & CALLS_BACK != 0 || self.has_next();
     }
 
     /// one of `classes`, a bit each, has something to send and may not
     #[inline(always)]
     pub(super) fn holds(&self, classes: u32) -> bool {
         self.waiting & self.held & classes != 0
+    }
+
+    /// bit `c`: class `c` has packets queued
+    #[inline(always)]
+    pub(super) fn waiting(&self) -> u32 {
+        self.waiting
+    }
+
+    /// bytes that `classes`, a bit each, have queued
+    #[inline(always)]
+    pub(super) fn queued_in(&self, classes: u32) -> u64 {
+        let waiting = ones((self.waiting & classes).into());
+        waiting.map(|class| self.queues[class].bytes).sum()
+    }
+
+    /// `run_uncongested` has gone by credits. of the classes that wait, these have none for their next
+    /// packet
+    #[inline(always)]
+    pub(super) fn lack_credits(&mut self, classes: u32) {
+        self.holders[HeldBy::Credits as usize] = classes;
+        self.held = self.holders();
+        self.tx.armed = self.waiting & !self.held != 0;
     }
 
     /// keeps `class` from sending, or no longer. `resume` follows
@@ -1228,22 +1246,25 @@ impl<G: Copy> Port<G> {
         idle
     }
 
-    /// when the first `bytes` of the packet on the wire have left, or now
-    #[inline(always)]
-    pub(super) fn past_head(&self, now: Time, bytes: u32) -> Time {
-        let behind = u32::from(self.tx.on_wire).saturating_sub(bytes);
-        let rest = self.speed().time(behind.into());
-        now.max(Time::from_ps(self.tx.until.as_ps() - rest.as_ps()))
+    /// its link can corrupt a packet for good
+    pub(super) fn loses_packets(&self) -> bool {
+        let loss = self.tx.profile.link.loss;
+        !matches!(loss, LossModel::None | LossModel::LinkLayerRetry { .. })
     }
 
-    /// a control ordered set of `bytes` takes its time on the wire: now if that is idle, and else
-    /// before the next packet
+    /// when the first `bytes` of the last packet have left
     #[inline(always)]
-    pub(super) fn takes(&mut self, now: Time, bytes: u32) {
-        match now < self.tx.free_at || self.tx.armed {
-            true => (self.tx.sets, self.tx.is_slow) = (self.tx.sets + bytes, true),
-            false => self.tx.free_at = now + self.speed().time(bytes.into()),
-        }
+    pub(super) fn past_head(&self, bytes: u32) -> Time {
+        let (wire, all) = (&self.tx.profile.wire, self.tx.on_wire.into());
+        let begins = self.tx.until.as_ps() - wire.with_preamble(all);
+        Time::from_ps(begins + wire.with_preamble(all.min(bytes)))
+    }
+
+    /// `bytes` of control ordered sets go ahead of the next packet, and no others
+    #[inline(always)]
+    pub(super) fn owes(&mut self, bytes: u32) {
+        self.tx.sets = bytes;
+        self.tx.slow = self.tx.slow & !SETS | if bytes > 0 { SETS } else { 0 };
     }
 
     fn is_held(&self, class: u8) -> bool {
@@ -1264,7 +1285,7 @@ impl<G: Copy> Port<G> {
         let Link {
             speed, ifg, delay, ..
         } = self.tx.profile.link;
-        let preamble = self.tx.profile.link.preamble + std::mem::take(&mut self.tx.sets);
+        let preamble = self.tx.profile.link.preamble + self.tx.take_sets();
         let down = self
             .slow_path
             .as_mut()
@@ -1302,9 +1323,9 @@ impl<G: Copy> Port<G> {
 
     /// the same though nothing waits
     pub(super) fn call_back(&mut self, now: Time, out: &mut impl Wire<Shim = G>) -> bool {
-        self.tx.is_slow = true;
-        self.tx.calls_back = self.arm(now, out);
-        self.tx.calls_back
+        let calls_back = self.arm(now, out);
+        self.tx.slow = self.tx.slow & !CALLS_BACK | if calls_back { CALLS_BACK } else { 0 };
+        calls_back
     }
 
     fn is_due(&self, out: &mut impl Wire<Shim = G>) {
@@ -1323,7 +1344,7 @@ impl<G: Copy> Port<G> {
         out: &mut impl Wire<Shim = G>,
     ) -> bool {
         let wire = self.tx.free_at;
-        self.tx.is_slow = true;
+        self.tx.slow |= SLOW_PATH;
         let slow_path = self.slow_path.get_or_insert_default();
         // an optical circuit switch counts what it loses
         if let (Outage::CableCut { until }, Some(_)) = (outage, &self.inbound)
@@ -1384,6 +1405,11 @@ impl<G: Copy> Port<G> {
 
     pub fn speed(&self) -> Speed {
         self.tx.profile.link.speed
+    }
+
+    /// how the queue of `class` is set up. a class that the port does not have panics
+    pub fn queue(&self, class: u8) -> &Queue {
+        &self.limits(class).config
     }
 
     /// whether a host is at the far end
@@ -1484,6 +1510,14 @@ impl<G: Copy> Port<G> {
     /// a packet would go on the wire at once
     pub fn is_idle(&self, now: Time) -> bool {
         now >= self.tx.free_at && !self.tx.armed
+    }
+
+    /// when all that is queued at `now` has been sent, if nothing is paused and no more comes
+    pub fn clears_at(&self, now: Time) -> Time {
+        let link = &self.tx.profile.link;
+        let packets: usize = self.queues.iter().map(|class| class.packets.len()).sum();
+        let between = u64::from(link.preamble + link.ifg) * packets as u64;
+        self.tx.free_at.max(now) + link.speed.time(self.queued + between)
     }
 
     /// the far end or the program of the switch has paused `class`, or it has no credits

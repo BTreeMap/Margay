@@ -255,6 +255,7 @@ impl Transport for OpenLoop {
         }
     }
 
+    #[inline(always)]
     fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let Header {
             src,
@@ -278,7 +279,7 @@ impl Transport for OpenLoop {
         arrived.bytes += u64::from(payload);
         arrived.packets += 1;
         if total.is_some_and(|total| arrived.packets == u64::from(total)) {
-            let fct = nic.now() - began;
+            let fct = nic.now().since(began);
             let size = arrived.bytes;
             nic.record(|| Completion {
                 flow,
