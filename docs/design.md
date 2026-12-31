@@ -85,12 +85,11 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 ### Switches
 
-A switch goes through a visit in one of 4 ways.
+A switch goes through a visit in one of 3 ways.
 
-- Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time.
+- Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time. With credits a packet that needs them waits for the next CF_Update that has come in for its port. A packet that leaves frees credits at the port that it came in at, but no port depends on that before the far end has heard of it. So the switch sends its own CF_Updates at the end of the visit, each with the time at which it leaves.
 - The program in order, and each port by itself. A program that picks ports or keeps tables gets its packets, messages and timers in order of time. A packet that it sends waits in the list of its port, or leaves at once if the port is idle and the visit has few packets. When the program reads a port, that port first does everything that is due by then. The others do it at the end of the visit, so a program pays for the ports that it reads.
-- In windows, if a class has credits. A packet that leaves a port returns credits at the port that it came in at, and `Cbfc::latency` says how long the two ends take for that. For so long no port affects another, so each runs by itself up to the end of one window after the other.
-- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if credits take no time, or if the program asks to hear when packets leave their queues.
+- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if a class has credits and the program handles packets at ingress, or if the program asks to hear when packets leave their queues.
 
 The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the last way, so every test that runs on both executors compares them. `tests/port_by_port.rs` does this for 400 ports under load and 600 random networks, half of them with a program that does at random everything that a program may do. It compares every loss, record, counter and queue.
 

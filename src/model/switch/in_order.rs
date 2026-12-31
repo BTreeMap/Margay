@@ -3,7 +3,6 @@
 
 use super::asic::Execution;
 use super::due_ports::DuePorts;
-use super::hardware::Hardware;
 use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
 use crate::model::packet::Frame;
@@ -18,6 +17,7 @@ struct InOrder<'a, H, S: Program<H>, R, A> {
 
 impl<H, S: Program<H>> Switch<H, S> {
     /// some of the messages may have been taken
+    #[inline(never)]
     pub(super) fn run_in_order<I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,
@@ -41,6 +41,16 @@ impl<H, S: Program<H>> Switch<H, S> {
             let (input, message) = (inbox.next_input(), inbox.next_message());
             let (departure, timer) = (departures.next(), timers.next());
             let now = input.min(message).min(departure).min(timer);
+            // what credits do at a time comes last
+            let cc_update = data_plane.hardware.cc_update();
+            if cc_update < now && cc_update <= until {
+                let run = &mut InOrder::<H, S, R, A> {
+                    effects: Effects::new(cc_update, timers, out),
+                    departures,
+                };
+                data_plane.hardware.synchronize(cc_update, run);
+                continue;
+            }
             if now > until {
                 break;
             }
@@ -128,11 +138,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 }
             }
         }
-        let run = &mut InOrder {
-            effects: Effects::new(until, timers, out),
-            departures,
-        };
-        let credits = data_plane.hardware.finish_credits(until, run);
+        let credits = data_plane.hardware.tell(until, out);
         let hardware = &data_plane.hardware;
         let next = departures.end(|port| hardware.ports[port as usize].due());
         next.min(credits).min(timers.next())
@@ -156,11 +162,6 @@ impl<H, S: Program<H>, R, A> Execution<H, S> for InOrder<'_, H, S, R, A> {
 
     fn record(&mut self, record: impl Fn() -> S::Record) {
         self.effects.record(|| Record::Program(record()));
-    }
-
-    #[inline(always)]
-    fn catch_up(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
-        hardware.catch_up(self.effects.now(), port, self);
     }
 }
 

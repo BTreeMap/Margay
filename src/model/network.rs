@@ -1373,8 +1373,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.ocs.len()];
         // both ways of a cable next to each other
         let mut edges: Vec<(CableEnd, Direction)> = Vec::new();
-        // as `ports`, with credits: the delay of a control ordered set. their edges come last
-        let mut sets: Vec<Vec<Duration>> = vec![Vec::new(); ports.len()];
+        // as `ports`, with credits: the delay of a control ordered set, and that with the one of
+        // another back. their edges come last
+        let mut sets: Vec<Vec<(Duration, Duration)>> = vec![Vec::new(); ports.len()];
         let mut set_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
         let mut dark = Vec::new();
         for cable in &self.cables {
@@ -1411,8 +1412,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 };
                 let number = ports[unit].len() as u32;
                 if let Some(cbfc) = cbfc {
-                    let delay = link.speed.time(SET.into()) + propagation + cbfc.latency;
-                    sets[unit].push(delay);
+                    let set =
+                        |link: &Link| link.speed.time(SET.into()) + propagation + cbfc.latency;
+                    let delay = set(&link);
+                    sets[unit].push((delay, set(&cable.links[0]) + set(&cable.links[1])));
                     set_edges.push((node(near), node(far), delay));
                 }
                 if let CableEnd::Ocs(ocs, port) = far

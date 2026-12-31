@@ -255,6 +255,7 @@ impl Transport for OpenLoop {
         }
     }
 
+    #[inline(always)]
     fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let Header {
             src,

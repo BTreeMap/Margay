@@ -329,14 +329,14 @@ up to 3 kB     303 flows: slowdown   1.06 on average, 95%   1.03, 99%   1.04
  to 300 kB      77 flows: slowdown   2.01 on average, 95%   1.84, 99%   2.20
    to 3 MB      36 flows: slowdown   1.62 on average, 95%   2.68, 99%   2.75
      above       5 flows: slowdown   1.45 on average, 95%   1.91, 99%   1.91
-    incast     100 flows: slowdown  55.06 on average, 95%  66.27, 99%  66.44
+    incast     100 flows: slowdown  55.13 on average, 95%  66.30, 99%  66.44
 0 packets lost, 1.9 MB at most in a switch
-up to 3 kB     303 flows: slowdown   1.05 on average, 95%   1.03, 99%   1.05
+up to 3 kB     303 flows: slowdown   1.05 on average, 95%   1.04, 99%   1.05
   to 30 kB       8 flows: slowdown   1.03 on average, 95%   1.07, 99%   1.07
- to 300 kB      77 flows: slowdown   1.52 on average, 95%   1.85, 99%   2.06
-   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.88, 99%   2.92
+ to 300 kB      77 flows: slowdown   1.52 on average, 95%   1.85, 99%   2.01
+   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.75, 99%   2.83
      above       5 flows: slowdown   1.46 on average, 95%   1.91, 99%   1.91
-    incast     100 flows: slowdown  54.93 on average, 95%  66.17, 99%  66.51
+    incast     100 flows: slowdown  54.97 on average, 95%  66.19, 99%  66.44
 0 packets lost, 6.3 MB at most in a switch
 up to 3 kB     303 flows: slowdown   7.18 on average, 95%  39.30, 99%  65.86
   to 30 kB       8 flows: slowdown   1.27 on average, 95%   1.84, 99%   1.84
@@ -351,11 +351,11 @@ $ infiniflow_2026 victim fc=pfc
 0 3 10001 5000000 1681898
 1 2 10000 45000000 5031088
 $ infiniflow_2026 victim lanes=2
-7 3 10003 5000000 1692917
-6 3 10002 5000000 1693171
-8 3 10004 5000000 1693255
-0 3 10001 5000000 1694682
-1 2 10000 45000000 4230151
+7 3 10003 5000000 1692891
+6 3 10002 5000000 1693143
+8 3 10004 5000000 1693226
+0 3 10001 5000000 1694650
+1 2 10000 45000000 4230141
 $ infiniflow_2026 victim fc=infiniflow lanes=2
 6 3 10002 5000000 1728176
 7 3 10003 5000000 1728263
@@ -377,7 +377,7 @@ to 1 MB: 227 2.28 4.8
 size flows mean p99
 all: 300 1.69 3.4
 to 10 kB: 8 1.04 1.2
-to 100 kB: 65 1.48 3.4
+to 100 kB: 65 1.49 3.4
 to 1 MB: 227 1.77 3.2
 size flows mean p99
 all: 300 1.56 3.2

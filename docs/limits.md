@@ -22,6 +22,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - CONGA, LetFlow, DRILL, BFC and CSIG cannot be used in a network whose applications send messages to each other. `Forwarding` can.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
+- Credit-based flow control: the 8 bytes of a CF_Update take their time from a packet that the port sends 1 to 4 RTTs of the link later, and not from the packet that they go through. The throughput is right, but a packet can leave up to 2% of an RTT of its link early.
 - InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
 - BFC, InfiniFlow, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 

@@ -24,7 +24,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | the paper, 54 hosts | IRN beats RoCEv2 with PFC by 2.7x to 3.7x at 70% load, and by 2.8x to 3.7x in the paper |
 | [Bolt](bolt-2023/README.md), NSDI 2023 | the paper, 5,000:1 incast | 99th percentile queueing delay 51% below that of HPCC, and 41% in the paper |
 | | the paper, 2 flows | after a flow ends the other fills the link in 8 µs under Bolt and 16 µs under HPCC, and in 1 and 20 µs in the paper |
-| [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap or are less than 2% apart |
+| [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap |
 | | the paper | 99th percentile FCT of short flows under HPCC 6x to 9x that under BFC with incast, and 5x to 30x in the paper |
 | [InfiniFlow](infiniflow-2026/README.md), SIGCOMM 2026, with credit-based flow control and PFC | the authors' ns-3, 1,024 hosts | mean FCT slowdown within 2% for each |
 | | the paper, 1,024 hosts | mean FCT slowdown within 3% in the 6 cases of Table 1 |
