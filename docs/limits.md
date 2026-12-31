@@ -41,6 +41,11 @@ This page lists what margay leaves out, within each section by how much we expec
 - A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a program sets up between them never locks.
 - Link layer retry across a circuit recovers only what the sender's fiber loses.
 
+## Clocks
+
+- A clock in `Clocked` has an offset and a drift that stay as they are, and nothing synchronizes it. Optical circuit switches always have the time of the run.
+- dcPIM needs clocks that agree to within the slack of a round. Hosts whose rounds are further apart may find no match, and a flow may never end.
+
 ## Transports
 
 - Only Ultra Ethernet, RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
@@ -52,7 +57,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - ExpressPass: credits have to return along the path of the data. With several paths that needs `Multipath::SourceRouting` in a Clos network whose switches are wired alike. Other networks are refused.
 - pHost, Fastpass and dcPIM: a lost RTS, request, allocation or ACK is not sent again, as in the simulators of their authors. The arbiter of Fastpass takes no time to compute and picks no paths.
 - PIAS: each class has the whole buffer of a port, where the classes would share it.
-- RotorLB: hosts have the clock of the rotor switches and know their schedule, and nothing is sent again.
+- RotorLB: hosts know the schedule of the rotor switches, and nothing is sent again.
 - NegotiaToR: a host stands for a ToR with all its servers, so the way from a server to its ToR is not modeled. All ToRs have one clock, failed links are not noticed, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 

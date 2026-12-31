@@ -18,9 +18,9 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed, MessageHandler,
-    Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Speed, Transport,
-    Trimming,
+    Application, Clock, Clocked, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed,
+    MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce,
+    Speed, Transport, Trimming,
 };
 use margay::model::{dcpim, expresspass};
 use std::collections::BTreeMap;
@@ -100,6 +100,16 @@ impl Case {
             spines: 0,
             classes: 0,
         }
+    }
+
+    /// at host `number`. in every second case the clocks of the hosts do not agree
+    fn clocked<T>(self, number: u32, transport: T) -> Clocked<T> {
+        let random = &mut Random::new(self.seed, number, 3);
+        let clock = match self.seed / 2 % 2 {
+            0 => Clock::default(),
+            _ => Clock::within(Duration::from_us(50), random).drift(100_000 - number as i32),
+        };
+        Clocked::new(clock, transport)
     }
 
     /// flows of a byte to 300 kB, many of them small, all within 200 us. some hosts start
@@ -192,8 +202,8 @@ fn tcp<C: CongestionControl + Send>(name: &str, config: tcp::Config, control: &C
             delayed_ack: config.delayed_ack.map(|_| Duration::from_us(100)),
             ..config
         };
-        case.check(name, (), &[Queue::new(case.queue)], |_| {
-            Tcp::new(config, control.clone())
+        case.check(name, (), &[Queue::new(case.queue)], |number| {
+            case.clocked(number, Tcp::new(config, control.clone()))
         });
     }
 }
@@ -259,8 +269,8 @@ where
             };
             let queues = [Queue::new(1 << 30), Queue::new(case.queue)];
             let control = control(line, case.base_rtt);
-            case.check(name, program.clone(), &queues, |_| {
-                Roce::new(config, control.clone())
+            case.check(name, program.clone(), &queues, |number| {
+                case.clocked(number, Roce::new(config, control.clone()))
             });
         }
     }
@@ -321,8 +331,8 @@ fn bfc_ends_every_flow() {
         let mut queues = [Queue::new(case.queue); 4];
         queues[0].size = 1 << 30;
         let line = Rate::of(case.link.speed);
-        case.check("BFC", program::bfc::Bfc::new(switch), &queues, |_| {
-            Roce::new(config, roce::control::FixedRate(line))
+        case.check("BFC", program::bfc::Bfc::new(switch), &queues, |number| {
+            case.clocked(number, Roce::new(config, roce::control::FixedRate(line)))
         });
     }
 }
@@ -357,14 +367,15 @@ fn both_end_every_flow_in_one_buffer() {
             };
             let line = Rate::of(case.link.speed);
             let program = Managed::new((), program::mmu::Mmu::new(switch));
-            case.check("both", program, &[turns, turns, turns], |_| {
+            case.check("both", program, &[turns, turns, turns], |number| {
                 let roce = Roce::new(config, roce::control::FixedRate(line));
                 let tcp = tcp::Config {
                     class: 1,
                     ..tcp::Config::new(Duration::from_ms(1))
                 };
                 let tcp = Tcp::new(tcp, Algorithm::RENO);
-                Transports::new(roce, tcp, |flow| flow.id.is_multiple_of(3))
+                let both = Transports::new(roce, tcp, |flow| flow.id.is_multiple_of(3));
+                case.clocked(number, both)
             });
         }
     }
@@ -393,8 +404,9 @@ fn conweave_ends_every_flow() {
             let queues = [Queue::new(1 << 30), Queue { marking, ..queue }];
             let line = Rate::of(case.link.speed);
             let program = program::conweave::ConWeave::new(switch);
-            case.check("ConWeave", program, &queues, |_| {
-                Roce::new(config, dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line)))
+            case.check("ConWeave", program, &queues, |number| {
+                let dcqcn = dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line));
+                case.clocked(number, Roce::new(config, dcqcn))
             });
         }
     }
@@ -423,7 +435,8 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
             let queues = [Queue::new(20_000), data, data, data];
             let queues = &queues[..1 + usize::from(case.classes).max(1)];
             case.check(name, (), queues, |number| {
-                Uet::new(config, Random::new(case.seed, number, 2))
+                let random = Random::new(case.seed, number, 2);
+                case.clocked(number, Uet::new(config, random))
             });
         }
     }
@@ -460,7 +473,8 @@ fn expresspass_ends_every_flow() {
         let [credits, _] = ns2_xpass::queues(case.link.speed);
         let queues = [credits, Queue::new(case.queue)];
         case.check("ExpressPass", (), &queues, |number| {
-            ExpressPass::new(config, Random::new(case.seed, number, 2))
+            let random = Random::new(case.seed, number, 2);
+            case.clocked(number, ExpressPass::new(config, random))
         });
     }
 }
@@ -475,7 +489,9 @@ fn phost_and_dcpim_end_every_flow() {
         let mut queues = [Queue::new(case.queue); 7];
         queues[0].size = 1 << 30;
         let config = phost_2015::phost(case.link.speed);
-        case.check("pHost", (), &queues, |_| Phost::new(config));
+        case.check("pHost", (), &queues, |number| {
+            case.clocked(number, Phost::new(config))
+        });
         let slot = case.link.speed.time(1_500);
         let bdp = (case.base_rtt.as_ps() / slot.as_ps()) as u32 + 2;
         let config = dcpim::Config {
@@ -489,7 +505,11 @@ fn phost_and_dcpim_end_every_flow() {
             ..dcpim_2022::DCPIM
         };
         case.check("dcPIM", (), &queues, |number| {
-            Dcpim::new(config, Random::new(case.seed, number, 2))
+            let random = Random::new(case.seed, number, 2);
+            // the rounds of all hosts have to be about the same
+            let error = Duration::from_ps(case.base_rtt.as_ps() / 4);
+            let clock = Clock::within(error, &mut Random::new(case.seed, number, 3));
+            Clocked::new(clock, Dcpim::new(config, random))
         });
     }
 }

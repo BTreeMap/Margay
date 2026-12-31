@@ -22,6 +22,17 @@ let ocs = network.ocs(opus_2026::RECONFIGURATION);
 network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, opus_2026::LINK_UP)?;
 ```
 
+Clocks agree unless you say otherwise. Here each ToR has one that is off by up to 10 ns, and the schedule of the circuits allows for that:
+
+```rust
+network.clock_error(Duration::from_ns(10));
+let schedule = Arc::new(network.routing_schedule(guard)?);
+for tor in tors {
+    let clock = Clock::within(Duration::from_ns(10), &mut random);
+    network.switch_program(tor, Clocked::new(clock, ScheduledRouting(schedule.clone())))?;
+}
+```
+
 A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
 
 Every switch can run a program, which picks the port of a packet, and a traffic manager, which says what the queue at that port may hold. Any two go together. These switches balance load by flowlets over a buffer that ABM manages:

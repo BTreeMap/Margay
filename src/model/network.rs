@@ -60,6 +60,8 @@ pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::
     /// by switch, where that is not `program`
     programs: BTreeMap<u32, S>,
     multipath: Multipath,
+    /// `Network::clock_error`
+    clock_error: Duration,
     buffer: Option<Buffer>,
     /// cut-through: bytes of a packet a switch waits for
     cut_through: Option<u32>,
@@ -327,6 +329,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             program,
             programs: BTreeMap::new(),
             multipath: Multipath::Ecmp,
+            clock_error: Duration::ZERO,
             buffer: None,
             cut_through: None,
             min_packet: 0,
@@ -1110,6 +1113,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         Ok(())
     }
 
+    /// the clocks of switches and hosts are off by `error` at most, as in `Clocked`. what
+    /// `circuit_schedule` and `routing_schedule` compute leaves so much of every circuit unused at
+    /// its start and at its end
+    pub fn clock_error(&mut self, error: Duration) {
+        self.clock_error = error;
+    }
+
     /// the circuits of every switch over the schedules given by `rotate`, for `RotorLb`
     pub fn circuit_schedule(&self) -> CircuitSchedule {
         let fibers = self.fibers();
@@ -1125,7 +1135,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 port,
                 first: rotation.first,
                 slot: rotation.slot,
-                dark: optical.reconfiguration + lock,
+                dark: optical.reconfiguration + lock + self.clock_error,
+                early: self.clock_error,
                 peers: (rotation.matchings.iter())
                     .map(|peers| peers[at as usize].map(far))
                     .collect(),
@@ -1144,10 +1155,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     /// `ScheduledRouting`. a packet that comes into the network is sent over circuits that
     /// are lit and will last for `guard` at least
     pub fn routing_schedule(&self, guard: Duration) -> Result<RoutingSchedule, NetworkError> {
-        let rotations = (self.ocs.iter()).filter_map(|optical| {
-            let lock = optical.ports.iter().map(|port| port.lock).max()?;
-            Some((optical.rotation.as_ref()?, optical.reconfiguration + lock))
-        });
+        let guard = guard + self.clock_error;
+        let dark = |optical: &OcsConfig| {
+            let lock = optical.ports.iter().map(|port| port.lock).max();
+            optical.reconfiguration + lock.unwrap_or(Duration::ZERO) + self.clock_error
+        };
+        let turning = self.ocs.iter().filter(|optical| !optical.ports.is_empty());
+        let rotations =
+            turning.filter_map(|optical| Some((optical.rotation.as_ref()?, dark(optical))));
         let rotations: Vec<(&RotorSchedule, Duration)> = rotations.collect();
         // all start over together after this
         let cycle = rotations.iter().try_fold(1u64, |cycle, (rotation, _)| {
@@ -1189,13 +1204,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 let Some(rotation) = &optical.rotation else {
                     continue;
                 };
-                let lock = optical.ports.iter().map(|port| port.lock).max();
-                let dark = optical.reconfiguration + lock.unwrap_or(Duration::ZERO);
                 let (at, held) = match first {
                     true => rotation.at(Time::from_ps(start)),
                     false => rotation.at(Time::from_ps(start + cycle)),
                 };
-                let lit = held >= dark || first && start < rotation.first.as_ps();
+                let lit = held >= dark(optical) || first && start < rotation.first.as_ps();
                 let lasts = lit && held + guard < rotation.slot;
                 circuits.clone_from(&rotation.matchings[at]);
                 if !lasts {

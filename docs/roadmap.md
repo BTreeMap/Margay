@@ -15,7 +15,7 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. Clocks that differ from node to node, links that go on at another speed, and flows that an application cancels.
+1. Links that go on at another speed, flows that an application cancels, and clocks that hosts and switches synchronize during the run.
 2. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
 3. CSIG's delay signal, and a sender that reacts to CSIG.
 4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.

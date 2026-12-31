@@ -139,6 +139,12 @@ Circuits follow a schedule or demand. With a schedule, `Network::routing_schedul
 
 `tests/circuit.rs` and `tests/demand.rs` check these models against arithmetic. For example, a circuit that is lit for T and dark for d in turn passes T/(T + d) of the offered packets if both are whole numbers of packet times. In 20 random scenarios with 36 flows between racks each, every flow completes at the same picosecond as in a separate model of an input-queued switch.
 
+### Clocks
+
+Every node reads the time of the run, so all clocks agree. `Clocked::new(clock, program)` gives a switch program, a transport or an application a clock of its own, which is ahead or behind and gains or loses time. What runs there reads that clock, and its timers go by it. The trace keeps the time of the run. Without `Clocked` this costs nothing.
+
+This matters where circuits change by a timetable. A ToR that is ahead sends before there is light, and one that is behind sends after it. `Network::clock_error` says how far the clocks can be off, and the schedules that margay computes then leave that time of every circuit unused at both ends. In `tests/clock.rs` a circuit has light for 90 µs and the clock of a ToR is off by 1 µs. It loses 9 or 10 packets of 899 per slot, and none with a schedule that allows for 1 µs, which has room for 879.
+
 ### Failures
 
 Failures are input events with a time. `Network::cable_down` cuts a cable. A packet gets through if the cable is whole from the moment its first bit leaves the port until its last bit has left. What waits at the 2 ends is lost, and so is what they are given to send before the repair. A switch passes a packet on long before its last bit leaves, so the end that receives it decides whether it was hit. It looks for a cut only until the last packet that can have been on the cable has arrived. At any other time this costs one comparison per visit. Cuts can overlap, as when a switch fails at the end of a cable that is already cut.

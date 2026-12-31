@@ -121,8 +121,10 @@ pub(super) struct Uplink {
     /// as in `RotorSchedule`
     pub first: Time,
     pub slot: Duration,
-    /// how long after the start of a slot its circuit is there
+    /// how long after the start of a slot its circuit is there, and how long before the end of it
+    /// it is not used any more
     pub dark: Duration,
+    pub early: Duration,
     /// by matching: the switch at the far end
     pub peers: Vec<Option<SwitchId>>,
 }
@@ -159,8 +161,18 @@ impl CircuitSchedule {
                 0 => Time::ZERO,
                 _ => uplink.first + uplink.slot * (slot - 1) + uplink.dark,
             },
-            until: uplink.first + uplink.slot * slot,
+            until: Time::from_ps(
+                (uplink.first + uplink.slot * slot)
+                    .as_ps()
+                    .saturating_sub(uplink.early.as_ps()),
+            ),
         }
+    }
+
+    /// the one after it
+    pub fn next(&self, switch: SwitchId, uplink: u32, now: Time) -> Circuit {
+        let slot = self.uplinks[switch.0 as usize][uplink as usize].slot;
+        self.circuit(switch, uplink, now + slot)
     }
 }
 
