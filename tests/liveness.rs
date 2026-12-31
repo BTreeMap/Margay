@@ -77,6 +77,8 @@ struct Case {
     queue: u64,
     /// between two leaves that share the hosts. without spines all are at one switch
     spines: u32,
+    /// a flow names one of so many from 1 on, or none
+    classes: u8,
 }
 
 impl Case {
@@ -96,6 +98,7 @@ impl Case {
             base_rtt: delay * 4 + speed.time(2 * (4_150 + 64)),
             queue: pick([12_000, 60_000, 1 << 30]),
             spines: 0,
+            classes: 0,
         }
     }
 
@@ -150,10 +153,15 @@ impl Case {
                 _ => 1 + dice.below(300_000),
             };
             let at = Time::ZERO + Duration::from_us(us);
-            let dst = HostId(to);
-            network
-                .start(at, HostId(from), Flow::new(dst, id, size))
-                .unwrap();
+            let class = match self.classes {
+                0 => 0,
+                classes => dice.below(u64::from(classes) + 1) as u8,
+            };
+            let flow = Flow {
+                class: Some(class).filter(|class| *class > 0),
+                ..Flow::new(HostId(to), id, size)
+            };
+            network.start(at, HostId(from), flow).unwrap();
             want.insert(Heard::Sent(id), 1);
             want.insert(Heard::Received(id), 1);
         }
@@ -393,7 +401,11 @@ fn conweave_ends_every_flow() {
 }
 
 fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
-    for case in (0..12).map(Case::draw) {
+    let draw = |seed| Case {
+        classes: 3 * (seed % 3 / 2) as u8,
+        ..Case::draw(seed)
+    };
+    for case in (0..12).map(draw) {
         for trimming in [true, false] {
             let speed = case.link.speed;
             let config = htsim::uet(speed, case.base_rtt, 12_000, trimming);
@@ -408,8 +420,9 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
                 trimming: trimming.then_some(trims),
                 ..Queue::new(case.queue)
             };
-            let queues = [Queue::new(20_000), data];
-            case.check(name, (), &queues, |number| {
+            let queues = [Queue::new(20_000), data, data, data];
+            let queues = &queues[..1 + usize::from(case.classes).max(1)];
+            case.check(name, (), queues, |number| {
                 Uet::new(config, Random::new(case.seed, number, 2))
             });
         }

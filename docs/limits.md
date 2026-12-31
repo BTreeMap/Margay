@@ -43,9 +43,9 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Transports
 
-- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
+- Only Ultra Ethernet, RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
 - With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on.
-- Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
+- Ultra Ethernet: all flows from one host to another in one traffic class share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
 - MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.

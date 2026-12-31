@@ -15,11 +15,10 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. A traffic class for each flow over Ultra Ethernet.
-2. Clocks that differ from node to node, links that go on at another speed, and flows that an application cancels.
-3. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-4. CSIG's delay signal, and a sender that reacts to CSIG.
-5. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. Clocks that differ from node to node, links that go on at another speed, and flows that an application cancels.
+2. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+3. CSIG's delay signal, and a sender that reacts to CSIG.
+4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 

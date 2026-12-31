@@ -82,6 +82,14 @@ let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 
 `FlowSizeCdf::new` takes a distribution of your own. Sizes between 2 points of a CDF are interpolated linearly, as in HPCC's generator.
 
+A flow can name its traffic class, so what an application waits for passes the rest:
+
+```rust
+let urgent = Flow { class: Some(1), ..Flow::new(dst, id, 1_000_000) };
+```
+
+With Ultra Ethernet the flows between 2 hosts share a connection, and each class has its own.
+
 `Both` runs 2 transports at a host, and a function says which of them sends a flow. Their packets take turns at the port of the host:
 
 ```rust
