@@ -1,6 +1,6 @@
 [package]
 name = "margay"
-version = "0.0.19"
+version = "0.0.22"
 edition = "2024"
 rust-version = "1.88"
 description = "Deterministic packet-level network simulator for datacenter transports and fabrics: Ultra Ethernet, MRC, RoCEv2, TCP, programmable and optical circuit switches"
@@ -17,6 +17,11 @@ mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 mimalloc = { version = "3", optional = true }
+
+[[bench]]
+name = "programs"
+harness = false
+required-features = ["mimalloc"]
 
 [[bench]]
 name = "relay"
