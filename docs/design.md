@@ -130,8 +130,7 @@ An optical circuit switch has no buffer and reads no headers. Its state is a mat
 | Decide on a matching | the controller's decision time in `DemandAware`. 0 for a schedule |
 | Send it to the switch | the way of a packet to the cable of `Network::management_link` |
 | Reconfigure | the reconfiguration delay of the switch |
-| Lock the receivers | the lock time of each fiber |
-| Bring the link up | `Network::detect_loss_of_signal` keeps a port down until its circuit works |
+| Lock the receivers, and bring the link up | the lock time of each fiber. With `Network::detect_loss_of_signal` a port sends nothing until then |
 | Drain and reroute | the drain time in `DemandAware`, or the guard time of a schedule |
 
 A host on a circuit switch has a circuit from NIC to NIC, as in [MixNet](https://arxiv.org/abs/2501.03905) and [Opus](https://arxiv.org/abs/2602.12521). No switch looks at its packets, and what comes to the wrong host is lost. Its application hears in `link_changed` when the circuit goes dark and when it is up, if loss of signal is detected. It can ask a controller for a circuit over another port and start its flow once that is there.

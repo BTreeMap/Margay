@@ -18,7 +18,8 @@ A host can have more ports, in the same network or in another, and a fiber to an
 ```rust
 let nic = network.unattached_host(transport, ());
 network.attach(nic, tor, ethernet(800, cable(2)), (&queues, &queues))?;
-network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, lock)?;
+let ocs = network.ocs(opus_2026::RECONFIGURATION);
+network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, opus_2026::LINK_UP)?;
 ```
 
 A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
@@ -46,7 +47,7 @@ Name the presets in a paper, and every field you changed.
 
 ### Typical hardware
 
-The table shows what was in production or newly standardized at the end of 2026, as read on 25 December 2026.
+The table shows what was in production or newly standardized at the end of 2026, as read in the last week of December 2026.
 
 | Component | Value | Source |
 | --- | --- | --- |
@@ -57,6 +58,8 @@ The table shows what was in production or newly standardized at the end of 2026,
 | Switch capacity | 51.2 Tb/s (Tomahawk 5 and Ultra) to 102.4 Tb/s (Tomahawk 6), as 64 ports of 800 Gb/s or 1.6 Tb/s | [Broadcom](https://www.broadcom.com/company/news/product-releases/63146) |
 | Switch latency | 250 ns first bit to first bit (Tomahawk Ultra). Broadcom calls 600 to 1,000 ns typical for cloud switches | [Broadcom](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up) |
 | Shared buffer | 165.2 MB (Tomahawk 5) | [a third party](https://port-buffers.forwardingplane.net/concepts/broadcom-tomahawk5/) |
+| Circuit switch, new circuit | 10 to 20 ms with mirrors (MEMS), and up to 200 ms with its software. Under 300 µs in silicon photonics | [Google](https://arxiv.org/abs/2208.10041), [Opus](https://arxiv.org/html/2602.12521v2), [iPronics](https://manilatimes.net/2025/03/31/tmt-newswire/globenewswire/ipronics-unveils-worlds-first-silicon-photonics-optical-circuit-switch-for-ai-driven-data-centers-optical-network-transformation/2083411) |
+| Link-up of a NIC on a new circuit | 3 to 6 s at 100 Gb/s | [Opus](https://arxiv.org/html/2602.12521v2), [MixNet](https://arxiv.org/abs/2501.03905) |
 
 `cable(meters)` is 5 ns per meter, so a cable in a rack has 5 to 45 ns and a fiber between racks 250 ns to 10 µs. The latency of a host is not a property of the link, but it is modeled as part of the delay toward the host. Hosts that respond later also make a run faster, because the lookahead grows.
 
