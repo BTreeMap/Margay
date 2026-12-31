@@ -6,7 +6,7 @@
 //! still come go to the headroom of the queue. a lossy queue is what one egress port has of a
 //! class, and a packet for which it has no room is dropped
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, Descriptor, Program, Stages};
 use crate::model::buffer::Alpha;
 use crate::model::port::{Admission, CLASSES};
 use std::collections::VecDeque;
@@ -223,33 +223,28 @@ impl<H: Clone> Program<H> for Mmu<H> {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
+    const STAGES: Stages = Stages::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn ingress<X: Asic<H, Self>>(
-        &mut self,
-        from: u32,
-        mut packet: PacketOf<H, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        let (class, bytes) = (packet.class, packet.bytes);
+        let (class, bytes) = (packet.class(), packet.bytes());
         if !has(self.config.lossless | self.config.lossy, class) {
-            asic.send(port, packet);
-            return;
+            return asic.send(port, packet);
         }
         if self.queues.is_empty() {
             let shared = self.config.lossless | self.config.lossy;
             // it is told which packet left by its place in the queue
             assert!(
-                asic.ports().iter().all(|port| port.is_fifo(shared)),
+                (0..asic.ports()).all(|port| asic.port(port).is_fifo(shared)),
                 "a queue in the pools of the buffer is first in, first out, and does not trim"
             );
-            let ports = asic.ports().len();
+            let ports = asic.ports() as usize;
             self.queues = vec![Queue::default(); ports * CLASSES];
             self.packets = vec![VecDeque::new(); ports * CLASSES];
             let lossless = u64::from(self.config.lossless.count_ones()) * ports as u64;
@@ -261,11 +256,11 @@ impl<H: Clone> Program<H> for Mmu<H> {
         }
         let ingress = has(self.config.lossless, class);
         let at = slot(if ingress { from } else { port }, class);
-        let header = packet.header.transport().map(|(header, _)| &*header);
+        let header = asic.header(&packet).map(|header| &*header);
         if !self.admits(at, class, bytes.into(), header) {
             return asic.drop(packet);
         }
-        match asic.send(port, packet) {
+        match asic.enqueue(port, packet, u64::MAX) {
             Admission::Accepted => {}
             // with its link, or by the size of the queue itself
             Admission::Dropped => return,

@@ -165,7 +165,7 @@ fn simulate<T>(
     (seed, threads, until): (u64, usize, Time),
 ) -> Result<(Fcts, Dropped), Fail>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
+    T: Transport,
 {
     let mut network = Network::new(seed);
     network.multipath(Multipath::RoundRobin);

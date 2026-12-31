@@ -6,10 +6,9 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
-use margay::model::program::PacketOf;
 use margay::model::{
-    Address, Application, Arrival, Asic, DeviceId, Flow, Hop, Host, HostId, LeafSpine, Link,
-    MessageHandler, Network, OpenLoop, Program, Queue, Record, Source, SwitchId, open_loop,
+    Address, Application, Arrival, Asic, Descriptor, DeviceId, Flow, Hop, Host, HostId, LeafSpine,
+    Link, MessageHandler, Network, OpenLoop, Program, Queue, Record, Source, SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -32,7 +31,7 @@ fn hop(bytes: u64) -> Duration {
 #[derive(Clone, Default)]
 struct Watch {
     /// kept back until the timer
-    held: Option<PacketOf<open_loop::Segment, Watch>>,
+    held: Option<Descriptor<Trail>>,
 }
 
 /// how many switches a packet has left, and the most it left behind in a queue
@@ -69,24 +68,23 @@ impl Program<open_loop::Segment> for Watch {
     type Input = Order;
     type Record = Seen;
     /// packets the port sent
-    type PortState = u32;
+    type Registers = u32;
 
     fn ingress<X: Asic<open_loop::Segment, Watch>>(
         &mut self,
         _: u32,
-        mut packet: PacketOf<open_loop::Segment, Watch>,
+        packet: Descriptor<Trail>,
         asic: &mut X,
     ) {
-        if packet.dst.switch() == asic.switch() {
-            let (_, &mut trail) = packet.header.transport().unwrap();
-            asic.record(|| Seen::Trail(trail));
+        if packet.dst().switch() == asic.switch() {
+            asic.record(|| Seen::Trail(packet.shim));
         }
         // the first packet of the host at port 3 waits here for 5 us
-        if packet.src == Address::new(asic.switch(), 3) && self.held.is_none() {
+        if packet.src() == Address::new(asic.switch(), 3) && self.held.is_none() {
             self.held = Some(packet);
             return asic.timer(Duration::from_us(5), ());
         }
-        let port = *asic.next_hops(packet.dst).last().unwrap();
+        let port = *asic.next_hops(packet.dst()).last().unwrap();
         asic.send(port, packet);
     }
 
@@ -105,19 +103,21 @@ impl Program<open_loop::Segment> for Watch {
 
     fn input<X: Asic<open_loop::Segment, Watch>>(&mut self, order: Order, asic: &mut X) {
         let Order::Tell(port) = order;
-        let (number, sent) = (Said(asic.switch().0), *asic.port_state(port));
+        let (number, sent) = (Said(asic.switch().0), *asic.registers(port));
         asic.send_message(port, 0, 64, number);
         asic.record(|| Seen::Sent(sent));
     }
 
-    fn egress(egress: &mut u32, hop: &Hop, _: &mut open_loop::Segment, trail: &mut Trail) {
-        let Trail { hops, queue } = *trail;
-        *trail = Trail {
+    fn egress<P: Hop<open_loop::Segment, Trail>>(sent: &mut u32, hop: &mut P) {
+        let (queue_length, tx_bytes) = (hop.queue_length(), hop.tx_bytes());
+        let packet = hop.packet();
+        assert_eq!(tx_bytes, u64::from(*sent) * u64::from(packet.bytes()));
+        let Trail { hops, queue } = packet.shim;
+        packet.shim = Trail {
             hops: hops + 1,
-            queue: queue.max(hop.queue_length),
+            queue: queue.max(queue_length),
         };
-        *egress += 1;
-        assert_eq!(hop.tx_bytes, u64::from(*egress - 1) * u64::from(hop.bytes));
+        *sent += 1;
     }
 }
 

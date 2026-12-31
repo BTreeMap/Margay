@@ -5,15 +5,15 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Inputs, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
-use margay::model::program::{Asic, PacketOf, Program};
+use margay::model::program::{Asic, Program};
 use margay::model::tcp::{
     self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, IdleRestart,
     Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Segment, Tcp, Tdn, Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
-    Device, Ecn, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, NodeMap, Queue, Rate,
-    Record, Speed, SwitchId, WhileDown,
+    Descriptor, Device, Ecn, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, NodeMap,
+    Queue, Rate, Record, Speed, SwitchId, WhileDown,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -532,16 +532,11 @@ impl Program<Segment> for Meddler {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Wire;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        _: u32,
-        mut packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
-        let ecn = packet.ecn;
-        let Some((header, ())) = packet.header.transport() else {
+    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
+        let ecn = packet.ecn();
+        let Some(header) = asic.header(&packet) else {
             return;
         };
         let (seen, drops) = match *header {
@@ -550,7 +545,7 @@ impl Program<Segment> for Meddler {
                 let first = number >= self.next;
                 self.next = self.next.max(number + 1);
                 if first && self.marks.contains(&number) {
-                    packet.ecn = Ecn::Ce;
+                    packet.mark();
                 }
                 let drops = first && self.drops.contains(&number);
                 (Wire::Segment(number, ecn, flags.cwr()), drops)
@@ -1976,17 +1971,11 @@ impl Program<Segment> for Classes {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = (u64, u8);
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        _: u32,
-        mut packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
-        let class = packet.class;
-        if let Some((Segment::Data { seq, .. }, ())) = packet.header.transport() {
-            let seq = *seq;
+    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let class = packet.class();
+        if let Some(&mut Segment::Data { seq, .. }) = asic.header(&packet) {
             asic.record(|| (seq / 1_460, class));
         }
         asic.forward(packet);
@@ -2033,16 +2022,11 @@ impl Program<Segment> for Closed {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = u32;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        _: u32,
-        mut packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
-        let bytes = packet.bytes;
-        if let Some((Segment::Data { .. }, ())) = packet.header.transport() {
+    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let bytes = packet.bytes();
+        if let Some(Segment::Data { .. }) = asic.header(&packet) {
             asic.record(|| bytes);
         }
         if asic.now() < self.0 {
@@ -2179,16 +2163,12 @@ impl Program<Segment> for Tells {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        _: u32,
-        mut packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
-        if let Some((Segment::Ack { ece, .. }, ())) = packet.header.transport() {
-            *ece = asic.now() >= self.0;
+    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let now = asic.now();
+        if let Some(Segment::Ack { ece, .. }) = asic.header(&packet) {
+            *ece = now >= self.0;
         }
         asic.forward(packet);
     }
@@ -2252,19 +2232,14 @@ impl Program<Segment> for Turns {
     type Timer = Infallible;
     type Input = Tdn;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
     fn input<X: Asic<Segment, Self>>(&mut self, tdn: Tdn, asic: &mut X) {
         self.0 = tdn;
         asic.send_message(2, 0, 40, tdn);
     }
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        from: u32,
-        packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<Segment, Self>>(&mut self, from: u32, packet: Descriptor, asic: &mut X) {
         let to = if from == 2 { self.0.0.into() } else { 2 };
         asic.send(to, packet);
     }
@@ -2292,7 +2267,7 @@ impl CongestionControl for Halves {
 struct Holds {
     seq: Range<u64>,
     by: Duration,
-    held: Vec<PacketOf<Segment, Holds>>,
+    held: Vec<Descriptor>,
 }
 
 impl Program<Segment> for Holds {
@@ -2301,17 +2276,12 @@ impl Program<Segment> for Holds {
     type Timer = ();
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<Segment, Self>>(
-        &mut self,
-        _: u32,
-        packet: PacketOf<Segment, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<Segment, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let first = |header: &Segment| matches!(header, Segment::Data { seq, ts, .. } if self.seq.contains(seq) && *ts == Time::ZERO);
-        match packet.header.clone().transport() {
-            Some((header, ())) if first(header) => {
+        match asic.header(&packet) {
+            Some(header) if first(header) => {
                 self.held.push(packet);
                 asic.timer(self.by, ());
             }

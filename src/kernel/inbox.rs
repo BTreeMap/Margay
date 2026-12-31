@@ -93,6 +93,8 @@ pub(super) struct Order {
     word: usize,
     /// the group given last, whose messages are still there. `usize::MAX`: none
     given: usize,
+    /// messages in groups that are still to be given
+    grouped: usize,
 }
 
 /// kinds of messages in a group
@@ -131,6 +133,18 @@ impl Order {
                 *kinds &= *kinds - 1;
             }
         }
+    }
+
+    #[inline(always)]
+    fn assign(&mut self, due: Due, Sort { group, kind, size }: Sort) {
+        let lanes = &mut self.lanes[group as usize];
+        let lane = &mut lanes.by_kind[kind as usize];
+        if lane.dues.is_empty() {
+            lanes.kinds |= 1 << kind;
+            self.busy[group as usize / 64] |= 1 << (group % 64);
+        }
+        lane.size += u64::from(size);
+        lane.dues.push(due);
     }
 }
 
@@ -248,6 +262,12 @@ impl<M: Copy> Group<'_, M> {
     pub fn message(&self, place: Place) -> (&M, Option<Slot>) {
         let item = self.item(place);
         (&item.message, item.body)
+    }
+
+    /// the edge that brought a message
+    #[inline(always)]
+    pub fn from(&self, place: Place) -> InEdge {
+        self.codes.edge(self.items[place.index()].code)
     }
 
     #[inline(always)]
@@ -521,56 +541,115 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     #[inline(always)]
     pub fn divide(&mut self, groups: usize, mut which: impl FnMut(Origin, &mut M) -> Sort) {
         let (first, codes) = (self.first_key(), self.codes);
-        self.order.clear();
-        let Order {
-            lanes,
-            busy,
-            word,
-            last,
-            ..
-        } = &mut *self.order;
-        (*word, *last) = (0, 0);
-        if lanes.len() < groups {
-            lanes.resize_with(groups, Lanes::default);
-            busy.resize(groups.div_ceil(64), 0);
-        }
+        self.make_groups(groups);
+        self.taken = self.items.len();
+        let order = &mut *self.order;
+        order.last = 0;
         for (place, item) in (0..).zip(self.items.iter_mut()) {
             let from = Origin {
                 code: item.code,
                 codes,
             };
-            let Sort { group, kind, size } = which(from, &mut item.message);
-            let lanes = &mut lanes[group as usize];
-            let lane = &mut lanes.by_kind[kind as usize];
-            if lane.dues.is_empty() {
-                lanes.kinds |= 1 << kind;
-                busy[group as usize / 64] |= 1 << (group % 64);
-            }
-            lane.size += u64::from(size);
-            lane.dues.push(Due(key(first + place, item)));
+            let sort = which(from, &mut item.message);
+            order.assign(Due(key(first + place, item)), sort);
         }
+        order.grouped = self.items.len();
+    }
+
+    /// makes room for so many groups, all without a message
+    #[inline(always)]
+    pub fn make_groups(&mut self, groups: usize) {
+        let order = &mut *self.order;
+        order.clear();
+        (order.word, order.grouped) = (0, 0);
+        if order.lanes.len() < groups {
+            order.lanes.resize_with(groups, Lanes::default);
+            order.busy.resize(groups.div_ceil(64), 0);
+        }
+    }
+
+    /// the next message in order, after `sort`. it stays where it is, for `message_at` and
+    /// `assign`
+    #[inline(always)]
+    pub fn take(&mut self) -> Option<Due> {
+        let due = match self.plain {
+            true => {
+                let item = self.items.get(self.taken)?;
+                key(self.first_key() + self.taken as u64, item)
+            }
+            false if self.taken < self.items.len() => self.order.keys[self.taken],
+            false => return None,
+        };
+        self.taken += 1;
+        self.next = self.time(self.taken);
+        Some(Due(due))
+    }
+
+    /// a message that was taken: the edge that brought it, its body, and itself, to be changed
+    #[inline(always)]
+    pub fn message_at(&mut self, place: Place) -> (InEdge, Option<Slot>, &mut M) {
+        let item = &mut self.items[place.index()];
+        (self.codes.edge(item.code), item.body, &mut item.message)
+    }
+
+    #[inline(always)]
+    pub fn delivery(&self, due: Due) -> Delivery<M> {
+        self.items[due.place().index()].at(self.base, self.codes)
+    }
+
+    /// whether a group has messages now
+    #[inline(always)]
+    pub fn has_group(&self, group: u32) -> bool {
+        self.order.busy[group as usize / 64] >> (group % 64) & 1 != 0
+    }
+
+    /// puts a message that was taken in a group (`make_groups`), for `next_group` or `group`
+    #[inline(always)]
+    pub fn assign(&mut self, due: Due, sort: Sort) {
+        self.order.assign(due, sort);
+        self.order.grouped += 1;
+    }
+
+    /// what is in a group by now, and is no longer after that
+    #[inline(always)]
+    pub fn group(&mut self, group: u32) -> Group<'_, M> {
+        self.order.clear();
+        let (word, bit) = (group as usize / 64, 1 << (group % 64));
+        self.order.busy[word] &= !bit;
+        self.give(group as usize)
+    }
+
+    /// the group that was given is dealt with
+    #[inline(always)]
+    pub fn clear_group(&mut self) {
+        self.order.clear();
     }
 
     /// the next group that has messages, by number. none is to be left at the end of the visit
     #[inline(always)]
     pub fn next_group(&mut self) -> Option<(u32, Group<'_, M>)> {
         self.order.clear();
-        if self.taken == self.items.len() {
+        if self.order.grouped == 0 {
             return None;
         }
-        let Order {
-            lanes,
-            busy,
-            word,
-            given,
-            last,
-            ..
-        } = &mut *self.order;
+        let Order { busy, word, .. } = &mut *self.order;
         while busy[*word] == 0 {
             *word += 1;
         }
         let group = *word * 64 + busy[*word].trailing_zeros() as usize;
         busy[*word] &= busy[*word] - 1;
+        Some((group as u32, self.give(group)))
+    }
+
+    #[inline(always)]
+    fn give(&mut self, group: usize) -> Group<'_, M> {
+        let Order {
+            lanes,
+            given,
+            last,
+            grouped,
+            ..
+        } = &mut *self.order;
         *given = group;
         let Lanes { kinds, by_kind } = &mut lanes[group];
         let (mut left, mut count, mut size) = (*kinds, 0, 0);
@@ -584,8 +663,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             *last = dues.last().map_or(0, |due| due.0).max(*last);
             left &= left - 1;
         }
-        self.taken += count;
-        let messages = Group {
+        *grouped -= count;
+        Group {
             lanes: by_kind,
             kinds: *kinds,
             count,
@@ -593,8 +672,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             items: self.items,
             base: self.base,
             codes: self.codes,
-        };
-        Some((group as u32, messages))
+        }
     }
 
     /// a group without messages, for what a node has kept
@@ -616,7 +694,8 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// nothing is left that is due
     pub(super) fn is_empty(&self) -> bool {
-        self.taken == self.items.len() && self.next_input() == Time::MAX
+        let is_taken = self.taken == self.items.len() && self.order.grouped == 0;
+        is_taken && self.next_input() == Time::MAX
     }
 
     /// of the inputs and messages of the visit, once it is over: how many there are, and the time

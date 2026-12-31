@@ -1,7 +1,7 @@
 //! DRILL (Ghorbani et al., SIGCOMM 2017): every switch sends every packet to the shortest of
 //! a few of its queues, some picked at random and some it kept in mind
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Program, Stages};
 use crate::model::packet::SwitchId;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -33,29 +33,29 @@ impl<H> Program<H> for Drill {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const STAGES: Stages = Stages::NONE.ingress();
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let count = asic.next_hops(packet.dst).len();
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let count = asic.next_hops(packet.dst()).len();
         if count < 2 {
             return asic.forward(packet);
         }
-        let ports = self.kept.entry(packet.dst.switch()).or_default();
+        let ports = self.kept.entry(packet.dst().switch()).or_default();
         let known = ports.len();
         // with nothing kept in mind yet, one more
         let samples = self.samples.max(u32::from(known == 0)).min(count as u32);
         while ports.len() < known + samples as usize {
             let pick = asic.random().below(count as u64) as usize;
-            let port = asic.next_hops(packet.dst)[pick];
+            let port = asic.next_hops(packet.dst())[pick];
             if !ports[known..].contains(&port) {
                 ports.push(port);
             }
         }
         // the sort is stable: one kept in mind goes before one as short
-        ports.sort_by_key(|port| asic.ports()[*port as usize].queue_length());
+        ports.sort_by_key(|port| asic.port(*port).queue_length());
         let port = ports[0];
         ports.dedup();
         ports.truncate(self.memory);

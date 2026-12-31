@@ -13,9 +13,9 @@ use super::app::Arrival;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::ocs::CircuitSchedule;
-use super::packet::{Address, Packet, SwitchId};
+use super::packet::{Address, Descriptor, Packet, SwitchId};
 use super::port::Speed;
-use super::program::{Asic, PacketOf, Program, Stages};
+use super::program::{Asic, Program, Stages};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -742,15 +742,15 @@ impl<H> Program<H> for Direct {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const STAGES: Stages = Stages::NONE.ingress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let (here, dst) = (asic.switch(), packet.dst);
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let (here, dst) = (asic.switch(), packet.dst());
         let port = match dst.switch() == here {
             true => dst.port(),
-            false => self.0.circuit(here, packet.entropy, asic.now()).port,
+            false => self.0.circuit(here, packet.entropy(), asic.now()).port,
         };
         asic.send(port, packet);
     }

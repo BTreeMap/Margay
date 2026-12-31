@@ -21,11 +21,12 @@ use margay::model::presets::abm_2022::{self, BASE_RTT, BUFFER_SIZE, FABRIC, LINK
 use margay::model::presets::ns3_datacenter_4dd55d8::{self as ns3_datacenter, TCP};
 use margay::model::presets::{hpcc_2019::WEB_SEARCH, rfc_9438};
 use margay::model::program::abm::Abm;
-use margay::model::program::{Asic, PacketOf, Program};
+use margay::model::program::{Asic, Program, Stages};
 use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Segment, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Address, Alpha, Application, Arrival, Buffer, Flow, Host, LeafSpine, Network, Random, Record,
+    Address, Alpha, Application, Arrival, Buffer, Descriptor, Flow, Host, LeafSpine, Network,
+    Random, Record,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -81,17 +82,19 @@ impl Program<Segment> for Fab {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X>(&mut self, _: u32, mut packet: PacketOf<Segment, Self>, asic: &mut X)
+    const STAGES: Stages = Stages::NONE.ingress();
+
+    fn ingress<X>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X)
     where
         X: Asic<Segment, Self>,
     {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        let flow = match packet.header.transport() {
-            Some((Segment::Data { flow, .. }, _)) => Some((packet.src, *flow)),
+        let flow = match asic.header(&packet) {
+            Some(Segment::Data { flow, .. }) => Some((packet.src(), *flow)),
             _ => None,
         };
         // an ACK is one of a short flow
@@ -101,12 +104,12 @@ impl Program<Segment> for Fab {
             if now - *last > Duration::from_ms(5) {
                 *bytes = 0;
             }
-            (*bytes, *last) = (*bytes + u64::from(packet.bytes), now);
+            (*bytes, *last) = (*bytes + u64::from(packet.bytes()), now);
             *bytes
         });
         let free = asic.free_buffer().unwrap_or(0);
         let threshold = if bytes < 21_000 { free << 10 } else { free / 2 };
-        asic.send_within(port, packet, threshold);
+        asic.enqueue(port, packet, threshold);
     }
 }
 
@@ -186,10 +189,7 @@ fn simulate<S, C>(
     (seed, threads): (u64, usize),
 ) -> Result<Vec<Duration>, Fail>
 where
-    S: Program<Segment, Message = Infallible, Input = Infallible, Record = Infallible> + Send,
-    S::Shim: Send,
-    S::Timer: Send,
-    S::PortState: Send,
+    S: Program<Segment, Message = Infallible, Input = Infallible, Record = Infallible>,
     C: CongestionControl + Send,
 {
     let mut network = Network::with_program(seed, program);

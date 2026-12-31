@@ -6,13 +6,13 @@ use common::Both as Executors;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::presets::pfabric_2013::WEB_SEARCH;
-use margay::model::program::{Asic, PacketOf, Program};
+use margay::model::program::{Asic, Program};
 use margay::model::roce::{self, control::FixedRate};
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    Both, Either, Flow, HostId, LeafSpine, Link, Multipath, Network, Queue, Rate, Record, Roce,
-    RoundRobin, Speed, Transport,
+    Both, Descriptor, Either, Flow, HostId, LeafSpine, Link, Multipath, Network, Queue, Rate,
+    Record, Roce, RoundRobin, Speed, Transport,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -61,10 +61,10 @@ impl<H> Program<H> for Classes {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = u8;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let class = packet.class;
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let class = packet.class();
         asic.record(|| class);
         asic.forward(packet);
     }
@@ -74,9 +74,7 @@ impl<H> Program<H> for Classes {
 /// the wire in turn, after the first, which finds the port idle
 fn take_turns<T>(second: T)
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>
-        + Send
-        + Clone,
+    T: Transport<Record: Clone + PartialEq + Debug> + Send + Clone,
 {
     let mut network = Network::with_program(1, Classes);
     let switch = network.switch(Duration::ZERO);
@@ -122,9 +120,7 @@ fn ends<T>(
     done: impl Fn(T::Record) -> Option<u32>,
 ) -> Ends
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>
-        + Send
-        + Clone,
+    T: Transport<Record: Clone + PartialEq + Debug> + Send + Clone,
 {
     let mut network = Network::new(1);
     network.multipath(Multipath::Ecmp);

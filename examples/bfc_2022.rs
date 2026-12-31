@@ -142,12 +142,15 @@ impl Scenario {
     ) -> Result<Seen, Fail>
     where
         C: RateControl<Telemetry: Send> + Send,
-        S: Program<roce::Header<C::Telemetry>, Shim = (), PortState: Send> + Send,
+        S: Program<roce::Header<C::Telemetry>, Shim = ()>,
         S: Program<roce::Header<C::Telemetry>, Message = Infallible, Timer = Infallible>,
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
     {
         let mut network = Network::with_program(options.number("seed", 1)?, program);
-        network.buffer(buffer);
+        network.buffer(Buffer {
+            watermark: true,
+            ..buffer
+        });
         let fabric = LeafSpine {
             switch_queues: queues,
             host_queues: queues,
@@ -181,7 +184,7 @@ impl Scenario {
                 _ => {}
             }
         }
-        let peak = |switch: &NodeId| run.node(*switch).switch()?.buffer_peak();
+        let peak = |switch: &NodeId| run.node(*switch).switch()?.buffer_watermark();
         Ok(Seen {
             fcts,
             acknowledged,

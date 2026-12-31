@@ -58,7 +58,7 @@ pub use negotiator::Negotiator;
 pub use network::{Network, NetworkError, NetworkInputs, NodeMap, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Connections, Ecn, Headers, Packet, SwitchId, Trim};
+pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet, SwitchId, Trim};
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
@@ -78,8 +78,8 @@ pub use uet::Uet;
 
 use crate::kernel::{Duration, Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
 use cbfc::CreditUpdate;
-use packet::{Descriptor, Frame};
-use program::HeadersOf;
+use packet::Frame;
+use program::{EgressMetadata, HeadersOf};
 use std::convert::Infallible;
 
 /// where a packet came in that a program made or held back
@@ -137,7 +137,7 @@ pub enum Loss {
 }
 
 impl Loss {
-    fn corrupted(packet: &packet::Descriptor) -> Loss {
+    fn corrupted<G>(packet: &Fields<G>) -> Loss {
         Loss::Corrupted {
             dst: packet.dst(),
             src: packet.src(),
@@ -159,12 +159,14 @@ pub enum Record<R, A = Infallible, S = Infallible> {
 
 /// what a port may do during one call
 trait Wire {
+    /// `Program::Shim`
+    type Shim: Copy;
     /// `Outbox::send`
     fn send(
         &mut self,
         times: (Time, Duration),
         edge: OutEdge,
-        frame: &Frame,
+        frame: &Frame<Self::Shim>,
         headers: Option<Slot>,
     );
     /// `Port::due` of `port` is `at` now, for a node that does not ask each port before it goes on
@@ -179,10 +181,17 @@ trait Wire {
     /// `egress`, or `waits` and `leaves`, do something
     const EGRESS: bool = false;
     const SHARES: bool = false;
-    /// `packet` goes on the wire, as soon as this returns
+    /// `packet` goes on the wire, as soon as this returns. `queue_length`: `Hop::queue_length`
     #[inline(always)]
-    fn egress(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
-    /// in `Port::sweep`, a packet that came in over an edge, with its class and `Group::rank`,
+    fn egress(
+        &mut self,
+        _: EgressMetadata,
+        _queue_length: impl FnMut() -> u64,
+        _packet: &mut Fields<Self::Shim>,
+        _headers: Slot,
+    ) {
+    }
+    /// in `Port::run_batch`, a packet that came in over an edge, with its class and `Group::rank`,
     /// waits now, and one leaves a queue: bytes in all queues of the port before and after
     #[inline(always)]
     fn waits(&mut self, _: (Time, u32), _: (InEdge, u8), _queued: (u64, u64)) {}
@@ -195,13 +204,15 @@ trait PortTimer {
     fn credits(port: u32, update: CreditUpdate) -> Self;
 }
 
-impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>> {
+impl<G: Copy, H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame<G>, H, T, Record<R, A, S>> {
+    type Shim = G;
+
     #[inline(always)]
     fn send(
         &mut self,
         times: (Time, Duration),
         edge: OutEdge,
-        frame: &Frame,
+        frame: &Frame<G>,
         headers: Option<Slot>,
     ) {
         self.outbox().send(times, edge, frame, headers);
@@ -255,14 +266,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Device<T, 
     }
 
     /// port `number` of the host or the switch. panics if it has none
-    pub fn port(&self, number: u32) -> &Port {
+    pub fn port(&self, number: u32) -> &Port<S::Shim> {
         self.ports()
             .nth(number as usize)
             .expect("a port of this node")
     }
 
     /// those of a host or a switch
-    pub fn ports(&self) -> impl Iterator<Item = &Port> {
+    pub fn ports(&self) -> impl Iterator<Item = &Port<S::Shim>> {
         let (host, switch) = (self.host(), self.switch());
         let host = host.into_iter().flat_map(HostNode::ports);
         host.chain(switch.into_iter().flat_map(Switch::ports))
@@ -284,7 +295,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Node for D
 where
     T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
 {
-    type Message = Frame;
+    type Message = Frame<S::Shim>;
     type Body = HeadersOf<T::Header, S>;
     type Input = InputOf<T, A, S>;
     type Record = RecordOf<T, A, S>;

@@ -32,7 +32,7 @@ use options::Options;
 use std::error::Error;
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
-type Node<T> = Device<T, (), LinkGuardian<<T as Transport>::Header>>;
+type Node<T> = Device<T, (), LinkGuardian>;
 
 /// for the pairs of a loss rate, one packet in so many, and the copies that the paper has for it
 const COPIES: [(u64, u32); 4] = [(100_000, 1), (10_000, 1), (1_000, 2), (100, 3)];
@@ -71,10 +71,10 @@ impl Testbed {
         &self,
         transport: impl Fn() -> T,
         access: [Link; 2],
-        start: impl Fn(&mut Network<T, (), LinkGuardian<T::Header>>, [HostId; 2]) -> Fallible<()>,
+        start: impl Fn(&mut Network<T, (), LinkGuardian>, [HostId; 2]) -> Fallible<()>,
     ) -> Fallible<Run<T>>
     where
-        T: Transport<Header: Clone + Send + Sync, Timer: Send, Record: Send> + Send,
+        T: Transport<Header: Clone + Sync>,
     {
         let config = self.protection.unwrap_or(LINKGUARDIAN);
         let mut network = Network::with_program(self.seed, LinkGuardian::new(config, &[]));
@@ -302,7 +302,7 @@ fn fcts<T>(
     done: impl Fn(&T::Record) -> Option<Duration>,
 ) -> Fallible<Vec<f64>>
 where
-    T: Transport<Header: Clone + Send + Sync, Timer: Send, Record: Send> + Send,
+    T: Transport<Header: Clone + Sync>,
 {
     let start = |network: &mut Network<T, (), _>, [a, b]: [HostId; 2]| {
         for flow in 0..count {

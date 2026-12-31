@@ -15,7 +15,7 @@ use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
 use super::random::Random;
 use super::routes::{Draft, Multipath, Routes, Table};
-use super::switch::{Made, Switch};
+use super::switch::{Specification, Switch};
 use super::uplinks::{Way, has, uplinks};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
@@ -1252,7 +1252,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let mut turns: Vec<Vec<u16>> = vec![Vec::new(); self.switches.len()];
         let mut profiles = Profiles::default();
         // per switch and then per host
-        let mut ports: Vec<Vec<Port>> = Vec::new();
+        let mut ports: Vec<Vec<Port<S::Shim>>> = Vec::new();
         ports.resize_with(self.switches.len() + self.hosts.len(), Vec::new);
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.optical.len()];
         // both ways of a cable next to each other
@@ -1354,7 +1354,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
 
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
         // ports that share nothing, and links that nothing but packets cross
-        let is_plain = S::STAGES.port_by_port() && self.buffer.is_none() && self.optical.is_empty();
+        let is_plain = Switch::<T::Header, S>::IS_DIVISIBLE
+            && self.buffer.is_none()
+            && self.optical.is_empty();
         let up = match is_plain {
             true => {
                 let ways = edges.as_chunks::<2>().0.iter();
@@ -1386,14 +1388,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         inputs.seed(Random::new(self.seed, 0, TIES).next());
         let mut switches = Vec::new();
         let mut sets = sets.into_iter();
-        let mut credits = |ports: &[Port]| {
+        let mut credits = |ports: &[Port<S::Shim>]| {
             let delays = sets.next().unwrap_or_default();
             cbfc.map(|cbfc| Box::new(Credits::new(cbfc, delays, ports)))
         };
         let mut ports = ports.into_iter();
         for (number, ((routes, turns), up)) in (0..).zip(routes.into_iter().zip(turns).zip(up)) {
             let ports = ports.next().unwrap_or_default();
-            let made = Made {
+            let specification = Specification {
                 number,
                 routes,
                 buffer: self
@@ -1406,8 +1408,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 up,
                 directory: directory.clone(),
             };
-            let parts = made.up.as_ref().map_or(1, |_| 2);
-            let switch = Switch::new(self.program.clone(), made);
+            let parts = specification.up.as_ref().map_or(1, |_| 2);
+            let switch = Switch::new(self.program.clone(), specification);
             let node = inputs.node(Device::Switch(Box::new(switch)))?;
             inputs.divide(node, parts)?;
             switches.push(node);

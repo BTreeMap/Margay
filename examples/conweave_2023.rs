@@ -104,8 +104,8 @@ impl Fabric<'_> {
     /// `look`: at the program of each leaf, every 10 us while flows start and at the end
     fn run<S>(&self, program: S, mut look: impl FnMut(usize, &S)) -> Result<(), Fail>
     where
-        S: Program<Header, Shim: Send, Message: Send, Timer: Send, Input: Send, Record: Send>,
-        S: Program<Header, PortState: Send> + Send,
+        S: Program<Header>,
+        S: Program<Header>,
         Roce<Dcqcn>: MessageHandler<S::Message>,
     {
         let Fabric {

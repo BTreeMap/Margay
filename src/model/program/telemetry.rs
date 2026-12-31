@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 pub trait TelemetryHeader {
     /// `port` is a number of its own for each port of the network
     #[inline(always)]
-    fn add_hop(&mut self, _port: u64, _hop: &Hop) {}
+    fn add_hop(&mut self, _port: u64, _hop: HopMetadata) {}
 }
 
 /// one without
@@ -29,19 +29,23 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     type Input = Infallible;
     type Record = Infallible;
     /// the number of the port
-    type PortState = u64;
+    type Registers = u64;
 
-    const STAGES: Stages = Stages::Egress;
+    const STAGES: Stages = Stages::NONE.egress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn port_state(&self, switch: SwitchId, port: u32) -> u64 {
+    fn registers(&self, switch: SwitchId, port: u32) -> u64 {
         rapid::hash(&[switch.0.into(), port.into()], 0)
     }
 
     #[inline(always)]
-    fn egress(port: &mut u64, hop: &Hop, header: &mut H, _: &mut ()) {
-        header.add_hop(*port, hop);
+    fn egress<P: Hop<H, ()>>(port: &mut u64, hop: &mut P) {
+        let (now, speed, sent) = (hop.now(), hop.speed(), hop.tx_bytes());
+        let metadata = HopMetadata::new(now, speed, sent, hop.queue_length());
+        if let Some(header) = hop.header() {
+            header.add_hop(*port, metadata);
+        }
     }
 }
 
@@ -57,6 +61,19 @@ pub struct HopMetadata {
 }
 
 impl HopMetadata {
+    /// of a packet that leaves at `time` on a link of `speed`. the port had sent `tx_bytes` before,
+    /// and has `queue_length` left
+    #[inline(always)]
+    pub fn new(time: Time, speed: Speed, tx_bytes: u64, queue_length: u64) -> HopMetadata {
+        let speed = NonZeroU32::new(speed.time(8).as_ps() as u32);
+        HopMetadata {
+            time,
+            tx_bytes,
+            queue_length: u32::try_from(queue_length).unwrap_or(u32::MAX),
+            speed: speed.expect("8 bytes take 1 ps at least"),
+        }
+    }
+
     pub fn speed(&self) -> Speed {
         Speed::per_8_bytes(Duration::from_ps(self.speed.get().into()))
     }
@@ -92,15 +109,9 @@ impl PathMetadata {
 
 impl TelemetryHeader for PathMetadata {
     /// panics on a path of more than five switches
-    fn add_hop(&mut self, port: u64, hop: &Hop) {
+    fn add_hop(&mut self, port: u64, hop: HopMetadata) {
         self.path ^= port;
         let free = self.hops.iter_mut().find(|hop| hop.is_none());
-        let speed = NonZeroU32::new(hop.speed.time(8).as_ps() as u32);
-        *free.expect("a path of more than five switches") = Some(HopMetadata {
-            time: hop.now,
-            tx_bytes: hop.tx_bytes,
-            queue_length: u32::try_from(hop.queue_length).unwrap_or(u32::MAX),
-            speed: speed.expect("8 bytes take 1 ps at least"),
-        });
+        *free.expect("a path of more than five switches") = Some(hop);
     }
 }

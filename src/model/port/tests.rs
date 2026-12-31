@@ -16,6 +16,8 @@ struct Log {
 }
 
 impl Wire for Log {
+    type Shim = ();
+
     fn send(&mut self, _: (Time, Duration), _: OutEdge, _: &Frame, number: Option<Slot>) {
         if let Some(number) = number {
             self.sent.push(self.numbers.take(number));
@@ -40,12 +42,12 @@ impl Wire for Log {
 }
 
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
-    let (packet, number) = packet.split();
+    let (mut packet, number) = packet.split();
     let headers = log.numbers.put(number);
     port.admit(
         now,
         packet.class(),
-        (&packet, headers),
+        (&mut packet, headers),
         |_, _| u64::MAX,
         log,
     )
@@ -143,6 +145,30 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     assert!(port.tx_done(us(4), &mut log));
     assert_eq!(log.sent, [0, 1, 2]);
     assert_eq!(port.counters().pauses, 1);
+}
+
+/// the queue of a paused class has room for one packet, and what is cut goes to another class
+#[test]
+fn a_trimmed_packet_does_not_wait_for_the_class_it_came_in() {
+    let trimming = Some(Trimming {
+        bytes: 64,
+        class: 0,
+        newest: false,
+        last_hop: false,
+    });
+    let data = Queue {
+        trimming,
+        ..Queue::new(1_000)
+    };
+    let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
+    let (mut port, mut log) = (made(link, &[Queue::new(1_000), data]), Log::default());
+    port.pause(Time::ZERO, 1, true, &mut log);
+    let admissions = [0, 1].map(|number| {
+        let packet = numbered(number, 1, 1_000);
+        enqueue(&mut port, Time::ZERO, packet, &mut log)
+    });
+    assert_eq!(admissions, [Admission::Accepted, Admission::Trimmed]);
+    assert_eq!((log.sent, port.queue_length()), (vec![1], 1_000));
 }
 
 /// a pause ends while a packet of another class is on the wire: what waited goes next, and
@@ -263,6 +289,8 @@ struct Far {
 }
 
 impl Wire for Far {
+    type Shim = ();
+
     fn send(
         &mut self,
         (now, delay): (Time, Duration),
@@ -313,12 +341,12 @@ impl Port {
     fn is_told(&mut self, now: Time, told: Told, far: &mut Far) {
         match told {
             Told::Send(packet) => {
-                let (packet, number) = packet.split();
+                let (mut packet, number) = packet.split();
                 let headers = far.numbers.put(number);
                 self.admit(
                     now,
                     packet.class(),
-                    (&packet, headers),
+                    (&mut packet, headers),
                     |_, _| u64::MAX,
                     far,
                 );

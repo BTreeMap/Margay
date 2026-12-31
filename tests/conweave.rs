@@ -40,7 +40,7 @@ const CONFIG: Config = Config {
 type Start = (Duration, usize, usize, u64);
 
 struct Fabric<T: Transport> {
-    run: Both<Device<T, (), ConWeave<T::Header>>>,
+    run: Both<Device<T, (), ConWeave>>,
     leaves: [NodeId; 2],
     trace: Vec<(Time, T::Record)>,
 }
@@ -73,7 +73,7 @@ fn fabric<T>(
     flows: &[Start],
 ) -> Fabric<T>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>,
+    T: Transport<Record: Clone + PartialEq + Debug>,
     T: Clone + Send,
 {
     let mut network = Network::with_program(seed, ConWeave::new(CONFIG));
@@ -108,7 +108,7 @@ where
 
 impl<T> Fabric<T>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>,
+    T: Transport<Record: Clone + PartialEq + Debug>,
     T: Clone + Send,
 {
     fn run(&mut self, until: Time) {
@@ -133,7 +133,7 @@ where
         self.leaves.map(|leaf| self.program(leaf).counts())
     }
 
-    fn program(&self, leaf: NodeId) -> &ConWeave<T::Header> {
+    fn program(&self, leaf: NodeId) -> &ConWeave {
         self.run.node(leaf).switch().unwrap().program()
     }
 

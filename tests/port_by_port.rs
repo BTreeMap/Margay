@@ -10,10 +10,11 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Alpha, Buffer, ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking,
-    MessageHandler, Multipath, Ndp, Network, OpenLoop, Pfc, PortCounters, PortId, Program, Queue,
-    QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Speed, SwitchId, Tcp, Transport,
-    Trimming, Uet, WhileDown, Xoff, open_loop,
+    Admission, Alpha, Asic, Buffer, Descriptor, DeviceId, ExpressPass, FatTree, Flow, Hop, HostId,
+    LeafSpine, Link, LossModel, MarkAt, Marking, MessageHandler, Multipath, Ndp, Network, OpenLoop,
+    Packet, Pfc, PortCounters, PortId, Program, Queue, QueueDiscipline, Random, Rate, Record,
+    RoundRobin, Shaper, Source, Speed, Stages, SwitchId, Tcp, Transport, Trimming, Uet, WhileDown,
+    Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -28,7 +29,7 @@ impl<H> Program<H> for Whole {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
@@ -37,13 +38,205 @@ impl<H> Program<H> for Whole {
 /// a program that does nothing
 trait Idle<H>:
     Program<H, Shim = (), Message = Infallible, Timer = Infallible, Input = Infallible>
-    + Program<H, Record = Infallible, PortState = ()>
+    + Program<H, Record = Infallible, Registers = ()>
     + Send
 {
 }
 
 impl<H> Idle<H> for () {}
 impl<H> Idle<H> for Whole {}
+
+/// does at random whatever a program may do, and tells what it sees
+#[derive(Clone)]
+struct Anything<const EGRESS: bool> {
+    /// of 1,000 packets, how many it does each thing to
+    odds: [u64; 13],
+    classes: u64,
+    switches: u64,
+    held: Vec<(u32, Descriptor<u32>)>,
+}
+
+#[derive(Clone, Hash)]
+struct Count(u32);
+
+impl MessageHandler<Count> for OpenLoop {}
+
+#[derive(Clone, Hash)]
+enum Later {
+    Send,
+    Resume(u32, u8),
+}
+
+impl<const EGRESS: bool> Anything<EGRESS> {
+    fn draw(dice: &mut Dice, classes: u64, switches: u64, circuits: u64) -> Self {
+        let most = dice.one(&[2, 20, 70]);
+        let mut odds = [(); 13].map(|()| dice.some(50, |dice| dice.between(0, most)).unwrap_or(0));
+        odds[12] *= circuits;
+        // with the TTL below, each packet brings less than one more on its way
+        for more in [2, 7, 8] {
+            odds[more] = odds[more].min(40);
+        }
+        Anything {
+            odds,
+            classes,
+            switches,
+            held: Vec::new(),
+        }
+    }
+}
+
+impl<H: Clone, const EGRESS: bool> Program<H> for Anything<EGRESS> {
+    /// a digest of what `egress` has seen at the switches so far
+    type Shim = u32;
+    type Message = Count;
+    type Timer = Later;
+    type Input = Infallible;
+    type Record = [u64; 3];
+    /// packets sent
+    type Registers = u32;
+
+    const STAGES: Stages = match EGRESS {
+        true => Stages::NONE.ingress().egress(),
+        false => Stages::NONE.ingress(),
+    };
+
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<u32>, asic: &mut X) {
+        let mut packet = packet;
+        let hops = asic.next_hops(packet.dst()).to_vec();
+        if hops.is_empty() {
+            return asic.unroutable(packet);
+        }
+        let mut drawn = asic.random().below(1_000);
+        let act = self.odds.iter().position(|odds| {
+            let is_it = drawn < *odds;
+            drawn = drawn.saturating_sub(*odds);
+            is_it
+        });
+        let port = hops[asic.random().below(hops.len() as u64) as usize];
+        let class = asic.random().below(self.classes) as u8;
+        let ns = 1 + asic.random().below(3_000);
+        match act.filter(|act| packet.ttl() > 58 || ![2, 7, 8].contains(act)) {
+            Some(0) => {
+                let length = |port: &u32| (asic.port(*port).queue_length(), *port);
+                let (length, port) = hops.iter().map(length).min().unwrap();
+                asic.record(|| [0, length, port.into()]);
+                asic.send(port, packet);
+            }
+            Some(1) => {
+                let admission = asic.enqueue(port, packet, ns * 4);
+                asic.record(|| [1, u64::from(admission == Admission::Accepted), ns]);
+            }
+            Some(2) => {
+                let copy = asic.replicate(&packet);
+                asic.send(port, copy);
+                asic.forward(packet);
+            }
+            Some(3) => match ns % 3 {
+                0 => asic.consume(packet),
+                1 => asic.drop(packet),
+                _ => asic.unroutable(packet),
+            },
+            Some(4) => {
+                self.held.push((port, packet));
+                asic.timer(Duration::from_ns(ns), Later::Send);
+            }
+            Some(5) => {
+                packet.set_class(class);
+                packet.mark();
+                asic.send(port, packet);
+            }
+            Some(6) => {
+                asic.pause(from, class);
+                asic.timer(Duration::from_ns(ns), Later::Resume(from, class));
+                asic.forward(packet);
+            }
+            Some(7) => {
+                match ns % 3 {
+                    0 => asic.send_message(from, class, 64 + ns as u32, Count(packet.shim)),
+                    1 => asic.send_message(
+                        SwitchId((ns % self.switches) as u32),
+                        class,
+                        200,
+                        Count(0),
+                    ),
+                    _ => asic.send_message(HostId((ns % 3) as u32), class, 1_000, Count(1)),
+                }
+                asic.forward(packet);
+            }
+            Some(8) => {
+                if let Some(header) = asic.header(&packet) {
+                    let header = header.clone();
+                    let bytes = 64 + ns as u32;
+                    asic.originate(Packet::new(packet.dst(), packet.src(), bytes, header));
+                }
+                asic.forward(packet);
+            }
+            Some(9) => {
+                let free = asic.free_buffer().unwrap_or(0);
+                asic.record(|| [9, free, 0]);
+                asic.forward(packet);
+            }
+            Some(10) => {
+                let bytes = 64 + (packet.bytes() + ns as u32) % 3_900;
+                packet.set_bytes(bytes);
+                asic.forward(packet);
+            }
+            Some(11) => {
+                let other = ns as u32 % asic.ports();
+                let sent = *asic.registers(other);
+                let counters = asic.port(other).counters();
+                asic.record(|| [11, sent.into(), counters.bytes]);
+                asic.forward(packet);
+            }
+            Some(12) => {
+                let peer = 1 + (ns % (self.switches - 1)) as u32;
+                asic.connect(0, [(0, Some(peer))].into());
+                asic.forward(packet);
+            }
+            _ => {
+                asic.record(|| [13, packet.shim.into(), packet.bytes().into()]);
+                asic.forward(packet);
+            }
+        }
+    }
+
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, message: Count, asic: &mut X) {
+        let ports = 0..asic.ports();
+        let queued = ports.map(|port| asic.port(port).queue_length()).sum();
+        asic.record(|| [14, message.0.into(), queued]);
+        if let (Count(2..), DeviceId::Switch(switch)) = (message, from.device) {
+            asic.send_message(switch, 0, 100, Count(1));
+        }
+    }
+
+    fn timer<X: Asic<H, Self>>(&mut self, timer: Later, asic: &mut X) {
+        match timer {
+            Later::Resume(port, class) => asic.resume(port, class),
+            Later::Send => {
+                let place = asic.random().below(self.held.len() as u64) as usize;
+                let (port, packet) = self.held.swap_remove(place);
+                asic.send(port, packet);
+            }
+        }
+    }
+
+    fn link_changed<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
+        let now = asic.now();
+        let is_up = asic.port(port).is_up(now);
+        asic.record(|| [15, port.into(), is_up.into()]);
+    }
+
+    fn egress<P: Hop<H, u32>>(registers: &mut u32, hop: &mut P) {
+        *registers += 1;
+        let seen = hop.now().as_ps() ^ hop.queue_length() << 20 ^ hop.tx_bytes() << 8;
+        let seen = (seen as u32 ^ (seen >> 32) as u32).wrapping_add(*registers);
+        let packet = hop.packet();
+        packet.shim = (packet.shim ^ seen).wrapping_mul(0x9e37_79b9);
+        if packet.shim >> 28 == 0 {
+            packet.set_bytes(packet.bytes() + 4);
+        }
+    }
+}
 
 const LINK: Link = ethernet(100, Duration::from_ns(500));
 
@@ -421,7 +614,7 @@ impl Dice {
                 2 => {
                     queue.shaper = Some(Shaper {
                         rate: Rate::gbps(self.one(&[1, 8, 40])),
-                        burst: self.between(4_000, 20_000) as u32,
+                        burst: self.between(4_100, 20_000) as u32,
                     });
                 }
                 _ => {}
@@ -443,6 +636,7 @@ impl Dice {
                 },
                 resume: self.between(0, 5_000),
             }),
+            watermark: self.is(50),
             ..Buffer::new(self.one(&[20_000, 100_000, 1 << 40]))
         }
     }
@@ -494,30 +688,40 @@ impl Dice {
 
     /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
     /// flows, outages and changes of circuits
-    fn network(&mut self) -> Network<OpenLoop> {
-        let mut network = Network::new(self.between(0, 1_000));
-        let by = [
-            Multipath::Ecmp,
-            Multipath::SourceRouting,
-            Multipath::RoundRobin,
-        ];
-        let by = self.one(&by);
-        network.multipath(by);
-        if self.is(20) {
-            network.cut_through(64);
-        }
+    /// `make`: the program, for as many classes, switches and circuit switches
+    fn network<S: Program<open_loop::Segment, Input = Infallible>>(
+        &mut self,
+        make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
+    ) -> Network<OpenLoop, (), S> {
+        let seed = self.between(0, 1_000);
+        let by = match S::FLOWS_BY_ENTROPY {
+            true => &[Multipath::Ecmp, Multipath::RoundRobin][..],
+            false => &[
+                Multipath::Ecmp,
+                Multipath::SourceRouting,
+                Multipath::RoundRobin,
+            ],
+        };
+        let (by, is_cut_through) = (self.one(by), self.is(20));
         let (classes, ranks) = (self.between(1, 3), by != Multipath::SourceRouting);
         let has_circuits = self.is(30);
         let lossless = match !has_circuits && self.is(30) {
             true => self.between(1, (1 << classes) - 1) as u32,
             false => 0,
         };
-        if lossless != 0 || self.is(50) {
+        let shares = lossless != 0 || self.is(50);
+        let (count, latency) = (self.between(2, 4), self.between(0, 600));
+        let mut network =
+            Network::with_program(seed, make(self, classes, count, has_circuits.into()));
+        network.multipath(by);
+        if is_cut_through {
+            network.cut_through(64);
+        }
+        if shares {
             network.buffer(self.buffer(lossless));
         }
 
-        let latency = Duration::from_ns(self.between(0, 600));
-        let count = self.between(2, 4);
+        let latency = Duration::from_ns(latency);
         let switches: Vec<SwitchId> = (0..count).map(|_| network.switch(latency)).collect();
         let ocs = has_circuits.then(|| {
             let ocs = network.ocs(Duration::from_ns(self.between(0, 2_000)));
@@ -589,7 +793,12 @@ impl Dice {
 }
 
 /// packets lost, marked and paused of all ports
-fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64; 3] {
+fn fares_the_same<S>(network: Network<OpenLoop, (), S>, dice: &mut Dice, us: u64) -> [u64; 3]
+where
+    S: Program<open_loop::Segment, Input = Infallible>,
+    S::Record: Clone + PartialEq + Debug,
+    OpenLoop: MessageHandler<S::Message>,
+{
     let (inputs, _) = network.build().unwrap();
     let mut run = Both::on(inputs, &[1, 2]);
     let step = Duration::from_ns(dice.between(us * 30, us * 300));
@@ -605,7 +814,7 @@ fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64;
                 let queued = [0, 1, 2].map(|class| port.class_queue_length(class));
                 (port.counters(), queued)
             });
-            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            let peak = node.switch().and_then(|switch| switch.buffer_watermark());
             (ports.collect::<Vec<_>>(), peak)
         });
     }
@@ -622,9 +831,36 @@ fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64;
 fn any_network_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
     for seed in 0..400 {
+        println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 0, 0));
-        let network = dice.network();
+        let network = dice.network(|_, _, _, _| ());
         let ran = fares_the_same(network, dice, 100);
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
+    }
+    let [lost, marked, paused] = counts;
+    assert!(
+        lost > 10_000 && marked > 1_000 && paused > 100,
+        "{counts:?}"
+    );
+}
+
+/// a program does what is its own in order, and each port follows by itself
+#[test]
+fn any_program_fares_the_same_in_both_orders() {
+    let mut counts = [0; 3];
+    for seed in 0..400 {
+        println!("seed {seed}");
+        let dice = &mut Dice(Random::new(seed, 2, 0));
+        let ran = match dice.is(50) {
+            true => {
+                let network = dice.network(Anything::<true>::draw);
+                fares_the_same(network, dice, 100)
+            }
+            false => {
+                let network = dice.network(Anything::<false>::draw);
+                fares_the_same(network, dice, 100)
+            }
+        };
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
     let [lost, marked, paused] = counts;
@@ -638,6 +874,7 @@ fn any_network_fares_the_same_in_both_orders() {
 fn any_port_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
     for seed in 0..600 {
+        println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 1, 0));
         let (network, us) = dice.port();
         let ran = fares_the_same(network, dice, us);

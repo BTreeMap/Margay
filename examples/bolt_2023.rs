@@ -86,7 +86,7 @@ impl Scenario {
     fn run<C, S>(&self, control: C, program: S, reschedule: bool) -> Result<Seen, Fail>
     where
         C: RateControl<Telemetry: Send> + Send,
-        S: Program<roce::Header<C::Telemetry>, Shim = (), PortState: Send> + Send,
+        S: Program<roce::Header<C::Telemetry>, Shim = ()>,
         S: Program<roce::Header<C::Telemetry>, Message = Infallible, Timer = Infallible>,
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
     {

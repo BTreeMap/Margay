@@ -68,10 +68,7 @@ fn link(speed: Speed) -> Link {
 impl Scenario {
     fn run<S>(&self, program: S) -> Result<(), Fail>
     where
-        S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
-        S::Shim: Send,
-        S::Record: Send,
-        S::PortState: Send,
+        S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible>,
     {
         let mut network = Network::with_program(self.seed, program);
         let mut switches = |count| -> Vec<SwitchId> {

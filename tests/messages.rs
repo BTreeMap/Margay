@@ -91,7 +91,7 @@ impl<H> Program<H> for Agent {
     type Timer = Infallible;
     type Input = Order;
     type Record = Heard;
-    type PortState = ();
+    type Registers = ();
 
     fn input<X: Asic<H, Agent>>(&mut self, order: Order, asic: &mut X) {
         match order {

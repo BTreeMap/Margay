@@ -117,7 +117,8 @@ A cut loses the packet that is on the cable, what waits at both ends, and what t
 | a congestion control for TCP | `tcp::CongestionControl` | `src/model/tcp/reno.rs`, or `examples/etalon` for one outside the crate |
 | one for RoCEv2 | `roce::RateControl` | `src/model/roce/dctcp.rs` |
 | a transport | `Transport` | `src/model/open_loop.rs` |
-| load balancing, telemetry or in-network state | `Program` | `src/model/program/drill.rs` |
+| load balancing or in-network state | `Program` | `src/model/program/drill.rs` |
+| telemetry | `Program` with an egress stage alone, which costs least | `src/model/program/telemetry.rs` |
 | an application | `Application` | `src/model/app.rs` |
 
 A flow has a destination, an id and a size. What else a transport has to know of a flow, such as a deadline or a path, it looks up by the id in a table that it is built with.

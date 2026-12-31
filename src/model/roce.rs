@@ -17,8 +17,7 @@ use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
-use super::program::Hop;
-use super::program::telemetry::TelemetryHeader;
+use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use control::{Feedback, Progress, RateControl};
@@ -761,7 +760,7 @@ impl<T> Header<T> {
 
 impl<T: TelemetryHeader> TelemetryHeader for Header<T> {
     #[inline(always)]
-    fn add_hop(&mut self, port: u64, hop: &Hop) {
+    fn add_hop(&mut self, port: u64, hop: HopMetadata) {
         if let Kind::Data { .. } = self.kind {
             self.telemetry.add_hop(port, hop);
         }

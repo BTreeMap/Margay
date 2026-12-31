@@ -98,9 +98,9 @@ impl Case {
     /// several at once
     fn check<T, S>(self, name: &str, program: S, queues: &[Queue], transport: impl Fn(u32) -> T)
     where
-        T: Transport<Header: Send, Timer: Send> + Clone + Send,
-        T: Transport<Record: Copy + PartialEq + Debug + Send>,
-        S: Program<T::Header, Shim: Send, Message: Send, Timer: Send, PortState: Send> + Send,
+        T: Transport + Clone,
+        T: Transport<Record: Copy + PartialEq + Debug>,
+        S: Program<T::Header>,
         S: Program<T::Header, Input = Infallible, Record = Infallible>,
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
@@ -230,7 +230,7 @@ fn tcp_ends_every_flow() {
 fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
 where
     C: RateControl<Telemetry: Send> + Send,
-    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible, PortState: Send>,
+    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
 {

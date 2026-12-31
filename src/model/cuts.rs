@@ -28,7 +28,7 @@ impl Cuts {
     }
 
     /// the cable at `port`, which is this one, is cut from now to `until`
-    pub(super) fn begin(&mut self, now: Time, at: &Port, port: u32, until: Time) {
+    pub(super) fn begin<G: Copy>(&mut self, now: Time, at: &Port<G>, port: u32, until: Time) {
         let Some(latest) = at.heard_by(now, until).filter(|_| now < until) else {
             return;
         };
@@ -42,7 +42,7 @@ impl Cuts {
 
     /// whether the packet that comes in now at `port`, which is this one, was on its cable as
     /// that was cut
-    pub(super) fn hit(&self, now: Time, at: &Port, port: u32, bytes: u32) -> bool {
+    pub(super) fn hit<G: Copy>(&self, now: Time, at: &Port<G>, port: u32, bytes: u32) -> bool {
         let Some((first, last)) = at.sent_to_it(now, bytes) else {
             return false;
         };

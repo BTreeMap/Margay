@@ -67,10 +67,8 @@ type Run<T, A> = (
 
 fn run<T, A>(network: Network<T, A>) -> Run<T, A>
 where
-    T: Transport + Clone + Send,
+    T: Transport + Clone,
     A: Application + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
     A::Timer: Send,
     A::Input: Send,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
@@ -431,9 +429,7 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
 /// the others. the packets that host 0 sends at each port
 fn two_fabrics<T>(transport: impl Fn(u32) -> T) -> [u64; 2]
 where
-    T: Transport + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
+    T: Transport + Clone,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::new(1);
@@ -564,9 +560,7 @@ fn ring<T>(
     transport: impl Fn(u32) -> T,
 ) -> Run<T, RingAllReduce>
 where
-    T: Transport + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
+    T: Transport + Clone,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::new(1);

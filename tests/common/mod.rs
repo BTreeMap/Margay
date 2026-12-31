@@ -85,7 +85,12 @@ where
             };
             let threads = other.threads();
             assert_eq!(got, outcome, "outcome on {threads} threads");
-            assert!(same == trace, "trace on {threads} threads");
+            if same != trace {
+                let records = same.len().max(trace.len());
+                let at = (0..records).find(|at| same.get(*at) != trace.get(*at));
+                let [got, right] = [&same, &trace].map(|all| all.get(at.unwrap()));
+                panic!("on {threads} threads record {at:?} is {got:?}, not {right:?}");
+            }
             // a broken run answers for nothing but its violation and its trace
             if outcome.is_ok() {
                 assert_eq!(

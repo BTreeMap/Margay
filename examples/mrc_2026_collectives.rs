@@ -138,7 +138,7 @@ fn run<T>(
     threads: usize,
 ) -> Result<Duration, Fail>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
+    T: Transport,
 {
     for host in &fabric.hosts {
         // what comes in at the NIC, so a packet meets it once, and its ACK once

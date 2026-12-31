@@ -4,7 +4,7 @@
 //! the queue drains. packets of a flow's first RTT, which no congestion control holds back,
 //! have an alpha of their own
 
-use super::{Asic, Hop, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Hop, Program, Stages};
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
 use std::convert::Infallible;
@@ -72,11 +72,13 @@ impl<H: Clone> Abm<H> {
         alpha.of(free) * share / self.congested[class] / (LINK / 1_024)
     }
 
-    fn measure<X: Asic<H, Self>>(&mut self, asic: &X) {
+    fn measure<X: Asic<H, Self>>(&mut self, asic: &mut X) {
         let (classes, free) = (self.config.alphas.len(), free_buffer(asic));
         let mut congested = vec![0; classes];
-        let mut queues = Vec::with_capacity(asic.ports().len() * classes);
-        for (number, port) in (0..).zip(asic.ports()) {
+        let mut queues = Vec::with_capacity(asic.ports() as usize * classes);
+        for number in 0..asic.ports() {
+            let sent = asic.registers(number).clone();
+            let port = asic.port(number);
             let most = port.speed().bytes(self.config.interval);
             for (class, alpha) in (0..).zip(self.config.alphas.iter()) {
                 let queued = port.class_queue_length(class);
@@ -85,8 +87,7 @@ impl<H: Clone> Abm<H> {
                     let threshold = self.threshold((number, class), *alpha, free);
                     congested[usize::from(class)] += (self.config.congested)(queued, threshold);
                 }
-                let sent = asic.port_state(number).get(usize::from(class));
-                let sent = sent.copied().unwrap_or(0);
+                let sent = sent.get(usize::from(class)).copied().unwrap_or(0);
                 let share = match self.drained.get(queues.len()) {
                     Some(before) if before.waits && waits => (sent - before.sent) * LINK / most,
                     _ => LINK,
@@ -103,7 +104,7 @@ impl<H: Clone> Abm<H> {
     }
 }
 
-fn free_buffer<H: Clone, X: Asic<H, Abm<H>>>(asic: &X) -> u64 {
+fn free_buffer<H: Clone, X: Asic<H, Abm<H>>>(asic: &mut X) -> u64 {
     asic.free_buffer().expect("ABM manages a shared buffer")
 }
 
@@ -115,13 +116,13 @@ impl<H: Clone> Program<H> for Abm<H> {
     type Input = Infallible;
     type Record = Infallible;
     /// bytes sent, by class
-    type PortState = Vec<u64>;
+    type Registers = Vec<u64>;
 
-    const STAGES: Stages = Stages::Pipelines;
+    const STAGES: Stages = Stages::NONE.ingress().egress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: Descriptor<()>, asic: &mut X) {
         if !std::mem::replace(&mut self.measuring, true) {
             self.measure(asic);
             asic.timer(self.config.interval, self.packets);
@@ -130,13 +131,14 @@ impl<H: Clone> Program<H> for Abm<H> {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        let header = packet.header.transport();
-        let alpha = match header.is_some_and(|(header, _)| (self.config.is_unscheduled)(header)) {
+        let class = packet.class();
+        let header = asic.header(&packet);
+        let alpha = match header.is_some_and(|header| (self.config.is_unscheduled)(header)) {
             true => self.config.unscheduled_alpha,
-            false => self.config.alphas[usize::from(packet.class)],
+            false => self.config.alphas[usize::from(class)],
         };
-        let threshold = self.threshold((port, packet.class), alpha, free_buffer(asic));
-        asic.send_within(port, packet, threshold);
+        let threshold = self.threshold((port, class), alpha, free_buffer(asic));
+        asic.enqueue(port, packet, threshold);
     }
 
     fn timer<X: Asic<H, Self>>(&mut self, packets: u64, asic: &mut X) {
@@ -147,11 +149,12 @@ impl<H: Clone> Program<H> for Abm<H> {
         }
     }
 
-    fn egress(sent: &mut Vec<u64>, hop: &Hop, _: &mut H, (): &mut ()) {
-        let class = usize::from(hop.class);
+    fn egress<P: Hop<H, ()>>(sent: &mut Vec<u64>, hop: &mut P) {
+        let packet = hop.packet();
+        let class = usize::from(packet.class());
         if sent.len() <= class {
             sent.resize(class + 1, 0);
         }
-        sent[class] += u64::from(hop.bytes);
+        sent[class] += u64::from(packet.bytes());
     }
 }

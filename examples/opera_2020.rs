@@ -14,12 +14,12 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::opera_sim_c098613 as preset;
+use margay::model::program::Stages;
 use margay::model::program::scheduled::RoutingSchedule;
-use margay::model::program::{PacketOf, Stages};
 use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::{
-    Asic, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record, RotorSchedule,
-    SwitchId, Transport, ndp,
+    Asic, Descriptor, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record,
+    RotorSchedule, SwitchId, Transport, ndp,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -79,7 +79,7 @@ struct Routing {
 }
 
 /// written by the first switch, which counts as hop 0
-#[derive(Clone, Hash)]
+#[derive(Clone, Copy, Hash)]
 struct Way {
     /// time slice, or place in `Labels::ports`
     route: u32,
@@ -92,19 +92,21 @@ impl<H> Program<H> for Routing {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const STAGES: Stages = Stages::NONE.ingress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let (here, now, dst) = (asic.switch(), asic.now(), packet.dst.switch());
+    fn ingress<X: Asic<H, Self>>(
+        &mut self,
+        _: u32,
+        mut packet: Descriptor<Self::Shim>,
+        asic: &mut X,
+    ) {
+        let (here, now, dst) = (asic.switch(), asic.now(), packet.dst().switch());
         if dst == here {
-            asic.send(packet.dst.port(), packet);
-            return;
+            return asic.send(packet.dst().port(), packet);
         }
-        let Some((_, shim)) = packet.header.transport() else {
-            return;
-        };
+        let shim = &mut packet.shim;
         let Some(labels) = &self.labels else {
             let first = || Way {
                 route: self.schedule.slice(now),
@@ -112,9 +114,7 @@ impl<H> Program<H> for Routing {
             };
             let slice = shim.get_or_insert_with(first).route;
             match self.schedule.port(slice, here, &mut packet) {
-                Some(port) => {
-                    asic.send(port, packet);
-                }
+                Some(port) => asic.send(port, packet),
                 None => asic.unroutable(packet),
             }
             return;
@@ -334,9 +334,9 @@ fn run<T, S>(
     ended: impl Fn(T::Record) -> u32,
 ) -> Result<(), Fail>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
-    S: Program<T::Header, Message = Infallible, Record = Infallible> + Send,
-    S: Program<T::Header, Shim: Send, Timer: Send, Input: Send, PortState: Send>,
+    T: Transport,
+    S: Program<T::Header, Message = Infallible, Record = Infallible>,
+    S: Program<T::Header>,
 {
     let text = std::fs::read_to_string(flows)?;
     let flow = |line: &str| -> Result<[u64; 4], Fail> {

@@ -7,11 +7,11 @@
 //! says again what a ToR or the circuit switch has missed.
 //! simplified: one circuit switch, with one fiber to each rack
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Program, Stages};
 use crate::kernel::Duration;
 use crate::model::directory::Source;
 use crate::model::host::MessageHandler;
-use crate::model::packet::{Connections, Headers, Packet, SwitchId};
+use crate::model::packet::{Connections, SwitchId};
 use crate::model::roce::control::RateControl;
 use crate::model::tcp::CongestionControl;
 use std::collections::VecDeque;
@@ -54,11 +54,11 @@ pub struct Config {
 /// a program for the ToRs, the controller and the packet switches between racks. a ToR and
 /// the controller begin their first period with the input `Start`
 #[derive(Clone)]
-pub struct DemandAware<H> {
+pub struct DemandAware {
     config: Arc<Config>,
     /// which rack a switch is of, by its number
     racks: Arc<[Option<u32>]>,
-    role: Role<H>,
+    role: Role,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -89,13 +89,11 @@ pub enum Timer {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NewMatching(pub Vec<Option<u32>>);
 
-type Queued<H> = Packet<Headers<H, (), Message>>;
-
 #[derive(Clone)]
-enum Role<H> {
+enum Role {
     /// a packet switch, or one that has not started
     Forward,
-    Tor(Tor<H>),
+    Tor(Tor),
     Controller {
         demand: Vec<Arc<[u64]>>,
         circuits: Vec<Option<u32>>,
@@ -105,10 +103,10 @@ enum Role<H> {
 }
 
 #[derive(Clone)]
-struct Tor<H> {
+struct Tor {
     rack: Rack,
     /// packets and bytes, by destination rack
-    voqs: Vec<(VecDeque<Queued<H>>, u64)>,
+    voqs: Vec<(VecDeque<Descriptor>, u64)>,
     /// where the circuit leads, unless it is about to change
     circuit: Option<u32>,
     /// where it will lead once the link is up, if the controller has said so
@@ -121,8 +119,8 @@ struct Tor<H> {
     turn: usize,
 }
 
-impl<H> DemandAware<H> {
-    pub fn new(config: Config) -> DemandAware<H> {
+impl DemandAware {
+    pub fn new(config: Config) -> DemandAware {
         let switches = config.racks.iter().map(|rack| rack.switch.0 + 1).max();
         let mut racks = vec![None; switches.unwrap_or(0) as usize];
         for (at, rack) in (0..).zip(&config.racks) {
@@ -168,8 +166,8 @@ pub fn greedy(demand: &[Arc<[u64]>], circuits: &[Option<u32>]) -> Vec<Option<u32
     chosen
 }
 
-impl<H: Clone> Tor<H> {
-    fn new(rack: Rack, racks: usize) -> Tor<H> {
+impl Tor {
+    fn new(rack: Rack, racks: usize) -> Tor {
         Tor {
             rack,
             voqs: vec![(VecDeque::new(), 0); racks],
@@ -182,9 +180,9 @@ impl<H: Clone> Tor<H> {
     }
 
     /// gives back what does not fit
-    fn enqueue(&mut self, to: usize, packet: Queued<H>, size: u64) -> Option<Queued<H>> {
+    fn enqueue(&mut self, to: usize, packet: Descriptor, size: u64) -> Option<Descriptor> {
         let (queue, bytes) = &mut self.voqs[to];
-        let after = *bytes + u64::from(packet.bytes);
+        let after = *bytes + u64::from(packet.bytes());
         if after > size {
             return Some(packet);
         }
@@ -195,7 +193,7 @@ impl<H: Clone> Tor<H> {
 
     /// the next packet for the fiber, or for the uplink: that of the next rack in turn
     /// without a circuit that is `lit`
-    fn next(&mut self, uplink: bool, lit: bool) -> Option<Queued<H>> {
+    fn next(&mut self, uplink: bool, lit: bool) -> Option<Descriptor> {
         let racks = self.voqs.len();
         let circuit = self.circuit.filter(|_| lit).map(|to| to as usize);
         let to = if uplink {
@@ -209,17 +207,15 @@ impl<H: Clone> Tor<H> {
         };
         let (queue, bytes) = &mut self.voqs[to];
         let packet = queue.pop_front()?;
-        *bytes -= u64::from(packet.bytes);
+        *bytes -= u64::from(packet.bytes());
         Some(packet)
     }
 
     /// one packet at a time for each port, so that what waits can still go another way
-    fn serve<X: Asic<H, DemandAware<H>>>(&mut self, asic: &mut X)
-    where
-        DemandAware<H>: Program<H, Shim = (), Message = Message>,
-    {
+    fn serve<H, X: Asic<H, DemandAware>>(&mut self, asic: &mut X) {
         let fiber = self.rack.fiber.0;
-        let lit = asic.ports()[fiber as usize].is_up(asic.now());
+        let now = asic.now();
+        let lit = asic.port(fiber).is_up(now);
         for (lane, port) in [Some(fiber), self.rack.uplink].iter().enumerate() {
             if let (Some(port), false) = (*port, self.busy[lane])
                 && let Some(packet) = self.next(lane == 1, lit)
@@ -232,13 +228,11 @@ impl<H: Clone> Tor<H> {
     }
 
     /// the circuit leads somewhere else. it may be dark until later
-    fn connected<X: Asic<H, DemandAware<H>>>(&mut self, to: Option<u32>, asic: &mut X)
-    where
-        DemandAware<H>: Program<H, Shim = (), Message = Message>,
-    {
+    fn connected<H, X: Asic<H, DemandAware>>(&mut self, to: Option<u32>, asic: &mut X) {
         self.circuit = to;
         let port = self.rack.fiber.0;
-        if !self.busy[0] && !asic.ports()[port as usize].is_up(asic.now()) {
+        let now = asic.now();
+        if !self.busy[0] && !asic.port(port).is_up(now) {
             self.busy[0] = true;
             asic.notify_idle(port);
         }
@@ -246,15 +240,15 @@ impl<H: Clone> Tor<H> {
     }
 }
 
-impl<H: Clone + Hash> Program<H> for DemandAware<H> {
+impl<H> Program<H> for DemandAware {
     type Shim = ();
     type Message = Message;
     type Timer = Timer;
     type Input = Start;
     type Record = NewMatching;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const STAGES: Stages = Stages::NONE.ingress().port_idle();
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {
@@ -271,8 +265,8 @@ impl<H: Clone + Hash> Program<H> for DemandAware<H> {
         asic.timer(config.period, Timer::Period);
     }
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let to = packet.dst.switch();
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let to = packet.dst().switch();
         match &mut self.role {
             Role::Tor(tor) if to != asic.switch() => match self.racks.get(to.0 as usize) {
                 Some(Some(to)) => {

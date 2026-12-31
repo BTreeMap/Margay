@@ -7,8 +7,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::program::Hop;
-use margay::model::program::telemetry::{PathMetadata, Telemetry, TelemetryHeader};
+use margay::model::program::telemetry::{HopMetadata, PathMetadata, Telemetry, TelemetryHeader};
 use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
@@ -576,9 +575,8 @@ fn told<C: RateControl<Telemetry = PathMetadata>>(
 ) -> Rate {
     let now = Time::ZERO + Duration::from_us(us);
     let mut telemetry = PathMetadata::default();
-    let mut hop = Hop::new(now, 0, LINK.speed);
-    (hop.queue_length, hop.tx_bytes) = (2 * LINE.bytes(RTT), bytes);
-    telemetry.add_hop(port, &hop);
+    let queue_length = 2 * LINE.bytes(RTT);
+    telemetry.add_hop(port, HopMetadata::new(now, LINK.speed, bytes, queue_length));
     let mut feedback = Feedback::new(now + LINK.delay, &telemetry);
     (feedback.acknowledged, feedback.next) = (us * 1_000, us * 1_000);
     feedback.rtt = RTT;
@@ -647,7 +645,7 @@ impl Acks {
     fn ack(&mut self, at: u64, rtt: u64) -> f64 {
         let mut telemetry = Hops::default();
         for port in 0..3 {
-            telemetry.add_hop(port, &Hop::new(Time::ZERO, 0, LINK.speed));
+            telemetry.add_hop(port, HopMetadata::new(Time::ZERO, LINK.speed, 0, 0));
         }
         self.acknowledged += 1_000;
         let mut feedback = Feedback::new(Time::ZERO + Duration::from_ns(at), &telemetry);

@@ -32,7 +32,7 @@ This order matters because such ties are common. Behind a full queue every depar
 
 ### Messages
 
-A message has 2 parts. What a switch needs of a packet (addresses, size, class, ECN) is 20 bytes. With its time and its edge that is 32 bytes, half a cache line, and it moves from node to node by copying. The headers of the transport and of the switches' program stay in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric. Only when a packet goes to a node of another thread are its headers copied, together with those of all packets for that node.
+A message has 2 parts. What a switch reads of a packet (addresses, size, class, ECN) is 20 bytes. With its time and its edge that is 32 bytes, half a cache line, and it moves from node to node by copying. If the program of the switches adds a shim, that moves with it, because the next switch reads it. The header of the transport stays in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric. Only when a packet goes to a node of another thread are its headers copied, together with those of all packets for that node.
 
 ### A run is a value
 
@@ -44,7 +44,7 @@ Between 2 calls of `run`, a run is plain data. `clone` copies it, and `event` ad
 
 `Parallel` has no global event queue. Messages wait with the node they are for, and the executor goes over the nodes in passes. One pass takes every node one step further in time. Nodes do not run level: each is ahead of the hosts by its reach, the minimum delay from a host to it. So most messages are for the pass that sends them, and the step is as long as the shortest loop, which in most networks is the way from a host to its switch and back. Take a host with 2 m of cable to a switch with a latency of 250 ns. The way to the switch takes 260 ns, the way back 10 ns, and the step is 270 ns. The minimum delay of a link, by which other parallel simulators advance, is 10 ns here. A step is at most 4.3 ms, because a waiting message has 32 bits for its time.
 
-Where hosts take microseconds to act on a packet, the way from a leaf to a spine and back is a shorter loop. But no packet takes it: on the shortest paths of a Clos, a packet that has come down does not go up again. So a node can have parts, which are visited at different times, and `Network` divides a switch into its uplinks and its other ports where this makes the step longer. A packet that stays in its rack is passed on from the first part to the second. An input can be for one part or for all of them. In pFabric's network, with 200 ns of cable and 2.5 µs in each host, the step is 5.4 µs this way. With whole switches it would be 0.4 µs. [Dally and Seitz](https://doi.org/10.1109/TC.1987.1676939) (1987) look for loops of channels in the same way, to find deadlocks. A switch stays whole if its ports share a buffer or a program, or if a circuit switch is at the end of a link.
+Where hosts take microseconds to act on a packet, the way from a leaf to a spine and back is a shorter loop. But no packet takes it: on the shortest paths of a Clos, a packet that has come down does not go up again. So a node can have parts, which are visited at different times, and `Network` divides a switch into its uplinks and its other ports where this makes the step longer. A packet that stays in its rack is passed on from the first part to the second. An input can be for one part or for all of them. In pFabric's network, with 200 ns of cable and 2.5 µs in each host, the step is 5.4 µs this way. With whole switches it would be 0.4 µs. [Dally and Seitz](https://doi.org/10.1109/TC.1987.1676939) (1987) look for loops of channels in the same way, to find deadlocks. A switch stays whole if its ports share a buffer, if its program does more than read and write packets at egress, or if a circuit switch is at the end of a link.
 
 Nodes with nothing to do are not visited, and passes without any visit are skipped. Each node has room for the messages of the next 8 to 64 passes, by the delay of its links. What is further ahead, such as packets on a very long or slow link, waits in a hierarchical timing wheel ([Varghese and Lauck](https://doi.org/10.1145/37499.37504), 1987). Its cost does not grow with the number of entries.
 
@@ -68,7 +68,7 @@ Each layer sees the one below it through one interface, so every application run
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a class at the far end of a port, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
 
@@ -82,12 +82,13 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 ### Switches
 
-A switch goes through the packets of a visit in one of 2 orders.
+A switch goes through a visit in one of 3 ways.
 
-- Port by port. If the output ports cannot affect each other, it routes all packets, and then does all of one port before the next. This is the case for a switch whose queues have a buffer each. It is also the case for most visits of a switch with a shared buffer: a bound on what the buffer can hold during the visit shows that no threshold can be reached, and then the buffer only counts.
-- In order of time. If a threshold could be reached, if PFC has paused a port, or if the program of the switch keeps state that packets of several ports read and write, as CONGA does, all that happens at the switch is done in one order.
+- Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time.
+- The program in order, and each port by itself. A program that picks ports or keeps tables gets its packets, messages and timers in order of time. A packet that it sends waits in the list of its port. When the program reads a port, that port first does everything that is due by then. The others do it at the end of the visit, so a program pays for the ports that it reads.
+- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if a class has credits, or if the program asks to hear when packets leave their queues.
 
-The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the second order, so every test that runs on both executors compares the two. `tests/port_by_port.rs` does this for 400 random networks and 600 ports under load, and compares every loss, counter and queue.
+The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the last way, so every test that runs on both executors compares them. `tests/port_by_port.rs` does this for 600 ports under load and 800 random networks, half of them with a program that does at random everything that a program may do. It compares every loss, record, counter and queue.
 
 A packet takes no event of its own at a switch, and most never enter a queue. For each output port, the switch computes when every packet of the visit leaves, and sends it from the list in which it came. Only what is still there at the end of the visit goes into a queue, because priorities and marking at dequeue depend on what arrives later.
 
@@ -96,6 +97,16 @@ If each queue of a port has room for all that is there and all that comes in the
 Switch latency is added to the delay of the incoming edge. It costs nothing and increases the step. The queues see a packet only at the end of that latency.
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a program sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
+
+A switch program has a function for each stage of a packet that it takes part in. The names are those of P4 where P4 has one.
+
+| Stage | When | What it can do |
+| --- | --- | --- |
+| `ingress` | a packet has come in | everything in the table [above](#interfaces) |
+| `egress` | a packet starts on the wire | read the time, the queue length and the bytes that the port has sent, which INT calls metadata of the hop, keep registers per port, and change the packet and its header |
+| `dequeued`, `port_idle` | a packet has left its queue, a port has sent everything | the same as at ingress |
+
+A program names its stages in `STAGES`, and a switch does not call the others. Messages, timers, inputs and links that go down or come up are not stages, and every program can handle them.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 

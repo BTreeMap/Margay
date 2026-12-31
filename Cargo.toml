@@ -19,6 +19,11 @@ mimalloc = ["dep:mimalloc"]
 mimalloc = { version = "3", optional = true }
 
 [[bench]]
+name = "programs"
+harness = false
+required-features = ["mimalloc"]
+
+[[bench]]
 name = "relay"
 harness = false
 required-features = ["mimalloc"]

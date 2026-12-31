@@ -66,7 +66,7 @@ impl Transport for Numbers {
 
 type Heard = Vec<(Time, u8, u64)>;
 
-type Node = Device<Numbers, (), LinkGuardian<(u8, u64)>>;
+type Node = Device<Numbers, (), LinkGuardian>;
 
 struct Row {
     run: Both<Node>,

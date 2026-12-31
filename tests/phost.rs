@@ -41,8 +41,8 @@ fn run<T>(
     flows: Flows,
 ) -> (Vec<Duration>, u64)
 where
-    T: Transport<Header: Send, Timer: Send> + Clone + Send,
-    T: Transport<Record: Copy + PartialEq + Debug + Send>,
+    T: Transport + Clone,
+    T: Transport<Record: Copy + PartialEq + Debug>,
 {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
