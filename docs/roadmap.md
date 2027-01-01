@@ -6,22 +6,21 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1, and means the same there.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [51 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [52 are done](../reproductions/README.md).
 
 ## Before 0.1.0
 
 Much can change after 0.1.0 without breaking a study: a rule can be relaxed, an error can take the place of a panic, and a field, a method with a default or a faster executor can be added. What cannot change is what margay accepts and [what that means](design.md#what-a-run-means). So only that has to be right before, and the rest can wait.
 
-1. Every input that has no meaning is refused. Flows, queues, routes, the commands of circuit switches and the files that margay reads are done. Still to go through, field by field: the configuration of each transport, congestion control and switch program.
+1. Every input that has no meaning is refused. Flows, queues, routes, the commands of circuit switches and the files that margay reads are done, and in configurations the sizes, rates and fractions. Still to go through, field by field: times and counts in the configurations, and all of those of switch programs. A size that is said twice, such as the MSS of a transport and of its congestion control, is taken even if the 2 differ.
 2. Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
 
 These can come after it, and are left out on purpose: a pacing rate from the congestion control of Ultra Ethernet, flows that an application cancels, news of a flow that has arrived in part, and errors before the run where a transport now panics in it.
 
 ## Reproductions
 
-1. Shoal (NSDI 2019), a rack whose circuits change after every cell. The model is written and agrees with its authors' simulator.
-2. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
-3. Short and bulk flows at the same time on Opera.
+1. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
+2. Short and bulk flows at the same time on Opera.
 
 ## Models
 
