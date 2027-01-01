@@ -11,7 +11,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, check_control, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
@@ -234,6 +234,7 @@ impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
     pub fn new(config: Config, random: Random) -> ExpressPass {
         check_sizes(config.mss, config.header);
+        check_control(config.control_size);
         assert!(
             config.credit_size > config.credit_spread,
             "a credit has bytes"

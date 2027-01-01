@@ -11,7 +11,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_control, check_sizes, resolve};
 use super::ocs::CircuitSchedule;
 use super::packet::{Address, Descriptor, Packet, SwitchId};
 use super::port::Speed;
@@ -258,6 +258,8 @@ impl Config {
 impl RotorLb {
     /// `circuits`: of the network it runs in, whose switches run `Direct`
     pub fn new(config: Config, circuits: Arc<CircuitSchedule>, random: Random) -> RotorLb {
+        check_sizes(config.mss, config.header);
+        check_control(config.header);
         RotorLb {
             config,
             circuits,
