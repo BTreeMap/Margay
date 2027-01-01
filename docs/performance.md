@@ -6,7 +6,9 @@ margay is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3 on the 
 
 The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1, link-time optimization and mimalloc 3.7.3, as the [README](../README.md#installation) shows. Other simulators run as their authors ship them.
 
-We share the machine with others, and run times on it vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs of margay, and of 2 to 6 runs of the other simulator. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
+We share the machine with others, and run times on it vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs of margay, and of 2 to 6 runs of the other simulator. Instructions and cache misses per packet-hop are counted by Cachegrind (`benches/count.sh`).
+
+To compare 2 commits of margay, `benches/compare.py` counts the instructions of both in 6 cases. Without a change in the code the counts agree to within 0.05%. Times say less, because code that lies elsewhere in memory is faster or slower by some percent. So the script links each commit several times with its functions in another order, runs all in turn, and reports the ratio of the times beside that of the first commit to itself. The workflow `performance` runs it on GitHub's runners: for the instructions of every pull request, and by hand for times.
 
 ## Beside other simulators
 
