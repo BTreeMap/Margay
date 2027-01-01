@@ -3,6 +3,7 @@
 //! (`Multipath::SourceRouting`). a transport asks its `PathSelection` for the value of each
 //! packet, and tells it what has become of those before
 
+pub mod hermes;
 mod repath;
 mod spray;
 

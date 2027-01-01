@@ -8,6 +8,7 @@ mod clock;
 mod cuts;
 pub mod dcpim;
 mod directory;
+mod dre;
 mod drr;
 mod either;
 pub mod expresspass;
