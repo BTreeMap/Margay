@@ -209,6 +209,10 @@ $ opus_2026 delay=100000 provision=on
 12.309096 s, 11 changes of circuits, 61002668 events
 $ opus_2026 fabric=both
 11.928644 s, 0 changes of circuits, 60998312 events
+$ mixnet_2025 layers=2 early=backward
+973.180 ms, 21.645 ms for an exchange, 50.020 ms without circuits, 61245176 events
+$ mixnet_2025 layers=1 fabric=fat-tree
+478.161 ms, 25.215 ms for an exchange, 0.000 ms without circuits, 63727314 events
 $ dctcp_2010
 flows  max queue (analysis)  amplitude (analysis)  period in RTTs (analysis)
 dctcp-2010:
