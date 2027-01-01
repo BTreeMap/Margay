@@ -293,6 +293,7 @@ impl State {
         done_or_ignore
     }
 
+    #[inline(always)]
     fn proportional_increase(&mut self, config: &Config, newly_rcvd_bytes: u64, delay: Duration) {
         self.fast_increase(config, newly_rcvd_bytes, delay);
         if self.increase_mode {
