@@ -70,6 +70,15 @@ impl Flow {
     }
 }
 
+/// of a transport's configuration: a full packet has payload, and is no longer than a packet can be
+pub(super) fn check_sizes(mss: u32, header: u32) {
+    assert!(mss > 0, "a full packet has payload");
+    assert!(
+        mss.saturating_add(header) <= u16::MAX.into(),
+        "a packet has 65,535 bytes at most, and {mss} of payload with {header} of headers are more"
+    );
+}
+
 /// the protocol at a host. a port is named by its number at the host
 pub trait Transport: Sized + Send {
     type Header: Hash + Clone + Send;
@@ -179,7 +188,7 @@ pub(super) fn resolve<T: Transport>(nic: &impl Nic<T>, port: u32, host: HostId) 
 /// id if there are several
 pub(super) fn port_of<T: Transport>(flow: &Flow, nic: &impl Nic<T>) -> u32 {
     match flow.port {
-        // a host with one port has no choice
+        // under `PerPort` a transport has one port, and the flow the number that the host knows
         Some(port) if nic.ports() > 1 => port,
         _ => {
             let ports = ports_to(nic, flow.dst);
@@ -1017,6 +1026,10 @@ where
         );
         if let Some(last) = self.flows.last.replace(id).filter(|last| id <= *last) {
             panic!("host {host} starts flow {id} after flow {last}, and ids go up");
+        }
+        let ports = self.nic.ports();
+        if let Some(port) = flow.port.filter(|port| *port >= ports) {
+            panic!("host {host} starts flow {id} at port {port}, and has {ports} of them");
         }
         self.flows.started += 1;
         flow.check::<T>();

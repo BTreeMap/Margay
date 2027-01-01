@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::pieces::Pieces;
 use crate::kernel::{Duration, Time};
@@ -167,8 +167,9 @@ struct Receiving {
 
 impl Homa {
     pub fn new(config: Config) -> Homa {
+        check_sizes(config.mss, config.header);
         assert!(
-            config.mss > 0 && config.unscheduled > 0 && config.rtt_bytes > 0,
+            config.unscheduled > 0 && config.rtt_bytes > 0,
             "a message must begin without a grant"
         );
         assert!(config.scheduled_classes > 0, "grants need a class");
