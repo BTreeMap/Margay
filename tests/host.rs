@@ -5,15 +5,17 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::app::Completion;
+use margay::model::paths::Spray;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
 use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
-    Ndp, Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, ReceivedFlow, Record,
-    RingAllReduce, Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
+    Application, Clock, Clocked, Device, Either, FatTree, Flow, Host, HostId, LeafSpine, Link,
+    Loss, LossModel, LossReason, Ndp, Network, NetworkError, Nic, OpenLoop, Packet, PerPort, Queue,
+    Random, Rate, ReceivedFlow, Record, RingAllReduce, Roce, Speed, SwitchId, Transport, Trimming,
+    Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -440,7 +442,11 @@ fn a_flow_leaves_at_a_port_that_leads_to_its_receiver() {
     let speed = Speed::gbps(1_600);
     let rtt = Duration::from_us(2);
     let config = uet_htsim_65ea315::uet(speed, rtt, ue_1_1::bdp(speed, rtt), true);
-    let uet = |number| Uet::new(config, Random::new(1, number, 0));
+    let uet = |number| {
+        let random = Random::new(1, number, 0);
+        let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
+        Uet::new(config, spray)
+    };
     let [own, shared] = two_fabrics(uet);
     assert!(own > 0 && own < shared, "{own} and {shared}");
 }
@@ -492,6 +498,60 @@ fn a_port_is_idle_when_all_has_left() {
     let short = BYTE * (8 + 64 + 12);
     let want = (1..=5).map(|packets| (SLOT * packets + short, hosts[0]));
     assert!(idle.eq(want), "{trace:?}");
+}
+
+/// has a packet to send when the run begins
+#[derive(Clone)]
+struct Early(u32);
+
+impl Transport for Early {
+    type Header = ();
+    type Timer = Infallible;
+    type Record = u32;
+
+    const BEGINS: bool = true;
+
+    fn begin<N: Nic<Early>>(&mut self, nic: &mut N) {
+        let Early(number) = *self;
+        nic.record(|| number);
+        let own = nic.address(0);
+        nic.send(0, Packet::new(own, own, PACKET, ()));
+    }
+
+    fn start<N: Nic<Early>>(&mut self, _: Flow, _: &mut N) {}
+
+    fn receive<N: Nic<Early>>(&mut self, _: u32, _: Packet<()>, nic: &mut N) {
+        let Early(number) = *self;
+        nic.record(|| number + 10);
+    }
+
+    fn timer<N: Nic<Early>>(&mut self, timer: Infallible, _: &mut N) {
+        match timer {}
+    }
+}
+
+/// a transport hears that the run begins whatever it is wrapped in
+#[test]
+fn every_transport_begins() {
+    let transport = |_| {
+        let first = Clocked::new(Clock::default(), Early(1));
+        let second = PerPort::new([Early(2)]);
+        margay::model::Both::new(first, second, |_| true)
+    };
+    let (.., trace) = run(pair(transport, LINK, &[]));
+    let heard = trace.iter().filter_map(|(time, _, record)| match record {
+        Record::Transport(Either::First(number) | Either::Second(number)) => Some((*time, *number)),
+        _ => None,
+    });
+    let arrives = Time::ZERO + SERIALIZATION * 2 + CABLE * 2 + LATENCY;
+    let begin = [(Time::ZERO, 1), (Time::ZERO, 2)];
+    let want = [
+        begin,
+        begin,
+        [(arrives, 11), (arrives, 11)],
+        [(arrives + SLOT, 12), (arrives + SLOT, 12)],
+    ];
+    assert!(heard.eq(want.into_iter().flatten()), "{trace:?}");
 }
 
 /// flows of one packet that start together leave one after another, however many
