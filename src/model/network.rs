@@ -161,6 +161,8 @@ pub enum NetworkError {
     NoSuchPort(u32),
     /// a fat tree of switches of this many ports: half go up and half down
     FatTree(u32),
+    /// a torus with so many switches along one dimension: a ring takes 2
+    Torus(u32),
     /// a cable of a `Topology` between two nodes that are both hosts
     Cable(u32, u32),
     /// no matching, one that is not mutual or has a management port, or a first change later
@@ -229,6 +231,7 @@ impl std::fmt::Display for NetworkError {
                     "a fat tree of switches of {ports} ports, not an even number"
                 )
             }
+            NetworkError::Torus(size) => write!(f, "a torus with a ring of {size}, less than 2"),
             NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
             NetworkError::Lossless(switch) => {
                 write!(
@@ -1447,7 +1450,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 let (from, minimum) = ((switch, number), link.delay + least);
                 edges.push((near, Direction { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
-                let profile = Profile::new(link, queues);
+                let profile = Profile::new(link, queues).taking(least);
                 let profile = match (far, head) {
                     (_, Some(bytes)) => profile.cut_through(bytes),
                     (CableEnd::Host(_), _) => profile.facing_host(),

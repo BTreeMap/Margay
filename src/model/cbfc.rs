@@ -10,7 +10,7 @@
 
 use super::Wire;
 use super::packet::{Fields, Frame};
-use super::port::{HeldBy, Port};
+use super::port::{HeldBy, Port, PortCounters};
 use super::port_set::PortSet;
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Outbox, Time};
@@ -165,10 +165,14 @@ impl Costs {
     }
 }
 
-/// packets that a port has sent and its link corrupted, before it may send one more
+/// packets and bytes that a port has sent, and packets that its link corrupted, before it may send
+/// one more
 pub(super) struct Before {
     packets: u64,
+    bytes: u64,
     corrupted: u64,
+    /// how long its wire has been free, in ps
+    idle: u64,
 }
 
 impl Credits {
@@ -184,8 +188,8 @@ impl Credits {
         assert!(beyond == 0, "a lossless class that no port has a queue for");
         let edges = ports.len() as u32;
         let link = |(at, (delays, port)): (u32, ((Duration, Duration), &Port<G>))| {
-            let gap = port.speed().time(cbfc.cf_min_timer.into());
-            LinkCredits::new(cbfc.limit, classes, OutEdge(edges + at), delays, gap)
+            let times = [SET, cbfc.cf_min_timer].map(|bytes| port.speed().time(bytes.into()));
+            LinkCredits::new(cbfc.limit, classes, OutEdge(edges + at), delays, times)
         };
         Credits {
             costs: Costs {
@@ -199,6 +203,11 @@ impl Credits {
             loses: ports.iter().any(Port::loses_packets),
             arriving: None,
         }
+    }
+
+    /// the lossless classes, a bit each
+    pub(super) fn classes(&self) -> u32 {
+        self.costs.cbfc.classes
     }
 
     /// what port `at` has used of `class`. none if that has no credits
@@ -260,31 +269,42 @@ impl Credits {
         }
     }
 
-    /// what `classes`, a bit each, have used at port `at` or have to send has changed. holds
-    /// those whose next packet has no credits, and lets the others go
+    /// what `class` has used at port `at` or has to send has changed. holds each class whose next
+    /// packet has no credits, and lets the others go
     #[inline(always)]
-    fn review<G: Copy>(&mut self, at: u32, classes: u32, port: &mut Port<G>) {
-        let classes = match self.costs.cbfc.limit {
-            CreditLimit::PerClass(_) => classes & self.costs.cbfc.classes,
-            CreditLimit::Port(_) => self.costs.cbfc.classes,
-        };
-        for class in ones(classes.into()).map(|class| class as u8) {
-            if let Some(bytes) = port.next_bytes(class) {
-                let credits = self.costs.of(class, bytes);
-                let suffice = self.links[at as usize].suffice(class, credits);
-                port.hold(HeldBy::Credits, class, !suffice);
+    fn review<G: Copy>(&mut self, at: u32, class: u8, port: &mut Port<G>) {
+        match self.costs.cbfc.limit {
+            CreditLimit::PerClass(_) if !self.costs.cbfc.is_lossless(class) => {}
+            CreditLimit::PerClass(_) => self.review_class(at, class, port),
+            CreditLimit::Port(_) => {
+                for class in ones(self.costs.cbfc.classes.into()) {
+                    self.review_class(at, class as u8, port);
+                }
             }
         }
         port.disarm();
     }
 
+    #[inline(always)]
+    fn review_class<G: Copy>(&mut self, at: u32, class: u8, port: &mut Port<G>) {
+        if let Some(bytes) = port.next_bytes(class) {
+            let credits = self.costs.of(class, bytes);
+            let suffice = self.links[at as usize].suffice(class, credits);
+            port.hold(HeldBy::Credits, class, !suffice);
+        }
+    }
+
     /// port `at` may begin to send a packet. `after` follows
     #[inline(always)]
     pub(super) fn before<G: Copy>(&mut self, now: Time, at: u32, port: &mut Port<G>) -> Before {
-        port.owes(*self.links[at as usize].sets.owed(now));
+        let idle = port.idle_for(now);
+        port.owes(self.links[at as usize].sets.owed(now, idle));
+        let PortCounters { packets, bytes, .. } = port.counters();
         Before {
-            packets: port.counters().packets,
+            packets,
+            bytes,
             corrupted: port.corrupted_for_good(),
+            idle,
         }
     }
 
@@ -320,22 +340,24 @@ impl Credits {
         port: &mut Port<G>,
         before: Before,
     ) {
-        let (class, bytes) = port.last_sent();
-        let credits = self.costs.of(class, bytes);
+        let class = port.last_class();
+        let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
         // the new packet, or the one before if the cable is cut
-        if port.corrupted_for_good() > before.corrupted && credits > 0 {
+        if port.corrupted_for_good() > before.corrupted && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);
         }
-        if port.counters().packets == before.packets {
+        if packets == before.packets {
             return port.owes(0);
         }
-        link.sets.owed = 0;
-        link.spends(class, credits);
-        link.heads.push((now, port.past_head(AHEAD)));
+        // a program may have made it longer as it left
+        let bytes = (bytes - before.bytes) as u32;
+        link.sets.begins(now, before.idle);
+        link.spends(class, self.costs.of(class, bytes));
+        link.heads.push((now, port.past_head(bytes, AHEAD)));
         self.waiting.insert(at);
-        self.review(at, 1 << class, port);
+        self.review(at, class, port);
     }
 
     /// a CF_Update has come to port `at`. whether `Port::resume` is to follow: a class was held
@@ -350,8 +372,11 @@ impl Credits {
         self.links[at as usize].learns_all(counts);
         let holds = port.holds(self.costs.cbfc.classes);
         if holds {
-            let classes = counts.classes.map(|class| 1 << class);
-            self.review(at, classes[0] | classes[1], port);
+            let [one, other] = counts.classes;
+            self.review(at, one, port);
+            if other != one {
+                self.review(at, other, port);
+            }
         }
         holds
     }

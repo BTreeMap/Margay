@@ -19,7 +19,8 @@ use std::collections::VecDeque;
 /// with more classes in one visit a port goes through its queues
 const MOST: usize = 8;
 
-/// what a program does with each packet as it leaves. it may change its size
+/// what a program does with each packet as it leaves. it may change its size: the queue that it was
+/// in counts what it came with
 pub(in crate::model) trait EgressHandler<G, B> {
     /// it does nothing
     const IS_EMPTY: bool;
@@ -49,11 +50,11 @@ pub(in crate::model) trait FlowControl {
     fn next(&self) -> Key;
     /// by what is known there are credits for this packet
     fn suffices(&mut self, packet: (usize, u32)) -> bool;
-    /// one begins at `now`, which came at that place in this visit, or was queued before. returns
-    /// how long something else goes ahead of it
+    /// one begins, which came at that place in this visit, or was queued before. `times`: when it
+    /// does, and how long the wire has been free. returns how long something else goes ahead of it
     fn sends(
         &mut self,
-        now: u64,
+        times: (u64, u64),
         packet: (usize, u32),
         came: Option<Place>,
         wire: &Serialization,
@@ -64,13 +65,14 @@ pub(in crate::model) trait FlowControl {
 
 /// the same for a loop that sends one class
 pub(in crate::model) trait ClassFlowControl {
-    /// the next packet could begin at `ready`. returns when it does, if that is by `until`, and how
-    /// long something else goes ahead of it. `came`: as in `sends`
+    /// `times`: from when on the wire is free, and when the next packet could begin. returns when it
+    /// does, if that is by `until`, and how long something else goes ahead of it. `came`: as in
+    /// `sends`
     fn begins(
         &mut self,
         bytes: u32,
         came: Option<Place>,
-        ready: u64,
+        times: (u64, u64),
         until: u64,
     ) -> Option<(u64, u64)>;
     /// no more do
@@ -99,7 +101,13 @@ impl FlowControl for () {
     }
 
     #[inline(always)]
-    fn sends(&mut self, _: u64, _: (usize, u32), _: Option<Place>, _: &Serialization) -> u64 {
+    fn sends(
+        &mut self,
+        _: (u64, u64),
+        _: (usize, u32),
+        _: Option<Place>,
+        _: &Serialization,
+    ) -> u64 {
         0
     }
 
@@ -109,7 +117,13 @@ impl FlowControl for () {
 
 impl ClassFlowControl for () {
     #[inline(always)]
-    fn begins(&mut self, _: u32, _: Option<Place>, ready: u64, until: u64) -> Option<(u64, u64)> {
+    fn begins(
+        &mut self,
+        _: u32,
+        _: Option<Place>,
+        (_, ready): (u64, u64),
+        until: u64,
+    ) -> Option<(u64, u64)> {
         (ready <= until).then_some((ready, 0))
     }
 
@@ -129,6 +143,8 @@ struct Visit<'a, G> {
     profile: &'a Profile,
     wire: &'a Serialization,
     edge: OutEdge,
+    /// since when the wire is free, or when it will be: from the start of the run
+    free_at: u64,
     /// bytes queued, and sent before
     queued: u64,
     tx_bytes: u64,
@@ -259,7 +275,7 @@ impl<G: Copy> Port<G> {
             let queue = &mut queues[class];
             while let Some(first) = queue.packets.front() {
                 let bytes = first.bytes();
-                let Some((now, sets)) = own.begins(bytes, None, free_at, until) else {
+                let Some((now, sets)) = own.begins(bytes, None, (free_at, free_at), until) else {
                     break;
                 };
                 let (takes, delay) = profile.wire.of(bytes);
@@ -285,7 +301,8 @@ impl<G: Copy> Port<G> {
             let (message, headers) = arrivals.message(next.place());
             let bytes = packet(arrivals, *next).bytes();
             let ready = free_at.max(arrivals.time(*next).as_ps());
-            let Some((now, sets)) = own.begins(bytes, Some(next.place()), ready, until) else {
+            let times = (free_at, ready);
+            let Some((now, sets)) = own.begins(bytes, Some(next.place()), times, until) else {
                 break;
             };
             let (takes, delay) = profile.wire.of(bytes);
@@ -354,6 +371,7 @@ impl<G: Copy> Port<G> {
             profile,
             wire: &profile.wire,
             edge: OutEdge(tx.number.into()),
+            free_at: tx.free_at.as_ps(),
             queued: *queued,
             tx_bytes: tx.bytes,
         };
@@ -428,12 +446,12 @@ impl<G: Copy> Port<G> {
 }
 
 impl Behind<'_> {
-    /// a packet of so many bytes leaves at `now`. returns the bytes behind it, those of a packet
-    /// that comes at that time as well
+    /// a packet of so many bytes leaves, and what comes before `then` is there. returns the bytes
+    /// behind it
     #[inline(always)]
-    fn leaves<G: Copy>(&mut self, now: u64, bytes: u32, visit: &Visit<G>) -> u64 {
+    fn leaves<G: Copy>(&mut self, then: Key, bytes: u32, visit: &Visit<G>) -> u64 {
         while let Some((next, later)) = self.later.split_first()
-            && next.after() <= now
+            && *next < then
         {
             self.bytes += u64::from(packet(visit.arrivals, *next).bytes());
             self.later = later;
@@ -456,18 +474,18 @@ impl<const ONE: bool> Backlog<'_, ONE> {
         }
     }
 
-    /// bytes there as a packet leaves at `now`, which `left` has. `at_once`: it came then, and has
-    /// not waited
+    /// bytes there as a packet leaves, which `left` has, and what comes before `then` is there.
+    /// `waited`: or it has just come
     #[inline(always)]
-    fn behind<G: Copy>(&mut self, now: u64, at_once: Option<Key>, visit: &Visit<G>) -> u64 {
+    fn behind<G: Copy>(&mut self, (then, waited): (Key, bool), visit: &Visit<G>) -> u64 {
         if !ONE {
-            return self.behind_all(now, at_once, visit);
+            return self.behind_all(then, visit);
         }
-        if at_once.is_some() {
+        if !waited {
             return self.others;
         }
         while let Some((key, later)) = self.later.split_first()
-            && key.after() <= now
+            && *key < then
         {
             self.came += u64::from(packet(visit.arrivals, *key).bytes());
             self.later = later;
@@ -476,15 +494,11 @@ impl<const ONE: bool> Backlog<'_, ONE> {
     }
 
     #[inline(never)]
-    fn behind_all<G: Copy>(&mut self, now: u64, at_once: Option<Key>, visit: &Visit<G>) -> u64 {
-        let has_come = |key: &Key| match at_once {
-            Some(own) => *key <= own,
-            None => key.after() <= now,
-        };
+    fn behind_all<G: Copy>(&mut self, then: Key, visit: &Visit<G>) -> u64 {
         for class in ones(visit.kinds) {
             let keys = visit.arrivals.keys(class);
             let counted = &mut self.counted[class];
-            while let Some(key) = keys.get(*counted as usize).filter(|key| has_come(key)) {
+            while let Some(key) = keys.get(*counted as usize).filter(|key| **key < then) {
                 self.came += u64::from(packet(visit.arrivals, *key).bytes());
                 *counted += 1;
             }
@@ -504,10 +518,43 @@ struct Found {
     next: (Key, usize),
 }
 
-/// the class that sends next and when, and whether that packet has waited. `heads`: when the first
-/// packet of each comes
+/// the packet that leaves next
+struct Next {
+    /// the place of its class among those that may send
+    at: usize,
+    now: u64,
+    /// or it has just come
+    waited: bool,
+    /// what comes before this is there as it leaves
+    then: Key,
+}
+
+impl Next {
+    /// it has waited for the wire. what comes at that time comes first
+    #[inline(always)]
+    fn after_the_wire(at: usize, free_at: u64) -> Next {
+        Next {
+            at,
+            now: free_at,
+            waited: true,
+            then: Key::at(free_at + 1),
+        }
+    }
+
+    #[inline(always)]
+    fn at_once(at: usize, head: Key) -> Next {
+        Next {
+            at,
+            now: head.after(),
+            waited: false,
+            then: head.next(),
+        }
+    }
+}
+
+/// `heads`: when the first packet of each class comes
 #[inline(always)]
-fn pick<const K: usize>(heads: &[Key; K], free_at: u64) -> Option<(usize, u64, bool)> {
+fn pick<const K: usize>(heads: &[Key; K], free_at: u64) -> Option<Next> {
     let (mut at, mut next) = (0, heads[0]);
     for (other, head) in heads.iter().enumerate().skip(1) {
         if *head < next {
@@ -515,11 +562,11 @@ fn pick<const K: usize>(heads: &[Key; K], free_at: u64) -> Option<(usize, u64, b
         }
     }
     match next.after() >= free_at {
-        true => Some((at, next.after(), false)),
+        true => Some(Next::at_once(at, next)),
         // some wait by then
         false => {
             let at = heads.iter().position(|head| head.after() <= free_at)?;
-            Some((at, free_at, true))
+            Some(Next::after_the_wire(at, free_at))
         }
     }
 }
@@ -533,7 +580,7 @@ impl<G: Copy> Visit<'_, G> {
         (classes, heads, queued): (&[usize], &[Key; K], &[Option<u32>; K]),
         free_at: u64,
         (credits, turns): (&mut impl FlowControl, &mut Option<&mut Drr>),
-    ) -> Option<(usize, u64, bool)> {
+    ) -> Option<Next> {
         let bytes = |at: usize| match queued[at] {
             Some(bytes) => bytes,
             None => packet(self.arrivals, heads[at]).bytes(),
@@ -579,14 +626,20 @@ impl<G: Copy> Visit<'_, G> {
             if found.next.0.min(credits.next()) < after {
                 found = look(after, credits);
             }
-            return Some((choose(found.ready), free_at, true));
+            return Some(Next::after_the_wire(choose(found.ready), free_at));
         }
         loop {
             let ((head, at), update) = (found.next, credits.next());
             if found.lacks && update < head {
-                found = look(update.next(), credits);
+                let then = update.next();
+                found = look(then, credits);
                 if found.ready != 0 {
-                    return Some((choose(found.ready), update.after(), true));
+                    return Some(Next {
+                        at: choose(found.ready),
+                        now: update.after(),
+                        waited: true,
+                        then,
+                    });
                 }
                 continue;
             }
@@ -595,7 +648,7 @@ impl<G: Copy> Visit<'_, G> {
             }
             credits.learns(head);
             if credits.suffices((classes[at], bytes(at))) {
-                return Some((at, head.after(), false));
+                return Some(Next::at_once(at, head));
             }
             found = look(head.next(), credits);
         }
@@ -607,11 +660,11 @@ impl<G: Copy> Visit<'_, G> {
         self.waiting >> class & 1 != 0
     }
 
-    /// a packet leaves at `now`, in ps after `base`. `at_once`: `Backlog::behind`
+    /// a packet leaves at `now`, in ps after `base`. `then`: `Backlog::behind`
     #[inline(always)]
     fn egress<const ONE: bool, B>(
         &self,
-        (now, at_once): (u64, Option<Key>),
+        (now, then): (u64, (Key, bool)),
         (packet, headers): (&mut Fields<G>, Slot),
         backlog: &mut Backlog<ONE>,
         (handler, store): (&mut impl EgressHandler<G, B>, &mut Store<B>),
@@ -624,7 +677,7 @@ impl<G: Copy> Visit<'_, G> {
         };
         let bytes = u64::from(packet.bytes());
         backlog.left += bytes;
-        let queue_length = || backlog.behind(now, at_once, self);
+        let queue_length = || backlog.behind(then, self);
         handler.apply(metadata, queue_length, (&mut *packet, headers), store);
         let added = u64::from(packet.bytes()).wrapping_sub(bytes);
         backlog.added = backlog.added.wrapping_add(added);
@@ -644,7 +697,7 @@ impl<G: Copy> Visit<'_, G> {
         let class = open.trailing_zeros() as usize;
         let queue = &mut queues[class];
         let line = self.arrivals.keys(class);
-        let mut free_at = self.base + sent.free_at;
+        let mut free_at = self.free_at;
         let until = self.base + self.until;
         let mut own = credits.one_class(class, self.wire);
         let mut is_empty = true;
@@ -652,7 +705,7 @@ impl<G: Copy> Visit<'_, G> {
             let before = queue.bytes;
             let first = queue.packets.iter().map_while(|packet| {
                 let bytes = packet.bytes();
-                let (now, sets) = own.begins(bytes, None, free_at, until)?;
+                let (now, sets) = own.begins(bytes, None, (free_at, free_at), until)?;
                 let (takes, delay) = self.wire.of(bytes);
                 free_at = now + sets + takes;
                 queue.bytes -= u64::from(bytes);
@@ -676,7 +729,8 @@ impl<G: Copy> Visit<'_, G> {
                 let Frame::Packet(packet) = message else {
                     return None;
                 };
-                let (now, sets) = own.begins(packet.bytes(), Some(place), ready, until)?;
+                let times = (free_at, ready);
+                let (now, sets) = own.begins(packet.bytes(), Some(place), times, until)?;
                 let (takes, delay) = self.wire.of(packet.bytes());
                 free_at = now + sets + takes;
                 Some((Time::from_ps(now), delay + Duration::from_ps(sets)))
@@ -686,7 +740,8 @@ impl<G: Copy> Visit<'_, G> {
                 sent.packets += passed;
             }
         }
-        sent.free_at = free_at - self.base;
+        // if a packet has left, it is not before `base`
+        sent.free_at = free_at.wrapping_sub(self.base);
         own.end();
         if passed < line.len() {
             let stay = stay(self.arrivals, queue, &line[passed..], credits);
@@ -713,16 +768,16 @@ impl<G: Copy> Visit<'_, G> {
         let mut backlog = Backlog::<true>::new(self, (line, self.queued - own));
         let mut store = std::mem::take(&mut out.bodies);
         // sends a packet at `now`, and returns how long it takes
-        let mut send = |now, at_once, (packet, headers): (&mut Fields<G>, Slot)| {
+        let mut send = |now, waited, (packet, headers): (&mut Fields<G>, Slot)| {
             let handler = (&mut *handler, &mut store);
+            last = packet.bytes();
             self.egress(
-                (now, at_once),
+                (now, (Key::at(now + 1), waited)),
                 (&mut *packet, headers),
                 &mut backlog,
                 handler,
             );
-            last = packet.bytes();
-            let (takes, delay) = self.wire.of(last);
+            let (takes, delay) = self.wire.of(packet.bytes());
             free_at.set(now + takes);
             delay
         };
@@ -735,7 +790,7 @@ impl<G: Copy> Visit<'_, G> {
                 }
                 queue.bytes -= u64::from(packet.bytes());
                 let mut fields = packet.fields;
-                let delay = send(now, None, (&mut fields, packet.headers));
+                let delay = send(now, true, (&mut fields, packet.headers));
                 let now = Time::from_ps(self.base + now);
                 Some((now, delay, Frame::Packet(fields), Some(packet.headers)))
             });
@@ -746,7 +801,7 @@ impl<G: Copy> Visit<'_, G> {
         }
         let mut passed = 0;
         if queue.packets.is_empty() {
-            let (mut nth, waited) = (0, Cell::new(false));
+            let waited = Cell::new(false);
             let when = |(came, _): (Time, Place), _: &Frame<G>| {
                 let came = came.as_ps() - self.base;
                 waited.set(came < free_at.get());
@@ -757,9 +812,7 @@ impl<G: Copy> Visit<'_, G> {
                 let (Frame::Packet(packet), Some(headers)) = (frame, headers) else {
                     unreachable!("a packet");
                 };
-                let at_once = (!waited.get()).then(|| line[nth]);
-                nth += 1;
-                send(now.as_ps() - self.base, at_once, (packet, headers))
+                send(now.as_ps() - self.base, waited.get(), (packet, headers))
             };
             passed = out.send_line_changed(self.edge, self.arrivals, line, when, change);
             sent.packets += passed;
@@ -815,6 +868,8 @@ impl<G: Copy> Visit<'_, G> {
             }
         }
         let (mut free_at, mut last) = (sent.free_at, sent.last);
+        // the wire has been free for so long as the visit begins
+        let mut before = self.base.saturating_sub(self.free_at);
         let is_changed = MARKS || !E::IS_EMPTY || !C::IS_NONE || TURNS;
         // as long as one waits from before, so does the port not wait for one that comes
         if left > 0 || is_changed {
@@ -831,7 +886,12 @@ impl<G: Copy> Visit<'_, G> {
                 false => std::mem::take(&mut out.bodies),
             };
             let next = std::iter::from_fn(|| {
-                let (at, now, waited) = match left {
+                let Next {
+                    at,
+                    now,
+                    waited,
+                    then,
+                } = match left {
                     _ if TURNS || !C::IS_NONE => {
                         let firsts = (&classes[..count], &heads, &queued);
                         self.pick_in_turn(firsts, free_at, (credits, turns))?
@@ -843,14 +903,13 @@ impl<G: Copy> Visit<'_, G> {
                             let queue = &queues[classes[*at]].packets;
                             !queue.is_empty() || heads[*at].after() <= free_at
                         };
-                        ((0..K).find(is_there)?, free_at, true)
+                        Next::after_the_wire((0..K).find(is_there)?, free_at)
                     }
                 };
                 // `Key::NEVER` is later than any
                 if now > self.until {
                     return None;
                 }
-                let at_once = (!waited).then_some(heads[at]);
                 let was_queued = match left {
                     0 => None,
                     _ => queues[classes[at]].packets.pop_front(),
@@ -881,7 +940,7 @@ impl<G: Copy> Visit<'_, G> {
                 } = next;
                 last = (packet.bytes(), packet.class());
                 if MARKS {
-                    let behind = behind[at].leaves(now, last.0, self);
+                    let behind = behind[at].leaves(then, last.0, self);
                     let limits = &self.profile.classes[classes[at]];
                     if waited
                         && behind >= limits.unmarked.1
@@ -894,16 +953,16 @@ impl<G: Copy> Visit<'_, G> {
                 if !E::IS_EMPTY {
                     let handler = (&mut *handler, &mut store);
                     self.egress(
-                        (now, at_once),
+                        (now, (then, waited)),
                         (&mut packet, headers),
                         &mut backlog,
                         handler,
                     );
-                    last.0 = packet.bytes();
                 }
-                let sent = (classes[at], last.0);
-                let sets = credits.sends(self.base + now, sent, came, self.wire);
-                let (takes, delay) = self.wire.of(last.0);
+                let sent = (classes[at], packet.bytes());
+                let idle = now - free_at + std::mem::take(&mut before);
+                let sets = credits.sends((self.base + now, idle), sent, came, self.wire);
+                let (takes, delay) = self.wire.of(packet.bytes());
                 free_at = now + sets + takes;
                 let now = Time::from_ps(self.base + now);
                 let delay = delay + Duration::from_ps(sets);
@@ -918,7 +977,7 @@ impl<G: Copy> Visit<'_, G> {
         }
         if left == 0 && !is_changed {
             let come = std::iter::from_fn(|| {
-                let (at, now, _) = pick(&heads, free_at)?;
+                let Next { at, now, .. } = pick(&heads, free_at)?;
                 if now > self.until {
                     return None;
                 }

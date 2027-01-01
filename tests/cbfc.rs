@@ -479,15 +479,15 @@ fn an_update_goes_into_a_packet_after_its_first_256_bytes() {
         let at = Time::from_ps(after);
         network.start(at, HostId(1), flow).unwrap();
         let ran = finish(network);
-        // the first update finds the port idle, and by the second a packet has made up for it. that
-        // is due this long after a packet has begun, of which 8 bytes are preamble
-        let on_wire = (TO_SWITCH + UPDATE - after - 80) % SLOT;
+        // the first update finds the port idle and takes nothing. the second is due this long after
+        // a packet has begun with its 8 bytes of preamble
+        let on_wire = (TO_SWITCH + UPDATE - after) % SLOT;
         let wait = (10 * (8 + 256)).max(on_wire) - on_wire;
         let third = 2 * (TO_SWITCH + UPDATE) + wait;
         let of = |host| ran.done.iter().find(|(src, ..)| *src == HostId(host));
         let end = |time| Time::from_ps(time + TO_SWITCH + TO_HOST);
         assert_eq!(of(0).unwrap().2, end(third), "after {after} ps");
-        assert_eq!(of(1).unwrap().2, end(after + 99 * SLOT + 3 * 80));
+        assert_eq!(of(1).unwrap().2, end(after + 99 * SLOT + 2 * 80));
         (waited, went) = (waited + u32::from(wait > 0), went + u32::from(wait == 0));
     }
     assert!(waited > 3 && went > 3, "{waited} {went}");
@@ -565,4 +565,28 @@ fn a_network_that_cannot_be_lossless_is_refused() {
         assert_eq!(refused, lossless);
     }
     let _: PortId = (SwitchId(0), 1).into();
+}
+
+/// a packet goes back long after others have gone the other way. the CF_Updates for them went over
+/// a wire that was idle, and take nothing of it
+#[test]
+fn updates_on_an_idle_wire_cost_no_packet_anything() {
+    for packets in [0, 1, 10, 1_000, 10_000] {
+        // the last update leaves by then, and a packet goes back up to 2 us after it
+        let last = TO_SWITCH + packets * SLOT;
+        for after in [1_000, 50_000, 300_000, 2_000_000] {
+            let buffer = with(cbfc(1 << 1, CreditLimit::PerClass(1_600)), 2);
+            let mut network = hosts(buffer, &[1, 1]);
+            if packets > 0 {
+                start(&mut network, 0, 1, 0, packets * PAYLOAD);
+            }
+            let at = Time::from_ps(last + after);
+            let flow = Flow::new(HostId(0), 0, PAYLOAD);
+            network.start(at, HostId(1), flow).unwrap();
+            let done = finish(network).done;
+            let back = done.iter().find(|(src, ..)| *src == HostId(1));
+            let took = back.unwrap().2 - at;
+            assert_eq!(took.as_ps(), TO_SWITCH + TO_HOST, "{packets}, {after}");
+        }
+    }
 }
