@@ -6,6 +6,7 @@ use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
 use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use crate::model::directory::{DeviceId, Directory};
+use crate::model::loss::PacketLoss;
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
 use crate::model::port_set::PortSet;
@@ -119,7 +120,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             return true;
         };
         let credits = self.credits.as_ref();
-        if credits.is_some_and(|credits| credits.may_synchronize(inbox.until())) {
+        if credits.is_some_and(|credits| credits.may_synchronize(inbox.since(), inbox.until())) {
             return false;
         }
         let mut bytes = 0;
@@ -260,6 +261,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let port = &mut self.ports[to as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
         let wire = &mut Hardware::<H, S>::egress_port(registers, (to, self.credited), out);
+        if port.is_lost_on_its_way(now, &packet, headers, wire) {
+            return Admission::Dropped;
+        }
         let (class, bytes) = (packet.class(), packet.bytes());
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
@@ -441,6 +445,24 @@ impl<H, S: Program<H>> Hardware<H, S> {
     pub fn synchronized(&mut self, now: Time, from: u32, counts: CreditCounts) {
         if let Some(credits) = &mut self.credits {
             credits.synchronized(now, from, counts);
+        }
+    }
+
+    pub fn begin_cut(&mut self, now: Time, port: u32, until: Time) {
+        let at = &mut self.ports[port as usize];
+        let Some(credits) = &mut self.credits else {
+            return at.begin_cut(now, until);
+        };
+        let before = credits.before(now, port, at);
+        at.begin_cut(now, until);
+        credits.after(now, port, at, before);
+        credits.may_lose(until);
+    }
+
+    pub fn begin_link_loss(&mut self, port: u32, until: Time, loss: PacketLoss) {
+        self.ports[port as usize].begin_link_loss(until, loss);
+        if let Some(credits) = &mut self.credits {
+            credits.may_lose(until);
         }
     }
 
