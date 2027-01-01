@@ -31,13 +31,14 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 - Node sees its state and what comes in, nothing else. Where a visit ends leaves no trace: 2 in a row = 1 that goes as far. `Handler` keeps to it by itself. Node that takes its messages in another order asks `Inbox::can_group` first: `Sequential` says no, so every test compares both orders on the same set-up. New kind of queue, buffer, loss or outage = random networks of `tests/port_by_port.rs` draw it too. Part of a node (`Inputs::divide`) = shares nothing that changes with the others.
 - Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
+- Meaning of run = docs/design.md "What a run means". `run(until)` settles all up to `until`, whatever events there were. Nothing promised depends on number of events, passes, visits: faster executor must stay free to skip them.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
 - `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
 
 ## 3. No slower
 
-- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts, as ratio within one machine, beside its control.
+- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts, as ratio within one machine, beside its control. Release = against 0.0.18 too: steps too small to see add up.
 - Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
 - Kernel hands a node all that is due up to some time. Use it: one port after the other, state in cache once for all its packets. Skip what cannot matter in this visit, and prove by a bound that it cannot.
 - Frame is 20 bytes and copied, message with time and edge 32, headers stay where they are. Hop reads no header unless a program asks.
@@ -51,6 +52,8 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 ## 5. Study builds tomorrow
 
+- 0.1.0 freezes what is accepted. Rule can be relaxed later, never tightened. No meaning = refuse now, name port or flow. Has meaning, however bad = simulate. Every field has an effect or is refused.
+- What a part does not declare is assumed of it: default of a capability = the costly one.
 - Config, queue, buffer, link, packet may get a field. Enum is `#[non_exhaustive]` unless a standard closes it. Trait a study implements gets a method only with a default.
 - Preset name = name its authors gave it + year, release or commit. Same name for module, note, example, directory of reproduction.
 
