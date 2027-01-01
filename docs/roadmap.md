@@ -6,7 +6,7 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1, and means the same there.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [51 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [52 are done](../reproductions/README.md).
 
 ## Before 0.1.0
 
@@ -19,9 +19,8 @@ These can come after it, and are left out on purpose: a pacing rate from the con
 
 ## Reproductions
 
-1. Shoal (NSDI 2019), a rack whose circuits change after every cell. The model is written and agrees with its authors' simulator.
-2. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
-3. Short and bulk flows at the same time on Opera.
+1. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
+2. Short and bulk flows at the same time on Opera.
 
 ## Models
 
