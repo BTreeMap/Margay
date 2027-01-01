@@ -10,8 +10,9 @@
 //! nothing does
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_control, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use super::random::Random;

@@ -15,8 +15,9 @@ pub mod timely;
 pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_control, check_sizes, port_of, resolve};
+use super::host::{Flow, Nic, Transport, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};

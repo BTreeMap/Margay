@@ -30,8 +30,9 @@ pub use reno::{Increase, Reno};
 pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::{HostId, Source};
-use super::host::{Flow, MessageHandler, Nic, Transport, check_control, check_sizes, resolve};
+use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::paths::{self, PathSelection, Probed, Reply};
 use crate::kernel::{Duration, Time};

@@ -10,8 +10,9 @@
 //! sent again, as the switches of a rack hold every packet of a slot
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_control, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::ocs::CircuitSchedule;
 use super::packet::{Address, Descriptor, Packet, SwitchId};
 use super::port::Speed;

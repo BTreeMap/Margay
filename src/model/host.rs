@@ -70,23 +70,6 @@ impl Flow {
     }
 }
 
-/// of a transport's configuration: a full packet has payload, and is no longer than a packet can be
-pub(super) fn check_sizes(mss: u32, header: u32) {
-    assert!(mss > 0, "a full packet has payload");
-    assert!(
-        mss.saturating_add(header) <= u16::MAX.into(),
-        "a packet has 65,535 bytes at most, and {mss} of payload with {header} of headers are more"
-    );
-}
-
-/// the same for a packet without payload, which a port sends in no time if it has no bytes
-pub(super) fn check_control(bytes: u32) {
-    assert!(
-        (1..=u16::MAX.into()).contains(&bytes),
-        "a packet without payload has 1 to 65,535 bytes, and not {bytes}"
-    );
-}
-
 /// the protocol at a host. a port is named by its number at the host
 pub trait Transport: Sized + Send {
     type Header: Hash + Clone + Send;

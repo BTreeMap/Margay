@@ -19,8 +19,9 @@ pub use congestion::{CongestionControl, Feedback, NackCause};
 pub use nscc::Nscc;
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::{Directory, HostId};
-use super::host::{Flow, Nic, Transport, check_control, check_sizes, ports_to, resolve};
+use super::host::{Flow, Nic, Transport, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::paths::{self, Edge, Fate, Kind, Outgoing, PathSelection, Probed, Route, Spray};
 use super::peers::{Peer, Peers};
