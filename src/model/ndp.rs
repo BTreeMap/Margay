@@ -276,6 +276,8 @@ impl Transport for Ndp {
     type Timer = ();
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     /// its packets take every shortest path to `flow.dst` in turn
     fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

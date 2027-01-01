@@ -95,8 +95,8 @@ pub trait Transport: Sized + Send {
     /// it sends and receives at every port of its host. without it it knows port 0 alone, and
     /// `PerPort` gives each port one
     const USES_ALL_PORTS: bool = false;
-    /// `begin` is called
-    const BEGINS: bool = false;
+    /// `false`: there is no `begin`, and a host has an event less
+    const BEGINS: bool = true;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache

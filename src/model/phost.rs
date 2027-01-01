@@ -371,6 +371,8 @@ impl Transport for Phost {
     type Timer = ();
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     fn start<N: Nic<Phost>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
         let (began, packets) = (nic.now(), flow.packets(self.config.mss));

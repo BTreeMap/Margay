@@ -272,6 +272,8 @@ impl Transport for Fastpass {
     type Timer = Timer;
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     fn start<N: Nic<Fastpass>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
         let Role::Endpoint { sending, .. } = &mut self.role else {

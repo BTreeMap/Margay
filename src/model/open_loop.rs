@@ -271,6 +271,7 @@ impl Transport for OpenLoop {
     const FLOW_CLASSES: bool = true;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");

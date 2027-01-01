@@ -565,6 +565,8 @@ impl Transport for Sird {
     type Timer = Timer;
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     fn start<N: Nic<Sird>>(&mut self, flow: Flow, nic: &mut N) {
         let address = resolve(nic, 0, flow.dst);
         let config = self.config;

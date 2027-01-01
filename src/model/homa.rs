@@ -386,6 +386,8 @@ impl Transport for Homa {
     type Timer = (HostId, u32);
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     fn start<N: Nic<Homa>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
         let sending = Sending {

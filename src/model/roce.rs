@@ -591,6 +591,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
     const FLOW_CLASSES: bool = true;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them

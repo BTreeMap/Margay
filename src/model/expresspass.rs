@@ -495,6 +495,7 @@ impl Transport for ExpressPass {
     type Record = Completion;
 
     const SYMMETRIC_ROUTING: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

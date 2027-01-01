@@ -595,6 +595,8 @@ impl Transport for Dcpim {
     type Timer = Timer;
     type Record = Completion;
 
+    const BEGINS: bool = false;
+
     fn start<N: Nic<Dcpim>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
         let (began, packets) = (nic.now(), flow.packets(self.config.mss));

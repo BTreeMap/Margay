@@ -137,6 +137,8 @@ impl PathSelection for Spray {
     type Message = Infallible;
     type Timer = ();
 
+    const BEGINS: bool = false;
+
     fn connect<E: Edge<Spray>>(&mut self, route: Route, edge: &mut E) -> EvSet {
         let directory = edge.directory();
         let routes = (directory.multipath(), directory.paths(route.from, route.to));
