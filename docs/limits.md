@@ -9,7 +9,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
-- Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
+- Homa, SIRD and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
 - RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
 
 ## Switches
@@ -45,7 +45,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - The program `DemandAware` supports one circuit switch with one fiber per rack, and a circuit only carries traffic between its 2 racks.
 - A class cannot be lossless (PFC or CBFC) at a switch with a fiber to a circuit switch, and credits cannot be used if a host has one.
 - A circuit switch passes a packet on at its last bit, so a cut-through switch behind it sees the packet 1 serialization delay late.
-- A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a program sets up between them never locks.
+- A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a command sets up between them never locks.
 - Link layer retry across a circuit recovers only what the sender's fiber loses.
 
 ## Clocks

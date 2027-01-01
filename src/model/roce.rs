@@ -16,7 +16,7 @@ pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, port_of, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
@@ -75,7 +75,7 @@ pub struct Irn {
 #[derive(Clone)]
 pub struct Roce<C: CongestionControl> {
     config: Config,
-    control: C,
+    congestion: C,
     sending: BTreeMap<u32, Box<Sending<C>>>,
     /// in the order of their first flows
     serving: Vec<Serving>,
@@ -102,7 +102,7 @@ struct Sending<C> {
     /// packets sent, and timeouts
     sent: u64,
     timeouts: u32,
-    control: C,
+    congestion: C,
     /// the last packet: when it left, its bytes, and the gap its rate asked for
     last: (Time, u32, Duration),
     /// when an ACK last said something new, and when the timer goes off
@@ -241,13 +241,14 @@ pub enum Record {
 }
 
 impl<C: CongestionControl> Roce<C> {
-    pub fn new(config: Config, control: C) -> Roce<C> {
-        assert!(config.mss > 0 && config.ack_every > 0);
+    pub fn new(config: Config, congestion: C) -> Roce<C> {
+        check_sizes(config.mss, config.header);
+        assert!(config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
         assert!(config.classes > 0 && classes <= CLASSES);
         Roce {
             config,
-            control,
+            congestion,
             sending: BTreeMap::new(),
             serving: Vec::new(),
             busy: Vec::new(),
@@ -257,8 +258,8 @@ impl<C: CongestionControl> Roce<C> {
     }
 
     /// congestion control of a flow not yet done with
-    pub fn control(&self, flow: u32) -> Option<&C> {
-        self.sending.get(&flow).map(|sending| &sending.control)
+    pub fn congestion(&self, flow: u32) -> Option<&C> {
+        self.sending.get(&flow).map(|sending| &sending.congestion)
     }
 
     /// bytes of a flow it sends that are acknowledged
@@ -440,7 +441,7 @@ impl<C: CongestionControl> Roce<C> {
         if arrived.is_some() && sending.recovery.is_none() {
             sending.recover(&self.config, nic);
         }
-        sending.control.on_ack(&Feedback {
+        sending.congestion.on_ack(&Feedback {
             now,
             acknowledged: sending.unacknowledged,
             next: sending.next,
@@ -490,7 +491,7 @@ impl<C: CongestionControl> Sending<C> {
                 tag,
             },
             left: nic.now(),
-            telemetry: self.control.stamp(Progress { at, size }),
+            telemetry: self.congestion.stamp(Progress { at, size }),
         };
         let packet = Packet {
             entropy: id,
@@ -504,7 +505,7 @@ impl<C: CongestionControl> Sending<C> {
         } else if let Some(recovery) = &mut self.recovery {
             recovery.next += 1;
         }
-        let gap = self.control.rate(nic.now()).time(packet.bytes.into());
+        let gap = self.congestion.rate(nic.now()).time(packet.bytes.into());
         self.last = (nic.now(), packet.bytes, gap);
         nic.send(port, packet);
     }
@@ -522,7 +523,7 @@ impl<C: CongestionControl> Sending<C> {
             }
         }
         let flight = self.next - self.unacknowledged;
-        let open = self.control.window().is_none_or(|window| flight < window)
+        let open = (self.congestion.window()).is_none_or(|window| flight < window)
             && (config.irn).is_none_or(|irn| self.in_flight(config) < irn.bdp_cap.into());
         (self.next < self.flow.size && open).then_some(self.next)
     }
@@ -558,7 +559,7 @@ impl<C: CongestionControl> Sending<C> {
     fn paced(&mut self, now: Time, reschedule: bool) -> Time {
         let (left, bytes, gap) = self.last;
         match reschedule {
-            true => left + self.control.rate(now).time(bytes.into()),
+            true => left + self.congestion.rate(now).time(bytes.into()),
             false => left + gap,
         }
     }
@@ -577,7 +578,7 @@ impl<C: CongestionControl> Sending<C> {
                 });
             }
         }
-        self.control.on_loss(nic.now());
+        self.congestion.on_loss(nic.now());
         nic.record(|| Record::GoBackN { flow, to });
     }
 }
@@ -590,6 +591,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
     const FLOW_CLASSES: bool = true;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them
@@ -624,7 +626,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
             ready: None,
             sent: 0,
             timeouts: 0,
-            control: self.control.clone(),
+            congestion: self.congestion.clone(),
             last: (began, 0, Duration::ZERO),
             progress: began,
             wake: Time::MAX,
@@ -672,7 +674,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
                     ..
                 } = packet.header;
                 if let Some(sending) = self.sending.get_mut(&flow) {
-                    (sending.control).on_notification(nic.now(), left, &telemetry);
+                    (sending.congestion).on_notification(nic.now(), left, &telemetry);
                     let place = sending.serving;
                     let at = sending.schedule(&self.config, nic.now());
                     self.serving[place].note(flow, at);

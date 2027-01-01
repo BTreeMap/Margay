@@ -30,6 +30,7 @@ pub mod paths;
 mod peers;
 mod per_port;
 pub mod phost;
+mod pieces;
 mod port;
 mod port_set;
 pub mod presets;
@@ -41,6 +42,7 @@ pub mod roce;
 pub mod rotor_lb;
 mod routes;
 mod scheduler;
+pub mod sird;
 mod switch;
 pub mod tcp;
 mod topology;
@@ -87,6 +89,7 @@ pub use roce::Roce;
 pub use rotor_lb::RotorLb;
 pub use routes::{Multipath, Routes};
 pub use scheduler::Shaper;
+pub use sird::Sird;
 pub use switch::Switch;
 pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
@@ -320,9 +323,7 @@ where
             | (Device::Ocs(_), Input::Rotate) => true,
             (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),
             (Device::Switch(_), Input::SwitchLoss { port, .. }) => at(*port).is_some(),
-            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
-                ocs.has(*port) && peer.is_none_or(|peer| ocs.has(peer))
-            }
+            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => ocs.can_connect(*port, *peer),
             (Device::Ocs(ocs), Input::CableCut { port, .. }) => ocs.has(*port),
             (
                 _,
