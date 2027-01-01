@@ -1183,8 +1183,12 @@ impl<G: Copy> Port<G> {
     #[inline(always)]
     pub(super) fn tx_done(&mut self, now: Time, out: &mut impl Wire<Shim = G>) -> bool {
         if now < self.tx.free_at {
-            if self.has_next() {
+            // a packet may leave its shaper, unless its class has been paused since. an idle port
+            // finds out by itself that nothing may go
+            if self.due() <= now {
                 self.arm(now, out);
+            } else if !self.tx.armed {
+                self.wait(now, out);
             }
             return false;
         }
@@ -1268,7 +1272,7 @@ impl<G: Copy> Port<G> {
         (self.scheduler()).is_some_and(|scheduler| empty && scheduler.passes(now, class, bytes))
     }
 
-    /// the port is idle, and a packet that waits may have to wait for its shaper
+    /// nothing is to be sent once the wire is free, and a packet may have to wait for its shaper
     #[inline(always)]
     fn wait(&self, now: Time, out: &mut impl Wire<Shim = G>) {
         if let Some(slow_path) = self.slow_path()
