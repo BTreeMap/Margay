@@ -9,8 +9,9 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::paths::Repathing;
 use margay::model::presets::flowbender_2014::{
-    FABRIC_LINK, HOST_LINK, LATENCY, MARKING, PATHS, TCP,
+    FABRIC_LINK, FLOWBENDER, HOST_LINK, LATENCY, MARKING, PATHS, TCP,
 };
 use margay::model::tcp::{Algorithm, Config, Record as Told, Recovery, Tcp};
 use margay::model::{Flow, HostId, Network, Queue, Record, SwitchId};
@@ -19,13 +20,16 @@ use std::error::Error;
 
 type Fail = Box<dyn Error>;
 
+/// with FlowBender, or without
+type Transport = Tcp<Algorithm, Option<Repathing>>;
+
 const SERVERS: usize = 8;
 
 /// a ToR with its servers, and an aggregation switch on the way to each core switch
 fn rack(
-    network: &mut Network<Tcp>,
+    network: &mut Network<Transport>,
     cores: &[SwitchId],
-    config: Config,
+    (config, repathing): (Config, Option<Repathing>),
 ) -> Result<Vec<HostId>, Fail> {
     let queue = Queue::new(1 << 30);
     let marking = Some(MARKING);
@@ -37,7 +41,7 @@ fn rack(
         network.link(aggregation, *core, FABRIC_LINK, &marks)?;
     }
     let host = |_| {
-        let tcp = Tcp::new(config, Algorithm::RENO);
+        let tcp = Tcp::with_paths(config, Algorithm::RENO, repathing);
         network.host(tor, HOST_LINK, (&marks, &own), tcp, ())
     };
     Ok((0..SERVERS).map(host).collect::<Result<_, _>>()?)
@@ -64,15 +68,15 @@ fn main() -> Result<(), Fail> {
         Some("newreno") => Recovery::NewReno,
         Some(other) => return Err(format!("no recovery={other}").into()),
     };
-    let config = match options.word("lb") {
-        None | Some("flowbender") => Config { recovery, ..TCP },
-        Some("ecmp") => Config {
-            recovery,
-            repathing: None,
-            protective_reroute: false,
-            ..TCP
-        },
+    let (repathing, protective_reroute) = match options.word("lb") {
+        None | Some("flowbender") => (Some(FLOWBENDER), true),
+        Some("ecmp") => (None, false),
         Some(other) => return Err(format!("no lb={other}").into()),
+    };
+    let config = Config {
+        recovery,
+        protective_reroute,
+        ..TCP
     };
     let (count, size) = (
         options.number("flows", 8)? as u32,
@@ -83,8 +87,8 @@ fn main() -> Result<(), Fail> {
     for seed in first..first + options.number("runs", 10)? {
         let mut network = Network::new(seed);
         let cores: Vec<_> = (0..PATHS).map(|_| network.switch(LATENCY)).collect();
-        let senders = rack(&mut network, &cores, config)?;
-        let receivers = rack(&mut network, &cores, config)?;
+        let senders = rack(&mut network, &cores, (config, repathing))?;
+        let receivers = rack(&mut network, &cores, (config, repathing))?;
         for id in 0..count {
             let at = id as usize % SERVERS;
             let dst = receivers[at];
