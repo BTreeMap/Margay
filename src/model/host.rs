@@ -4,10 +4,11 @@ use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
+use super::loss::{Loss, LossReason};
 use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Headers, Packet};
 use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
-use super::{Device, Input, InputOf, Loss, Record, RecordOf, Wire};
+use super::{Device, Input, InputOf, Record, RecordOf, Wire};
 use crate::kernel::{Delivery, Duration, Effects, InboxOf, Outbox, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
@@ -424,10 +425,29 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
-        let HostNode { stack, timers } = self;
         out.bodies.fetch(inbox);
         inbox.sort();
-        stack.link.limit = inbox.until().min(stack.link.cc_update());
+        self.stack.link.limit = inbox.until().min(self.stack.link.cc_update());
+        loop {
+            if let Some(next) = self.run_to_input(inbox, out) {
+                return next;
+            }
+            self.take_input(inbox, out);
+        }
+    }
+
+    /// all before the next input, and when the host has more to do if there is none. inputs are
+    /// few, and the loop is faster without what they do
+    #[inline(always)]
+    fn run_to_input(
+        &mut self,
+        inbox: &mut InboxOf<Device<T, A, S>>,
+        out: &mut OutboxOf<Device<T, A, S>>,
+    ) -> Option<Time>
+    where
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
+    {
+        let HostNode { stack, timers } = self;
         // as `kernel::handle`, with the ports ahead of the timers
         loop {
             let (port, due) = stack.link.ports.due();
@@ -442,13 +462,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     // what was due may be so later
                     continue;
                 }
-                return due.min(timer).min(stack.link.tell(until, out));
+                return Some(due.min(timer).min(stack.link.tell(until, out)));
             }
             if now == input {
-                if let Some((_, input)) = inbox.input() {
-                    stack.input(now, input, &mut Effects::new(now, timers, out));
-                }
-            } else if now == message {
+                return None;
+            }
+            if now == message {
                 if let Some(delivery) = inbox.message() {
                     stack.receive(&delivery, &mut Effects::new(now, timers, out));
                 }
@@ -460,6 +479,19 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     stack.timer(now, timer, &mut Effects::new(now, timers, out));
                 }
             }
+        }
+    }
+
+    #[inline(never)]
+    fn take_input(
+        &mut self,
+        inbox: &mut InboxOf<Device<T, A, S>>,
+        out: &mut OutboxOf<Device<T, A, S>>,
+    ) where
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
+    {
+        if let Some((now, input)) = inbox.input() {
+            (self.stack).input(now, input, &mut Effects::new(now, &mut self.timers, out));
         }
     }
 }
@@ -492,8 +524,18 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
+            Input::CableCut { port, until } => {
+                let LinkLayer { cuts, ports, .. } = &mut self.link;
+                let cuts = cuts.get_or_insert_default();
+                cuts.begin(now, &ports[port].port, port, until);
+                let (_, mut host) = self.parts(now, out);
+                host.nic.serve(port, |at, _| at.begin_cut(now, until));
+            }
+            Input::LinkLoss { port, until, loss } => {
+                self.link.ports[port].port.begin_link_loss(until, loss);
+            }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
-            Input::LinkSpeed { port, speed } if port < self.link.ports.all().len() as u32 => {
+            Input::LinkSpeed { port, speed } => {
                 self.link.ports[port].port.set_speed(now, speed, out);
             }
             _ => {}
@@ -559,14 +601,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
-            return out.lost(now, || Loss::corrupted(packet));
+            return out.lost(now, || Loss::of(packet, LossReason::CableCut, Some(port)));
         }
         let (_, mut host) = self.parts(now, out);
         host.nic.arrives(port, packet.class(), packet.bytes());
         let dst = packet.dst();
         match headers {
             _ if host.nic.link.ports[port].address != dst && !dst.is_link_local() => {
-                return host.nic.out.lost(now, || Loss::Unroutable { dst });
+                let loss = || Loss::of(packet, LossReason::Unroutable, None);
+                return host.nic.out.lost(now, loss);
             }
             Headers::Message(message) => {
                 let device = host.nic.link.directory.device(packet.src());
@@ -664,14 +707,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
 
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
         let (app, mut host) = self.parts(now, out);
-        if port >= host.nic.ports() {
-            return;
-        }
-        if let Outage::CableCut { until } = outage {
-            let LinkLayer { cuts, ports, .. } = &mut *host.nic.link;
-            let cuts = cuts.get_or_insert_default();
-            cuts.begin(now, &ports[port].port, port, until);
-        }
         let freed = host
             .nic
             .serve(port, |port, wire| port.link_down(now, outage, wire));

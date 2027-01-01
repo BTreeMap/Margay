@@ -3,7 +3,9 @@
 use super::Timer;
 use super::hardware::Hardware;
 use crate::kernel::{Duration, Store, Time};
+use crate::model::Wire;
 use crate::model::directory::Destination;
+use crate::model::loss::{Loss, LossReason};
 use crate::model::packet::{
     Address, Connections, Control, Descriptor, Headers, NOWHERE, Packet, SwitchId,
 };
@@ -11,7 +13,6 @@ use crate::model::port::{Admission, HeldBy, PortView};
 use crate::model::program::{Asic, HeadersOf, Program};
 use crate::model::random::Random;
 use crate::model::routes::Routes;
-use crate::model::{Loss, Wire};
 
 /// how the events of a switch are carried out: all of them in order (`InOrder`), or those of each
 /// port by themselves (`Independent`)
@@ -132,18 +133,19 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         self.out.free(packet.headers);
     }
 
+    // with `move` only these have the packet in memory, and not what calls them
+    #[inline(always)]
     fn unroutable(&mut self, packet: Descriptor<S::Shim>) {
         self.out.free(packet.headers);
-        (self.out).lost(self.now, || Loss::Unroutable { dst: packet.dst() });
+        let loss = move || Loss::of(&packet, LossReason::Unroutable, None);
+        self.out.lost(self.now, loss);
     }
 
+    #[inline(always)]
     fn drop(&mut self, packet: Descriptor<S::Shim>) {
         self.out.free(packet.headers);
-        self.out.lost(self.now, || Loss::Dropped {
-            dst: packet.dst(),
-            src: packet.src(),
-            bytes: packet.bytes(),
-        });
+        let loss = move || Loss::of(&packet, LossReason::Program, None);
+        self.out.lost(self.now, loss);
     }
 
     #[inline(always)]
