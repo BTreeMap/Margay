@@ -2,8 +2,7 @@
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
 //! switches, for networks that lose nothing, and as the least example of a `Transport`. a flow is
 //! complete once each of its packets has arrived, and one that loses a packet never is:
-//! `OpenLoop::received` has what came of it. a complete flow is forgotten, so where switches copy
-//! packets, copies of all of them complete it again.
+//! `OpenLoop::received` has what came of it.
 //! on a host with several ports, the entropy value of a packet picks one that leads to the
 //! receiver
 
@@ -37,7 +36,8 @@ pub struct OpenLoop {
     /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
     /// while a flow waits, the port of its next packet is one of these
     busy: u64,
-    /// by sender and `Flow::id`, the place in `arrived` of a flow that is not complete
+    /// by sender and `Flow::id`, the place of a flow in `arrived`. one that is complete keeps it if
+    /// copies can come
     places: BTreeMap<(HostId, u32), u32>,
     /// what has arrived of each
     arrived: Vec<Arrived>,
@@ -144,7 +144,8 @@ impl OpenLoop {
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
         let arrived = &self.arrived[*place as usize];
-        Some(Received {
+        let is_complete = arrived.all > 0 && arrived.packets.next() == arrived.all;
+        (!is_complete).then(|| Received {
             packets: arrived.packets.len(),
             ..arrived.received
         })
@@ -157,9 +158,14 @@ impl OpenLoop {
 
     #[inline(always)]
     fn place(&mut self, flow: (HostId, u32)) -> usize {
-        if self.latest.0 == key(flow) {
-            return self.latest.1 as usize;
+        if self.latest.0 != key(flow) {
+            self.find(flow);
         }
+        self.latest.1 as usize
+    }
+
+    #[inline(never)]
+    fn find(&mut self, flow: (HostId, u32)) {
         let place = *self.places.entry(flow).or_insert_with(|| {
             self.free.pop().unwrap_or_else(|| {
                 self.arrived.push(Arrived::default());
@@ -167,7 +173,6 @@ impl OpenLoop {
             })
         });
         self.latest = (key(flow), place);
-        place as usize
     }
 
     fn forget(&mut self, flow: (HostId, u32)) {
@@ -322,12 +327,8 @@ impl Transport for OpenLoop {
         } = packet.header;
         let is_whole = !packet.trim.is_trimmed();
         let mut size = u64::from(payload);
-        // a flow of one packet is not worth a place
-        if is_whole && is_last && number == 0 {
-            if !self.places.is_empty() {
-                self.forget((src, flow));
-            }
-        } else {
+        // without copies a flow of one packet needs no place
+        if N::HAS_DUPLICATES || !(is_whole && is_last && number == 0) {
             let place = self.place((src, flow));
             let Arrived {
                 received,
@@ -350,7 +351,9 @@ impl Transport for OpenLoop {
                 return;
             }
             size = received.bytes;
-            self.forget((src, flow));
+            if !N::HAS_DUPLICATES {
+                self.forget((src, flow));
+            }
         }
         self.completed += 1;
         let fct = nic.now().since(start);
