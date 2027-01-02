@@ -10,7 +10,10 @@
 //! above it
 
 use super::app::ReceivedFlow;
-use super::checks::{SHARE, check_control, check_range, check_sizes};
+use super::checks::{
+    SHARE, check_control, check_less, check_order, check_positive, check_range, check_rate,
+    check_sizes, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -233,21 +236,25 @@ impl Feedback {
 
 impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> ExpressPass {
         check_sizes(config.mss, config.header_size);
-        check_control(config.control_size);
-        check_range("alpha", config.alpha, f64::MIN_POSITIVE..=1.0);
+        check_control("control_size", config.control_size);
+        check_control("credit_size", config.credit_size);
+        let (size, spread) = (config.credit_size, config.credit_spread);
+        check_less(("credit_spread", spread), ("credit_size", size));
+        check_control("credit_size with credit_spread", size + spread);
+        check_rate("max_rate", config.max_rate);
+        check_positive("alpha", config.alpha);
+        check_range("alpha", config.alpha, ..=1.0);
+        check_range("w_min", config.w_min, SHARE);
         check_range("w_max", config.w_max, SHARE);
-        check_range("w_min", config.w_min, 0.0..=config.w_max);
-        check_range("w_init", config.w_init, config.w_min..=config.w_max);
+        check_order(("w_min", config.w_min), ("w_init", config.w_init));
+        check_order(("w_init", config.w_init), ("w_max", config.w_max));
         check_range("w_step", config.w_step, SHARE);
         check_range("target_loss", config.target_loss, SHARE);
         check_range("jitter", config.jitter, SHARE);
-        assert!(
-            config.credit_size > config.credit_spread,
-            "a credit has bytes"
-        );
-        assert!(config.max_rate.0 > 0, "credits have a rate");
+        check_wait("rto", config.rto);
         ExpressPass {
             config,
             random,
@@ -440,8 +447,8 @@ impl ExpressPass {
         let gap = flow.feedback.rate.time(config.credit_size.into()).as_ps() as f64;
         // from -1 to 1
         let jitter = self.random.below(1 << 32) as f64 / (1u64 << 31) as f64 - 1.0;
-        let gap = Duration::from_ps((gap * (1.0 + config.jitter * jitter)) as u64);
-        nic.timer(gap, Timer::Credit(key, flow.next));
+        let gap = (gap * (1.0 + config.jitter * jitter)) as u64;
+        nic.timer(Duration::from_ps(gap.max(1)), Timer::Credit(key, flow.next));
     }
 
     /// data has come, by the credit `number` of the time `sent`
