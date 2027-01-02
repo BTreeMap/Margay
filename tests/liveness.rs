@@ -120,7 +120,7 @@ struct Case {
     /// of a full packet of 4 KB and its answer, with nothing queued
     base_rtt: Duration,
     /// bytes a queue holds
-    queue: u64,
+    queue_size: u64,
     /// between two leaves that share the hosts. without spines all are at one switch
     spines: u32,
     /// a flow names one of so many from 1 on, or none
@@ -131,10 +131,10 @@ impl Case {
     fn draw(seed: u64) -> Case {
         let mut dice = Random::new(seed, 0, 0);
         let mut pick = |from: [u64; 3]| from[dice.below(3) as usize];
-        // cables of 4 m to 2 km, and from no loss to one packet in ten
+        // cables of 4 m to 2 km, and from one lost packet in a thousand to one in ten
         let delay = Duration::from_ns(pick([20, 500, 10_000]));
         let speed = Speed::gbps(pick([10, 100, 400]));
-        let loss = LossModel::Bernoulli((pick([0, 20, 100]) << 32).div_euclid(1_000) as u32);
+        let loss = LossModel::Bernoulli((pick([1, 20, 100]) << 32).div_euclid(1_000) as u32);
         Case {
             seed,
             link: Link {
@@ -142,9 +142,17 @@ impl Case {
                 ..Link::new(speed, delay)
             },
             base_rtt: delay * 4 + speed.time(2 * (4_150 + 64)),
-            queue: pick([12_000, 60_000, 1 << 30]),
+            queue_size: pick([12_000, 60_000, 1 << 30]),
             spines: 0,
             classes: 0,
+        }
+    }
+
+    /// for data. it marks from a fifth of its size on, or of 60 kB
+    fn queue(self) -> Queue {
+        Queue {
+            marking: Some(ue_1_1::marking(self.queue_size.min(60_000))),
+            ..Queue::new(self.queue_size)
         }
     }
 
@@ -156,14 +164,20 @@ impl Case {
         }
     }
 
-    /// at host `number`. in every second case the clocks of the hosts do not agree
-    fn clocked<T>(self, number: u32, transport: T) -> Clocked<T> {
+    /// at node `number`. in 2 of 3 cases the clocks do not agree. one that is 25% fast never shows
+    /// every fifth ps, so a timer for it comes late. each has a drift of its own, and each link
+    /// some loss: without both, senders can stay in step at a full queue, which drops what each
+    /// of them needs every time
+    fn clocked<T>(self, number: u32, runs: T) -> Clocked<T> {
         let random = &mut Random::new(self.seed, number, 3);
-        let clock = match self.seed / 2 % 2 {
-            0 => Clock::default(),
-            _ => Clock::within(Duration::from_us(50), random).drift(100_000 - number as i32),
+        let mut off = |ppb| Clock::within(Duration::from_us(50), random).drift(ppb);
+        let own = 1_000 * number as i32;
+        let clock = match self.seed / 2 % 3 {
+            0 => Clock::default().drift(own),
+            1 => off(250_000_000 - own),
+            _ => off(own - 250_000_000),
         };
-        Clocked::new(clock, transport)
+        Clocked::new(clock, runs)
     }
 
     /// flows of a byte to 300 kB, many of them small, all within 200 us. some hosts start
@@ -256,7 +270,7 @@ fn tcp<C: CongestionControl + Send>(name: &str, config: tcp::Config, control: &C
             delayed_ack: config.delayed_ack.map(|_| Duration::from_us(100)),
             ..config
         };
-        let queues = [Queue::new(case.queue)];
+        let queues = [case.queue()];
         case.check(name, case.copies(), &queues, |number| {
             case.clocked(number, Tcp::new(config, control.clone()))
         });
@@ -308,12 +322,9 @@ fn tcp_ends_every_flow() {
         };
         let config = mptcp::Config::new(config, 3);
         let case = Case { spines: 3, ..case };
-        case.check(
-            "MPTCP",
-            case.copies(),
-            &[Queue::new(case.queue)],
-            |number| case.clocked(number, Mptcp::new(config, Algorithm::RENO)),
-        );
+        case.check("MPTCP", case.copies(), &[case.queue()], |number| {
+            case.clocked(number, Mptcp::new(config, Algorithm::RENO))
+        });
     }
     tcp("BBR", bbr_2016::TCP, &bbr_2016::bbr(1));
     tcp("BBRv3", bbr_2016::TCP, &draft_ietf_ccwg_bbr_07::bbr3(1));
@@ -335,7 +346,7 @@ where
                 ack_every,
                 ..ns3::roce(48, 60, true)
             };
-            let queues = [Queue::new(1 << 30), Queue::new(case.queue)];
+            let queues = [Queue::new(1 << 30), case.queue()];
             let control = control(line, case.base_rtt);
             case.check(name, program(case), &queues, |number| {
                 case.clocked(number, Roce::new(config, control.clone()))
@@ -393,7 +404,7 @@ fn bfc_ends_every_flow() {
             pause_single: case.seed % 3 == 0,
             ..bfc_2022::BFC
         };
-        let mut queues = [Queue::new(case.queue); 4];
+        let mut queues = [case.queue(); 4];
         queues[0].size = 1 << 30;
         let line = Rate::of(case.link.speed);
         case.check("BFC", program::bfc::Bfc::new(switch), &queues, |number| {
@@ -464,11 +475,9 @@ fn conweave_ends_every_flow() {
                 inactive: case.base_rtt * 8,
                 ..conweave::CONWEAVE
             };
-            let marking = Some(conweave::MARKING);
-            let queue = Queue::new(case.queue);
-            let queues = [Queue::new(1 << 30), Queue { marking, ..queue }];
+            let queues = [Queue::new(1 << 30), case.queue()];
             let line = Rate::of(case.link.speed);
-            let program = program::conweave::ConWeave::new(switch);
+            let program = case.clocked(HOSTS, program::conweave::ConWeave::new(switch));
             case.check("ConWeave", program, &queues, |number| {
                 let dcqcn = dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line));
                 case.clocked(number, Roce::new(config, dcqcn))
@@ -496,7 +505,7 @@ fn uet(name: &str, has_window: bool, change: impl Fn(uet::Config, &Case) -> uet:
             };
             let data = Queue {
                 trimming: trimming.then_some(trims),
-                ..Queue::new(case.queue)
+                ..case.queue()
             };
             let queues = [Queue::new(20_000), data, data, data];
             let queues = &queues[..1 + usize::from(case.classes).max(1)];
@@ -533,13 +542,13 @@ fn ultra_ethernet_ends_every_flow() {
 
 #[test]
 fn expresspass_ends_every_flow() {
-    for case in (0..24).map(Case::draw) {
+    for case in (0..30).map(Case::draw) {
         let config = expresspass::Config {
             rto: case.base_rtt * 3,
             ..ns2_xpass::expresspass(case.link.speed)
         };
         let [credits, _] = ns2_xpass::queues(case.link.speed);
-        let queues = [credits, Queue::new(case.queue)];
+        let queues = [credits, case.queue()];
         case.check("ExpressPass", case.copies(), &queues, |number| {
             let random = Random::new(case.seed, number, 2);
             case.clocked(number, ExpressPass::new(config, random))
@@ -550,11 +559,11 @@ fn expresspass_ends_every_flow() {
 /// nothing is lost but what a queue for data has no room for: they send nothing else again
 #[test]
 fn phost_and_dcpim_end_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = case;
         case.link.loss = LossModel::None;
-        let mut queues = [Queue::new(case.queue); 7];
+        let mut queues = [case.queue(); 7];
         queues[0].size = 1 << 30;
         let config = phost_2015::phost(case.link.speed);
         case.check("pHost", case.copies(), &queues, |number| {
@@ -574,10 +583,10 @@ fn phost_and_dcpim_end_every_flow() {
         };
         case.check("dcPIM", case.copies(), &queues, |number| {
             let random = Random::new(case.seed, number, 2);
-            // the rounds of all hosts have to be about the same
-            let error = Duration::from_ps(case.base_rtt.as_ps() / 4);
+            // a grant has half a round for its way, from one clock to another: all are as fast
+            let error = Duration::from_ps(case.base_rtt.as_ps() / 8);
             let clock = Clock::within(error, &mut Random::new(case.seed, number, 3));
-            Clocked::new(clock, Dcpim::new(config, random))
+            Clocked::new(clock.drift(250_000_000), Dcpim::new(config, random))
         });
     }
 }
@@ -586,11 +595,11 @@ fn phost_and_dcpim_end_every_flow() {
 /// a receiver does not know
 #[test]
 fn homa_and_sird_end_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = case;
         case.link.loss = LossModel::None;
-        let mut queues = [Queue::new(case.queue); 8];
+        let mut queues = [case.queue(); 8];
         queues[0].size = 1 << 30;
         let bdp = case.link.speed.bytes(case.base_rtt);
         let resend_timeout = Some(case.base_rtt * 3);
@@ -623,7 +632,7 @@ fn homa_and_sird_end_every_flow() {
 /// nothing is lost: what a queue has no room for loses its payload and is asked for again
 #[test]
 fn ndp_ends_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = Case { spines: 3, ..case };
         case.link.loss = LossModel::None;
@@ -635,7 +644,7 @@ fn ndp_ends_every_flow() {
         };
         let data = Queue {
             trimming: Some(trims),
-            ..Queue::new(case.queue)
+            ..case.queue()
         };
         let config = ndp_2017::ndp(case.link.speed);
         let queues = [Queue::new(1 << 30), data];
