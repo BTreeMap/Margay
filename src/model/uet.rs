@@ -424,7 +424,7 @@ struct Receiver {
     flows: BTreeMap<u32, u32>,
     /// nominal bytes of the packets accepted
     rcvd_bytes: u64,
-    ack_gen_count: u32,
+    ack_gen_count: u64,
     /// word of `arrived` for the next SACK
     sack: u64,
     /// an ACK was asked for while packets were missing. the packets to come may not ask
@@ -1380,10 +1380,10 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             return self.reply(back, request.entropy, Header::Nack(nack), nic);
         }
         let complete = !duplicate && receiver.accept(psn, packet.bytes, request, &self.config);
-        let gaps = receiver.arrived.has_gaps();
-        let owed = receiver.owed && !gaps;
-        receiver.owed = (receiver.owed || request.ack_request) && gaps;
-        let due = receiver.ack_gen_count >= self.config.ack_gen_trigger;
+        let waited = receiver.owed;
+        receiver.owed = (waited || request.ack_request) && receiver.arrived.has_gaps();
+        let owed = waited && !receiver.owed;
+        let due = receiver.ack_gen_count >= self.config.ack_gen_trigger.into();
         if first || duplicate || trigger.marked || request.ack_request || owed || due {
             receiver.ack_gen_count = 0;
             let word = receiver.next_word();
@@ -1713,7 +1713,7 @@ impl Receiver {
         self.arrived.insert(psn);
         self.rcvd_bytes += u64::from(bytes);
         let counts = request.payload.max(config.ack_gen_min_pkt_add);
-        self.ack_gen_count = self.ack_gen_count.saturating_add(counts);
+        self.ack_gen_count += u64::from(counts);
         let (flow, arrived) = &mut self.flow;
         if *flow != request.flow {
             if *arrived > 0 {
