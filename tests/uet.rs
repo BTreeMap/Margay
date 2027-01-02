@@ -9,7 +9,7 @@ use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
 use margay::model::program::telemetry::{PathMetadata, Telemetry};
 use margay::model::uet::{
-    self, Completion, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, nscc, rccc,
+    self, Completion, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, Start, nscc, rccc,
 };
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
@@ -109,11 +109,11 @@ fn star(
 ) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINK, (down, &ROOMY), uet(setup, 0), ());
+    let receiver = (network.host(switch, LINK, (down, &ROOMY), uet(setup, 0), ())).unwrap();
     for sender in 1..=senders {
         let transport = uet(setup, sender);
         let host = (network.host(switch, [LINK, up], (&ROOMY, &ROOMY), transport, ())).unwrap();
-        let flow = Flow::new(receiver.unwrap(), sender, packets * MSS);
+        let flow = Flow::new(receiver, sender, packets * MSS);
         network.start(Time::ZERO, host, flow).unwrap();
     }
     run(network)
@@ -156,7 +156,7 @@ fn a_pdc_goes_on_after_the_last_psn() {
             };
             let setup = (config, nscc(trimming).filter(|_| has_window));
             let trimmed = Trimming {
-                bytes: 64,
+                size: 64,
                 class: 0,
                 newest: false,
                 last_hop: true,
@@ -208,12 +208,14 @@ fn the_last_packet_is_as_long_as_what_is_left() {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let setup = setup(true);
-    let receiver = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, 0), ());
-    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, 1), ());
+    let [receiver, sender] = [0, 1].map(|number| {
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, number), ());
+        host.unwrap()
+    });
     for (id, size) in [(0, MSS + 100), (1, 1)] {
-        let flow = Flow::new(receiver.unwrap(), id, size);
+        let flow = Flow::new(receiver, id, size);
         let at = Time::ZERO + Duration::from_ms(u64::from(id));
-        network.start(at, sender.unwrap(), flow).unwrap();
+        network.start(at, sender, flow).unwrap();
     }
     let (run, hosts, trace) = run(network);
     let done = done(&trace);
@@ -234,7 +236,7 @@ fn the_last_packet_is_as_long_as_what_is_left() {
 fn trimming(last_hop: bool) -> [Queue; 2] {
     let bdp = ue_1_1::bdp(SPEED, BASE_RTT);
     let trimming = Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: false,
         last_hop,
@@ -412,7 +414,7 @@ fn a_host_sends_on_the_ports_that_are_up() {
         let (run, nodes, at, done) = planes(4, packets, |network, hosts| {
             for port in [2, 3] {
                 let whole = cut + Duration::from_ps(200 * SLOT);
-                network.cable_down(cut, (hosts[0], port), whole).unwrap();
+                network.link_down(cut, (hosts[0], port), whole).unwrap();
             }
         });
         assert_eq!(at, 400 * SLOT + BASE_RTT.as_ps());
@@ -431,7 +433,7 @@ fn a_sender_leaves_the_ports_its_receiver_has_lost() {
         for port in [2, 3] {
             let port = (hosts[1], port);
             network
-                .cable_down(half_past(100), port, half_past(300))
+                .link_down(half_past(100), port, half_past(300))
                 .unwrap();
         }
     });
@@ -539,11 +541,10 @@ fn a_path_that_fails_is_left_until_probes_cross_it() {
 fn half_rate() -> Setup {
     let config = uet::Config {
         rccc: Some(rccc::Config {
-            mtu: 4_096,
             max_wnd: 8 * 4_096,
-            grant: 4 * 4_096,
-            interval: Duration::from_ps(8 * PACED),
-            share: false,
+            grant_size: 4 * 4_096,
+            grant_interval: Duration::from_ps(8 * PACED),
+            splits_demand: false,
             eqds: false,
         }),
         mss: 4_096 - 64,
@@ -933,7 +934,7 @@ fn every_class_goes_on_after_an_outage() {
             };
             network.start(Time::ZERO, hosts[0], flow).unwrap();
         }
-        network.cable_down(down, (hosts[0], 1), up).unwrap();
+        network.link_down(down, (hosts[0], 1), up).unwrap();
         let (run, nodes, trace) = run(network);
         (run, nodes, hosts, done(&trace))
     };
@@ -942,11 +943,15 @@ fn every_class_goes_on_after_an_outage() {
     assert!(sent[0] > sent[1] + 80 && sent[1] > 100, "{sent:?}");
 }
 
-/// a window of 100 packets, and what the last ACK and NACK told
+/// a window of 100 packets, and what it was told
 #[derive(Clone, Default)]
 struct Told {
     acks: u64,
+    /// without telemetry
+    bare: u64,
     nacks: u64,
+    losses: u64,
+    /// by the last ACK and NACK
     queue: [u32; 2],
 }
 
@@ -965,30 +970,61 @@ impl CongestionControl for Told {
         Some(100 * PACKET)
     }
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, feedback: &Feedback<PathMetadata>) {
-        self.acks += 1;
-        self.queue[0] = queue_length(feedback.telemetry);
+        match feedback.telemetry {
+            Some(path) => (self.acks, self.queue[0]) = (self.acks + 1, queue_length(path)),
+            None => self.bare += 1,
+        }
     }
 
     fn on_nack(&mut self, feedback: &Feedback<PathMetadata>, cause: NackCause) {
         assert_eq!(cause, NackCause::TrimmedLastHop { rccc: false });
         assert_eq!(feedback.bytes, PACKET);
         self.nacks += 1;
-        self.queue[1] = queue_length(feedback.telemetry);
+        self.queue[1] = queue_length(feedback.telemetry.unwrap());
     }
 
     fn on_loss(&mut self, _: Time, _: u64) {
-        panic!("nothing is lost");
+        self.losses += 1;
     }
 }
 
-/// a study's own congestion control over switches that write into every packet. 2 senders have 200
-/// packets each for one host, with room for 20 at its port. what is trimmed leaves while the port is
-/// full, and when the last packet leaves nothing else waits
+/// what `N` senders are told that have 200 packets each for one host, behind a switch that writes
+/// into every packet, and how many packets each sent. `loss`: on the links from the senders. `data`: the queue of the port to that
+/// host
+fn told<const N: usize>(config: uet::Config, loss: LossModel, data: Queue) -> [(Told, u64); N] {
+    let mut network = Network::with_program(1, Telemetry);
+    let switch = network.switch(Duration::ZERO);
+    let mut host = |number| {
+        let spray = Spray::new(Spraying::Oblivious, 1, Random::new(1, number, 0));
+        let transport = margay::model::Uet::new(config, Told::default(), spray);
+        (network.host(switch, LINK, (&[ROOMY[0], data], &ROOMY), transport, ())).unwrap()
+    };
+    let receiver = host(0);
+    let senders: [HostId; N] = std::array::from_fn(|sender| host(sender as u32 + 1));
+    for (id, sender) in (0..).zip(senders) {
+        let flow = Flow::new(receiver, id, 200 * MSS);
+        network.start(Time::ZERO, sender, flow).unwrap();
+        network.link_from((sender, 0)).unwrap().loss = loss;
+    }
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    run.run(Time::MAX, &mut ()).unwrap();
+    std::array::from_fn(|sender| {
+        let sender = run.node(nodes.hosts[sender + 1]).host().unwrap();
+        let told = sender.transport().congestion(receiver).unwrap().clone();
+        (told, sender.port(0).counters().packets)
+    })
+}
+
+/// a study's own congestion control, with room for 20 packets at the last port. what is trimmed
+/// leaves while the port is full, and when the last packet leaves nothing else waits
 #[test]
 fn a_congestion_control_reads_what_switches_write() {
     let trimming = Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: true,
@@ -997,36 +1033,33 @@ fn a_congestion_control_reads_what_switches_write() {
         trimming: Some(trimming),
         ..Queue::new(20 * PACKET)
     };
-    let mut network = Network::with_program(1, Telemetry);
-    let switch = network.switch(Duration::ZERO);
-    let hosts = [0, 1, 2].map(|number| {
-        let spray = Spray::new(Spraying::Oblivious, 1, Random::new(1, number, 0));
-        let transport = margay::model::Uet::new(config(), Told::default(), spray);
-        (network.host(switch, LINK, (&[ROOMY[0], data], &ROOMY), transport, ())).unwrap()
-    });
-    for host in [1, 2] {
-        let flow = Flow::new(hosts[0], host, 200 * MSS);
-        network
-            .start(Time::ZERO, hosts[host as usize], flow)
-            .unwrap();
-    }
-    let (inputs, nodes) = network.build().unwrap();
-    let mut run = Both::with_checksum(inputs);
-    run.run(Time::MAX, &mut ()).unwrap();
-    let told = [1, 2].map(|host| {
-        let sender = run.node(nodes.hosts[host]).host().unwrap();
-        let told = sender.transport().congestion(hosts[0]).unwrap();
-        assert!(
-            told.acks > 20 && told.nacks > 20,
-            "{} {}",
-            told.acks,
-            told.nacks
-        );
+    let told = told::<2>(config(), LossModel::None, data);
+    for (told, _) in &told {
+        let Told {
+            acks, nacks, queue, ..
+        } = told;
+        assert!(*acks > 20 && *nacks > 20, "{acks} {nacks}");
         let full = 18 * PACKET as u32..=21 * PACKET as u32;
-        assert!(full.contains(&told.queue[1]), "{}", told.queue[1]);
-        told.queue[0]
-    });
-    assert!(told.contains(&0), "{told:?}");
+        assert!(full.contains(&queue[1]), "{}", queue[1]);
+    }
+    assert!(told.iter().any(|(told, _)| told.queue[0] == 0));
+    assert!((told.iter()).all(|(told, _)| (told.bare, told.losses) == (0, 0)));
+}
+
+/// every 10th packet is lost, and when no later one tells of it a probe asks. no switch writes into
+/// that
+#[test]
+fn the_ack_of_a_probe_has_no_telemetry() {
+    let loss = LossModel::Every(NonZeroU64::new(10).unwrap());
+    let config = uet::Config {
+        early_loss: Some(EARLY),
+        ..config()
+    };
+    let [(told, sent)] = told(config, loss, ROOMY[0]);
+    assert_eq!((told.losses, told.nacks), (22, 0));
+    let probes = sent - 200 - 22;
+    assert!(probes > 0);
+    assert_eq!(told.bare, probes);
 }
 
 /// of a fixed size
@@ -1040,6 +1073,8 @@ impl CongestionControl for Window {
         self.0
     }
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, _: &Feedback<()>) {}
 
     fn on_nack(&mut self, _: &Feedback<()>, _: NackCause) {}
@@ -1052,7 +1087,7 @@ impl CongestionControl for Window {
 #[test]
 fn a_window_is_any_number_of_bytes() {
     for config in [config(), half_rate().0] {
-        let packet = u64::from(config.mss + config.header);
+        let packet = u64::from(config.mss + config.header_size);
         let fct = |window| {
             let mut network = Network::new(1);
             let switch = network.switch(Duration::ZERO);

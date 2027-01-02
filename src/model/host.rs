@@ -2,6 +2,7 @@
 
 use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
+use super::classes::{CLASSES, Classes};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 use super::loss::{Loss, LossReason};
@@ -24,11 +25,11 @@ pub struct Flow {
     pub id: u32,
     /// payload bytes, 1 at least
     pub size: u64,
-    /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
+    /// traffic class of its data, at a transport with `Transport::USES_FLOW_CLASS`. none: the
     /// transport's own
     pub class: Option<u8>,
-    /// port of the host that it leaves at, for a transport with `Transport::FLOW_PORTS`. none: the
-    /// transport picks
+    /// port of the host that it leaves at, for a transport with `Transport::USES_FLOW_PORT`. none:
+    /// the transport picks
     pub port: Option<u32>,
     /// what it means to the applications, which get it with the flow
     pub tag: u64,
@@ -48,13 +49,19 @@ impl Flow {
 
     /// `T` can give it what it asks for
     pub(super) fn check<T: Transport>(&self) {
+        let class = self.class.unwrap_or(0);
         assert!(
-            self.class.is_none() || T::FLOW_CLASSES,
+            usize::from(class) < CLASSES,
+            "flow {} asks for class {class}, and the classes of a port are 0 to 31",
+            self.id
+        );
+        assert!(
+            self.class.is_none() || T::USES_FLOW_CLASS,
             "flow {} asks for a traffic class, and its transport picks them itself",
             self.id
         );
         assert!(
-            self.port.is_none() || T::FLOW_PORTS,
+            self.port.is_none() || T::USES_FLOW_PORT,
             "flow {} asks for a port, and its transport picks that itself",
             self.id
         );
@@ -78,22 +85,24 @@ pub trait Transport: Sized + Send {
 
     /// packets between two hosts have to take the same links in both directions, if they have
     /// the same entropy value. a network where they do not is not built
-    const SYMMETRIC_ROUTING: bool = false;
+    const NEEDS_SYMMETRIC_ROUTES: bool = false;
     /// data goes in the class that `Flow::class` names. without it a flow that names one panics
-    const FLOW_CLASSES: bool = false;
+    const USES_FLOW_CLASS: bool = false;
     /// a flow leaves at the port that `Flow::port` names. without it a flow that names one panics
-    const FLOW_PORTS: bool = false;
-    /// it sends and receives at every port of its host. without it it knows port 0 alone, and
-    /// `PerPort` gives each port one
-    const USES_ALL_PORTS: bool = false;
-    /// `false`: there is no `begin`, and a host has an event less
-    const BEGINS: bool = true;
+    const USES_FLOW_PORT: bool = false;
+    /// `false`: there is no `init`, and a host has an event less
+    const HANDLES_INIT: bool = true;
 
+    /// most ports that its host can have, as it sends and receives at all of them. none: it knows
+    /// port 0 alone, and `PerPort` gives each port a transport
+    fn max_ports(&self) -> Option<u32> {
+        None
+    }
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
     fn share(&mut self, _other: &Self) {}
     /// a run begins, before the first flow
-    fn begin<N: Nic<Self>>(&mut self, _nic: &mut N) {}
+    fn init<N: Nic<Self>>(&mut self, _nic: &mut N) {}
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`
@@ -124,6 +133,9 @@ impl<T: Transport> MessageHandler<Infallible> for T {}
 
 /// what a transport may do during one call. a port number the host does not have panics
 pub trait Nic<T: Transport> {
+    /// a packet can come twice: `Program::DUPLICATES_PACKETS` of the switches
+    const HAS_DUPLICATES: bool = true;
+
     fn now(&self) -> Time;
     fn host(&self) -> HostId;
     fn ports(&self) -> u32;
@@ -152,10 +164,9 @@ pub trait Nic<T: Transport> {
     /// it has already
     fn notify_idle(&mut self, port: u32);
     /// asks for `Transport::port_idle` once a packet has left `port` and it has none queued of one
-    /// of `classes`, a bit each. the port picks the next packet after that call. a transport that
-    /// has one packet of each class there leaves the choice of the class to the port, and no class
-    /// holds up another
-    fn notify_empty(&mut self, port: u32, classes: u32);
+    /// of `classes`. the port picks the next packet after that call. a transport that has one packet
+    /// of each class there leaves the choice of the class to the port, and no class holds up another
+    fn notify_empty(&mut self, port: u32, classes: Classes);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
@@ -234,7 +245,7 @@ struct LinkLayer<G> {
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
-    /// none until a cable is cut
+    /// none until a link is cut
     cuts: Option<Box<Cuts>>,
 }
 
@@ -540,15 +551,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
-            Input::Begin => self.begin(now, out),
-            Input::CableCut { port, until } => {
+            Input::Init => self.begin(now, out),
+            Input::LinkCut { port, until } => {
                 let LinkLayer { cuts, ports, .. } = &mut self.link;
                 let cuts = cuts.get_or_insert_default();
                 cuts.begin(now, &ports[port].port, port, until);
                 let (_, mut host) = self.parts(now, out);
                 host.nic.serve(port, |at, _| at.begin_cut(now, until));
             }
-            Input::LinkLoss { port, until, loss } => {
+            Input::TxLoss { port, until, loss } => {
                 self.link.ports[port].port.begin_link_loss(until, loss);
             }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
@@ -618,7 +629,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
-            return out.lost(now, || Loss::of(packet, LossReason::CableCut, Some(port)));
+            return out.lost(now, || Loss::of(packet, LossReason::LinkCut, Some(port)));
         }
         let (_, mut host) = self.parts(now, out);
         host.nic.arrives(port, packet.class(), packet.bytes());
@@ -661,10 +672,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             let until = until.into();
             return self.link_down(now, port, Outage::Disabled { until, packets }, out);
         }
-        if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message {
+        if let Frame::Control(Control::LinkSpeed { per_8_bytes }) = delivery.message {
             let LinkLayer { cuts, ports, .. } = &mut self.link;
             let at = &mut ports[port].port;
-            at.set_inbound_speed(eight_bytes);
+            at.set_inbound_speed(per_8_bytes);
             if let Some(cuts) = cuts {
                 cuts.at_speed(now, at, port);
             }
@@ -721,7 +732,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
 
     fn begin(&mut self, now: Time, out: &mut EffectsOf<T, A, S>) {
         let (_, mut host) = self.parts(now, out);
-        host.transport.begin(&mut host.nic);
+        host.transport.init(&mut host.nic);
         self.settle(now, out);
     }
 
@@ -739,7 +750,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         let emptied = freed || outage.drops(now);
         host.nic.freed(port, emptied, host.transport);
         host.transport.link_changed(port, &mut host.nic);
-        if A::LINK_CHANGED {
+        if A::HANDLES_LINK_CHANGED {
             let up_at = host.nic.link.ports[port].port.up_at();
             if now < up_at && up_at < Time::MAX {
                 host.nic.out.timer(up_at - now, Timer::LinkUp(port));
@@ -917,6 +928,8 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
 impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
     for NicContext<'_, '_, T, A, S>
 {
+    const HAS_DUPLICATES: bool = S::DUPLICATES_PACKETS;
+
     fn now(&self) -> Time {
         self.now
     }
@@ -969,8 +982,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
         self.notify(port, Notify::Idle);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
-        let queues = self.link.ports[port].port.queues_of(classes);
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
+        let queues = self.link.ports[port].port.queues_of(classes.bits());
         self.notify(port, Notify::Empty(queues));
     }
 

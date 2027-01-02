@@ -19,8 +19,12 @@ pub struct Drill {
 }
 
 impl Drill {
+    #[track_caller]
     pub fn new(samples: u32, memory: u32) -> Drill {
-        assert!(samples + memory > 0, "a packet needs a queue");
+        assert!(
+            samples > 0 || memory > 0,
+            "samples and memory are 0, and a packet needs a queue to choose"
+        );
         Drill {
             samples,
             memory: memory as usize,
@@ -39,7 +43,8 @@ impl<H> Program<H> for Drill {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
-    const FLOWS_BY_ENTROPY: bool = false;
+    const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let count = asic.next_hops(packet.dst()).len();

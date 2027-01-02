@@ -4,6 +4,7 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::classes::Classes;
 use crate::model::port::{MarkAt, Marking, Speed};
 use crate::model::roce::{Config, dcqcn};
 
@@ -20,7 +21,7 @@ pub const SPEED: Speed = Speed::gbps(40);
 /// RoCEv2 with an MTU of 1,024 bytes, data in a class that PFC pauses
 pub const ROCE: Config = Config {
     mss: 1_024,
-    header: 62,
+    header_size: 62,
     ack_size: 66,
     class: 1,
     classes: 1,
@@ -42,7 +43,7 @@ pub const DCQCN: dcqcn::Config = dcqcn::Config {
     clamp_target: false,
     increase_timer: Duration::from_us(55),
     byte_counter: Some(10_000_000),
-    fast_recovery: 5,
+    fast_recovery_steps: 5,
     additive_increase: Rate::mbps(40),
     hyper_increase: Rate::mbps(400),
     window_rtt: None,
@@ -60,8 +61,8 @@ pub const MARKING: Marking = Marking {
 /// ingress port pauses when it holds as much as is free
 pub const BUFFER: Buffer = Buffer {
     pfc: Some(Pfc {
-        classes: 1 << 1,
-        xoff: Xoff::Free(Alpha(1, 1)),
+        classes: Classes::of(&[1]),
+        xoff: Xoff::Free(Alpha::new(1, 1)),
         xon_offset: 3_000,
     }),
     ..Buffer::new(12_000_000 - 32 * 8 * 22_400)

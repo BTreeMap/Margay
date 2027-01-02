@@ -14,6 +14,7 @@ pub struct HostId(pub u32);
 pub struct OcsId(pub u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[non_exhaustive]
 pub enum DeviceId {
     Host(HostId),
     Switch(SwitchId),
@@ -22,6 +23,7 @@ pub enum DeviceId {
 
 /// of a message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Destination {
     /// whatever is at the far end of a port of the sender
     Port(u32),
@@ -318,6 +320,17 @@ impl Directory {
         let known = leads().any(|(_, leads)| leads);
         let ports = leads().filter(move |(_, leads)| *leads || !known);
         ports.map(|(port, _)| port)
+    }
+
+    /// a switch has the port that `address` names
+    pub fn has_port(&self, address: Address) -> bool {
+        !self.is_fiber(address) && self.at(address).is_some()
+    }
+
+    /// the switch at the far end of a port of `switch`, over a circuit too
+    pub fn neighbor(&self, switch: SwitchId, port: u32) -> Option<SwitchId> {
+        let ports = self.wiring.neighbors.get(switch.0 as usize)?;
+        (*ports.get(port as usize)?).map(SwitchId)
     }
 
     /// the host that attaches at `address`

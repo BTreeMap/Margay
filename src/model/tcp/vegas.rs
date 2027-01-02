@@ -45,7 +45,9 @@ pub struct Vegas {
 const NONE: Duration = Duration::from_ps(u64::MAX);
 
 impl Vegas {
+    #[track_caller]
     pub const fn new(config: Config) -> Vegas {
+        assert!(config.alpha <= config.beta, "alpha has to be beta at most");
         Vegas {
             config,
             base_rtt: NONE,
@@ -67,6 +69,11 @@ impl Vegas {
 }
 
 impl CongestionControl for Vegas {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         self.base_rtt = self.base_rtt.min(ack.rtt);
         self.least = self.least.min(ack.rtt);

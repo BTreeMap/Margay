@@ -15,17 +15,19 @@ mod congestion;
 pub mod nscc;
 pub mod rccc;
 
-pub use congestion::{CongestionControl, Feedback, NackCause};
+pub use congestion::{CongestionControl, Feedback, NackCause, Start};
 pub use nscc::Nscc;
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    DAY, check_class, check_control, check_range, check_sizes, check_span, check_wait,
+};
+use super::classes::{CLASSES, Classes};
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
-use super::paths::{self, Edge, Fate, Kind, Outgoing, PathSelection, Probed, Route, Spray};
+use super::paths::{self, Endpoint, Fate, Kind, Outgoing, PathSelection, Probed, Route, Spray};
 use super::peers::{Peer, Peers};
-use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::{PsnSet, nearest};
 use crate::kernel::{Duration, Time};
@@ -42,7 +44,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a packet with data, and all of any other packet
-    pub header: u32,
+    pub header_size: u32,
     /// traffic class of data, and of data sent again. everything else goes in class 0. a flow with
     /// a class of its own has all its data in that
     pub class: u8,
@@ -67,8 +69,8 @@ pub struct Config {
 
 impl Config {
     /// nominal bytes of a full packet
-    fn packet(&self) -> u64 {
-        u64::from(self.mss) + u64::from(self.header)
+    fn packet(&self) -> u32 {
+        self.mss + self.header_size
     }
 
     /// the class of data that is sent again, of flows in a class
@@ -135,9 +137,9 @@ pub struct Request<T = ()> {
     /// RCCC: all the credit its sender wants so far, in units of 256 bytes
     pub credit_target: u32,
     /// asks for an ACK at once
-    pub ar: bool,
+    pub ack_request: bool,
     /// sent before
-    pub retx: bool,
+    pub is_retransmission: bool,
     /// `Flow::tag`
     pub tag: u64,
     pub telemetry: T,
@@ -151,10 +153,10 @@ pub struct Trigger {
     pub psn: u32,
     pub path: Path,
     /// it came with ECN-CE
-    pub m: bool,
-    pub retx: bool,
+    pub marked: bool,
+    pub is_retransmission: bool,
     /// it is a probe
-    pub p: bool,
+    pub is_probe: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -172,7 +174,7 @@ pub struct Ack<T = ()> {
     pub rcvd_bytes: u32,
     /// a bit per port of `src`: its link is down
     pub down: u16,
-    /// what the packet that caused it had collected
+    /// what the packet that caused it had collected, and nothing if that was a probe
     pub telemetry: T,
 }
 
@@ -355,15 +357,19 @@ struct Plane<P: PathSelection> {
 }
 
 /// what the path selection of a host may do, in a call about a connection or about none
-struct HostEdge<'a, C, N> {
+struct HostEndpoint<'a, C, N> {
     nic: &'a mut N,
     config: &'a Config,
     of: Option<Of>,
     transport: PhantomData<C>,
 }
 
-fn edge<'a, C, N>(nic: &'a mut N, config: &'a Config, of: Option<Of>) -> HostEdge<'a, C, N> {
-    HostEdge {
+fn endpoint<'a, C, N>(
+    nic: &'a mut N,
+    config: &'a Config,
+    of: Option<Of>,
+) -> HostEndpoint<'a, C, N> {
+    HostEndpoint {
         nic,
         config,
         of,
@@ -385,7 +391,7 @@ struct Of {
 #[derive(Clone)]
 struct Sending {
     flow: Flow,
-    began: Time,
+    start: Time,
     packets: u32,
     /// packets that left at least once
     sent: u32,
@@ -418,7 +424,7 @@ struct Receiver {
     flows: BTreeMap<u32, u32>,
     /// nominal bytes of the packets accepted
     rcvd_bytes: u64,
-    ack_gen_count: u32,
+    ack_gen_count: u64,
     /// word of `arrived` for the next SACK
     sack: u64,
     /// an ACK was asked for while packets were missing. the packets to come may not ask
@@ -465,11 +471,13 @@ fn control<M, T>(
 ) -> Packet<Header<M, T>> {
     Packet {
         entropy,
-        ..Packet::new(dst, src, config.header, header)
+        ..Packet::new(dst, src, config.header_size, header)
     }
 }
 
-impl<C: CongestionControl, P: PathSelection, N: Nic<Uet<C, P>>> Edge<P> for HostEdge<'_, C, N> {
+impl<C: CongestionControl, P: PathSelection, N: Nic<Uet<C, P>>> Endpoint<P>
+    for HostEndpoint<'_, C, N>
+{
     fn now(&self) -> Time {
         self.nic.now()
     }
@@ -503,13 +511,25 @@ impl<C: CongestionControl, P: PathSelection, N: Nic<Uet<C, P>>> Edge<P> for Host
                     marked: None,
                 });
                 let class = self.config.class;
-                self.send(port, to, (path.entropy, self.config.header, class), probe);
+                self.send(
+                    port,
+                    to,
+                    (path.entropy, self.config.header_size, class),
+                    probe,
+                );
                 now
             }
         }
     }
 
-    fn tell(&mut self, port: u32, to: HostId, path: paths::Path, bytes: u32, message: P::Message) {
+    fn send_message(
+        &mut self,
+        port: u32,
+        to: HostId,
+        path: paths::Path,
+        bytes: u32,
+        message: P::Message,
+    ) {
         let message = paths::Header::Message(message);
         self.send(port, to, (path.entropy, bytes, 0), message);
     }
@@ -528,7 +548,7 @@ impl<C: CongestionControl, P: PathSelection, N: Nic<Uet<C, P>>> Edge<P> for Host
     }
 }
 
-impl<C: CongestionControl, N> HostEdge<'_, C, N> {
+impl<C: CongestionControl, N> HostEndpoint<'_, C, N> {
     fn send<P: PathSelection>(
         &mut self,
         port: u32,
@@ -609,7 +629,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                         una: config.start_psn.into(),
                         has_data: true,
                     });
-                    paths.connect(route, &mut edge::<C, N>(nic, config, of))
+                    paths.connect(route, &mut endpoint::<C, N>(nic, config, of))
                 });
                 Plane {
                     to: to.unwrap_or(Address::LINK),
@@ -668,11 +688,11 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     /// when the packet left that caused an answer, if there is only one it can be
     /// (3.6.13.1)
     fn sent_at(&mut self, trigger: &Trigger, now: Time) -> Option<Time> {
-        if trigger.p {
+        if trigger.is_probe {
             return Some(stamped(trigger.psn, now));
         }
         let sent = self.unacked(self.psn(trigger.psn))?;
-        (sent.again == u8::from(trigger.retx)).then_some(sent.at)
+        (sent.again == u8::from(trigger.is_retransmission)).then_some(sent.at)
     }
 
     /// the oldest transmission in flight. forgets what is older
@@ -737,12 +757,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let of = Some(self.at(port));
         let packet = Outgoing {
             flow: self.flows.front().map_or(0, |sending| sending.flow.id),
-            bytes: config.header,
+            bytes: config.header_size,
             kind: Kind::Control,
             alone: self.sent.is_empty(),
         };
         let connection = self.planes[port as usize].connection.as_mut()?;
-        paths.next(connection, packet, &mut edge::<C, N>(nic, config, of))
+        paths.next(connection, packet, &mut endpoint::<C, N>(nic, config, of))
     }
 
     /// one packet on plane `port`: the lowest to send again, else the next of the flow
@@ -756,12 +776,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         nic: &mut N,
     ) -> Option<bool> {
         let (now, again) = (nic.now(), self.rtx.first().copied());
-        let retx = again.is_some();
+        let is_retransmission = again.is_some();
         let (of, alone) = (Some(self.at(port)), self.sent.is_empty());
         let plane = &mut self.planes[port as usize];
         let (dst, connection) = (plane.to, plane.connection.as_mut()?);
         let mut pick = |flow, bytes| {
-            let kind = match retx {
+            let kind = match is_retransmission {
                 true => Kind::Retransmission,
                 false => Kind::Data,
             };
@@ -772,7 +792,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                 alone,
             };
             let paths::Path { index: ev, entropy } =
-                paths.next(connection, packet, &mut edge::<C, N>(nic, config, of))?;
+                paths.next(connection, packet, &mut endpoint::<C, N>(nic, config, of))?;
             let port = port as u8;
             Some((Path { port, ev }, entropy))
         };
@@ -791,7 +811,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                 let flow = sending.flow.id;
                 let before = u64::from(sending.sent) * u64::from(config.mss);
                 let payload = (sending.flow.size - before).min(config.mss.into());
-                let bytes = config.header + payload as u32;
+                let bytes = config.header_size + payload as u32;
                 let (path, entropy) = pick(flow, bytes)?;
                 sending.sent += 1;
                 let last = sending.sent == sending.packets;
@@ -807,7 +827,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                 (psn, flow, bytes, last, path, entropy)
             }
         };
-        if retx {
+        if is_retransmission {
             self.again.push_back((now, psn));
         }
         self.last = now;
@@ -818,25 +838,25 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let (ask, credit_target) = self.ccc.on_send(config, bytes.into(), busy);
         let class = self.peer.class();
         let sending = self.sending(flow);
-        sending.retransmits += u32::from(retx);
+        sending.retransmits += u32::from(is_retransmission);
         let request = Request {
             src: nic.host(),
             class,
             psn: psn as u32,
             flow,
             packets: sending.packets,
-            payload: bytes - config.header,
+            payload: bytes - config.header_size,
             path,
             entropy,
             credit_target,
-            ar: retx || last || ask,
-            retx,
+            ack_request: is_retransmission || last || ask,
+            is_retransmission,
             tag: sending.flow.tag,
             telemetry: C::Telemetry::default(),
         };
         let packet = Packet {
             entropy,
-            class: match retx {
+            class: match is_retransmission {
                 true => config.rtx_class_of(class),
                 false => class,
             },
@@ -845,7 +865,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             ..Packet::new(dst, nic.address(port), bytes, Header::Request(request))
         };
         nic.send(port, packet);
-        Some(retx)
+        Some(is_retransmission)
     }
 
     /// a flow one of whose packets is not acknowledged
@@ -873,7 +893,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 
     /// what the ACK says has arrived. returns the flows that have now arrived in full
     fn acknowledge(&mut self, ack: &Ack<C::Telemetry>) -> Vec<Sending> {
-        let caused = (!ack.trigger.p).then_some(self.psn(ack.trigger.psn));
+        let caused = (!ack.trigger.is_probe).then_some(self.psn(ack.trigger.psn));
         let (cack, sack) = (self.psn(ack.cack_psn), self.psn(ack.sack_psn));
         let mut complete: Vec<Sending> = (self.acked.next()..cack)
             .chain(caused)
@@ -955,7 +975,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                 bytes,
                 rtt,
             };
-            paths.feedback(connection, feedback, &mut edge::<C, N>(nic, config, of));
+            paths.feedback(connection, feedback, &mut endpoint::<C, N>(nic, config, of));
         }
     }
 
@@ -977,7 +997,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             marked: false,
         };
         let connection = self.planes[port as usize].connection.as_mut();
-        paths.probed(connection, probed, &mut edge::<C, N>(nic, config, of));
+        paths.probed(connection, probed, &mut endpoint::<C, N>(nic, config, of));
     }
 
     /// takes for lost what the SACK lacks and left a reordering window before `trigger`, when
@@ -1123,9 +1143,24 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 
 impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
     /// every PDC has a copy of `congestion`, and all of them have `paths` in common
+    #[track_caller]
     pub fn new(config: Config, congestion: C, paths: P) -> Uet<C, P> {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
+        check_sizes(config.mss, config.header_size);
+        check_control("header_size", config.header_size);
+        check_class("class", config.class);
+        check_class("rtx_class", config.rtx_class);
+        if let Some(rccc) = &config.rccc {
+            rccc.check();
+        }
+        check_wait("rto", config.rto);
+        let most = (DAY.as_ps() / config.rto.as_ps()).ilog2();
+        check_range("rto_doublings", config.rto_doublings, ..=most);
+        if let Some(early) = config.early_loss {
+            let (window, tail) = (early.reordering_window, early.tail_loss_time);
+            check_span("early_loss.reordering_window", window);
+            check_wait("early_loss.tail_loss_time", tail);
+        }
+        check_wait("probe_interval", config.probe_interval);
         Uet {
             config: Arc::new(config),
             congestion,
@@ -1283,7 +1318,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             classes | 1 << self.class_at(serving, port)
         });
         if classes != 0 {
-            nic.notify_empty(port, classes);
+            nic.notify_empty(port, Classes::from_bits(classes));
         }
     }
 
@@ -1323,9 +1358,9 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let trigger = Trigger {
             psn: request.psn,
             path: request.path,
-            m: packet.ecn == Ecn::Ce,
-            retx: request.retx,
-            p: false,
+            marked: packet.ecn == Ecn::Ce,
+            is_retransmission: request.is_retransmission,
+            is_probe: false,
         };
         let (start, class) = (self.config.start_psn, request.class);
         let peer = Peer::new(request.src, class);
@@ -1345,11 +1380,11 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             return self.reply(back, request.entropy, Header::Nack(nack), nic);
         }
         let complete = !duplicate && receiver.accept(psn, packet.bytes, request, &self.config);
-        let gaps = receiver.arrived.has_gaps();
-        let owed = receiver.owed && !gaps;
-        receiver.owed = (receiver.owed || request.ar) && gaps;
-        let due = receiver.ack_gen_count >= self.config.ack_gen_trigger;
-        if first || duplicate || trigger.m || request.ar || owed || due {
+        let waited = receiver.owed;
+        receiver.owed = (waited || request.ack_request) && receiver.arrived.has_gaps();
+        let owed = waited && !receiver.owed;
+        let due = receiver.ack_gen_count >= self.config.ack_gen_trigger.into();
+        if first || duplicate || trigger.marked || request.ack_request || owed || due {
             receiver.ack_gen_count = 0;
             let word = receiver.next_word();
             let here = (src, class, self.down);
@@ -1367,7 +1402,12 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
-        let Trigger { path, m, p, .. } = ack.trigger;
+        let Trigger {
+            path,
+            marked,
+            is_probe,
+            ..
+        } = ack.trigger;
         let sent_at = sender.sent_at(&ack.trigger, now);
         let complete = sender.acknowledge(&ack);
         let mut newly_rcvd_bytes = 0;
@@ -1376,12 +1416,12 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             sender.rcvd_bytes = ack.rcvd_bytes;
             sender.peer_down = sender.planes_down(ack.down);
         }
-        let rtt = sent_at.filter(|_| !p).map(|at| now - at);
-        let fate = match m {
+        let rtt = sent_at.filter(|_| !is_probe).map(|at| now - at);
+        let fate = match marked {
             true => Fate::Marked,
             false => Fate::Good,
         };
-        match sent_at.filter(|_| p) {
+        match sent_at.filter(|_| is_probe) {
             Some(sent) => sender.probed(path, sent, (config, &mut self.paths), nic),
             None => {
                 let fate = (fate, newly_rcvd_bytes, rtt);
@@ -1389,14 +1429,15 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             }
         }
         sender.ccc.on_ack(Feedback {
-            marked: m,
+            marked,
             rtt,
             path,
             signal: nic.signal(),
-            ..Feedback::new(now, newly_rcvd_bytes, &ack.telemetry)
+            telemetry: (!is_probe).then_some(&ack.telemetry),
+            ..Feedback::new(now, newly_rcvd_bytes)
         });
         // a packet sent again says nothing of the others: in a class of its own it overtakes
-        if let Some(at) = sent_at.filter(|_| !ack.trigger.retx) {
+        if let Some(at) = sent_at.filter(|_| !ack.trigger.is_retransmission) {
             sender.infer_lost(&ack, at, (config, &mut self.paths), self.down, nic);
         }
         if newly_rcvd_bytes > 0 {
@@ -1410,7 +1451,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
                 flow: sending.flow.id,
                 dst: ack.src,
                 size: sending.flow.size,
-                fct: now - sending.began,
+                fct: now - sending.start,
                 retransmits: sending.retransmits,
                 trimmed: sending.trimmed,
                 timeouts: sending.timeouts,
@@ -1429,23 +1470,26 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             return;
         };
         // acknowledged meanwhile, or taken for lost already: nothing in flight to take back
-        let Trigger { psn, path, m, .. } = nack.trigger;
+        let Trigger {
+            psn, path, marked, ..
+        } = nack.trigger;
         let psn = sender.psn(psn);
         let Some(sent) = sender.in_flight(psn) else {
             return;
         };
         let rtt = sender.sent_at(&nack.trigger, now).map(|at| now - at);
         let feedback = Feedback {
-            marked: m,
+            marked,
             rtt,
             path,
             signal: nic.signal(),
-            ..Feedback::new(now, sent.bytes.into(), &nack.telemetry)
+            telemetry: Some(&nack.telemetry),
+            ..Feedback::new(now, sent.bytes.into())
         };
         sender.ccc.on_nack(feedback, nack.last_hop);
         sender.repeat(psn).trimmed += 1;
         // no other path would have spared a packet its last hop
-        let fate = match (nack.last_hop, m) {
+        let fate = match (nack.last_hop, marked) {
             (false, _) => Fate::Trimmed,
             (true, true) => Fate::Marked,
             (true, false) => Fate::Good,
@@ -1463,7 +1507,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
-        if sender.timer != Some(now) {
+        if sender.timer.is_none_or(|timer| timer > now) {
             return;
         }
         sender.timer = None;
@@ -1515,7 +1559,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let Granting { pacer, pacing, .. } = &mut self.granting[place];
         let known = pacer.want(src, target, back, config);
         if trim.is_trimmed() {
-            pacer.trimmed(src, config);
+            pacer.trimmed(src, self.config.packet(), config);
         }
         if !*pacing {
             self.grant(place, nic);
@@ -1576,7 +1620,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             of = Some(sender.at(port));
             connection = sender.planes[port as usize].connection.as_mut();
         }
-        paths.timer(connection, timer, &mut edge::<C, N>(nic, config, of));
+        paths.timer(connection, timer, &mut endpoint::<C, N>(nic, config, of));
         self.wake(peer, nic);
     }
 
@@ -1608,10 +1652,10 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
                     sent: probe.sent,
                     marked: probe.marked == Some(true),
                 };
-                (self.paths).probed(None, probed, &mut edge::<C, N>(nic, config, of));
+                (self.paths).probed(None, probed, &mut endpoint::<C, N>(nic, config, of));
             }
             paths::Header::Message(message) => {
-                (self.paths).message(host, message, &mut edge::<C, N>(nic, config, of));
+                (self.paths).message(host, message, &mut endpoint::<C, N>(nic, config, of));
             }
         }
         self.pump(nic);
@@ -1626,9 +1670,9 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let trigger = Trigger {
             psn: probe.sent,
             path: probe.path,
-            m: false,
-            retx: false,
-            p: true,
+            marked: false,
+            is_retransmission: false,
+            is_probe: true,
         };
         let (start, class) = (self.config.start_psn, probe.class);
         let peer = Peer::new(probe.src, class);
@@ -1668,7 +1712,8 @@ impl Receiver {
     fn accept<T>(&mut self, psn: u64, bytes: u32, request: &Request<T>, config: &Config) -> bool {
         self.arrived.insert(psn);
         self.rcvd_bytes += u64::from(bytes);
-        self.ack_gen_count += request.payload.max(config.ack_gen_min_pkt_add);
+        let counts = request.payload.max(config.ack_gen_min_pkt_add);
+        self.ack_gen_count += u64::from(counts);
         let (flow, arrived) = &mut self.flow;
         if *flow != request.flow {
             if *arrived > 0 {
@@ -1724,9 +1769,12 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
     type Timer = Timer<P::Timer>;
     type Record = Completion;
 
-    const FLOW_CLASSES: bool = true;
-    const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = P::BEGINS;
+    const USES_FLOW_CLASS: bool = true;
+    const HANDLES_INIT: bool = P::HANDLES_INIT;
+
+    fn max_ports(&self) -> Option<u32> {
+        Some(u16::BITS)
+    }
 
     fn share(&mut self, other: &Uet<C, P>) {
         if self.config == other.config {
@@ -1734,9 +1782,9 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         }
     }
 
-    fn begin<N: Nic<Uet<C, P>>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Uet<C, P>>>(&mut self, nic: &mut N) {
         let (config, of) = (&self.config, None);
-        self.paths.begin(&mut edge::<C, N>(nic, config, of));
+        self.paths.init(&mut endpoint::<C, N>(nic, config, of));
     }
 
     fn start<N: Nic<Uet<C, P>>>(&mut self, flow: Flow, nic: &mut N) {
@@ -1767,12 +1815,12 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         };
         let sender = self.senders.get_or_make(peer, make);
         if sender.flows.is_empty() {
-            sender.ccc.restart(nic.now());
+            sender.ccc.restart(&self.config, nic.now());
         }
-        (sender.ccc).add(flow.size + u64::from(packets) * u64::from(self.config.header));
+        (sender.ccc).add(flow.size + u64::from(packets) * u64::from(self.config.header_size));
         let sending = Sending {
             flow,
-            began: nic.now(),
+            start: nic.now(),
             packets,
             sent: 0,
             acked: 0,
@@ -1835,7 +1883,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
             } => self.connection_timer((Peer::new(dst, class), port.into()), timer, nic),
             Timer::Paths(timer) => {
                 let (config, of) = (&self.config, None);
-                (self.paths).timer(None, timer, &mut edge::<C, N>(nic, config, of));
+                (self.paths).timer(None, timer, &mut endpoint::<C, N>(nic, config, of));
                 self.pump(nic);
             }
             Timer::Credit { class } => {

@@ -1,9 +1,11 @@
 //! PowerTCP and the algorithms it is compared with, in the settings of its authors'
 //! simulator (Addanki et al., NSDI 2022, figure 4):
-//!   cargo run --release --features mimalloc --example powertcp_2022 -- ALGORITHM [senders=10] [each=0] [seed=1]
+//!   cargo run --release --features mimalloc --example powertcp_2022 -- ALGORITHM [senders=10]
+//!     [each=0] [phase=0] [seed=1]
 //! one host sends to another on the same switch, at 25 Gb/s. 2 ms later so many others join
 //! in at once, each with a long flow, or with `each` bytes. prints the throughput of the
 //! receiver's port and its queue every 6.96 us, as that simulator does.
+//! `phase`: ns by which the first flow starts later. a packet of it takes 349 ns
 //! ALGORITHM is hpcc, powertcp, theta-powertcp, timely, dcqcn or dctcp
 
 mod options;
@@ -29,7 +31,7 @@ const HEADROOM: u64 = 9_375;
 fn run<C: CongestionControl + Send>(
     config: Config,
     control: C,
-    (senders, each, seed): (u32, u64, u64),
+    (senders, each, phase, seed): (u32, u64, u64, u64),
 ) -> Result<(), Box<dyn Error>>
 where
     C::Telemetry: Send,
@@ -50,7 +52,8 @@ where
     let long = 1_000_000_000_000;
     let flow = |id, size| Flow::new(receiver, id, size);
     let burst = Time::ZERO + BURST;
-    network.start(Time::ZERO + Duration::from_ms(1), HostId(1), flow(0, long))?;
+    let first = Time::ZERO + Duration::from_ms(1) + Duration::from_ns(phase);
+    network.start(first, HostId(1), flow(0, long))?;
     for sender in 0..senders {
         let size = if each == 0 { long } else { each };
         network.start(burst, HostId(2 + sender), flow(0, size))?;
@@ -82,21 +85,24 @@ where
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let [_, algorithm, rest @ ..] = &args[..] else {
-        return Err("usage: powertcp_2022 <algorithm> [senders=10] [each=0] [seed=1]".into());
+        return Err(
+            "usage: powertcp_2022 <algorithm> [senders=10] [each=0] [phase=0] [seed=1]".into(),
+        );
     };
-    let options = Options::new(rest, "senders each seed")?;
+    let options = Options::new(rest, "senders each phase seed")?;
     let burst = (
         options.number("senders", 10)? as u32,
         options.number("each", 0)?,
+        options.number("phase", 0)?,
         options.number("seed", 1)?,
     );
     let line = Rate::gbps(GBPS);
     let telemetry = preset::roce(
-        preset::HEADER + preset::TELEMETRY,
+        preset::HEADER_SIZE + preset::TELEMETRY_SIZE,
         preset::TELEMETRY_ACK_SIZE,
         true,
     );
-    let plain = |extra| preset::roce(preset::HEADER + extra, preset::ACK_SIZE, false);
+    let plain = |extra| preset::roce(preset::HEADER_SIZE + extra, preset::ACK_SIZE, false);
     match algorithm.as_str() {
         "hpcc" => run(telemetry, hpcc::Hpcc::new(preset::hpcc(line)), burst),
         "powertcp" => run(
@@ -110,7 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             burst,
         ),
         "timely" => run(
-            plain(preset::TIMESTAMP),
+            plain(preset::TIMESTAMP_SIZE),
             timely::Timely::new(preset::timely(line)),
             burst,
         ),

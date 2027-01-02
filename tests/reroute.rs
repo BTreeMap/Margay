@@ -8,8 +8,8 @@ use margay::kernel::{Duration, InputError, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Asic, Descriptor, Events, Flow, HostId, Input, Link, LinkState, Loss, LossReason, Multipath,
-    Network, NetworkError, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId, WhileDown,
-    open_loop,
+    Network, NetworkError, OcsId, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId,
+    WhileDown, open_loop,
 };
 use std::convert::Infallible;
 
@@ -20,7 +20,7 @@ const ROOMY: [Queue; 1] = [Queue::new(1 << 40)];
 /// 1,000 bytes on the wire with preamble and gap: one packet every 10 ns
 const SPRAY: open_loop::Config = open_loop::Config {
     mss: 916,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: true,
 };
@@ -59,7 +59,7 @@ fn routes_go_around_what_is_down() {
             let switch = random.below(count.into()) as usize;
             let port = random.below(far[switch].len().max(1) as u64) as usize;
             if let Some(Some((peer, back))) = far[switch].get(port).copied() {
-                links = links.cable_down((switches[switch], port as u32));
+                links = links.link_down((switches[switch], port as u32));
                 (far[switch][port], far[peer][back]) = (None, None);
             }
         }
@@ -132,7 +132,7 @@ where
     run.run(Time::MAX, &mut trace).unwrap();
     let lost = trace.iter().filter_map(|(time, _, record)| match record {
         Record::Loss(Loss {
-            reason: LossReason::LinkDown | LossReason::CableCut,
+            reason: LossReason::LinkDown | LossReason::LinkCut,
             ..
         }) => Some(*time),
         _ => None,
@@ -149,8 +149,8 @@ fn a_spine_that_leads_nowhere_loses_packets_until_the_routes_change() {
     let (mut network, [src, dst]) = clos(());
     let (cut, heard) = (us(20), us(50));
     let cable = (SwitchId(2), 1);
-    network.cable_down(cut, cable, Time::MAX).unwrap();
-    let routes = (network.routes(&LinkState::default().cable_down(cable))).unwrap();
+    network.link_down(cut, cable, Time::MAX).unwrap();
+    let routes = (network.routes(&LinkState::default().link_down(cable))).unwrap();
     for routes in routes {
         network.reroute(heard, routes.switch(), routes).unwrap();
     }
@@ -218,7 +218,7 @@ fn routes_follow_the_circuits() {
     let pairs = [[0, 2, 0, 0], [2, 0, 0, 0], [0, 0, 0, 2], [0, 0, 2, 0]];
     assert_eq!(next_hops_of(&network, &now), pairs);
     // a fiber is dark, and with it the port at the other end of its circuit
-    let dark = now.clone().cable_down((SwitchId(1), 0));
+    let dark = now.clone().link_down((SwitchId(1), 0));
     let left = [[0, 1, 0, 0], [1, 0, 0, 0], pairs[2], pairs[3]];
     assert_eq!(next_hops_of(&network, &dark), left);
     // 0 and 2 leave 1 and 3 in the dark there: a line from 1 to 0, 2 and 3
@@ -274,14 +274,14 @@ fn a_program_goes_around_a_link_that_is_down() {
     let (mut network, [src, dst]) = clos(());
     let (down, up) = (us(20), us(50));
     let port = (SwitchId(0), 0);
-    (network.link_down(down, port, up, WhileDown::Drop)).unwrap();
+    (network.tx_down(down, port, up, WhileDown::Drop)).unwrap();
     (network.start(Time::ZERO, src, Flow::new(dst, 0, 10_000 * 916))).unwrap();
     let (lost, sent) = ran(network);
     assert!((1_400..1_600).contains(&lost.len()), "{}", lost.len());
     assert!((4_800..5_200).contains(&sent[1]), "{sent:?}");
 
     let (mut network, [src, dst]) = clos(Repair { healthy: None });
-    (network.link_down(down, port, up, WhileDown::Drop)).unwrap();
+    (network.tx_down(down, port, up, WhileDown::Drop)).unwrap();
     (network.start(Time::ZERO, src, Flow::new(dst, 0, 10_000 * 916))).unwrap();
     let (lost, sent) = ran(network);
     assert!(lost.len() < 3, "{lost:?}");
@@ -314,7 +314,7 @@ fn a_program_hears_of_outages() {
     let (mut network, _) = clos(Listener);
     let port = (SwitchId(0), 1);
     for (from, until) in [(20, 50), (30, 60), (70, 90), (80, 80)] {
-        (network.link_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
+        (network.tx_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
     }
     let (inputs, _) = network.build().unwrap();
     let mut trace = Vec::new();
@@ -334,24 +334,50 @@ fn a_program_hears_of_outages() {
     assert_eq!(heard.collect::<Vec<_>>(), expected);
 }
 
+/// all that routes follow from is as it was when they were made, but for the state of links
+#[test]
+fn routes_that_came_too_early_are_refused() {
+    type Unfinished = Network<OpenLoop, ()>;
+    let pair = |seed| {
+        let mut network = Unfinished::new(seed);
+        let [near, far] = [(); 2].map(|()| network.switch(LATENCY));
+        network.link(near, far, LINK, &ROOMY).unwrap();
+        network.ocs(Duration::ZERO);
+        network
+    };
+    let host = OpenLoop::new(SPRAY);
+    let after = |change: &dyn Fn(&mut Unfinished)| {
+        let routes = pair(1).routes(&LinkState::default()).unwrap();
+        let mut network = pair(1);
+        change(&mut network);
+        (network.reroute(Time::ZERO, SwitchId(0), routes[0].clone())).unwrap();
+        network.build().map(|_| ())
+    };
+    assert_eq!(after(&|_| ()), Ok(()));
+    let refused = Err(NetworkError::Routes(SwitchId(0)));
+    let at_a_switch = after(&|network| {
+        let queues = (&ROOMY[..], &ROOMY[..]);
+        (network.host(SwitchId(0), LINK, queues, host.clone(), ())).unwrap();
+    });
+    assert_eq!(at_a_switch, refused);
+    let at_a_circuit_switch = after(&|network| {
+        let host = network.unattached_host(host.clone(), ());
+        (network.fiber(host, OcsId(0), LINK, &ROOMY, Duration::ZERO)).unwrap();
+    });
+    assert_eq!(at_a_circuit_switch, refused);
+    let paths = after(&|network| network.multipath(Multipath::SourceRouting));
+    assert_eq!(paths, refused);
+    let seed = after(&|network| *network = pair(2));
+    assert_eq!(seed, refused);
+}
+
 #[test]
 fn routes_of_another_switch_or_network_are_refused() {
     let (mut network, _) = clos(());
     let routes = network.routes(&LinkState::default()).unwrap();
     let refused = network.reroute(Time::ZERO, SwitchId(1), routes[0].clone());
     assert_eq!(refused, Err(NetworkError::Routes(SwitchId(1))));
-    (network.reroute(Time::ZERO, SwitchId(0), routes[0].clone())).unwrap();
-    // with as many switches and one more host it is another network, before the run and in it
-    (network.host(
-        SwitchId(0),
-        LINK,
-        (&ROOMY, &ROOMY),
-        OpenLoop::new(SPRAY),
-        (),
-    ))
-    .unwrap();
-    let refused = network.build().map(|_| ());
-    assert_eq!(refused, Err(NetworkError::Routes(SwitchId(0))));
+    // with one more host it is another network, in the run too
     let (mut network, _) = clos(());
     let (mut wider, _) = clos(());
     (wider.host(
@@ -373,7 +399,7 @@ fn routes_of_another_switch_or_network_are_refused() {
     assert_eq!(give(&own[1]), Err(InputError::Refused(node)));
     assert_eq!(give(&own[0]), Ok(()));
     let (network, _) = clos(());
-    let nowhere = LinkState::default().cable_down((SwitchId(0), 9));
+    let nowhere = LinkState::default().link_down((SwitchId(0), 9));
     assert_eq!(
         network.routes(&nowhere).map(|_| ()),
         Err(NetworkError::NoSuchPort(9))

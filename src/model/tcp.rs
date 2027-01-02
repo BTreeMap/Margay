@@ -30,13 +30,16 @@ pub use reno::{Increase, Reno};
 pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    check_class, check_control, check_order, check_range, check_sizes, check_span,
+    check_thresholds, check_wait,
+};
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::paths::{self, PathSelection, Probed, Reply};
 use crate::kernel::{Duration, Time};
-use route::{Connection, Host, HostEdge};
+use route::{Connection, Host, HostEndpoint};
 use sender::{Kept, Sender};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -47,7 +50,7 @@ pub struct Config {
     /// payload bytes of a full segment
     pub mss: u32,
     /// header bytes of a segment, and all of an ACK
-    pub header: u32,
+    pub header_size: u32,
     /// in segments
     pub initial_window: u32,
     /// one connection carries the flows from a host to another, one after another: a flow
@@ -76,7 +79,7 @@ pub struct Config {
     /// probe mode of pFabric: after so many RTOs in a row without an ACK a sender sends one
     /// byte at each, and goes on with the next ACK. needs `Recovery::Timeout`.
     /// simplified: that byte does not count as delivered
-    pub probe_after: Option<u32>,
+    pub probe_mode_after: Option<u32>,
     /// segments leave evenly over an RTT, not in bursts. for an algorithm that sets no pace
     /// itself, from the first RTT sample on
     pub pacing: Option<Pacing>,
@@ -104,7 +107,7 @@ pub struct Config {
     pub ack_class: u8,
     /// PIAS (Bai et al., NSDI 2015): a segment goes one class down from `class` for each of
     /// these that is less than the bytes of its flow before it
-    pub demotion: &'static [u64],
+    pub demotion_thresholds: &'static [u64],
     pub rank: Rank,
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
     /// at every RTO, and its ACKs do each time a segment arrives again, from the second on.
@@ -119,7 +122,7 @@ pub struct Handshake {
     /// a SYN without an answer goes again after this long, and then each time after twice as long
     pub timeout: Duration,
     /// SYNs at most. a flow without an answer to the last one never begins
-    pub syns: u32,
+    pub max_syns: u32,
 }
 
 /// what the RTO is, and when it starts again
@@ -194,10 +197,10 @@ pub enum EcnMode {
 pub struct Dctcp {
     /// gain g of the estimate alpha is 2 to the power of minus this
     pub shift_g: u32,
-    /// in parts of 1,024. at 1,024 the first reduction halves cwnd, at 0 it changes nothing
+    /// in parts of 1,024: at 1,024 the first reduction halves cwnd, at 0 it changes nothing
     pub initial_alpha: u32,
     pub reduction: Reduction,
-    /// in segments, 1 at least
+    /// in segments
     pub min_cwnd: u32,
     /// cwnd shrinks by whole segments, rounded down: a cwnd of 10 stays at an alpha of 0.1, where
     /// it is 9.5 without this
@@ -455,7 +458,7 @@ impl Config {
     pub const fn new(min_rto: Duration) -> Config {
         Config {
             mss: 1_460,
-            header: 40,
+            header_size: 40,
             initial_window: 2,
             persistent_connections: None,
             handshake: None,
@@ -467,7 +470,7 @@ impl Config {
             timer_margin: Duration::ZERO,
             ecn: EcnMode::Off,
             recovery: Recovery::NewReno,
-            probe_after: None,
+            probe_mode_after: None,
             pacing: None,
             delayed_ack: None,
             max_burst: None,
@@ -476,10 +479,67 @@ impl Config {
             tdns: 1,
             class: 0,
             ack_class: 0,
-            demotion: &[],
+            demotion_thresholds: &[],
             rank: Rank::None,
             protective_reroute: false,
         }
+    }
+
+    #[track_caller]
+    fn check(&self) {
+        check_sizes(self.mss, self.header_size);
+        check_control("header_size", self.header_size);
+        check_range("initial_window", self.initial_window, 1..);
+        if let Some(handshake) = self.handshake {
+            check_wait("handshake.timeout", handshake.timeout);
+            check_range("handshake.max_syns", handshake.max_syns, 1..);
+        }
+        if let Some(rtt) = self.handshake_rtt {
+            check_wait("handshake_rtt", rtt);
+        }
+        if let Some(segments) = self.receive_window {
+            check_range("receive_window", segments, 1..);
+        }
+        check_wait("min_rto", self.min_rto);
+        check_wait("max_rto", self.max_rto);
+        check_order(("min_rto", self.min_rto), ("max_rto", self.max_rto));
+        check_span("timer_margin", self.timer_margin);
+        if let EcnMode::Dctcp(dctcp) = self.ecn {
+            check_range("ecn.shift_g", dctcp.shift_g, ..=sender::ONE.ilog2());
+            check_range("ecn.initial_alpha", dctcp.initial_alpha, ..=1_024);
+            check_range("ecn.min_cwnd", dctcp.min_cwnd, 1..);
+        }
+        if let Some(rtos) = self.probe_mode_after {
+            check_range("probe_mode_after", rtos, 1..);
+            assert!(
+                self.recovery == Recovery::Timeout,
+                "probe_mode_after needs Recovery::Timeout, and recovery is {:?}",
+                self.recovery
+            );
+        }
+        if let Some(pacing) = self.pacing {
+            check_range("pacing.slow_start", pacing.slow_start, 1..);
+            check_range("pacing.avoidance", pacing.avoidance, 1..);
+        }
+        if let Some(delay) = self.delayed_ack {
+            check_wait("delayed_ack", delay);
+        }
+        if let Some(segments) = self.max_burst {
+            check_range("max_burst", segments, 1..);
+        }
+        check_range("tdns", self.tdns, 1..);
+        assert!(
+            self.tdns == 1 || self.recovery == Recovery::Rack,
+            "tdns is {}, and more than 1 need Recovery::Rack",
+            self.tdns
+        );
+        check_class("class", self.class);
+        check_class("ack_class", self.ack_class);
+        check_thresholds("demotion_thresholds", self.demotion_thresholds, self.class);
+        assert!(
+            self.rank != Rank::Srpt || self.recovery != Recovery::NewReno,
+            "rank is Srpt, which goes by SACK, and recovery is NewReno"
+        );
     }
 
     /// what `receive_window` is in bytes
@@ -491,6 +551,7 @@ impl Config {
 
 impl<C: CongestionControl> Tcp<C> {
     /// every flow it sends starts with a copy of `congestion`, and keeps its path
+    #[track_caller]
     pub fn new(config: Config, congestion: C) -> Tcp<C> {
         Tcp::with_paths(config, congestion, ())
     }
@@ -498,32 +559,9 @@ impl<C: CongestionControl> Tcp<C> {
 
 impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
     /// `paths` picks the path of each segment
+    #[track_caller]
     pub fn with_paths(config: Config, congestion: C, paths: P) -> Tcp<C, P> {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
-        assert!(config.initial_window > 0, "a flow must send at once");
-        assert!(
-            config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
-            "a flow has one TDN, or with Recovery::Rack more"
-        );
-        assert!(
-            config.rank != Rank::Srpt || config.recovery != Recovery::NewReno,
-            "SACK tells how much of a flow is left"
-        );
-        assert!(
-            config
-                .probe_after
-                .is_none_or(|rtos| rtos > 0 && config.recovery == Recovery::Timeout),
-            "probe mode begins with an RTO, and needs Recovery::Timeout"
-        );
-        assert!(
-            config.handshake.is_none_or(|handshake| handshake.syns > 0),
-            "a handshake begins with a SYN"
-        );
-        assert!(
-            config.demotion.is_sorted(),
-            "a flow goes from class to class"
-        );
+        config.check();
         Tcp {
             config,
             tdn: Tdn(0),
@@ -594,6 +632,7 @@ impl Receiver {
     }
 
     /// it has all bytes from `seq` to `end`
+    #[inline]
     fn has(&self, seq: u64, end: u64) -> bool {
         let block = || self.ooo.range(..=seq).next_back();
         end <= self.rcv_nxt || block().is_some_and(|(_, until)| end <= *until)
@@ -601,6 +640,7 @@ impl Receiver {
 
     /// takes the bytes from `seq` to `end` in. returns the block they are part of, if there
     /// is a gap before it
+    #[inline]
     fn take(&mut self, seq: u64, end: u64) -> Option<(u64, u64)> {
         if seq <= self.rcv_nxt {
             self.rcv_nxt = self.rcv_nxt.max(end);
@@ -636,7 +676,8 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
     (0, u32::try_from(before).unwrap_or(u32::MAX - 1) + 1)
 }
 
-/// `flow` if it still sends, as `HostEdge::new` takes it, and what the path selection keeps of it
+/// `flow` if it still sends, as `HostEndpoint::new` takes it, and what the path selection keeps
+/// of it
 fn sending<C, P: PathSelection>(
     senders: &mut BTreeMap<u32, Box<Sender<C, P>>>,
     flow: Option<u32>,
@@ -661,11 +702,11 @@ fn send_ack<C: CongestionControl, P: PathSelection>(
         flow,
         entropy,
     };
-    let mut edge = HostEdge::new(host.nic, config, None);
+    let mut endpoint = HostEndpoint::new(host.nic, config, None);
     let packet = Packet {
-        entropy: host.paths.reply(reply, &mut edge),
+        entropy: host.paths.reply(reply, &mut endpoint),
         class: config.ack_class,
-        ..Packet::new(src, from, config.header, ack)
+        ..Packet::new(src, from, config.header_size, ack)
     };
     host.nic.reply(0, packet);
 }
@@ -864,7 +905,7 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                 let packet = Packet {
                     entropy: packet.entropy,
                     class: config.ack_class,
-                    ..Packet::new(packet.src, nic.address(port), config.header, answer)
+                    ..Packet::new(packet.src, nic.address(port), config.header_size, answer)
                 };
                 nic.reply(port, packet);
             }
@@ -877,12 +918,12 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                     marked: probe.marked == Some(true),
                 };
                 let (flow, sender) = sending(&mut self.senders, probe.connection);
-                let mut edge = HostEdge::new(nic, config, flow);
-                self.paths.probed(sender, probed, &mut edge);
+                let mut endpoint = HostEndpoint::new(nic, config, flow);
+                self.paths.probed(sender, probed, &mut endpoint);
             }
             paths::Header::Message(message) => {
-                let mut edge = HostEdge::new(nic, config, None);
-                self.paths.message(host, message, &mut edge);
+                let mut endpoint = HostEndpoint::new(nic, config, None);
+                self.paths.message(host, message, &mut endpoint);
             }
         }
     }
@@ -893,16 +934,19 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
     type Timer = Timer<P::Timer>;
     type Record = Record;
 
-    const FLOW_CLASSES: bool = true;
-    const BEGINS: bool = P::BEGINS;
+    const USES_FLOW_CLASS: bool = true;
+    const HANDLES_INIT: bool = P::HANDLES_INIT;
 
-    fn begin<N: Nic<Tcp<C, P>>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Tcp<C, P>>>(&mut self, nic: &mut N) {
         self.paths
-            .begin(&mut HostEdge::new(nic, &self.config, None));
+            .init(&mut HostEndpoint::new(nic, &self.config, None));
     }
 
     fn start<N: Nic<Tcp<C, P>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
+        if let Some(class) = flow.class {
+            check_thresholds("demotion_thresholds", config.demotion_thresholds, class);
+        }
         let dst = resolve(nic, 0, flow.dst);
         let congestion = self.congestion.clone();
         let paths = &mut self.paths;
@@ -944,7 +988,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,
-                        fct: nic.now() - sender.began,
+                        fct: nic.now() - sender.start,
                         retransmits: sender.retransmits,
                         timeouts: sender.timeouts,
                     };
@@ -957,8 +1001,9 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
                     if self.config.persistent_connections.is_some() {
                         self.idle.insert(kept.dst, Box::new((kept, connection)));
                     } else {
-                        let mut edge = HostEdge::new(nic, &self.config, Some((flow, false)));
-                        self.paths.close(connection.kept, &mut edge);
+                        let mut endpoint =
+                            HostEndpoint::new(nic, &self.config, Some((flow, false)));
+                        self.paths.close(connection.kept, &mut endpoint);
                     }
                 }
             }
@@ -983,11 +1028,11 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
             }
             Timer::Flow { flow, timer } => {
                 let (flow, sender) = sending(&mut self.senders, Some(flow));
-                paths.timer(sender, timer, &mut HostEdge::new(nic, config, flow));
+                paths.timer(sender, timer, &mut HostEndpoint::new(nic, config, flow));
             }
             Timer::Paths(timer) => {
-                let mut edge = HostEdge::new(nic, config, None);
-                paths.timer(None, timer, &mut edge);
+                let mut endpoint = HostEndpoint::new(nic, config, None);
+                paths.timer(None, timer, &mut endpoint);
             }
             Timer::DelayedAck { src, flow } => {
                 let Entry::Occupied(mut entry) = self.receivers.entry((src, flow)) else {

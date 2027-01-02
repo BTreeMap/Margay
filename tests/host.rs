@@ -36,7 +36,7 @@ const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -190,11 +190,11 @@ fn packets_take_a_port_that_leads_to_their_receiver() {
             let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
             let hosts = [from, to].map(|ports| {
                 let transport = OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP });
-                let host = network.host(planes[ports[0]], LINK, queues, transport, ());
+                let host = (network.host(planes[ports[0]], LINK, queues, transport, ())).unwrap();
                 for port in &ports[1..] {
-                    (network.attach(host.unwrap(), planes[*port], LINK, queues)).unwrap();
+                    network.attach(host, planes[*port], LINK, queues).unwrap();
                 }
-                host.unwrap()
+                host
             });
             for id in 0..2 {
                 let (dst, size) = (hosts[1], 10 * PAYLOAD);
@@ -269,7 +269,7 @@ fn a_description_of_hosts_is_checked() {
         (None, None)
     );
     let down = |network: &mut Network<OpenLoop>, port| {
-        network.link_down(Time::ZERO, port, Time::MAX, WhileDown::Hold)
+        network.tx_down(Time::ZERO, port, Time::MAX, WhileDown::Hold)
     };
     assert_eq!(down(&mut network, (host, 1)), Ok(()));
     assert_eq!(
@@ -323,11 +323,11 @@ fn pair<T: Transport>(
     let mut network = Network::new(1);
     let switch = network.switch(LATENCY);
     let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
-    let from = network.host(switch, LINK, queues, transport(0), Listener);
+    let from = (network.host(switch, LINK, queues, transport(0), Listener)).unwrap();
     let dst = (network.host(switch, [LINK, back], queues, transport(1), Listener)).unwrap();
     for (at, id, size) in flows.iter().copied() {
         let flow = Flow::new(dst, id, size);
-        (network.start(Time::ZERO + at, from.unwrap(), flow)).unwrap();
+        network.start(Time::ZERO + at, from, flow).unwrap();
     }
     network
 }
@@ -389,10 +389,10 @@ fn a_flow_has_a_byte_at_least() {
 
 /// without one it would leave in no time
 #[test]
-#[should_panic(expected = "a packet without payload has 1 to 65,535 bytes, and not 0")]
+#[should_panic(expected = "header_size is 0, and a packet has 1 to 65,535 bytes")]
 fn an_ack_has_a_byte_at_least() {
     let config = tcp::Config {
-        header: 0,
+        header_size: 0,
         ..tcp::Config::new(Duration::from_ms(1))
     };
     Tcp::new(config, Algorithm::RENO);
@@ -445,9 +445,9 @@ where
     let hosts: Vec<HostId> = (0..4)
         .map(|number| {
             let own = if number < 2 { one } else { two };
-            let host = network.host(own, LINK, queues, transport(number), Listener);
-            network.attach(host.unwrap(), all, LINK, queues).unwrap();
-            host.unwrap()
+            let host = (network.host(own, LINK, queues, transport(number), Listener)).unwrap();
+            network.attach(host, all, LINK, queues).unwrap();
+            host
         })
         .collect();
     for id in 0..6 {
@@ -542,9 +542,9 @@ impl Transport for Early {
     type Timer = Infallible;
     type Record = u32;
 
-    const BEGINS: bool = true;
+    const HANDLES_INIT: bool = true;
 
-    fn begin<N: Nic<Early>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Early>>(&mut self, nic: &mut N) {
         let Early(number) = *self;
         nic.record(|| number);
         let own = nic.address(0);
@@ -690,7 +690,7 @@ fn a_ring_over_ndp_ends() {
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let data = Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: true,
             last_hop: false,
@@ -798,7 +798,7 @@ fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
     }
     let to_1 = network.address(HostId(1), 0).unwrap().port();
     let step = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
-    (network.link_down(
+    (network.tx_down(
         Time::ZERO,
         (switch, to_1),
         Time::ZERO + step,

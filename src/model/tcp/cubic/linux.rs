@@ -57,11 +57,9 @@ const DELAY_MIN: Duration = Duration::from_ms(4);
 const DELAY_MAX: Duration = Duration::from_ms(16);
 
 impl LinuxCubic {
+    #[track_caller]
     pub const fn new(config: Config, hystart: bool) -> LinuxCubic {
-        assert!(
-            config.c > 0 && config.beta < 1_000,
-            "C above 0, and beta below 1"
-        );
+        config.check();
         LinuxCubic {
             config,
             hystart,
@@ -149,6 +147,11 @@ impl LinuxCubic {
 }
 
 impl CongestionControl for LinuxCubic {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         let mss = ack.mss;
         let mut acked = ack.acked;

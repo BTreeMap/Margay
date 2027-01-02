@@ -4,10 +4,13 @@
 //! 8 bytes and let the IFG vary around 12
 
 use super::Wire;
+use super::checks::DAY;
+use super::classes::{CLASSES, Classes};
 use super::loss::{Loss, LossModel, LossReason, PacketLoss};
 use super::packet::{Control, Ecn, Fields, Frame, PackedTime, Queued, Trim};
 use super::program::EgressMetadata;
 use super::random::Random;
+use super::rate::Rate;
 use super::scheduler::{Scheduler, Shaper};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Slot, Time};
@@ -32,36 +35,45 @@ pub struct Speed(Duration);
 
 impl Speed {
     /// panics unless 8 bytes take whole picoseconds: `gbps` must divide 64,000
+    #[track_caller]
     pub const fn gbps(gbps: u64) -> Speed {
         Speed::of(64_000, gbps)
     }
 
     /// panics unless 8 bytes take whole picoseconds: `mbps` must divide 64,000,000
+    #[track_caller]
     pub const fn mbps(mbps: u64) -> Speed {
         Speed::of(64_000_000, mbps)
     }
 
+    #[track_caller]
     const fn of(slowest: u64, times: u64) -> Speed {
         assert!(
             times > 0 && slowest.is_multiple_of(times),
-            "8 bytes must take whole picoseconds"
+            "8 bytes have to take whole picoseconds"
         );
         Speed(Duration::from_ps(slowest / times))
     }
 
     /// for a speed that is no whole number of Mb/s, or at which 8 bytes take no whole number of
     /// picoseconds: the caller rounds
+    #[track_caller]
     pub const fn per_byte(time: Duration) -> Speed {
-        Speed::per_8_bytes(time.times(8))
+        Speed::per_8_bytes(Duration::from_ps(time.as_ps().saturating_mul(8)))
     }
 
     /// the same, and 8 times as fine
+    #[track_caller]
     pub const fn per_8_bytes(time: Duration) -> Speed {
-        assert!(time.as_ps() > 0, "a byte takes some time");
+        assert!(
+            time.as_ps() > 0 && time.as_ps() <= Duration::from_ms(1).as_ps(),
+            "8 bytes have to take from 1 ps to 1 ms"
+        );
         Speed(time)
     }
 
     /// of `links` like this together. panics as `gbps` does
+    #[track_caller]
     pub const fn times(self, links: u64) -> Speed {
         Speed::of(self.0.as_ps(), links)
     }
@@ -70,13 +82,20 @@ impl Speed {
     #[inline(always)]
     pub const fn time(self, bytes: u64) -> Duration {
         let ps = self.0.as_ps() as u128 * bytes as u128 / 8;
-        assert!(ps <= u64::MAX as u128, "a time below 2^64 ps");
+        assert!(
+            ps <= u64::MAX as u128,
+            "so many bytes take 2^64 ps or longer"
+        );
         Duration::from_ps(ps as u64)
     }
 
     /// whole bytes sent in `time`. of a round-trip time, the bandwidth-delay product
     pub const fn bytes(self, time: Duration) -> u64 {
-        (time.as_ps() as u128 * 8 / self.0.as_ps() as u128) as u64
+        let bytes = time.as_ps() as u128 * 8 / self.0.as_ps() as u128;
+        if bytes > u64::MAX as u128 {
+            return u64::MAX;
+        }
+        bytes as u64
     }
 }
 
@@ -88,7 +107,7 @@ pub struct Link {
     pub preamble: u32,
     /// inter-frame gap in bytes: 12 in Ethernet
     pub ifg: u32,
-    /// propagation delay. `Network` adds the latency of a switch at the far end
+    /// propagation delay, 1 day at most. `Network` adds the latency of a switch at the far end
     pub delay: Duration,
     /// packets that it corrupts
     pub loss: LossModel,
@@ -220,7 +239,7 @@ pub enum MarkAt {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Trimming {
     /// bytes left
-    pub bytes: u32,
+    pub size: u32,
     /// traffic class of the trimmed packet
     pub class: u8,
     /// half the time, cut the newest packet queued and queue the arrival in its place.
@@ -262,8 +281,8 @@ pub struct PortCounters {
     pub dropped: u64,
     /// packets the link corrupted, which link layer retry sends again
     pub corrupted: u64,
-    /// packets that got lost without being dropped: the link corrupted them for good, its cable was
-    /// cut, or the link or the switch has a fault
+    /// packets that got lost without being dropped: the link corrupted them for good, or was
+    /// cut, or it or the switch has a fault
     pub lost: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -273,11 +292,11 @@ pub struct PortCounters {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Outage {
-    /// a fault: the packet on the cable is lost, and all that waits or comes. where several
+    /// a fault: the packet on the link is lost, and all that waits or comes. where several
     /// overlap, the link is down until all have ended
-    CableCut { until: Time },
+    LinkCut { until: Time },
     /// a command, or loss of signal. each takes the place of the one before, and one that
-    /// ends no later than now ends that. a cable that is cut stays so
+    /// ends no later than now ends that. a link that is cut stays so
     Disabled { until: Time, packets: WhileDown },
 }
 
@@ -285,7 +304,7 @@ impl Outage {
     /// what is queued as this begins is lost
     pub(super) fn drops(self, now: Time) -> bool {
         match self {
-            Outage::CableCut { until } => until > now,
+            Outage::LinkCut { until } => until > now,
             Outage::Disabled { until, packets } => until > now && packets == WhileDown::Drop,
         }
     }
@@ -390,51 +409,86 @@ impl Limits {
     }
 }
 
-/// why a port cannot have these queues. what has no meaning is refused before the run
+/// why a link cannot be like this. what has no meaning is refused before the run
+pub(super) fn check_link(link: &Link) -> Result<(), &'static str> {
+    let most = u32::from(u16::MAX);
+    first_broken(&[
+        (
+            link.preamble <= most && link.ifg <= most,
+            "preamble and ifg are 65,535 bytes at most",
+        ),
+        (link.delay <= DAY, "delay is 1 day at most"),
+        (
+            link.retry.is_none_or(|delay| delay <= DAY),
+            "retry is 1 day at most",
+        ),
+    ])
+}
+
+fn first_broken(rules: &[(bool, &'static str)]) -> Result<(), &'static str> {
+    let broken = rules.iter().find(|(holds, _)| !holds);
+    broken.map_or(Ok(()), |(_, rule)| Err(rule))
+}
+
+/// packets of `classes` leave their queues at the head alone and enter as they came
+pub(super) fn are_fifo<'a>(queues: impl IntoIterator<Item = &'a Queue>, classes: Classes) -> bool {
+    (0..).zip(queues).all(|(class, queue)| {
+        let among = |class: u8| classes.has(class);
+        let trims = (queue.trimming).is_some_and(|to| among(class) || among(to.class));
+        !trims && (!among(class) || queue.discipline == QueueDiscipline::Fifo)
+    })
+}
+
+/// why a port cannot have these queues
 pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
-    let is_plain = |queue: &Queue| queue.round_robin.is_none() && queue.shaper.is_none();
     let runs = queues.chunk_by(|a, b| a.round_robin.is_some() == b.round_robin.is_some());
     let in_turn = runs.filter(|run| run[0].round_robin.is_some()).count();
-    let is_right =
-        |marking: Marking| marking.kmin <= marking.kmax && marking.pmax <= Marking::ALWAYS;
-    let rules = [
+    let all = |rule: &dyn Fn(&Queue) -> bool| queues.iter().all(rule);
+    let marks = |rule: fn(Marking) -> bool| all(&|queue| queue.marking.is_none_or(rule));
+    let trims = |rule: &dyn Fn(Trimming) -> bool| all(&|queue| queue.trimming.is_none_or(rule));
+    let shapes = |rule: fn(Shaper) -> bool| all(&|queue| queue.shaper.is_none_or(rule));
+    let is_fifo = |queue: &Queue| queue.discipline == QueueDiscipline::Fifo;
+    first_broken(&[
         (!queues.is_empty(), "a port has a queue at least"),
         (queues.len() <= CLASSES, "a port has 32 classes at most"),
         (
-            (queues.iter().filter_map(|queue| queue.trimming))
-                .all(|trimming| usize::from(trimming.class) < queues.len()),
-            "trimmed packets need a queue of their class",
+            marks(|marking| marking.kmin <= marking.kmax),
+            "marking.kmin is marking.kmax at most",
         ),
         (
-            (queues.iter().filter_map(|queue| queue.trimming)).all(|trimming| trimming.bytes > 0),
-            "a trimmed packet has a byte at least",
+            marks(|marking| marking.pmax <= Marking::ALWAYS),
+            "marking.pmax is Marking::ALWAYS at most",
         ),
         (
-            (queues.iter())
-                .all(|queue| is_plain(queue) || queue.discipline == QueueDiscipline::Fifo),
-            "a class that takes turns or has a shaper is first in, first out",
+            trims(&|trimming| usize::from(trimming.class) < queues.len()),
+            "trimming.class is that of a queue",
         ),
         (
-            (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
-            "a class with a shaper does not trim",
+            trims(&|trimming| trimming.size > 0),
+            "trimming.size is 1 at least",
         ),
         (
             in_turn <= 1,
-            "classes that take turns are next to each other",
+            "classes with round_robin are next to each other",
         ),
         (
-            (queues.iter()).all(|queue| queue.round_robin != Some(RoundRobin::Deficit(0))),
-            "a class with a quantum of 0 never sends",
+            all(&|queue| queue.round_robin != Some(RoundRobin::Deficit(0))),
+            "round_robin has a quantum of 1 at least",
         ),
         (
-            queues
-                .iter()
-                .all(|queue| queue.marking.is_none_or(is_right)),
-            "marking begins no later than it is certain, with a probability of 1 at most",
+            shapes(|shaper| shaper.rate > Rate::default()),
+            "shaper.rate is above 0",
         ),
-    ];
-    let broken = rules.iter().find(|(holds, _)| !holds);
-    broken.map_or(Ok(()), |(_, rule)| Err(rule))
+        (shapes(|shaper| shaper.burst > 0), "shaper.burst is above 0"),
+        (
+            all(&|queue| queue.round_robin.is_none() || is_fifo(queue)),
+            "a class with round_robin is first in, first out",
+        ),
+        (
+            all(&|queue| queue.shaper.is_none() || is_fifo(queue) && queue.trimming.is_none()),
+            "a class with a shaper is first in, first out, and does not trim",
+        ),
+    ])
 }
 
 impl Profile {
@@ -588,7 +642,7 @@ struct Transmitter {
 /// what the link loses besides, of which neither end is told
 #[derive(Clone)]
 struct Faults {
-    /// the cable is cut until then
+    /// the link is cut until then
     cut: Time,
     /// of the last packet that was on it as it was cut, the last bit
     hit: Time,
@@ -614,7 +668,7 @@ impl Faults {
     fn on_link<G>(&mut self, now: Time, packet: &Fields<G>) -> Option<LossReason> {
         let is_lost = lose(&mut self.link, now, packet, &mut self.random);
         match now < self.cut {
-            true => Some(LossReason::CableCut),
+            true => Some(LossReason::LinkCut),
             false => is_lost.then_some(LossReason::Silent),
         }
     }
@@ -838,9 +892,6 @@ impl Marking {
     }
 }
 
-/// of a port at most: `held` has a bit for each
-pub(super) const CLASSES: usize = u32::BITS as usize;
-
 /// bytes of the first packet of a class
 fn first<G>(queues: &[ClassQueue<G>]) -> impl Fn(usize) -> Option<u32> {
     |class| (queues[class].packets.front()).map(|queued| queued.bytes())
@@ -913,14 +964,14 @@ impl<G: Copy> Port<G> {
         let sent = wire.max(now + profile.least);
         let times = (now, sent - now + profile.link.delay);
         self.tx.profile = Arc::new(profile);
-        let eight_bytes = Time::from_ps(speed.0.as_ps()).into();
-        let change = Frame::Control(Control::LinkSpeed { eight_bytes });
+        let per_8_bytes = Time::from_ps(speed.0.as_ps()).into();
+        let change = Frame::Control(Control::LinkSpeed { per_8_bytes });
         out.send(times, OutEdge(self.tx.number.into()), &change, None);
     }
 
     /// that comes in
-    pub(super) fn set_inbound_speed(&mut self, eight_bytes: PackedTime) {
-        let speed = Speed(Time::from(eight_bytes) - Time::ZERO);
+    pub(super) fn set_inbound_speed(&mut self, per_8_bytes: PackedTime) {
+        let speed = Speed(Time::from(per_8_bytes) - Time::ZERO);
         let inbound = self.inbound.take();
         self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
     }
@@ -946,7 +997,7 @@ impl<G: Copy> Port<G> {
         Some((Time::from_ps(before(last, whole)), last))
     }
 
-    /// the cable is cut from `now` to `until`. when a packet that was on it comes in at the latest
+    /// the link is cut from `now` to `until`. when a packet that was on it comes in at the latest
     pub(super) fn last_arrival_after_cut(&self, now: Time, until: Time) -> Option<Time> {
         let Profile { link, head, .. } = self.inbound.as_deref()?;
         // one that is sent again on the link may begin at any time before `until`
@@ -1037,10 +1088,9 @@ impl<G: Copy> Port<G> {
         let bytes = packet.bytes();
         // checked while the port is idle too: a class it lacks is a mistake in the set-up,
         // and would otherwise show as drops under load
-        assert!(
-            usize::from(class) < self.tx.profile.classes.len(),
-            "a packet of a class the port has no queue for"
-        );
+        if usize::from(class) >= self.tx.profile.classes.len() {
+            self.lacks_queue(class);
+        }
         if self.may_transmit(now, class, bytes) {
             (self.tx).transmit(now, class, (packet, headers), self.queued, out);
             return Admission::Accepted;
@@ -1183,7 +1233,7 @@ impl<G: Copy> Port<G> {
         };
         let packet = &mut arrival.fields;
         let lost = Loss::of(packet, LossReason::Trimmed, Some(self.tx.number.into()));
-        packet.cut(trimming.bytes, trimming.class, trim);
+        packet.cut(trimming.size, trimming.class, trim);
         let bytes = packet.bytes();
         *of = trimming.class;
         if !self.fits(now, (trimming.class, bytes), limit) {
@@ -1512,7 +1562,7 @@ impl<G: Copy> Port<G> {
         }
     }
 
-    /// the packet on the wire goes on, but for a cable that is cut (`Cuts`). true if the port
+    /// the packet on the wire goes on, but for a link that is cut (`Cuts`). true if the port
     /// sends from now, as in `tx_done`
     pub(super) fn link_down(
         &mut self,
@@ -1532,7 +1582,7 @@ impl<G: Copy> Port<G> {
             down.wire = wire;
         }
         match outage {
-            Outage::CableCut { until } => down.cut = down.cut.max(until),
+            Outage::LinkCut { until } => down.cut = down.cut.max(until),
             Outage::Disabled { until, packets } => down.disabled = (until, packets),
         }
         let until = down.wire.max(down.until());
@@ -1578,7 +1628,7 @@ impl<G: Copy> Port<G> {
         });
     }
 
-    /// until `until` the cable is cut: what is on it is lost at the far end (`Cuts`), and what
+    /// until `until` the link is cut: what is on it is lost at the far end (`Cuts`), and what
     /// goes on it at this one
     pub(super) fn begin_cut(&mut self, now: Time, until: Time) {
         let last = self.tx.until;
@@ -1644,19 +1694,18 @@ impl<G: Copy> Port<G> {
         self.queues.len()
     }
 
-    /// a packet of these classes, one bit each, leaves its queue at the head alone and enters
-    /// as it came
-    pub fn is_fifo(&self, classes: u32) -> bool {
-        let among = |class: u8| classes >> class & 1 != 0;
-        (0..).zip(&self.tx.profile.classes).all(|(class, limits)| {
-            let Queue {
-                trimming,
-                discipline,
-                ..
-            } = limits.config;
-            let trims = trimming.is_some_and(|to| among(class) || among(to.class));
-            !trims && (!among(class) || discipline == QueueDiscipline::Fifo)
-        })
+    /// a packet of these classes leaves its queue at the head alone and enters as it came
+    pub fn is_fifo(&self, classes: Classes) -> bool {
+        are_fifo(
+            self.tx.profile.classes.iter().map(|class| &class.config),
+            classes,
+        )
+    }
+
+    #[cold]
+    fn lacks_queue(&self, class: u8) -> ! {
+        let (port, queues) = (self.tx.number, self.classes());
+        panic!("a packet of class {class} at port {port}, which has {queues} queues");
     }
 
     /// class of the packet sent last

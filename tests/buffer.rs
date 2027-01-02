@@ -9,9 +9,9 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap, OpenLoop,
-    Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed,
-    Trimming, WhileDown, Xoff, open_loop,
+    Alpha, Buffer, Classes, CreditLimit, Device, Flow, HostId, Link, Managed, Network,
+    NetworkError, NodeMap, OpenLoop, Pfc, PortCounters, Program, Queue, QueueDiscipline, Random,
+    Record, RoundRobin, Speed, Trimming, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -25,7 +25,7 @@ const PACKET: u64 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -111,7 +111,11 @@ impl Ran {
 #[test]
 fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
     let size = 1_000_000;
-    for (alpha, share) in [(Alpha(1, 1), 1.0), (Alpha(1, 4), 0.25), (Alpha(8, 1), 8.0)] {
+    for (alpha, share) in [
+        (Alpha::new(1, 1), 1.0),
+        (Alpha::new(1, 4), 0.25),
+        (Alpha::new(8, 1), 8.0),
+    ] {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
                 alpha: Some(alpha),
@@ -144,9 +148,9 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let (size, alpha) = (1_000_000, 0.5);
     let abm = |congested: fn(u64, u64) -> u64| {
         let abm = Abm::new(abm::Config {
-            alphas: Arc::new([Alpha(1, 2); 2]),
+            alphas: Arc::new([Alpha::new(1, 2); 2]),
             is_unscheduled: |_: &Header| false,
-            unscheduled_alpha: Alpha(0, 1),
+            unscheduled_alpha: Alpha::new(0, 1),
             interval: Duration::from_us(2),
             congested,
         });
@@ -199,7 +203,7 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     let (xoff, each) = (100 * PACKET, 2_000);
     let buffer = Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Bytes(xoff),
             xon_offset: 10 * PACKET,
         }),
@@ -222,26 +226,24 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
 }
 
 /// a switch whose class `data` is lossless, with these queues
-fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
-    let cbfc = ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000));
+fn lossless(queues: &[Queue], credits: bool) -> Result<(), NetworkError> {
+    let cbfc = ue_1_1::cbfc(Classes::of(&[1]), 64, CreditLimit::PerClass(1_000));
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(0),
         xon_offset: 0,
     };
-    std::panic::catch_unwind(|| {
-        let mut network: Network<OpenLoop> = Network::new(1);
-        network.buffer(Buffer {
-            cbfc: credits.then_some(cbfc),
-            pfc: (!credits).then_some(pfc),
-            watermark: true,
-            ..Buffer::new(1 << 20)
-        });
-        let switch = network.switch(LATENCY);
-        let transport = OpenLoop::new(OPEN_LOOP);
-        (network.host(switch, LINK, (queues, queues), transport, ())).unwrap();
-        network.build().unwrap();
-    })
+    let mut network: Network<OpenLoop> = Network::new(1);
+    network.buffer(Buffer {
+        cbfc: credits.then_some(cbfc),
+        pfc: (!credits).then_some(pfc),
+        watermark: true,
+        ..Buffer::new(1 << 20)
+    });
+    let switch = network.switch(LATENCY);
+    let transport = OpenLoop::new(OPEN_LOOP);
+    network.host(switch, LINK, (queues, queues), transport, ())?;
+    network.build().map(|_| ())
 }
 
 /// a packet that leaves from the middle of a queue, or that goes from one class to another,
@@ -251,7 +253,7 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
     let queue = Queue::new(1 << 20);
     let trims = |class| Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class,
             newest: false,
             last_hop: false,
@@ -269,7 +271,7 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
             [ranked, queue, ranked],
         ];
         for queues in good {
-            assert!(lossless(&queues, credits).is_ok(), "{queues:?}");
+            lossless(&queues, credits).unwrap();
         }
         let bad = [
             [queue, ranked, queue],
@@ -277,9 +279,11 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
             [queue, queue, trims(1)],
         ];
         for queues in bad {
-            let refused = lossless(&queues, credits).unwrap_err();
-            let why = refused.downcast_ref::<&str>().unwrap();
-            assert!(why.starts_with("a lossless class is first in"), "{why}");
+            let refused = lossless(&queues, credits).unwrap_err().to_string();
+            assert!(
+                refused.contains("a lossless class is first in"),
+                "{refused}"
+            );
         }
     }
 }
@@ -294,8 +298,8 @@ fn a_pause_stops_flows_that_meet_no_congestion() {
         ..Buffer::new(200 * PACKET)
     };
     let pfc = Pfc {
-        classes: 1 << 1,
-        xoff: Xoff::Free(Alpha(1, 8)),
+        classes: Classes::of(&[1]),
+        xoff: Xoff::Free(Alpha::new(1, 8)),
         xon_offset: 2 * PACKET,
     };
     // host 1 and 2 send to 0. host 1 sends to 3 after that
@@ -318,8 +322,8 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
     for senders in [2u32, 4, 8] {
         let buffer = Buffer {
             pfc: Some(Pfc {
-                classes: 1 << 1,
-                xoff: Xoff::Free(Alpha(1, 8)),
+                classes: Classes::of(&[1]),
+                xoff: Xoff::Free(Alpha::new(1, 8)),
                 xon_offset: 0,
             }),
             watermark: true,
@@ -352,10 +356,10 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
 fn a_buffer_fares_the_same_in_both_orders() {
     const HOSTS: u32 = 24;
     let buffer = Buffer {
-        alpha: Some(Alpha(1, 2)),
+        alpha: Some(Alpha::new(1, 2)),
         pfc: Some(Pfc {
-            classes: 1 << 1,
-            xoff: Xoff::Free(Alpha(1, 4)),
+            classes: Classes::of(&[1]),
+            xoff: Xoff::Free(Alpha::new(1, 4)),
             xon_offset: 20_000,
         }),
         watermark: true,

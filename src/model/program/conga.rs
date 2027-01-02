@@ -6,6 +6,7 @@
 use super::flowlet::FlowletTable;
 use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_range, check_wait};
 use crate::model::dre::{self, Decay};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
@@ -19,10 +20,10 @@ pub struct Config {
     pub period: Duration,
     /// alpha: that share, in parts per million
     pub share: u32,
-    /// Q: bits of a load on the wire
+    /// Q: bits of a load on the wire, 1 to 8
     pub bits: u32,
     /// a load of which nothing was heard for this long counts as 0
-    pub age: Duration,
+    pub aging_time: Duration,
 }
 
 impl Config {
@@ -115,7 +116,11 @@ pub struct Conga {
 }
 
 impl Conga {
+    #[track_caller]
     pub fn new(config: Config, flowlets: FlowletTable) -> Conga {
+        check_wait("period", config.period);
+        check_range("share", config.share, 1..=1_000_000);
+        check_range("bits", config.bits, 1..=8);
         Conga {
             config,
             flowlets,
@@ -126,7 +131,7 @@ impl Conga {
 
     /// the next load to tell `leaf`: in turns, news first
     fn feedback(&mut self, leaf: SwitchId, now: Time) -> Option<(u16, u8)> {
-        let age = self.config.age;
+        let age = self.config.aging_time;
         let (loads, turn) = self.from.get_mut(&leaf)?;
         let order = (*turn..loads.len()).chain(0..*turn);
         let mut known =
@@ -151,7 +156,7 @@ impl Conga {
     ) {
         let (now, dst) = (asic.now(), packet.dst());
         let feedback = self.feedback(dst.switch(), now);
-        let (age, to) = (self.config.age, self.to.get(&dst.switch()));
+        let (age, to) = (self.config.aging_time, self.to.get(&dst.switch()));
         let port = self.flowlets.port(&packet, asic, |asic, before| {
             let hops = asic.next_hops(dst).to_vec();
             let mut load = |port: u32| {
@@ -192,6 +197,7 @@ impl<H> Program<H> for Conga {
     type Registers = Dre;
 
     const EVENTS: Events = Events::NONE.ingress().egress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn registers(&self, _: SwitchId, _: u32) -> Dre {
         Dre::new(self.config)
@@ -236,7 +242,7 @@ mod tests {
         period: Duration::from_us(20),
         share: 200_000,
         bits: 3,
-        age: Duration::from_ms(10),
+        aging_time: Duration::from_ms(10),
     };
 
     /// 10 Gb/s carry 25,000 bytes in 20 us, and 125,000 is a load of 1

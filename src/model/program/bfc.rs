@@ -8,8 +8,10 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_class, check_range};
+use crate::model::classes::{CLASSES, Classes};
 use crate::model::packet::Address;
-use crate::model::port::{Admission, CLASSES, Port};
+use crate::model::port::{Admission, Port};
 use crate::rapid;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -20,14 +22,14 @@ pub struct Config {
     /// ACKs, are forwarded and no more
     pub first_class: u8,
     /// Th as time: what a queue takes to drain at its share of the link
-    pub threshold: Duration,
+    pub pause_threshold: Duration,
     /// a packet can cause a pause though it is the only one of its flow queued here. without
     /// it short flows do not use up the queues before a port that is congested
     pub pause_single: bool,
     /// a flow with nothing queued here keeps its queue for this long
-    pub sticky: Duration,
-    /// of the flow table, for each port. flows with the same place in it share a queue
-    pub entries: usize,
+    pub sticky_time: Duration,
+    /// of the flow table, for each port, up to 2^20. flows with the same place in it share a queue
+    pub flow_table_entries: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +65,10 @@ fn slot(port: u32, class: u8) -> usize {
 }
 
 impl Bfc {
+    #[track_caller]
     pub fn new(config: Config) -> Bfc {
+        check_class("first_class", config.first_class);
+        check_range("flow_table_entries", config.flow_table_entries, 1..=1 << 20);
         Bfc {
             config,
             table: Vec::new(),
@@ -77,7 +82,7 @@ impl Bfc {
         let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
         let (src, dst) = (address(packet.src()), address(packet.dst()));
         let hash = rapid::hash(&[src, dst, packet.entropy().into()], 0);
-        let entries = self.config.entries;
+        let entries = self.config.flow_table_entries;
         port as usize * entries + ((u128::from(hash) * entries as u128) >> 64) as usize
     }
 
@@ -101,7 +106,7 @@ impl Bfc {
     /// queues that have packets and are not paused share the link
     fn is_long(&self, port: &Port, class: u8) -> bool {
         let queued = port.class_queue_length(class);
-        let drains = |queues| port.speed().time(queued * queues) <= self.config.threshold;
+        let drains = |queues| port.speed().time(queued * queues) <= self.config.pause_threshold;
         let classes = self.config.first_class..port.classes() as u8;
         if drains(classes.len() as u64) {
             return false;
@@ -120,7 +125,8 @@ impl<H> Program<H> for Bfc {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress().dequeued();
-    const PICKS_NEXT_HOPS: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
@@ -130,13 +136,22 @@ impl<H> Program<H> for Bfc {
             return asic.send(port, packet);
         }
         if self.table.is_empty() {
-            let flows = u32::MAX << self.config.first_class;
-            assert!(
-                (0..asic.ports()).all(|port| asic.port(port).is_fifo(flows)),
-                "a queue of a flow is first in, first out, and does not trim"
-            );
+            let first = self.config.first_class;
+            let flows = Classes::range(first..=31);
+            for number in 0..asic.ports() {
+                let port = asic.port(number);
+                assert!(
+                    usize::from(first) < port.classes(),
+                    "first_class is {first}, and port {number} has {} queues",
+                    port.classes()
+                );
+                assert!(
+                    port.is_fifo(flows),
+                    "a queue of a flow is first in, first out, and does not trim"
+                );
+            }
             let ports = asic.ports() as usize;
-            self.table = vec![Entry::default(); ports * self.config.entries];
+            self.table = vec![Entry::default(); ports * self.config.flow_table_entries];
             let slots = ports * CLASSES;
             self.queued = vec![VecDeque::new(); slots];
             self.pauses = vec![0; slots];
@@ -147,7 +162,7 @@ impl<H> Program<H> for Bfc {
             packets,
             left,
         } = self.table[entry];
-        let keeps = packets > 0 || asic.now() - left < self.config.sticky;
+        let keeps = packets > 0 || asic.now() - left < self.config.sticky_time;
         let class = class.filter(|_| keeps);
         let class = class.unwrap_or_else(|| self.assign(port, asic));
         let before = packet.class();

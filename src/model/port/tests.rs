@@ -143,7 +143,6 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     assert_eq!(port.counters().pauses, 1);
 }
 
-/// the queue of a paused class has room for one packet, and what is cut goes to another class
 /// a class that several hold goes on once the last lets it go
 #[test]
 fn a_class_goes_on_once_nobody_holds_it() {
@@ -164,10 +163,11 @@ fn a_class_goes_on_once_nobody_holds_it() {
     assert_eq!(port.counters().pauses, 1);
 }
 
+/// the queue of a paused class has room for one packet, and what is cut goes to another class
 #[test]
 fn a_trimmed_packet_does_not_wait_for_the_class_it_came_in() {
     let trimming = Some(Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: false,
         last_hop: false,
@@ -343,7 +343,7 @@ impl Wire for Far {
         let Loss { reason, src, .. } = loss();
         let lost = match reason {
             LossReason::QueueFull | LossReason::LinkDown => 0,
-            LossReason::CableCut | LossReason::Silent => LOST,
+            LossReason::LinkCut | LossReason::Silent => LOST,
             _ => return,
         };
         self.dropped.push((now.as_ps(), src.port() + lost));
@@ -473,7 +473,7 @@ impl Word {
         let until = Time::from_ps(self.until);
         match self.packets {
             Some(packets) => Outage::Disabled { until, packets },
-            None => Outage::CableCut { until },
+            None => Outage::LinkCut { until },
         }
     }
 }
@@ -636,7 +636,7 @@ fn a_trim_at_the_last_hop_is_told_apart() {
     // room for one: the second is cut to 64 bytes and follows in class 0
     let trimming = |last_hop| Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: false,
             last_hop,

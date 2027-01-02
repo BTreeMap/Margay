@@ -10,7 +10,9 @@
 //! nothing does
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    check_control, check_less, check_range, check_sizes, check_span, check_thresholds, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -25,31 +27,31 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of any other packet
     pub control_size: u32,
     /// the time a full packet takes on the link of a host
-    pub slot: Duration,
+    pub packet_time: Duration,
     /// channels of a host, each way
     pub channels: u32,
     /// rounds of a matching
     pub rounds: u32,
     /// of a request, its grant and their way: more than an RTT of control packets
-    pub round: Duration,
+    pub round_time: Duration,
     /// a flow of up to as many packets is short, and needs no tokens: a BDP
-    pub short: u32,
+    pub short_flow_packets: u32,
     /// tokens that the flow of a receiver's only sender may have without a packet for the
     /// first of them, or else ...
-    pub window: u32,
-    /// ... one each `pause`
-    pub pause: Duration,
+    pub token_window: u32,
+    /// ... one each `window_timeout`
+    pub window_timeout: Duration,
     /// from the token for the last packet of a flow to the first for what is still missing
-    pub resend: Duration,
-    /// a token is void this long after the end of the time it was sent in
-    pub grace: Duration,
+    pub resend_timeout: Duration,
+    /// a token expires this long after the end of the time it was sent in
+    pub token_expiry: Duration,
     /// the largest flow of each traffic class but the last, in packets, from class 1 on.
     /// class 0 is for control packets
-    pub classes: &'static [u32],
+    pub cutoffs: &'static [u32],
 }
 
 /// header of a dcPIM packet
@@ -64,7 +66,7 @@ pub enum Header {
     Grant(Offer),
     /// a receiver takes that many of them
     Accept { matching: u32, channels: u32 },
-    /// the sender may send `packet` of `flow` until `void`
+    /// the sender may send `packet` of `flow` until `expiry`
     Token {
         flow: u32,
         /// counts those of the flow
@@ -72,7 +74,7 @@ pub enum Header {
         packet: u32,
         /// a sender uses the token of the least order first
         order: u32,
-        void: Time,
+        expiry: Time,
     },
     /// a packet for token `number`
     Data { flow: Rts, number: u32, packet: u32 },
@@ -89,7 +91,7 @@ pub struct Rts {
     pub size: u64,
     pub tag: u64,
     /// when it was started
-    pub began: Time,
+    pub start: Time,
 }
 
 /// of channels, in a round of a matching
@@ -123,7 +125,7 @@ pub struct Dcpim {
     random: Random,
     /// flows without an ACK, by `Flow::id`
     sending: BTreeMap<u32, Sending>,
-    /// order, packets of the flow, `Flow::id`, number, packet, and when it is void
+    /// order, packets of the flow, `Flow::id`, number, packet, and when it expires
     tokens: BTreeSet<(u32, u32, u32, u32, u32, Time)>,
     /// flows that have not arrived in full, by sender and `Flow::id`
     receiving: BTreeMap<(HostId, u32), Receiving>,
@@ -142,7 +144,7 @@ pub struct Dcpim {
     accepted: u32,
     /// in this round
     requests: Vec<(Address, Offer)>,
-    /// slots left to the packets of a short flow, which need no token
+    /// packet times left to the packets of a short flow, which need no token
     hold: u32,
     /// `Timer::Round` and `Timer::Grant` are to come
     in_rounds: bool,
@@ -158,7 +160,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -211,17 +213,20 @@ pub enum Timer {
 
 impl Dcpim {
     /// `random` is this host's own
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> Dcpim {
-        check_sizes(config.mss, config.header);
-        check_control(config.control_size);
-        assert!(
-            config.channels > 0 && config.rounds > 0,
-            "nothing would match"
-        );
-        assert!(
-            config.slot > Duration::ZERO && config.round > config.slot,
-            "a round is longer than a packet"
-        );
+        check_sizes(config.mss, config.header_size);
+        check_control("control_size", config.control_size);
+        check_range("channels", config.channels, 1..);
+        check_range("rounds", config.rounds, 1..);
+        check_wait("packet_time", config.packet_time);
+        check_wait("round_time", config.round_time);
+        let (packet, round) = (config.packet_time, config.round_time);
+        check_less(("packet_time", packet), ("round_time", round));
+        check_span("window_timeout", config.window_timeout);
+        check_span("resend_timeout", config.resend_timeout);
+        check_span("token_expiry", config.token_expiry);
+        check_thresholds("cutoffs", config.cutoffs, 1);
         Dcpim {
             config,
             random,
@@ -246,11 +251,12 @@ impl Dcpim {
 
     /// that has begun at `now`, from 0 on
     fn round_at(&self, now: Time) -> u32 {
-        ((now - Time::ZERO).as_ps() / self.config.round.as_ps()) as u32
+        let round = (now - Time::ZERO).as_ps() / self.config.round_time.as_ps();
+        u32::try_from(round).expect("a run has 2^32 rounds at most")
     }
 
     fn begins(&self, round: u32) -> Time {
-        Time::ZERO + self.config.round * u64::from(round)
+        Time::ZERO + self.config.round_time * u64::from(round)
     }
 
     /// each packet takes a path of its own
@@ -277,16 +283,16 @@ impl Dcpim {
     /// while the port is free: a packet for the first token
     fn send<N: Nic<Dcpim>>(&mut self, nic: &mut N) {
         while !self.busy
-            && let Some((_, _, id, number, packet, void)) = self.tokens.pop_first()
+            && let Some((_, _, id, number, packet, expiry)) = self.tokens.pop_first()
         {
-            let Some(sending) = self.sending.get(&id).filter(|_| void >= nic.now()) else {
+            let Some(sending) = self.sending.get(&id).filter(|_| expiry >= nic.now()) else {
                 continue;
             };
             let Sending {
                 flow,
                 dst,
                 packets,
-                began,
+                start,
             } = *sending;
             let mss = u64::from(self.config.mss);
             let payload = (flow.size - u64::from(packet) * mss).min(mss) as u32;
@@ -295,7 +301,7 @@ impl Dcpim {
                 id,
                 size: flow.size,
                 tag: flow.tag,
-                began,
+                start,
             };
             let data = Header::Data {
                 flow,
@@ -303,8 +309,8 @@ impl Dcpim {
                 packet,
             };
             let smaller = |most: &u32| *most < packets;
-            let class = 1 + self.config.classes.partition_point(smaller) as u8;
-            self.packet(dst, (payload + self.config.header, class), data, nic);
+            let class = 1 + self.config.cutoffs.partition_point(smaller) as u8;
+            self.packet(dst, (payload + self.config.header_size, class), data, nic);
             self.busy = true;
             nic.notify_idle(0);
         }
@@ -313,9 +319,9 @@ impl Dcpim {
     /// the receiver of a flow hears of it
     fn announce<N: Nic<Dcpim>>(&mut self, from: Address, flow: Rts, nic: &mut N) {
         let Config {
-            short,
-            slot,
-            resend,
+            short_flow_packets,
+            packet_time,
+            resend_timeout,
             ..
         } = self.config;
         let packets = Flow::new(nic.host(), flow.id, flow.size).packets(self.config.mss);
@@ -333,14 +339,14 @@ impl Dcpim {
             announced: false,
             again: false,
         };
-        let short = packets <= short;
+        let short = packets <= short_flow_packets;
         if short {
             (receiving.tokens, receiving.next) = (packets, packets);
-            receiving.resume = now + slot * u64::from(packets) + resend;
+            receiving.resume = now + packet_time * u64::from(packets) + resend_timeout;
             self.hold = packets;
         }
         self.receiving.insert((flow.src, flow.id), receiving);
-        (self.waiting).insert((flow.src, packets, flow.began, flow.id));
+        (self.waiting).insert((flow.src, packets, flow.start, flow.id));
         if !short {
             self.wake((flow.src, flow.id), nic);
         }
@@ -363,7 +369,8 @@ impl Dcpim {
     /// a round of a matching ends with what was granted in it, and the next one begins with
     /// requests
     fn round<N: Nic<Dcpim>>(&mut self, nic: &mut N) {
-        let round = self.round_at(nic.now());
+        let now = nic.now();
+        let round = self.round_at(now);
         self.accept(round - 1, nic);
         if round.is_multiple_of(self.config.rounds) {
             self.begin_matched(nic);
@@ -373,7 +380,7 @@ impl Dcpim {
             return;
         }
         self.request(round, nic);
-        nic.timer(self.config.round, Timer::Round);
+        nic.timer(self.begins(round + 1) - now, Timer::Round);
     }
 
     /// takes offers one by one, in the first round of a matching that for the flow with the
@@ -446,8 +453,8 @@ impl Dcpim {
         let Config {
             channels,
             rounds,
-            round: long,
-            slot,
+            round_time: long,
+            packet_time,
             ..
         } = self.config;
         let taken: u32 = self.next_matched.iter().map(|sender| sender.channels).sum();
@@ -455,7 +462,7 @@ impl Dcpim {
             return;
         }
         // packets of a channel in the time that a matching holds
-        let each = (long * u64::from(rounds)).as_ps() / slot.as_ps() / u64::from(channels);
+        let each = (long * u64::from(rounds)).as_ps() / packet_time.as_ps() / u64::from(channels);
         let mut next = self.waiting.first().map(|flow| flow.0);
         while let Some(src) = next {
             let after = self.waiting.range((HostId(src.0 + 1), 0, Time::ZERO, 0)..);
@@ -499,7 +506,7 @@ impl Dcpim {
         let now = nic.now();
         let sender = self.matched[at];
         let (channels, all) = (u64::from(sender.channels), u64::from(config.channels));
-        let next = now + Duration::from_ps(config.slot.as_ps() * all / channels);
+        let next = now + Duration::from_ps((config.packet_time * all).as_ps() / channels);
         if self.hold > 0 {
             self.hold -= 1;
             return self.due(at, next, false, nic);
@@ -511,10 +518,10 @@ impl Dcpim {
         let round = self.round_at(now);
         let end = self.begins((round / config.rounds + 1) * config.rounds);
         let flow = (self.receiving.get_mut(&(sender.src, id))).expect("it waits");
-        let window = config.window * sender.channels / config.channels;
+        let window = (u64::from(config.token_window) * channels / all) as u32;
         if flow.tokens - flow.used > window {
-            if now < flow.asked + config.pause {
-                let until = flow.asked + config.pause;
+            if now < flow.asked + config.window_timeout {
+                let until = flow.asked + config.window_timeout;
                 return self.due(at, until, true, nic);
             }
             flow.used = flow.tokens + 1 - window;
@@ -525,13 +532,13 @@ impl Dcpim {
             number: flow.tokens,
             packet,
             order: sender.order,
-            void: end + config.grace,
+            expiry: end + config.token_expiry,
         };
         flow.again |= flow.tokens >= flow.packets;
         flow.tokens += 1;
         (flow.next, flow.asked) = (packet + 1, now);
         if flow.arrived.missing(flow.next, flow.packets) <= packet {
-            flow.resume = now + config.resend;
+            flow.resume = now + config.resend_timeout;
         }
         let to = flow.from;
         self.control(to, token, nic);
@@ -574,10 +581,10 @@ impl Dcpim {
         let left = receiving.left;
         if receiving.arrived.insert(packet) {
             receiving.left -= 1;
-            let order = |left| (flow.src, left, flow.began, flow.id);
+            let order = |left| (flow.src, left, flow.start, flow.id);
             self.waiting.remove(&order(left));
             if left == 1 {
-                if receiving.again || !receiving.announced {
+                if N::HAS_DUPLICATES || receiving.again || !receiving.announced {
                     self.complete.insert(key);
                 }
                 self.receiving.remove(&key);
@@ -586,7 +593,7 @@ impl Dcpim {
             }
             self.waiting.insert(order(left - 1));
         }
-        if receiving.tokens - receiving.used <= self.config.window {
+        if receiving.tokens - receiving.used <= self.config.token_window {
             self.wake(key, nic);
         }
     }
@@ -597,19 +604,19 @@ impl Transport for Dcpim {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Dcpim>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
-        let (began, packets) = (nic.now(), flow.packets(self.config.mss));
+        let (start, packets) = (nic.now(), flow.packets(self.config.mss));
         let sending = Sending {
             flow,
             dst,
             packets,
-            began,
+            start,
         };
         self.sending.insert(flow.id, sending);
-        if packets <= self.config.short {
+        if packets <= self.config.short_flow_packets {
             let token = |packet| (1, packets, flow.id, packet, packet, Time::MAX);
             self.tokens.extend((0..packets).map(token));
         }
@@ -618,7 +625,7 @@ impl Transport for Dcpim {
             id: flow.id,
             size: flow.size,
             tag: flow.tag,
-            began,
+            start,
         });
         self.control(dst, rts, nic);
         self.send(nic);
@@ -642,9 +649,9 @@ impl Transport for Dcpim {
                 if matching > self.matching {
                     (self.matching, self.accepted) = (matching, 0);
                 }
-                let half = Duration::from_ps(self.config.round.as_ps() / 2);
+                let half = Duration::from_ps(self.config.round_time.as_ps() / 2);
                 let grant = self.begins(offer.round) + half;
-                // one that comes later than that is void
+                // one that comes later than that has expired
                 if now < grant {
                     self.requests.push((from, offer));
                     if !self.to_grant {
@@ -668,10 +675,10 @@ impl Transport for Dcpim {
                 number,
                 packet,
                 order,
-                void,
+                expiry,
             } => {
                 if let Some(Sending { packets, .. }) = self.sending.get(&flow) {
-                    (self.tokens).insert((order, *packets, flow, number, packet, void));
+                    (self.tokens).insert((order, *packets, flow, number, packet, expiry));
                     self.send(nic);
                 }
             }
@@ -681,12 +688,12 @@ impl Transport for Dcpim {
                 packet,
             } => self.arrive(from, flow, (number, packet), nic),
             Header::Ack { flow } => {
-                if let Some(Sending { flow, began, .. }) = self.sending.remove(&flow) {
+                if let Some(Sending { flow, start, .. }) = self.sending.remove(&flow) {
                     let done = Completion {
                         flow: flow.id,
                         dst: flow.dst,
                         size: flow.size,
-                        fct: now - began,
+                        fct: now - start,
                     };
                     nic.record(|| done);
                     nic.sent(flow);
@@ -705,7 +712,10 @@ impl Transport for Dcpim {
             Timer::Round => self.round(nic),
             Timer::Grant => self.grant(nic),
             Timer::Token(src) => {
-                let due = |sender: &Matched| sender.src == src && sender.due == Some(nic.now());
+                let now = nic.now();
+                let due = |sender: &Matched| {
+                    sender.src == src && sender.due.is_some_and(|due| due <= now)
+                };
                 if let Some(at) = self.matched.iter().position(due) {
                     self.token(at, nic);
                 }

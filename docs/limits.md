@@ -5,12 +5,13 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Hosts
 
 - Host latency is constant and part of the delay of the link to the host. CPU, PCIe and NIC queues that grow with load are not modeled.
+- Hosts have no jitter. So senders that hardly change their rate can stay in step at a full queue, which then drops what each of them needs every time, and with go-back-N their flows never end. Floyd and Jacobson (1992) call this a phase effect. In all cases that we found, clocks that drift apart by 1 ppm (`Clocked`) and a random loss of 1 packet in 10,000 together end it, and neither alone ends every one.
 - No real application, operating system or driver runs in a simulation.
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
 - Homa, SIRD, Shoal and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
-- RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
+- RotorLB, NegotiaToR and Shoal count what arrives of a flow. So if a program copies packets on the way, copies count as other packets.
 
 ## Switches
 
@@ -30,14 +31,14 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Links
 
-- A cable can go on at a lower speed during a run, and at its first speed again, but not at a higher one. A fiber to a circuit switch keeps its speed. Transports are not told of it and keep the rates that they are configured with, and so does what a link takes to return credits.
-- A switch that cuts through waits for the whole packet from a cable that has become slower, even where the packet leaves on a cable that is slower still.
-- A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the cable is cut.
-- With cut-through, a packet is out of danger once its head has reached the next switch. If the cable is cut after that, a real switch passes on a truncated packet, which the receiver discards.
+- A link can go on at a lower speed during a run, and at its first speed again, but not at a higher one. A fiber to a circuit switch keeps its speed. Transports are not told of it and keep the rates that they are configured with, and so does what a link takes to return credits.
+- A switch that cuts through waits for the whole packet from a link that has become slower, even where the packet leaves on a link that is slower still.
+- A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the link is cut.
+- With cut-through, a packet is out of danger once its head has reached the next switch. If the link is cut after that, a real switch passes on a truncated packet, which the receiver discards.
 - Random loss hits packets with equal probability, whatever their length. Bit errors hit long packets more often.
-- A failure loses whole packets, or makes a cable slower. Faults that delay packets, change them or send them to the wrong port are not modeled.
+- A failure loses whole packets, or makes a link slower. Faults that delay packets, change them or send them to the wrong port are not modeled.
 - A switch that fails keeps what its program remembers, such as flowlets, and its routes. A real one starts without them.
-- A cable works in both directions from the moment of its repair. What links take to train is part of the time that it is given to be down.
+- A link works in both directions from the moment of its repair. What it takes to train is part of the time that it is given to be down.
 - A packet costs its bytes plus 8 of preamble and 12 of inter-frame gap. Forward error correction and the alignment of packets to 8 bytes are not modeled.
 
 ## Optical circuits
@@ -51,7 +52,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Clocks
 
 - A clock in `Clocked` has an offset and a drift that stay as they are, and nothing synchronizes it. Optical circuit switches always have the time of the run.
-- dcPIM needs clocks that agree to within the slack of a round. Hosts whose rounds are further apart may find no match, and a flow may never end.
+- dcPIM needs clocks that agree. A request and a grant have half a round each to arrive, so the clocks of 2 hosts can differ by half a round less what a control packet takes between them. If they differ by more, the 2 may find no match, and a flow may never end.
 
 ## Transports
 
@@ -73,7 +74,7 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Scale
 
-- A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
+- A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes. A host has at most 16 ports with Ultra Ethernet and 64 with the open-loop transport.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
-- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, and the others nothing.
+- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each. The others do so only if something of the flow was sent again, or if a program copies packets.
 - If switches share a buffer, use PFC, get new routes or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

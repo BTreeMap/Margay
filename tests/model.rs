@@ -28,7 +28,7 @@ const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -318,7 +318,7 @@ fn a_full_queue_drops_and_neither_sender_wins_the_room() {
 fn a_full_queue_trims_what_may_be_trimmed() {
     let class = Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: false,
             last_hop: false,
@@ -769,7 +769,7 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "a packet of a class the port has no queue for")]
+#[should_panic(expected = "a packet of class 1 at port 1, which has 1 queues")]
 fn a_class_needs_a_queue() {
     // the open-loop sender of these tests sends in class 1
     let (mut network, hosts) = star(2, &[CONTROL]);
@@ -800,7 +800,7 @@ fn queues_that_cannot_be_are_refused() {
     };
     let trimming = |bytes, class| Queue {
         trimming: Some(Trimming {
-            bytes,
+            size: bytes,
             class,
             newest: false,
             last_hop: false,
@@ -820,27 +820,29 @@ fn queues_that_cannot_be_are_refused() {
     ] {
         assert_eq!(refused(&right), None, "{right:?}");
     }
-    let in_order = "marking begins no later than it is certain, with a probability of 1 at most";
     for (wrong, why) in [
         (vec![], "a port has a queue at least"),
         (vec![plain; 33], "a port has 32 classes at most"),
         (
             vec![plain, trimming(64, 2)],
-            "trimmed packets need a queue of their class",
+            "trimming.class is that of a queue",
+        ),
+        (vec![plain, trimming(0, 0)], "trimming.size is 1 at least"),
+        (
+            vec![marking(2, 1, always)],
+            "marking.kmin is marking.kmax at most",
         ),
         (
-            vec![plain, trimming(0, 0)],
-            "a trimmed packet has a byte at least",
+            vec![marking(1, 2, always + 1)],
+            "marking.pmax is Marking::ALWAYS at most",
         ),
-        (vec![marking(2, 1, always)], in_order),
-        (vec![marking(1, 2, always + 1)], in_order),
         (
             vec![takes_turns(0)],
-            "a class with a quantum of 0 never sends",
+            "round_robin has a quantum of 1 at least",
         ),
         (
             vec![takes_turns(9), plain, takes_turns(9)],
-            "classes that take turns are next to each other",
+            "classes with round_robin are next to each other",
         ),
     ] {
         assert_eq!(refused(&wrong), Some(why));
@@ -859,14 +861,10 @@ fn a_byte_takes_no_whole_picoseconds_at_3200_gbps() {
 /// in a release build too: a time past 2^64 ps does not start again at zero
 #[test]
 fn times_that_do_not_fit_are_refused() {
+    const SLOWEST: Speed = Speed::per_8_bytes(Duration::from_ms(1));
     let panics = |compute: fn() -> Duration| std::panic::catch_unwind(compute).is_err();
-    assert!(panics(
-        || Speed::per_byte(Duration::from_ps(1 << 60)).time(16)
-    ));
+    assert!(panics(|| SLOWEST.time(1 << 38)));
     assert!(panics(|| Speed::gbps((1 << 61) + 1).time(1)));
     assert!(panics(|| cable(u64::MAX)));
-    assert_eq!(
-        Speed::per_byte(Duration::from_ps(1 << 60)).time(15),
-        Duration::from_ps(15 << 60)
-    );
+    assert_eq!(SLOWEST.time(1 << 37), Duration::from_ms(1 << 34));
 }

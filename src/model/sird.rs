@@ -8,7 +8,9 @@
 //! messages to that receiver
 
 use super::app::ReceivedFlow;
-use super::checks::{SHARE, check_control, check_range, check_sizes};
+use super::checks::{
+    SHARE, check_class, check_control, check_order, check_range, check_sizes, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
@@ -24,39 +26,43 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of a CREDIT, a REQUEST and a RESEND, and of the shortest data packet
     pub control_size: u32,
     /// preamble and inter-frame gap, which credit counts too
-    pub gap: u32,
+    pub wire_overhead: u32,
     /// a receiver gives no credit faster
-    pub speed: Speed,
+    pub line_rate: Speed,
     /// most credit that one sender may have
     pub bdp: u64,
     /// B: most credit that a receiver has out, which every sender of its shares
-    pub credit: u64,
+    pub max_credit: u64,
     /// `UnschT`: a message that takes no more goes without credit
-    pub unscheduled: u64,
+    pub unscheduled_threshold: u64,
     /// `SThr`: a sender with more credit, and more than one message, sets the bit
     pub sender_threshold: u64,
     /// DCTCP's g
     pub gain: f64,
-    /// the limit of a sender goes no lower than this by its own bit, and by the marks of switches
-    pub min_limits: [u64; 2],
+    /// the limit of a sender goes no lower than this by its own bit
+    pub min_sender_limit: u64,
+    /// and by the marks of switches
+    pub min_network_limit: u64,
     /// the limits change with each packet of a sender. the paper has DATA alone
     pub every_packet: bool,
-    /// traffic classes: of control packets and what goes without credit, and of all other data
-    pub classes: [u8; 2],
+    /// traffic class of data without credit, and of control packets
+    pub unscheduled_class: u8,
+    /// of data with credit
+    pub scheduled_class: u8,
     /// a receiver asks again for what it misses of a message after this long without a packet of
     /// it. `None` where nothing is lost
-    pub resend: Option<Duration>,
+    pub resend_timeout: Option<Duration>,
 }
 
 impl Config {
     /// what a packet with so many bytes of payload takes of a link
     fn cost(&self, payload: u64) -> u64 {
-        let bytes = payload + u64::from(self.header);
-        bytes.max(self.control_size.into()) + u64::from(self.gap)
+        let bytes = payload + u64::from(self.header_size);
+        bytes.max(self.control_size.into()) + u64::from(self.wire_overhead)
     }
 
     /// that of a message, or of a part in full packets
@@ -94,21 +100,19 @@ pub struct Message {
     pub size: u64,
     pub tag: u64,
     /// the first bytes, which go without credit
-    pub unscheduled: u64,
+    pub unscheduled_bytes: u64,
     /// when it was started
-    pub began: Time,
+    pub start: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub struct Data {
     pub message: Message,
-    pub at: u64,
+    pub offset: u64,
     pub payload: u32,
     /// `sird.csn`: the sender has more credit than it can use
     pub congested: bool,
-    /// asked for by a RESEND
-    pub again: bool,
 }
 
 /// written by a receiver when every byte of a message has arrived
@@ -153,8 +157,8 @@ pub struct Sird {
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// those that need credit: bytes that have not arrived, sender, `Flow::id`
     waiting: BTreeSet<(u64, HostId, u32)>,
-    /// messages complete after a RESEND: what comes of them later is a copy
-    repeated: BTreeSet<(HostId, u32)>,
+    /// complete messages of which more can come: packets that a RESEND asked for, or copies
+    complete: BTreeSet<(HostId, u32)>,
     /// credit that is out
     out: u64,
     /// the next credit not before
@@ -228,8 +232,8 @@ impl Sender {
         let limit = self.limit();
         self.seen += 1;
         let ends = self.seen >= self.window;
-        for ((limit_of, marked), least) in self.limits.iter_mut().zip(marks).zip(config.min_limits)
-        {
+        let least = [config.min_sender_limit, config.min_network_limit];
+        for ((limit_of, marked), least) in self.limits.iter_mut().zip(marks).zip(least) {
             limit_of.marked += u64::from(marked);
             limit_of.since += 1;
             if ends {
@@ -237,11 +241,11 @@ impl Sender {
                 limit_of.alpha += config.gain * (share - limit_of.alpha);
                 limit_of.marked = 0;
             }
-            let mut bytes = limit_of.bytes + packet * packet / limit;
+            let mut bytes = limit_of.bytes.saturating_add(packet * packet / limit);
             if marked && limit_of.since >= limit_of.pause {
                 bytes -= (limit_of.bytes as f64 * limit_of.alpha / 2.0) as u64;
                 limit_of.since = 0;
-                limit_of.pause = limit * 3 / 2 / packet;
+                limit_of.pause = limit.saturating_mul(3) / 2 / packet;
             }
             limit_of.bytes = bytes.clamp(least, config.bdp);
         }
@@ -275,15 +279,28 @@ struct Receiving {
 }
 
 impl Sird {
+    #[track_caller]
     pub fn new(config: Config) -> Sird {
-        check_sizes(config.mss, config.header);
-        check_control(config.control_size);
-        check_range("gain", config.gain, SHARE);
+        check_sizes(config.mss, config.header_size);
+        check_control("control_size", config.control_size);
+        check_range("wire_overhead", config.wire_overhead, ..=65_535);
         let packet = config.cost(config.mss.into());
-        assert!(
-            packet <= config.bdp.min(config.credit),
-            "credit must be enough for a packet"
+        check_range("bdp", config.bdp, packet..);
+        check_range("max_credit", config.max_credit, packet..);
+        check_range("gain", config.gain, SHARE);
+        check_order(
+            ("min_sender_limit", config.min_sender_limit),
+            ("bdp", config.bdp),
         );
+        check_order(
+            ("min_network_limit", config.min_network_limit),
+            ("bdp", config.bdp),
+        );
+        check_class("unscheduled_class", config.unscheduled_class);
+        check_class("scheduled_class", config.scheduled_class);
+        if let Some(timeout) = config.resend_timeout {
+            check_wait("resend_timeout", timeout);
+        }
         Sird {
             config,
             sending: BTreeMap::new(),
@@ -296,7 +313,7 @@ impl Sird {
             senders: BTreeMap::new(),
             receiving: BTreeMap::new(),
             waiting: BTreeSet::new(),
-            repeated: BTreeSet::new(),
+            complete: BTreeSet::new(),
             out: 0,
             next: Time::ZERO,
             timed: false,
@@ -324,18 +341,16 @@ impl Sird {
     }
 
     fn control<N: Nic<Sird>>(&mut self, dst: Address, header: Header, nic: &mut N) {
-        self.packet(
-            dst,
-            self.config.control_size,
-            self.config.classes[0],
-            header,
-            nic,
-        );
+        let (bytes, class) = (self.config.control_size, self.config.unscheduled_class);
+        self.packet(dst, bytes, class, header, nic);
     }
 
     fn data<N: Nic<Sird>>(&mut self, dst: Address, data: Data, nic: &mut N) {
-        let bytes = (data.payload + self.config.header).max(self.config.control_size);
-        let class = self.config.classes[usize::from(data.at >= data.message.unscheduled)];
+        let bytes = (data.payload + self.config.header_size).max(self.config.control_size);
+        let class = match data.offset < data.message.unscheduled_bytes {
+            true => self.config.unscheduled_class,
+            false => self.config.scheduled_class,
+        };
         self.packet(dst, bytes, class, Header::Data(data), nic);
     }
 
@@ -392,10 +407,9 @@ impl Sird {
         let sending = self.sending.get_mut(&id).expect("listed");
         let data = Data {
             message: sending.message,
-            at: sending.next,
+            offset: sending.next,
             payload: payload as u32,
             congested,
-            again: false,
         };
         sending.next += payload;
         let receiver = self.receivers.get_mut(&host).expect("ready");
@@ -441,14 +455,14 @@ impl Sird {
             let Some((left, key, payload, cost)) = may else {
                 return;
             };
-            if self.out + cost > self.config.credit {
+            if self.out + cost > self.config.max_credit {
                 return;
             }
             if nic.now() < self.next {
                 self.timed = true;
                 return nic.timer(self.next - nic.now(), Timer::Credit);
             }
-            self.next = nic.now() + self.config.speed.time(cost);
+            self.next = nic.now() + self.config.line_rate.time(cost);
             self.out += cost;
             self.senders.get_mut(&key.0).expect("found").credit += cost;
             let message = self.receiving.get_mut(&key).expect("found");
@@ -475,29 +489,29 @@ impl Sird {
             known.heard = nic.now();
             return true;
         }
-        if self.repeated.contains(&key) {
+        if self.complete.contains(&key) {
             return false;
         }
         let config = &self.config;
         let sender = (self.senders.entry(message.src)).or_insert_with(|| Sender::new(config));
-        let unscheduled = config.cost_of_message(message.unscheduled);
+        let unscheduled = config.cost_of_message(message.unscheduled_bytes);
         sender.credit += unscheduled;
         sender.open += 1;
         self.out += unscheduled;
-        if message.unscheduled < message.size {
+        if message.unscheduled_bytes < message.size {
             self.waiting
                 .insert((message.size, message.src, message.flow));
         }
         let receiving = Receiving {
             from,
             message,
-            allowed: message.unscheduled,
+            allowed: message.unscheduled_bytes,
             pieces: Pieces::default(),
             heard: nic.now(),
             asked: false,
         };
         self.receiving.insert(key, receiving);
-        if let Some(resend) = self.config.resend {
+        if let Some(resend) = self.config.resend_timeout {
             nic.timer(resend, Timer::Resend(message.src, message.flow));
         }
         true
@@ -523,13 +537,13 @@ impl Sird {
             src, flow, size, ..
         } = data.message;
         let key = (src, flow);
-        if data.again && !self.receiving.contains_key(&key) || !self.hear(from, data.message, nic) {
+        if !self.hear(from, data.message, nic) {
             return;
         }
         let message = self.receiving.get_mut(&key).expect("heard of");
         let before = size - message.pieces.arrived();
-        let end = data.at + u64::from(data.payload);
-        let new = message.pieces.add(data.at, end);
+        let end = data.offset + u64::from(data.payload);
+        let new = message.pieces.add(data.offset, end);
         let left = before - new;
         let waits = message.allowed < size;
         if waits && self.waiting.remove(&(before, src, flow)) {
@@ -542,10 +556,10 @@ impl Sird {
             self.out -= back;
         }
         if new > 0 && left == 0 {
-            if message.asked {
-                self.repeated.insert(key);
+            if N::HAS_DUPLICATES || message.asked {
+                self.complete.insert(key);
             }
-            let fct = nic.now().since(message.message.began);
+            let fct = nic.now().since(message.message.start);
             // one that got here on the credit of another waits, for the other needs the credit
             if !waits {
                 self.receiving.remove(&key);
@@ -568,7 +582,7 @@ impl Transport for Sird {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Sird>>(&mut self, flow: Flow, nic: &mut N) {
         let address = resolve(nic, 0, flow.dst);
@@ -581,7 +595,7 @@ impl Transport for Sird {
         });
         // a short message goes without credit, as far as a BDP is not exceeded by what there is
         let cost = config.cost_of_message(flow.size);
-        let unscheduled = match cost <= config.unscheduled {
+        let unscheduled_bytes = match cost <= config.unscheduled_threshold {
             true if receiver.credit + cost <= config.bdp => flow.size,
             true => {
                 let packet = config.cost(config.mss.into());
@@ -596,11 +610,11 @@ impl Transport for Sird {
             flow: flow.id,
             size: flow.size,
             tag: flow.tag,
-            unscheduled,
-            began: nic.now(),
+            unscheduled_bytes,
+            start: nic.now(),
         };
         receiver.messages.insert((flow.size, flow.id));
-        if unscheduled > 0 {
+        if unscheduled_bytes > 0 {
             receiver.unheard.push_back(flow.id);
         }
         let sending = Sending {
@@ -609,8 +623,8 @@ impl Transport for Sird {
             next: 0,
         };
         self.sending.insert(flow.id, sending);
-        if unscheduled > 0 {
-            self.allow(flow.dst, config.cost_of_message(unscheduled), nic);
+        if unscheduled_bytes > 0 {
+            self.allow(flow.dst, config.cost_of_message(unscheduled_bytes), nic);
         } else {
             self.control(address, Header::Request(message), nic);
         }
@@ -637,7 +651,7 @@ impl Transport for Sird {
             Header::Credit { receiver, bytes } => self.allow(receiver, bytes.into(), nic),
             Header::Resend(data) => match self.sending.get(&data.message.flow) {
                 // it waits for others, or the credit was lost
-                Some(sending) if data.at >= sending.next => {
+                Some(sending) if data.offset >= sending.next => {
                     let cost = self.config.cost_of_message(data.payload.into());
                     self.allow(sending.flow.dst, cost, nic);
                 }
@@ -656,22 +670,22 @@ impl Transport for Sird {
             self.timed = false;
             return self.grant(nic);
         };
-        let (Some(message), Some(mut next)) =
-            (self.receiving.get_mut(&(src, flow)), self.config.resend)
-        else {
+        let (Some(message), Some(mut next)) = (
+            self.receiving.get_mut(&(src, flow)),
+            self.config.resend_timeout,
+        ) else {
             return;
         };
         let silent = nic.now() - message.heard;
         if silent < next {
             next = next - silent;
-        } else if let Some((at, end)) = message.pieces.missing(message.allowed) {
+        } else if let Some((offset, end)) = message.pieces.missing(message.allowed) {
             message.asked = true;
             let data = Data {
                 message: message.message,
-                at,
-                payload: (end - at).min(self.config.mss.into()) as u32,
+                offset,
+                payload: (end - offset).min(self.config.mss.into()) as u32,
                 congested: false,
-                again: true,
             };
             let to = message.from;
             self.control(to, Header::Resend(data), nic);

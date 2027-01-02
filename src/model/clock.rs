@@ -2,6 +2,8 @@
 //! clock of its own
 
 use super::app::{Application, Host, ReceivedFlow};
+use super::checks::{DAY, check_span};
+use super::classes::Classes;
 use super::directory::{Destination, Directory, HostId, OcsId, Source};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Connections, Descriptor, Fields, Packet, SwitchId};
@@ -23,10 +25,11 @@ pub struct Clock {
 }
 
 impl Clock {
+    #[track_caller]
     pub const fn ahead(offset: Duration) -> Clock {
         assert!(
-            offset.as_ps() <= i64::MAX as u64,
-            "a clock ahead by 2^63 ps"
+            offset.as_ps() <= DAY.as_ps(),
+            "offset has to be from 0 to 1 day"
         );
         Clock {
             ahead: offset.as_ps() as i64,
@@ -34,6 +37,7 @@ impl Clock {
         }
     }
 
+    #[track_caller]
     pub const fn behind(offset: Duration) -> Clock {
         let clock = Clock::ahead(offset);
         Clock {
@@ -43,7 +47,9 @@ impl Clock {
     }
 
     /// ahead or behind by up to `error`, by chance: one of many that are kept in step
+    #[track_caller]
     pub fn within(error: Duration, random: &mut Random) -> Clock {
+        check_span("error", error);
         let from_behind = random.below(error.as_ps() * 2 + 1);
         match from_behind.checked_sub(error.as_ps()) {
             Some(ahead) => Clock::ahead(Duration::from_ps(ahead)),
@@ -53,8 +59,12 @@ impl Clock {
 
     /// it gains `ppb` ns in each second, or loses them if negative. a quartz oscillator is off by up
     /// to 100,000
+    #[track_caller]
     pub const fn drift(self, ppb: i32) -> Clock {
-        assert!(ppb > -1_000_000_000, "a clock that stands still");
+        assert!(
+            ppb > -1_000_000_000,
+            "ppb has to be above -1,000,000,000, at which a clock stands still"
+        );
         Clock { drift: ppb, ..self }
     }
 
@@ -89,7 +99,8 @@ impl Clock {
 }
 
 /// a transport, an application or a switch program at a node with a clock of its own: `now` is what
-/// that shows, and timers go by it. inputs and records come at the time of the run. an FCT that a
+/// that shows, and timers go by it. a fast clock leaves out some ps, so a timer can find it past
+/// the time that it was set for. inputs and records come at the time of the run. an FCT that a
 /// receiver writes down is by 2 clocks, and as wrong as they are
 #[derive(Clone, Debug)]
 pub struct Clocked<T> {
@@ -129,19 +140,22 @@ impl<T: Transport> Transport for Clocked<T> {
     type Timer = T::Timer;
     type Record = T::Record;
 
-    const SYMMETRIC_ROUTING: bool = T::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = T::FLOW_CLASSES;
-    const FLOW_PORTS: bool = T::FLOW_PORTS;
-    const USES_ALL_PORTS: bool = T::USES_ALL_PORTS;
-    const BEGINS: bool = T::BEGINS;
+    const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = T::USES_FLOW_PORT;
+    const HANDLES_INIT: bool = T::HANDLES_INIT;
+
+    fn max_ports(&self) -> Option<u32> {
+        self.runs.max_ports()
+    }
 
     fn share(&mut self, other: &Self) {
         self.runs.share(&other.runs);
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
         let (transport, mut nic) = self.parts(nic);
-        transport.begin(&mut nic);
+        transport.init(&mut nic);
     }
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
@@ -172,6 +186,8 @@ impl<T: Transport> Transport for Clocked<T> {
 }
 
 impl<T: Transport, N: Nic<Clocked<T>>> Nic<T> for ByClock<'_, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.clock.read(self.node.now())
     }
@@ -227,7 +243,7 @@ impl<T: Transport, N: Nic<Clocked<T>>> Nic<T> for ByClock<'_, N> {
         self.node.notify_idle(port);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
         self.node.notify_empty(port, classes);
     }
 
@@ -249,7 +265,7 @@ impl<M, A: Application<M>> Application<M> for Clocked<A> {
     type Input = A::Input;
     type Record = A::Record;
 
-    const LINK_CHANGED: bool = A::LINK_CHANGED;
+    const HANDLES_LINK_CHANGED: bool = A::HANDLES_LINK_CHANGED;
 
     fn input<H: Host<Self, M>>(&mut self, input: A::Input, host: &mut H) {
         let (app, mut host) = self.parts(host);
@@ -327,8 +343,9 @@ impl<H, P: Program<H>> Program<H> for Clocked<P> {
     type Registers = (Clock, P::Registers);
 
     const EVENTS: Events = P::EVENTS;
-    const PICKS_NEXT_HOPS: bool = P::PICKS_NEXT_HOPS;
-    const FLOWS_BY_ENTROPY: bool = P::FLOWS_BY_ENTROPY;
+    const SELECTS_NEXT_HOPS: bool = P::SELECTS_NEXT_HOPS;
+    const READS_ENTROPY: bool = P::READS_ENTROPY;
+    const DUPLICATES_PACKETS: bool = P::DUPLICATES_PACKETS;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<P::Shim>, asic: &mut X) {
@@ -374,6 +391,10 @@ impl<H, P: Program<H>> Program<H> for Clocked<P> {
 
     fn registers(&self, switch: SwitchId, port: u32) -> Self::Registers {
         (self.clock, self.runs.registers(switch, port))
+    }
+
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        self.runs.check(directory)
     }
 
     fn signal(shim: &P::Shim) -> Option<Signal> {

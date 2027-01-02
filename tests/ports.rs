@@ -27,7 +27,7 @@ const LATENCY: Duration = Duration::from_ns(250);
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: false,
 };
@@ -160,34 +160,39 @@ where
     assert_eq!(arrived, expected, "{name}");
 }
 
+fn roce(_: u32) -> Roce<FixedRate> {
+    let line = Rate::of(LINK.speed);
+    Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line))
+}
+
+fn uet(number: u32) -> Uet {
+    let config = uet_htsim_65ea315::uet(LINK.speed, 1 << 30);
+    let rtt = Duration::from_us(2);
+    let control = Nscc::new(uet_htsim_65ea315::nscc(LINK.speed, rtt, false));
+    let random = Random::new(1, number, 0);
+    let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random);
+    Uet::new(config, control, spray)
+}
+
 /// whatever number a port has at the other host, flows find the way there and back
 #[test]
 fn a_host_is_reached_at_the_port_it_has_in_a_network() {
-    let line = Rate::of(LINK.speed);
-    let rtt = Duration::from_us(2);
     let random = |number| Random::new(1, number, 0);
     let ports = |number: u32| IN[number as usize].iter();
-    let roce = |_| Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line));
     let ndp = |number| Ndp::new(csg_htsim_841d9e7::ndp(LINK.speed), random(number));
-    let uet = |number| {
-        let config = uet_htsim_65ea315::uet(LINK.speed, 1 << 30);
-        let control = Nscc::new(uet_htsim_65ea315::nscc(LINK.speed, rtt, false));
-        let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random(number));
-        Uet::new(config, control, spray)
-    };
     let config = tcp::Config::new(Duration::from_ms(5));
     let tcp = |_| Tcp::new(config, Algorithm::RENO);
     let mptcp = tcp::mptcp::Config::new(config, 3);
     let homa = homa::Config {
         mss: 1_000,
-        header: 64,
+        header_size: 64,
         control_size: 64,
-        unscheduled: 100_000,
+        unscheduled_bytes: 100_000,
         rtt_bytes: 100_000,
         cutoffs: Arc::from([]),
         by_bytes_left: false,
         scheduled_classes: 2,
-        resend: None,
+        resend_timeout: None,
     };
     all_arrive("open loop", |_| OpenLoop::new(OPEN_LOOP));
     all_arrive("RoCEv2", roce);
@@ -208,6 +213,33 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     all_arrive("Homa for each port", |number| {
         PerPort::new(ports(number).map(|_| Homa::new(homa.clone())))
     });
+}
+
+/// a transport says how many ports of its host it can use
+#[test]
+fn a_host_with_more_ports_than_its_transport_can_use_is_refused() {
+    fn built<T: Transport>(transport: T, ports: u32) -> Result<(), NetworkError> {
+        let mut network = Network::<T>::new(1);
+        let switch = network.switch(Duration::ZERO);
+        let host = network.unattached_host(transport, ());
+        for _ in 0..ports {
+            network
+                .attach(host, switch, LINK, (&ROOMY, &ROOMY))
+                .unwrap();
+        }
+        network.build().map(|_| ())
+    }
+    let refused = Err(NetworkError::TooManyPorts(HostId(0)));
+    assert_eq!(built(uet(0), 16), Ok(()));
+    assert_eq!(built(uet(0), 17), refused);
+    assert_eq!(built(OpenLoop::new(OPEN_LOOP), 64), Ok(()));
+    assert_eq!(built(OpenLoop::new(OPEN_LOOP), 65), refused);
+    assert_eq!(built(roce(0), 65), Ok(()));
+    for count in [0, 1, 2] {
+        let each = || PerPort::new((0..count).map(roce));
+        assert_eq!(built(each(), count + 1), refused);
+        assert!(count == 0 || built(each(), count) == Ok(()));
+    }
 }
 
 /// a transport that knows port 0 alone would not hear what comes to another
@@ -294,7 +326,7 @@ fn a_sender_knows_which_of_its_ports_the_receiver_means() {
         });
         let down = order.iter().position(|place| *place == 1).unwrap() as u32;
         let port = (hosts[1], down);
-        (network.link_down(ns(100_000), port, Time::MAX, WhileDown::Drop)).unwrap();
+        (network.tx_down(ns(100_000), port, Time::MAX, WhileDown::Drop)).unwrap();
         let flow = Flow::new(hosts[1], 0, 100_000_000);
         network.start(Time::ZERO, hosts[0], flow).unwrap();
         let (run, nodes, _) = run(network);
@@ -490,7 +522,7 @@ fn a_host_hears_of_outages() {
     let port = (host.unwrap(), 0);
     let us = |us: u64| ns(1_000 * us);
     for (from, until) in [(20, 50), (30, 60), (70, 90), (80, 80)] {
-        (network.link_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
+        (network.tx_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
     }
     let (_, _, trace) = run(network);
     let heard = trace.iter().map(|(time, _, record)| match record {

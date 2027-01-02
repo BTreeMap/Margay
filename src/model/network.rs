@@ -7,13 +7,16 @@ mod graph;
 use super::app::Application;
 use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
+use super::checks::{DAY, check_span};
+use super::classes::Classes;
 use super::directory::{DeviceId, Directory, HostId, OcsId, Wiring};
 use super::host::{HostNode, MessageHandler, Transport};
 use super::loss::LossModel;
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL, SwitchId};
 use super::port::{
-    Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown, check_queues,
+    Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown, are_fifo,
+    check_link, check_queues,
 };
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
@@ -121,7 +124,7 @@ struct Lightpath {
     lock: Duration,
     /// connected to before the run
     peer: Option<u32>,
-    /// no light: a cable for commands
+    /// no light: a link for commands
     management: bool,
 }
 
@@ -157,7 +160,7 @@ pub struct NodeMap {
     cables: Cables,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum NetworkError {
     /// so many switches, or so many ports of one: an address in a packet has room for 65,535
@@ -173,29 +176,30 @@ pub enum NetworkError {
     Torus(u32),
     /// a cable of a `Topology` between two nodes that are both hosts
     Cable(u32, u32),
-    /// no matching, one that is not mutual or has a management port, or a first change later
-    /// than one slot. of `routing_schedule`: no rotation, or rotations that never start over
-    /// together
-    RotorSchedule,
+    /// a schedule that an optical circuit switch cannot have, or that `routing_schedule` makes
+    /// nothing of, and why
+    RotorSchedule(&'static str),
     /// of `routing_schedule`: rotations that start over together only after so many slots
     Cycle {
         slots: u64,
     },
-    /// this switch cannot keep a class lossless: its buffer has less room than its credits
-    /// stand for, or a fiber leads from it to one switch now and to another later, which knows
-    /// nothing of the first one's pauses and credits
-    Lossless(SwitchId),
+    /// this switch cannot keep a class lossless, and why
+    Lossless(SwitchId, &'static str),
     /// a circuit that a run begins with, or one of a schedule, between these ports, whose fibers
     /// differ in speed: routes are made from it, and it never comes up
     Circuit(OcsId, u32, u32),
     /// queues that a port cannot have, and why
     Queues(PortId, &'static str),
-    /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
+    /// a link that a port cannot have, and why
+    Link(PortId, &'static str),
+    /// packets of a transport with `Transport::NEEDS_SYMMETRIC_ROUTES` would not go back on the
     /// links they came on, between these two
     Asymmetric(SwitchId, SwitchId),
     /// a flow from port 0 of the first would come to another port of the second, and the transport
-    /// knows port 0 alone (`Transport::USES_ALL_PORTS`). `PerPort` gives each port a transport
+    /// knows port 0 alone (`Transport::max_ports`). `PerPort` gives each port a transport
     Ports(HostId, HostId),
+    /// a host with more ports than its transport can use: `Transport::max_ports`
+    TooManyPorts(HostId),
     /// a host without a port
     Unattached(HostId),
     /// a fiber from this optical circuit switch to another
@@ -204,14 +208,15 @@ pub enum NetworkError {
     Credits(OcsId),
     /// `QueueDiscipline::Pfabric` with `Multipath::SourceRouting`
     Pfabric,
-    /// the program of the switches does not go with the transport or the multipath
-    Program(&'static str),
+    /// the program of the switches does not go with the transport, the multipath or the wiring:
+    /// `Program::check`
+    Program(String),
     /// `reroute` of this switch by the routes of another one or of another network, or by some that
-    /// were made before all switches, hosts and cables were there
+    /// were made before all switches, hosts and links were there, or before `Network::multipath`
     Routes(SwitchId),
-    /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
+    /// `link_speed` at this port asks for more than the link was made with, or is for a fiber to an
     /// optical circuit switch
-    CableSpeed(PortId),
+    LinkSpeed(PortId),
     /// link layer retry on a link that corrupts every packet: none would get through
     Retry,
     Input(InputError),
@@ -246,14 +251,10 @@ impl std::fmt::Display for NetworkError {
             }
             NetworkError::Torus(size) => write!(f, "a torus with a ring of {size}, less than 2"),
             NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
-            NetworkError::Lossless(switch) => {
-                write!(
-                    f,
-                    "switch {} cannot be lossless: no room for its credits, or a fiber",
-                    switch.0
-                )
+            NetworkError::Lossless(switch, why) => {
+                write!(f, "switch {} cannot be lossless: {why}", switch.0)
             }
-            NetworkError::RotorSchedule => write!(f, "a rotation that cannot be"),
+            NetworkError::RotorSchedule(why) => write!(f, "a rotor schedule: {why}"),
             NetworkError::Cycle { slots } => {
                 write!(
                     f,
@@ -268,6 +269,7 @@ impl std::fmt::Display for NetworkError {
                 )
             }
             NetworkError::Queues(port, why) => write!(f, "queues of {port:?}: {why}"),
+            NetworkError::Link(port, why) => write!(f, "link of {port:?}: {why}"),
             NetworkError::Asymmetric(a, b) => {
                 write!(
                     f,
@@ -282,6 +284,11 @@ impl std::fmt::Display for NetworkError {
                     a.0, b.0
                 )
             }
+            NetworkError::TooManyPorts(host) => write!(
+                f,
+                "host {} has more ports than its transport can use",
+                host.0
+            ),
             NetworkError::Unattached(host) => write!(f, "host {} has no port", host.0),
             NetworkError::Fiber(ocs) => {
                 write!(
@@ -305,9 +312,9 @@ impl std::fmt::Display for NetworkError {
             NetworkError::Routes(switch) => {
                 write!(f, "routes that are not those of switch {} here", switch.0)
             }
-            NetworkError::CableSpeed(port) => write!(
+            NetworkError::LinkSpeed(port) => write!(
                 f,
-                "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
+                "{port:?}: a link cannot get faster than it was made, and a fiber keeps its speed"
             ),
             NetworkError::Retry => {
                 write!(f, "link layer retry on a link that corrupts every packet")
@@ -394,7 +401,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
 
     /// the queues of every switch share a buffer like this. without it each queue has its
     /// own size to itself
+    #[track_caller]
     pub fn buffer(&mut self, buffer: Buffer) {
+        buffer.check();
         self.buffer = Some(buffer);
     }
 
@@ -408,14 +417,16 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     /// no packet will be shorter than `bytes`. the time these take on a link is then part of
-    /// its lookahead, which matters where links are slow and short. a run that sends a
-    /// shorter packet ends with `Rule::ShortDelay`
+    /// its lookahead, which matters where links are slow and short. more than the 64 of a pause
+    /// frame count as 64. a run that sends a shorter packet ends with `Rule::ShortDelay`
     pub fn min_packet(&mut self, bytes: u32) {
         self.min_packet = bytes.min(CONTROL);
     }
 
     /// `latency`: from the last bit in to the egress queue
+    #[track_caller]
     pub fn switch(&mut self, latency: Duration) -> SwitchId {
+        check_span("latency", latency);
         self.switches.push((latency, Vec::new()));
         SwitchId(self.switches.len() as u32 - 1)
     }
@@ -493,7 +504,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     /// a circuit it makes is dark for `reconfiguration`
+    #[track_caller]
     pub fn ocs(&mut self, reconfiguration: Duration) -> OcsId {
+        check_span("reconfiguration", reconfiguration);
         self.ocs.push(OcsConfig {
             reconfiguration,
             ports: Vec::new(),
@@ -519,6 +532,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     /// connects the next port of `device`, a switch or a host, to the next port of `ocs` and
     /// returns that port's number. `link` and `queues` are the direction from the device. its
     /// receiver needs `lock` once light returns
+    #[track_caller]
     pub fn fiber(
         &mut self,
         device: impl Into<DeviceId>,
@@ -527,6 +541,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         queues: &[Queue],
         lock: Duration,
     ) -> Result<u32, NetworkError> {
+        check_span("lock", lock);
         let end = match device.into() {
             DeviceId::Switch(switch) => CableEnd::Switch(switch.0),
             DeviceId::Host(host) => CableEnd::Host(self.index(host)?),
@@ -541,7 +556,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.attach_to(ocs, path, link, queues)
     }
 
-    /// a cable from the next port of `switch` to `ocs`, for commands: `Asic::connect` and
+    /// a link from the next port of `switch` to `ocs`, for commands: `Asic::connect` and
     /// `Host::connect`
     pub fn management_link(
         &mut self,
@@ -785,7 +800,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         (hosts.map(|host| host.ports.iter().map(&mut address).collect())).collect()
     }
 
-    /// what is at the far end of the cable or circuit of each port of a switch, if that is a
+    /// what is at the far end of the link or circuit of each port of a switch, if that is a
     /// switch: its number, and the port there
     fn switch_peers(&self) -> Vec<Vec<Option<(u32, u32)>>> {
         let ports = |(_, ports): &(_, Vec<CableEnd>)| vec![None; ports.len()];
@@ -922,7 +937,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 first.entry(plane(address)).or_insert(host);
             }
         }
-        for (host, addresses) in (0..).map(HostId).zip(&hosts) {
+        for (number, addresses) in hosts.iter().enumerate() {
+            let host = HostId(number as u32);
+            if let Some(most) = self.hosts[number].transport.max_ports() {
+                if addresses.len() > most as usize {
+                    return Err(NetworkError::TooManyPorts(host));
+                }
+                continue;
+            }
             let own = addresses.first().map(plane);
             for address in addresses.iter().skip(1) {
                 if own != Some(plane(address))
@@ -939,6 +961,61 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let ports = self.switches.iter().map(|(_, ports)| ports.len());
         let switches = self.switches.len() + self.endpoints().count();
         fits(ports.fold(switches, usize::max))
+    }
+
+    /// the link and the queues of each port
+    fn check_cables(&self) -> Result<(), NetworkError> {
+        let none = Classes::default();
+        let lossless = self
+            .buffer
+            .map(|buffer| (buffer.paused(), buffer.credited()));
+        let (paused, credited) = lossless.unwrap_or_default();
+        // of each node: ports so far, and the classes that one of them has a queue for
+        let mut switches = vec![(0, none); self.switches.len()];
+        let mut hosts = vec![(0, none); self.hosts.len()];
+        for (near, _, link, queues) in self.cables.iter().flat_map(Cable::directions) {
+            let (port, fifo, (ports, classes)) = match near {
+                CableEnd::Switch(switch) => {
+                    let node = &mut switches[switch as usize];
+                    // pauses and credits are told which packet left by its place in the queue
+                    ((SwitchId(switch), node.0).into(), paused | credited, node)
+                }
+                CableEnd::Host(host) => {
+                    let node = &mut hosts[host];
+                    ((HostId(host as u32), node.0).into(), none, node)
+                }
+                CableEnd::Ocs(..) => continue,
+            };
+            check_link(link).map_err(|why| NetworkError::Link(port, why))?;
+            check_queues(queues).map_err(|why| NetworkError::Queues(port, why))?;
+            if !are_fifo(queues, fifo) {
+                let why = "a lossless class is first in, first out, and trimming leaves it alone";
+                return Err(NetworkError::Queues(port, why));
+            }
+            *ports += 1;
+            *classes = *classes | Classes::range(0..=queues.len() as u8 - 1);
+        }
+        // what it has none of, if it has a port
+        let lacks = |ports: u32, classes: Classes| {
+            let credits = credited & classes == credited;
+            let pauses = paused == none || paused & classes != none;
+            match (ports, credits, pauses) {
+                (0, ..) | (_, true, true) => None,
+                (_, false, _) => Some("no port has a queue for one of cbfc.classes"),
+                _ => Some("no port has a queue for any of pfc.classes"),
+            }
+        };
+        for (switch, (ports, classes)) in (0..).zip(switches) {
+            if let Some(why) = lacks(ports, classes) {
+                return Err(NetworkError::Lossless(SwitchId(switch), why));
+            }
+        }
+        for (host, (ports, classes)) in (0..).zip(hosts) {
+            if let Some(why) = lacks(ports, classes | paused) {
+                return Err(NetworkError::Queues((HostId(host), 0).into(), why));
+            }
+        }
+        Ok(())
     }
 
     /// pFabric's queue tells flows apart by entropy values, which source routing uses up
@@ -973,21 +1050,28 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             endpoints: self.endpoints().collect(),
             circuits: self.ocs.iter().map(peers).collect(),
             down: BTreeSet::new(),
-            wiring: self.wiring_hash(),
+            network: self.fingerprint(),
         }
     }
 
-    /// another network has another one, and so has this one before all its cables are there
-    fn wiring_hash(&self) -> u64 {
+    /// of all that routes follow from but the state of links. another network has another one, and
+    /// so has this one before all its links are there
+    fn fingerprint(&self) -> u64 {
         let word = |end: &CableEnd| match *end {
             CableEnd::Switch(switch) => switch.into(),
             CableEnd::Host(host) => 1 << 62 | host as u64,
             CableEnd::Ocs(ocs, port) => 1 << 63 | u64::from(ocs) << 32 | u64::from(port),
         };
-        let ports = self.switches.iter().map(|(_, ports)| ports);
-        let words = ports
-            .flat_map(|ports| std::iter::once(ports.len() as u64).chain(ports.iter().map(word)));
-        hash(&words.collect::<Vec<u64>>(), 0)
+        let mut words = vec![self.multipath as u64, self.switches.len() as u64];
+        for (_, ports) in &self.switches {
+            words.push(ports.len() as u64);
+            words.extend(ports.iter().map(word));
+        }
+        for optical in &self.ocs {
+            words.push(optical.ports.len() as u64);
+            words.extend(optical.ports.iter().map(|port| word(&port.end)));
+        }
+        hash(&words, self.seed)
     }
 
     /// the switches that have hosts
@@ -1014,7 +1098,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     /// the routes of every switch by number, as a routing protocol has them once it knows of
-    /// `links`. to be called when all switches, hosts and cables are there. a program can hold
+    /// `links`. to be called when all switches, hosts and links are there. a program can hold
     /// several (`Asic::set_routes`), and `reroute` lets some take effect at a time
     pub fn routes(&self, links: &LinkState) -> Result<Vec<Routes>, NetworkError> {
         let mut graph = self.graph();
@@ -1099,7 +1183,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         ocs
     }
 
-    /// `ocs` goes through matchings in turn. before `RotorSchedule::first` it has the first of them
+    /// `ocs` goes through matchings in turn, in 1 day at most. before `RotorSchedule::first` it has
+    /// the first of them
     pub fn rotate(&mut self, ocs: OcsId, rotation: RotorSchedule) -> Result<(), NetworkError> {
         let optical = self.ocs_mut(ocs)?;
         let ports = optical.ports.len();
@@ -1118,9 +1203,22 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             };
             peers.len() == ports && (0..).zip(&data).zip(peers).all(mutual)
         };
-        let starts = first.as_ps() <= slot.as_ps() && *slot > Duration::ZERO;
-        if matchings.is_empty() || !starts || !matchings.iter().all(well_made) {
-            return Err(NetworkError::RotorSchedule);
+        let cycle = u128::from(slot.as_ps()) * matchings.len() as u128;
+        let rules = [
+            (!matchings.is_empty(), "it has no matching"),
+            (*slot > Duration::ZERO, "slot is 0"),
+            (
+                cycle <= DAY.as_ps().into(),
+                "its slots take more than 1 day",
+            ),
+            (first.as_ps() <= slot.as_ps(), "first is later than a slot"),
+            (
+                matchings.iter().all(well_made),
+                "a matching has a peer or none for each port, mutually, and none for a management port",
+            ),
+        ];
+        if let Some((_, why)) = rules.iter().find(|(holds, _)| !holds) {
+            return Err(NetworkError::RotorSchedule(why));
         }
         for (port, peer) in optical.ports.iter_mut().zip(&matchings[0]) {
             port.peer = *peer;
@@ -1132,7 +1230,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     /// the clocks of switches and hosts are off by `error` at most, as in `Clocked`. what
     /// `circuit_schedule` and `routing_schedule` compute leaves so much of every circuit unused at
     /// its start and at its end
+    #[track_caller]
     pub fn clock_error(&mut self, error: Duration) {
+        check_span("error", error);
         self.clock_error = error;
     }
 
@@ -1170,7 +1270,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     /// the routes of every switch over the schedule given by `rotate`, for the program
     /// `ScheduledRouting`. a packet that comes into the network is sent over circuits that
     /// are lit and will last for `guard` at least
+    #[track_caller]
     pub fn routing_schedule(&self, guard: Duration) -> Result<RoutingSchedule, NetworkError> {
+        check_span("guard", guard);
         let guard = guard + self.clock_error;
         let dark = |optical: &OcsConfig| {
             let lock = optical.ports.iter().map(|port| port.lock).max();
@@ -1185,8 +1287,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             let own = (rotation.slot.as_ps()).checked_mul(rotation.matchings.len() as u64)?;
             (cycle / gcd(cycle, own)).checked_mul(own)
         });
-        let cycle = cycle.filter(|_| !rotations.is_empty());
-        let cycle = cycle.ok_or(NetworkError::RotorSchedule)?;
+        let cycle = match (rotations.is_empty(), cycle) {
+            (true, _) => Err("no optical circuit switch has one"),
+            (_, Some(cycle)) if cycle <= DAY.as_ps() => Ok(cycle),
+            _ => Err("all of them together take more than 1 day to start over"),
+        };
+        let cycle = cycle.map_err(NetworkError::RotorSchedule)?;
         let slots = rotations.iter().map(|(all, _)| cycle / all.slot.as_ps());
         let slots = slots.fold(0, u64::saturating_add);
         if slots > MAX_SLOTS {
@@ -1251,22 +1357,27 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let Some(buffer) = self.buffer.filter(lossless) else {
             return Ok(());
         };
-        let short = (0..).zip(&self.switches).find(|(_, (_, ports))| {
-            let fiber = ports.iter().any(|far| matches!(far, CableEnd::Ocs(..)));
-            fiber || buffer.reserved(ports.len()) > buffer.size
-        });
-        let endpoint = self.endpoints().next().filter(|_| buffer.cbfc.is_some());
-        match (short, endpoint) {
-            (Some((switch, _)), _) => Err(NetworkError::Lossless(SwitchId(switch))),
-            // who hands out the credits changes with the circuit
-            (_, Some((ocs, _))) => Err(NetworkError::Credits(OcsId(ocs))),
-            _ => Ok(()),
+        for (switch, (_, ports)) in (0..).zip(&self.switches) {
+            let refused = |why| Err(NetworkError::Lossless(SwitchId(switch), why));
+            if ports.iter().any(|far| matches!(far, CableEnd::Ocs(..))) {
+                let why = "a fiber leads from it to one switch now and to another later, which \
+                    knows nothing of the first one's pauses and credits";
+                return refused(why);
+            }
+            if buffer.reserved(ports.len()) > buffer.size {
+                return refused("its buffer has less room than the cbfc.limit of its ports");
+            }
+        }
+        // who hands out the credits changes with the circuit
+        match self.endpoints().next().filter(|_| buffer.cbfc.is_some()) {
+            Some((ocs, _)) => Err(NetworkError::Credits(OcsId(ocs))),
+            None => Ok(()),
         }
     }
 
     fn check_reroutes(&self) -> Result<(), NetworkError> {
-        let wiring = self.wiring_hash();
-        let other = |(_, _, routes): &&(_, _, Routes)| !routes.is_for(wiring);
+        let network = self.fingerprint();
+        let other = |(_, _, routes): &&(_, _, Routes)| !routes.is_for(network);
         match self.reroutes.iter().find(other) {
             Some((_, switch, _)) => Err(NetworkError::Routes(SwitchId(*switch))),
             None => Ok(()),
@@ -1306,32 +1417,33 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     {
         let cbfc = self.buffer.and_then(|buffer| buffer.cbfc);
         self.check_size()?;
+        self.check_cables()?;
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
         self.check_retries()?;
         let planes = self.planes();
-        if !T::USES_ALL_PORTS {
-            self.check_ports(&planes)?;
-        }
+        self.check_ports(&planes)?;
         if let Some(host) = self.hosts.iter().position(|host| host.ports.is_empty()) {
             return Err(NetworkError::Unattached(HostId(host as u32)));
         }
         let (routes, directory) = self.initial_routes();
         self.check_reroutes()?;
         let directory = directory.wired(self.wiring(planes), self.management());
-        if T::SYMMETRIC_ROUTING {
+        if T::NEEDS_SYMMETRIC_ROUTES {
             self.check_symmetry(&routes, &directory)?;
         }
-        if T::SYMMETRIC_ROUTING && S::PICKS_NEXT_HOPS {
-            return Err(NetworkError::Program(
-                "picks next hops itself, and the transport needs symmetric routes",
-            ));
+        if T::NEEDS_SYMMETRIC_ROUTES && S::SELECTS_NEXT_HOPS {
+            let why = "picks next hops itself, and the transport needs symmetric routes";
+            return Err(NetworkError::Program(why.into()));
         }
-        if S::FLOWS_BY_ENTROPY && self.multipath == Multipath::SourceRouting {
-            return Err(NetworkError::Program(
-                "tells flows apart by entropy values, which source routing uses up",
-            ));
+        if S::READS_ENTROPY && self.multipath == Multipath::SourceRouting {
+            let why = "tells flows apart by entropy values, which source routing uses up";
+            return Err(NetworkError::Program(why.into()));
+        }
+        let all = (self.programs.len() < self.switches.len()).then_some(&self.program);
+        for program in all.into_iter().chain(self.programs.values()) {
+            program.check(&directory).map_err(NetworkError::Program)?;
         }
         let directory = Arc::new(directory);
         let (hosts, circuits) = (self.switches.len(), self.switches.len() + self.hosts.len());
@@ -1397,13 +1509,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                     }
                 };
                 let number = ports[unit].len() as u32;
-                if let Err(why) = check_queues(queues) {
-                    let port = match near {
-                        CableEnd::Host(host) => (HostId(host as u32), number).into(),
-                        _ => (SwitchId(unit as u32), number).into(),
-                    };
-                    return Err(NetworkError::Queues(port, why));
-                }
                 if let Some(cbfc) = cbfc {
                     let set =
                         |link: &Link| link.speed.time(SET.into()) + propagation + cbfc.latency;
@@ -1600,8 +1705,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             inputs.event(time, NodeId(switch), Input::Program(input))?;
         }
         // after the links: a host that starts as its link goes down finds it down
-        for host in nodes.hosts.iter().filter(|_| T::BEGINS) {
-            inputs.event(Time::ZERO, *host, Input::Begin)?;
+        for host in nodes.hosts.iter().filter(|_| T::HANDLES_INIT) {
+            inputs.event(Time::ZERO, *host, Input::Init)?;
         }
         for (time, host, start) in self.starts {
             inputs.event(time, nodes.hosts[host], Input::App(start))?;

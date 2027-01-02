@@ -3,6 +3,7 @@
 use super::{Source, uet_htsim_65ea315};
 use crate::kernel::Duration;
 use crate::model::cbfc::{Cbfc, CreditLimit};
+use crate::model::classes::Classes;
 use crate::model::port::{MarkAt, Marking, Speed};
 use crate::model::uet::{nscc, rccc};
 
@@ -18,7 +19,7 @@ pub const SOURCE: Source = Source {
 pub const CSIG_INTERVAL: Duration = Duration::from_ns(102_400);
 
 /// credit-based flow control. the credits are a matter of the buffer behind the link
-pub const fn cbfc(classes: u32, credit_size: u32, limit: CreditLimit) -> Cbfc {
+pub const fn cbfc(classes: Classes, credit_size: u32, limit: CreditLimit) -> Cbfc {
     Cbfc {
         classes,
         credit_size,
@@ -55,16 +56,15 @@ pub const fn bdp(speed: Speed, base_rtt: Duration) -> u64 {
 /// where a packet of `mtu` bytes and its ACK take `base_rtt` on the longest path.
 /// `trimming`: switches trim, so the target delay is lower and quick adapt waits for a
 /// loss. what the standard leaves open is uet-htsim's
-pub const fn nscc(speed: Speed, base_rtt: Duration, mtu: u32, trimming: bool) -> nscc::Config {
-    let (packet, bdp) = (mtu as u64, bdp(speed, base_rtt));
+pub const fn nscc(line_rate: Speed, base_rtt: Duration, mtu: u32, trimming: bool) -> nscc::Config {
+    let (packet, bdp) = (mtu as u64, bdp(line_rate, base_rtt));
     let target_qdelay = match trimming {
         true => Duration::from_ps(base_rtt.as_ps() * 3 / 4),
         false => base_rtt,
     };
     nscc::Config {
-        mtu,
         base_rtt,
-        speed,
+        line_rate,
         max_wnd: bdp * 3 / 2,
         target_qdelay,
         qa_threshold: match trimming {
@@ -99,13 +99,14 @@ pub const CREDIT_RATE: u64 = 99;
 /// port that faces the receiver is not to mark, and with NSCC as well the standard
 /// recommends no quick adapt
 pub const fn rccc(speed: Speed, base_rtt: Duration, mtu: u32) -> rccc::Config {
-    let grant = CREDIT_MTUS * mtu / 256 * 256;
+    let grant_size = CREDIT_MTUS * mtu / 256 * 256;
     rccc::Config {
-        mtu,
         max_wnd: (bdp(speed, base_rtt) * 3 / 2) as u32,
-        grant,
-        interval: Duration::from_ps(speed.time(grant as u64).as_ps() * 100 / CREDIT_RATE),
-        share: false,
+        grant_size,
+        grant_interval: Duration::from_ps(
+            speed.time(grant_size as u64).as_ps() * 100 / CREDIT_RATE,
+        ),
+        splits_demand: false,
         eqds: false,
     }
 }

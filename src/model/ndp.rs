@@ -5,7 +5,7 @@
 //! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_span};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet, Trim};
@@ -20,7 +20,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a packet, and all of an ACK, a NACK or a PULL
-    pub header: u32,
+    pub header_size: u32,
     /// in packets
     pub initial_window: u32,
     /// time between two PULLs of a receiver
@@ -86,6 +86,8 @@ pub struct Ndp {
     senders: BTreeMap<u32, Sender>,
     /// flows that have not arrived in full, by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
+    /// flows that have, of which copies can come
+    complete: BTreeSet<(Address, u32)>,
     pacer: Pacer,
 }
 
@@ -102,7 +104,7 @@ struct Sender {
     pullno: u32,
     pulled: u32,
     paths: Permutation,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -162,10 +164,13 @@ impl Permutation {
 
 impl Ndp {
     /// `random`: the stream this host shuffles its paths with
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> Ndp {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
-        assert!(config.initial_window > 0, "a flow must send at once");
+        check_sizes(config.mss, config.header_size);
+        check_control("header_size", config.header_size);
+        check_range("initial_window", config.initial_window, 1..);
+        check_span("pull_interval", config.pull_interval);
+        check_class("class", config.class);
         let pacer = Pacer {
             last: Time::ZERO,
             armed: false,
@@ -177,12 +182,13 @@ impl Ndp {
             random,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
+            complete: BTreeSet::new(),
             pacer,
         }
     }
 
     fn control(&mut self, to: Address, entropy: u32, header: Header, nic: &mut impl Nic<Ndp>) {
-        let packet = Packet::new(to, nic.address(0), self.config.header, header);
+        let packet = Packet::new(to, nic.address(0), self.config.header_size, header);
         nic.reply(0, Packet { entropy, ..packet });
     }
 
@@ -261,7 +267,7 @@ impl Sender {
             last: seq + 1 == self.packets,
             tag: self.flow.tag,
         };
-        let bytes = config.mss + config.header;
+        let bytes = config.mss + config.header_size;
         let packet = Packet {
             entropy: self.paths.next(random),
             class: config.class,
@@ -278,7 +284,7 @@ impl Transport for Ndp {
     type Timer = ();
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     /// its packets take every shortest path to `flow.dst` in turn
     fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {
@@ -295,7 +301,7 @@ impl Transport for Ndp {
             pullno: 0,
             pulled: 0,
             paths: Permutation::new(paths, &mut self.random),
-            began: nic.now(),
+            start: nic.now(),
         };
         for _ in 0..self.config.initial_window.min(packets) {
             sender.send(flow.id, &self.config, &mut self.random, nic);
@@ -312,6 +318,9 @@ impl Transport for Ndp {
                 tag,
             } => {
                 let key = (packet.src, flow);
+                if N::HAS_DUPLICATES && self.complete.contains(&key) {
+                    return;
+                }
                 let random = &mut self.random;
                 let receiver = self.receivers.entry(key).or_insert_with(|| Receiver {
                     cum_ack: 0,
@@ -360,9 +369,12 @@ impl Transport for Ndp {
                     nic,
                 );
                 if complete {
-                    // nothing more comes: a packet is sent again only once its last
+                    // nothing more comes but copies: a packet is sent again only once its last
                     // transmission has come trimmed, so each comes whole once
                     self.receivers.remove(&key);
+                    if N::HAS_DUPLICATES {
+                        self.complete.insert(key);
+                    }
                     self.pacer.waiting.remove(&key);
                     if let Some(src) = nic.directory().host(packet.src) {
                         nic.received(ReceivedFlow::new(src, flow, tag));
@@ -384,7 +396,7 @@ impl Transport for Ndp {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,
-                        fct: nic.now() - sender.began,
+                        fct: nic.now() - sender.start,
                         retransmits: sender.retransmits,
                     };
                     nic.record(|| done);

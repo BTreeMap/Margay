@@ -67,11 +67,12 @@ def git(*words):
     return run(["git", "-C", ROOT, *words]).stdout.strip()
 
 
-def permutation(size):
-    """128 hosts, each sends so many bytes to the one half the network away"""
-    lines = ["Nodes 128", "Connections 128"]
-    lines += [f"{at}->{(at + 64) % 128} id {at + 1} start 0 size {size}" for at in range(128)]
-    with open(f"{WORK}/{size}.cm", "w") as file:
+def permutation(path, hosts, size, among):
+    """each of the first `among` hosts sends so many bytes to the one half of them away"""
+    lines = [f"Nodes {hosts}", f"Connections {among}"]
+    for at in range(among):
+        lines.append(f"{at}->{(at + among // 2) % among} id {at + 1} start 0 size {size}")
+    with open(path, "w") as file:
         print(*lines, sep="\n", file=file)
 
 
@@ -82,7 +83,9 @@ class Version:
         # a commit that no branch has, or nothing where nothing has changed
         commit = commit or git("stash", "create") or "HEAD"
         self.commit = git("rev-parse", f"{commit}^{{commit}}")
-        self.source = f"{WORK}/{self.commit}"
+        # other flags, another program
+        flags = os.environ.get("RUSTFLAGS", "").replace("/", "_").split()
+        self.source = f"{WORK}/{'-'.join([self.commit, *flags])}"
         if not os.path.exists(self.source):
             os.makedirs(f"{self.source}.new", exist_ok=True)
             archive = f"{WORK}/{self.commit}.tar"
@@ -190,7 +193,7 @@ def main():
         sys.exit(__doc__)
     os.makedirs(WORK, exist_ok=True)
     for size in CASES["ultra-ethernet"][2:]:
-        permutation(size)
+        permutation(f"{WORK}/{size}.cm", 128, size, 128)
     before, after = (Version(commit) for commit in (commits + [None])[:2])
     layouts = settings["layouts"]
     columns = ["Case", *COUNTS, *(["Time", "Control"] if layouts else [])]

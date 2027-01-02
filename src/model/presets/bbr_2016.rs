@@ -16,7 +16,7 @@ pub const SOURCE: Source = Source {
 pub const fn bbr(seed: u64) -> Algorithm {
     Algorithm::Bbr(Bbr::new(bbr::Config {
         high_gain: 2_885,
-        margin: 990,
+        pacing_margin: 10,
         bw_rounds: 10,
         min_rtt_window: Duration::from_s(10),
         probe_rtt: Duration::from_ms(200),
@@ -28,7 +28,7 @@ pub const fn bbr(seed: u64) -> Algorithm {
 /// TCP as Linux has it by default since the paper, as far as margay can say it
 pub const TCP: Config = Config {
     mss: 1_448,
-    header: 52,
+    header_size: 52,
     initial_window: 10,
     recovery: Recovery::Rack,
     rto_rule: RtoRule::Linux,

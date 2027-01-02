@@ -22,7 +22,7 @@ pub mod ucmp;
 
 pub use managed::{Managed, Queues, TrafficManager};
 
-use super::directory::{Destination, Source};
+use super::directory::{Destination, Directory, Source};
 use super::packet::{Address, CONTROL, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
 use super::port::{Admission, PortView, Speed};
 use super::random::Random;
@@ -124,11 +124,14 @@ pub trait Program<H>: Clone + Send {
 
     const EVENTS: Events = Events::ALL;
     /// `false`: every packet takes the port of `Asic::forward`. a transport that has
-    /// `Transport::SYMMETRIC_ROUTING` goes with no other program
-    const PICKS_NEXT_HOPS: bool = true;
+    /// `Transport::NEEDS_SYMMETRIC_ROUTES` goes with no other program
+    const SELECTS_NEXT_HOPS: bool = true;
     /// `false`: entropy values are nothing to it. `Multipath::SourceRouting`, which uses them
     /// up, goes with no other program
-    const FLOWS_BY_ENTROPY: bool = true;
+    const READS_ENTROPY: bool = true;
+    /// `false`: no host gets a packet twice, because it copies none or takes the copies out again.
+    /// a transport then has less to remember
+    const DUPLICATES_PACKETS: bool = true;
 
     /// a packet to forward, from port `from`
     #[inline(always)]
@@ -154,6 +157,11 @@ pub trait Program<H>: Clone + Send {
     /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
     /// `Port::is_up` says which
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
+    /// before the run, once for all switches that run it: why it cannot run in a network that is
+    /// wired like this
+    fn check(&self, _directory: &Directory) -> Result<(), String> {
+        Ok(())
+    }
     /// what `egress` starts with at `port` of `switch`
     fn registers(&self, _switch: SwitchId, _port: u32) -> Self::Registers {
         Self::Registers::default()
@@ -376,8 +384,9 @@ impl<H> Program<H> for () {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE;
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 }
 
 /// a switch that only forwards, where hosts send messages `M` to each other
@@ -399,6 +408,7 @@ impl<H, M: Clone + Hash + Send> Program<H> for Forwarding<M> {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE;
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 }

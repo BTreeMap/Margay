@@ -85,7 +85,7 @@ pub const fn dcqcn(line_rate: Rate) -> dcqcn::Config {
         clamp_target: false,
         increase_timer: Duration::from_us(300),
         byte_counter: None,
-        fast_recovery: 1,
+        fast_recovery_steps: 1,
         additive_increase: scaled(5, line_rate),
         hyper_increase: scaled(50, line_rate),
         window_rtt: None,
@@ -107,7 +107,6 @@ pub const fn dctcp(line_rate: Rate, base_rtt: Duration) -> dctcp::Config {
     dctcp::Config {
         line_rate,
         min_rate: fork::MIN_RATE,
-        mss: fork::MSS,
         gain: 0.0625,
         additive_increase: Rate::mbps(615),
         window_rtt: Some(base_rtt),

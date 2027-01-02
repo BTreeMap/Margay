@@ -7,18 +7,15 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::presets::{bolt_2023, csg_htsim_841d9e7, hpcc_2019};
 use margay::model::program::telemetry::{HopMetadata, PathMetadata, Telemetry, TelemetryHeader};
-use margay::model::roce::bolt::{self, Bolt};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
-use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp, timely};
-use margay::model::roce::{CongestionControl, Feedback, FixedRate};
+use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
+use margay::model::roce::{CongestionControl, Feedback, FixedRate, Start};
 use margay::model::{
-    self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
-    Xoff,
+    self, Alpha, Buffer, Classes, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce,
+    Speed, Xoff,
 };
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// 100 Gb/s, 1 us, no preamble and no gap
 const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
@@ -136,6 +133,8 @@ struct Window(u64);
 
 impl CongestionControl for Window {
     type Telemetry = ();
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, _: &Feedback<()>) {}
 
@@ -269,6 +268,17 @@ fn irn_waits_less_with_few_packets_in_flight() {
     }
 }
 
+/// the last packet is lost. after 50 us many are in flight and no timeout counts, until few are
+#[test]
+fn irn_can_do_without_the_longer_timeout() {
+    let link = (ROOMY.0, None, [LossModel::None, every(1_000)]);
+    let config = Config { rto: None, ..IRN };
+    let flow = [(Duration::ZERO, 1_000_000)];
+    let ran = run((config, FixedRate(LINE)), &flow, link, Time::MAX);
+    let last_ack = PACKET.times(998) + RTT;
+    assert_eq!(ran.done(), [last_ack + Duration::from_us(50) + RTT]);
+}
+
 /// the first RTT carries 10 packets, and the ACK of each lets the next out
 #[test]
 fn irn_has_no_more_in_flight_than_its_cap() {
@@ -364,8 +374,8 @@ fn a_lossless_class_loses_nothing() {
         ..Buffer::new(2_000_000)
     };
     let pfc = Pfc {
-        classes: 1 << 1,
-        xoff: Xoff::Free(Alpha(1, 16)),
+        classes: Classes::of(&[1]),
+        xoff: Xoff::Free(Alpha::new(1, 16)),
         xon_offset: 0,
     };
     let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);
@@ -397,7 +407,7 @@ fn a_paused_flow_stays_in_order() {
     let mut network = Network::with_program(1, Telemetry);
     network.buffer(Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Bytes(20_000),
             xon_offset: 0,
         }),
@@ -465,7 +475,7 @@ fn dcqcn_of_the_paper_cuts_as_a_cnp_comes() {
         cut: dcqcn::Cut::OnCnp(Duration::from_us(50)),
         clamp_target: true,
         increase_timer: Duration::from_us(55),
-        fast_recovery: 5,
+        fast_recovery_steps: 5,
         ..preset::dcqcn(LINE)
     };
     let mut control = dcqcn::Dcqcn::new(config);
@@ -614,11 +624,9 @@ fn telemetry_of_two_paths_is_not_compared() {
     learns_from_one_path(powertcp::PowerTcp::new(config));
 }
 
-/// a target of 20 us and 1 us a switch, packets of 1,000 bytes in 1,048
+/// a target of 20 us and 1 us a switch
 const SWIFT: swift::Config = swift::Config {
     line_rate: LINE,
-    mss: 1_000,
-    mtu: 1_048,
     initial_window: 10.0,
     additive_increase: 1.0,
     decrease_factor: 0.8,
@@ -638,8 +646,10 @@ struct Acks {
 
 impl Acks {
     fn of(config: swift::Config) -> Acks {
+        let mut swift = Swift::new(config);
+        swift.start(&Start::new(Time::ZERO, 1_000, 1_048));
         Acks {
-            swift: Swift::new(config),
+            swift,
             acknowledged: 0,
         }
     }
@@ -760,149 +770,4 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
     let flow = (Duration::ZERO, u64::from(CONFIG.mss) << 32);
     let plain = (Queue::new(u64::MAX), None, [LossModel::None; 2]);
     run((CONFIG, FixedRate(LINE)), &[flow], plain, Time::ZERO);
-}
-
-/// shares that are no part of a whole, limits in the wrong order, no rate and no payload
-#[test]
-fn a_congestion_control_that_cannot_be_is_refused() {
-    fn refused<T>(make: impl FnOnce() -> T) -> bool {
-        catch_unwind(AssertUnwindSafe(|| drop(make()))).is_err()
-    }
-    let (none, more) = (Rate(0), Rate::gbps(200));
-    let (dcqcn, dctcp) = (hpcc_2019::dcqcn(LINE), hpcc_2019::dctcp(LINE, RTT));
-    let (timely, hpcc) = (hpcc_2019::timely(LINE), hpcc_2019::hpcc(LINE, RTT));
-    let (powertcp, swift) = (preset::powertcp(LINE), csg_htsim_841d9e7::swift(LINE));
-    let bolt = bolt_2023::bolt(bolt_2023::SPEED, RTT, 1_048);
-    for (line_rate, min_rate) in [(none, none), (LINE, more)] {
-        let config = dcqcn::Config {
-            line_rate,
-            min_rate,
-            ..dcqcn
-        };
-        assert!(refused(|| dcqcn::Dcqcn::new(config)));
-        let config = dctcp::Config {
-            line_rate,
-            min_rate,
-            ..dctcp
-        };
-        assert!(refused(|| dctcp::Dctcp::new(config)));
-        let config = timely::Config {
-            line_rate,
-            min_rate,
-            ..timely
-        };
-        assert!(refused(|| timely::Timely::new(config)));
-        let config = hpcc::Config {
-            line_rate,
-            min_rate,
-            ..hpcc
-        };
-        assert!(refused(|| hpcc::Hpcc::new(config)));
-        let config = powertcp::Config {
-            line_rate,
-            min_rate,
-            ..powertcp
-        };
-        assert!(refused(|| powertcp::PowerTcp::new(config)));
-    }
-    let line_rate = none;
-    assert!(refused(|| Swift::new(swift::Config { line_rate, ..swift })));
-    assert!(refused(|| Bolt::new(bolt::Config { line_rate, ..bolt })));
-    for gain in [-0.1, 1.1, f64::NAN] {
-        assert!(refused(|| dcqcn::Dcqcn::new(dcqcn::Config {
-            gain,
-            ..dcqcn
-        })));
-        assert!(refused(|| dctcp::Dctcp::new(dctcp::Config {
-            gain,
-            ..dctcp
-        })));
-        assert!(refused(|| timely::Timely::new(timely::Config {
-            gain,
-            ..timely
-        })));
-        assert!(refused(|| powertcp::PowerTcp::new(powertcp::Config {
-            gain,
-            ..powertcp
-        })));
-        let decrease_factor = gain;
-        let config = timely::Config {
-            decrease_factor,
-            ..timely
-        };
-        assert!(refused(|| timely::Timely::new(config)));
-        let max_decrease = gain;
-        assert!(refused(|| Swift::new(swift::Config {
-            max_decrease,
-            ..swift
-        })));
-    }
-    for none in [-0.1, f64::NAN, f64::INFINITY] {
-        let target_utilization = none;
-        let config = hpcc::Config {
-            target_utilization,
-            ..hpcc
-        };
-        assert!(refused(|| hpcc::Hpcc::new(config)));
-        let config = powertcp::Config {
-            target_utilization,
-            ..powertcp
-        };
-        assert!(refused(|| powertcp::PowerTcp::new(config)));
-        let min_current = none;
-        let config = powertcp::Config {
-            min_current,
-            ..powertcp
-        };
-        assert!(refused(|| powertcp::PowerTcp::new(config)));
-        for config in [
-            swift::Config {
-                initial_window: none,
-                ..swift
-            },
-            swift::Config {
-                additive_increase: none,
-                ..swift
-            },
-            swift::Config {
-                decrease_factor: none,
-                ..swift
-            },
-            swift::Config {
-                min_cwnd: none,
-                ..swift
-            },
-            swift::Config {
-                max_cwnd: none,
-                ..swift
-            },
-            swift::Config {
-                flow_scaling: swift.flow_scaling.map(|it| FlowScaling {
-                    min_cwnd: none,
-                    ..it
-                }),
-                ..swift
-            },
-        ] {
-            assert!(refused(|| Swift::new(config)), "{config:?}");
-        }
-    }
-    let t_low = timely.t_high + timely.t_high;
-    assert!(refused(|| timely::Timely::new(timely::Config {
-        t_low,
-        ..timely
-    })));
-    let max_cwnd = swift.min_cwnd / 2.0;
-    assert!(refused(|| Swift::new(swift::Config { max_cwnd, ..swift })));
-    assert!(refused(|| dctcp::Dctcp::new(dctcp::Config {
-        mss: 0,
-        ..dctcp
-    })));
-    assert!(refused(|| Swift::new(swift::Config { mss: 0, ..swift })));
-    assert!(refused(|| Bolt::new(bolt::Config { mss: 0, ..bolt })));
-    // and those of the presets are not
-    assert!(!refused(|| dcqcn::Dcqcn::new(dcqcn)) && !refused(|| dctcp::Dctcp::new(dctcp)));
-    assert!(!refused(|| timely::Timely::new(timely)) && !refused(|| hpcc::Hpcc::new(hpcc)));
-    assert!(!refused(|| powertcp::PowerTcp::new(powertcp)));
-    assert!(!refused(|| Swift::new(swift)) && !refused(|| Bolt::new(bolt)));
 }

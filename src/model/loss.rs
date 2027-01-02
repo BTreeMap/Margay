@@ -1,5 +1,7 @@
 //! packets that do not get through: what a link loses, and what the trace says of each
 
+use super::checks::{SHARE, check_range};
+use super::classes::Classes;
 use super::packet::{Address, Fields, SwitchId};
 use super::random::Random;
 use crate::rapid::Seed;
@@ -22,8 +24,9 @@ impl LossModel {
     pub const ALL: LossModel = LossModel::Every(NonZeroU64::MIN);
 
     /// `Bernoulli` with this share of all packets, up to 1
+    #[track_caller]
     pub fn random(rate: f64) -> LossModel {
-        assert!((0.0..=1.0).contains(&rate), "a loss rate of {rate}");
+        check_range("rate", rate, SHARE);
         if rate == 1.0 {
             return LossModel::ALL;
         }
@@ -65,11 +68,11 @@ pub struct Match {
     /// from hosts of this switch, and to hosts of this one
     pub src: Option<SwitchId>,
     pub dst: Option<SwitchId>,
-    /// a bit for each traffic class
-    pub classes: u32,
+    pub classes: Classes,
     /// of all pairs of a source and a destination this share, in 2^32: always the same pairs
     pub pairs: u32,
-    /// of all flows, which have an entropy value too, this share
+    /// of all flows this share. a flow here is what has one entropy value, so of a flow that is
+    /// sprayed it is this share of the packets
     pub flows: u32,
     /// another number, other pairs and flows
     pub salt: u64,
@@ -79,7 +82,7 @@ impl Match {
     pub const ALL: Match = Match {
         src: None,
         dst: None,
-        classes: u32::MAX,
+        classes: Classes::ALL,
         pairs: u32::MAX,
         flows: u32::MAX,
         salt: 0,
@@ -94,7 +97,7 @@ impl Match {
         let within = |share: u32, value: u64| {
             share == u32::MAX || Seed::new(self.salt).hash(&[ends, value]) as u32 <= share
         };
-        self.classes >> packet.class() & 1 != 0
+        self.classes.has(packet.class())
             && is_from(self.src, src)
             && is_from(self.dst, dst)
             && within(self.pairs, u64::MAX)
@@ -111,7 +114,7 @@ pub struct Loss {
     pub src: Address,
     /// as it came
     pub bytes: u32,
-    /// of the node: where it was to leave, or had come in if its cable was cut. none if it was
+    /// of the node: where it was to leave, or had come in if its link was cut. none if it was
     /// to leave nowhere
     pub port: Option<u32>,
 }
@@ -127,11 +130,11 @@ pub enum LossReason {
     Program,
     /// the link is down, and its port keeps nothing
     LinkDown,
-    /// on its cable as that was cut
-    CableCut,
+    /// on its link as that was cut
+    LinkCut,
     /// on its link, as `Link::loss` says
     Corrupted,
-    /// by a fault of its link or of a switch, which no device sees: `Network::link_loss` and
+    /// by a fault of its link or of a switch, which no device sees: `Network::tx_loss` and
     /// `switch_loss`
     Silent,
     /// at an optical circuit switch, with no circuit or before it is lit

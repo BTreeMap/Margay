@@ -95,6 +95,7 @@ impl<H> Program<H> for Routing {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,
@@ -265,7 +266,7 @@ fn expander(
     labels: Option<Labels>,
 ) -> Result<Network<Ndp, (), Routing>, Fail> {
     let mut network = Network::with_program(how.seed, Routing::default());
-    network.min_packet(preset::ndp(0).header);
+    network.min_packet(preset::ndp(0).header_size);
     let racks: Vec<SwitchId> = (0..topology.racks)
         .map(|_| network.switch(Duration::ZERO))
         .collect();

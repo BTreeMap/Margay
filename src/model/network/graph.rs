@@ -9,7 +9,7 @@ use crate::model::routes::{Multipath, Routes, Table, TableBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// which cables and circuits there are at some time, for `Network::routes`. by default all cables
+/// which links and circuits there are at some time, for `Network::routes`. by default all links
 /// are up, and the circuits are those connected before the run
 #[derive(Clone, Default, Debug)]
 pub struct LinkState {
@@ -19,13 +19,13 @@ pub struct LinkState {
 }
 
 impl LinkState {
-    /// the cable at `port` is down
-    pub fn cable_down(mut self, port: impl Into<PortId>) -> LinkState {
+    /// the link at `port` is down
+    pub fn link_down(mut self, port: impl Into<PortId>) -> LinkState {
         self.down.push(port.into());
         self
     }
 
-    /// every cable at `switch` is
+    /// every link at `switch` is
     pub fn switch_down(mut self, switch: SwitchId) -> LinkState {
         self.switches_down.push(switch);
         self
@@ -53,8 +53,8 @@ pub(super) struct Graph<'a> {
     pub circuits: Circuits,
     /// switch and port at both ends of the cables that are down
     pub down: BTreeSet<(u32, u32)>,
-    /// says which network it is: a hash of what each port of each switch leads to, up or down
-    pub wiring: u64,
+    /// `Network::fingerprint`
+    pub network: u64,
 }
 
 /// by switch, of the shortest paths from there to one switch: how many hops, and how many paths
@@ -208,7 +208,7 @@ impl Graph<'_> {
             let table = tables.get(&made).cloned().unwrap_or(made);
             tables.insert(table.clone());
             let salt = Random::new(self.seed, switch, SALT).next();
-            Routes::new((switch, self.wiring), self.multipath, salt, table)
+            Routes::new((switch, self.network), self.multipath, salt, table)
         });
         routes.collect()
     }

@@ -3,6 +3,7 @@
 //! each
 
 use super::app::ReceivedFlow;
+use super::classes::Classes;
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport, ports_to};
 use super::packet::{Address, Packet};
@@ -79,11 +80,14 @@ impl<T: Transport> Transport for PerPort<T> {
     type Timer = (u32, T::Timer);
     type Record = T::Record;
 
-    const SYMMETRIC_ROUTING: bool = T::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = T::FLOW_CLASSES;
-    const FLOW_PORTS: bool = true;
-    const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = T::BEGINS;
+    const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = true;
+    const HANDLES_INIT: bool = T::HANDLES_INIT;
+
+    fn max_ports(&self) -> Option<u32> {
+        Some(self.transports.len() as u32)
+    }
 
     fn share(&mut self, other: &Self) {
         for (own, other) in self.transports.iter_mut().zip(&other.transports) {
@@ -91,10 +95,10 @@ impl<T: Transport> Transport for PerPort<T> {
         }
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
         for port in 0..self.transports.len() as u32 {
             let (transport, mut nic) = self.parts(port, nic);
-            transport.begin(&mut nic);
+            transport.init(&mut nic);
         }
     }
 
@@ -126,6 +130,8 @@ impl<T: Transport> Transport for PerPort<T> {
 }
 
 impl<T: Transport, N: Nic<PerPort<T>>> Nic<T> for OnePort<'_, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.nic.now()
     }
@@ -176,7 +182,7 @@ impl<T: Transport, N: Nic<PerPort<T>>> Nic<T> for OnePort<'_, N> {
         self.nic.notify_idle(self.port);
     }
 
-    fn notify_empty(&mut self, _: u32, classes: u32) {
+    fn notify_empty(&mut self, _: u32, classes: Classes) {
         self.nic.notify_empty(self.port, classes);
     }
 

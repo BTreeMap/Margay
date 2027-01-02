@@ -2,6 +2,7 @@
 //! port has the packets of both in its queues, and the scheduler of its classes shares it
 
 use super::app::ReceivedFlow;
+use super::classes::Classes;
 use super::directory::{Directory, HostId};
 use super::either::Either;
 use super::host::{Flow, Nic, Transport};
@@ -156,7 +157,7 @@ impl<A: Transport, B: Transport> Both<A, B> {
             let first = self.first.wants(port, Self::FIRST, nic);
             match first | self.second.wants(port, Self::SECOND, nic) {
                 0 => nic.notify_idle(port),
-                classes => nic.notify_empty(port, classes),
+                classes => nic.notify_empty(port, Classes::from_bits(classes)),
             }
         }
     }
@@ -167,25 +168,29 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     type Timer = Either<A::Timer, B::Timer>;
     type Record = Either<A::Record, B::Record>;
 
-    const SYMMETRIC_ROUTING: bool = A::SYMMETRIC_ROUTING || B::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = A::FLOW_CLASSES || B::FLOW_CLASSES;
-    const FLOW_PORTS: bool = A::FLOW_PORTS || B::FLOW_PORTS;
-    const USES_ALL_PORTS: bool = A::USES_ALL_PORTS && B::USES_ALL_PORTS;
-    const BEGINS: bool = A::BEGINS || B::BEGINS;
+    const NEEDS_SYMMETRIC_ROUTES: bool = A::NEEDS_SYMMETRIC_ROUTES || B::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = A::USES_FLOW_CLASS || B::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = A::USES_FLOW_PORT || B::USES_FLOW_PORT;
+    const HANDLES_INIT: bool = A::HANDLES_INIT || B::HANDLES_INIT;
+
+    fn max_ports(&self) -> Option<u32> {
+        let first = self.first.transport.max_ports()?;
+        Some(first.min(self.second.transport.max_ports()?))
+    }
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);
         self.second.transport.share(&other.second.transport);
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
-        if A::BEGINS {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
+        if A::HANDLES_INIT {
             let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
-            transport.begin(&mut shared);
+            transport.init(&mut shared);
         }
-        if B::BEGINS {
+        if B::HANDLES_INIT {
             let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
-            transport.begin(&mut shared);
+            transport.init(&mut shared);
         }
         self.ask(nic);
     }
@@ -255,6 +260,8 @@ impl<T: Transport, W: Transport, N: Nic<W>> SharedNic<'_, T, W, N> {
 }
 
 impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for SharedNic<'_, T, W, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.nic.now()
     }
@@ -312,8 +319,8 @@ impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for SharedNic<'_, T, W, N> {
         self.notify(port, None);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
-        self.notify(port, Some(classes));
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
+        self.notify(port, Some(classes.bits()));
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {

@@ -12,8 +12,7 @@ Items are in order of work, without dates.
 
 Much can change after 0.1.0 without breaking a study: a rule can be relaxed, an error can take the place of a panic, and a field, a method with a default or a faster executor can be added. What cannot change is what margay accepts and [what that means](design.md#what-a-run-means). So only that has to be right before, and the rest can wait.
 
-1. Every input that has no meaning is refused. Flows, queues, routes, the commands of circuit switches and the files that margay reads are done, and in configurations the sizes, rates and fractions. Still to go through, field by field: times and counts in the configurations, and all of those of switch programs. A size that is said twice, such as the MSS of a transport and of its congestion control, is taken even if the 2 differ.
-2. Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
+Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
 
 These can come after it, and are left out on purpose: a pacing rate from the congestion control of Ultra Ethernet, flows that an application cancels, news of a flow that has arrived in part, and errors before the run where a transport now panics in it.
 
@@ -28,15 +27,15 @@ These can come after it, and are left out on purpose: a pacing rate from the con
 2. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
 3. CSIG's delay signal, and a sender that reacts to CSIG.
 4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+5. Jitter of hosts: a random time up to a bound that a packet takes longer to leave, as `overhead_` in ns-2, so that senders do not [stay in step](limits.md#hosts).
 
 ## Performance
 
-1. Measurements that others can rely on. Those beside other simulators are from several kinds of CPU. The others in [performance.md](performance.md#method) come from a shared VM with 2 cores and will be repeated in the same way, with several layouts of the code in memory, and then on dedicated cores of a cluster.
-2. Plain forwarding on 1 thread takes 1% to 4% more time than in 0.0.18, with 1.2% to 1.5% more instructions, on 4 machines with 3 kinds of CPU. Each version was compared with the one before, and the steps were too small to see: 1% came with 0.0.21, and 1.5% with the credits of 0.0.23. Ultra Ethernet takes as long as then, and 4 threads are 1% to 4% faster.
-3. Credit-based flow control takes 3.6x the instructions of plain forwarding, and 5x the time with 256 hosts. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.6 times without credits: the state of a port with credits is in too many places.
-4. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
-5. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
-6. Runs on more than 4 cores, which we have not measured.
+1. Measurements on dedicated cores of a cluster. Those in [performance.md](performance.md#method) come from GitHub's runners, which share their hosts with others.
+2. Credit-based flow control takes 4x the instructions of plain forwarding, and 5x to 6x the time. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.7 times without credits: the state of a port with credits is in too many places.
+3. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.4x to 1.7x.
+4. Hosts that touch less memory. With Ultra Ethernet a packet takes 1.2x to 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
+5. Runs on more than 4 cores, which we have not measured.
 
 ## Executors
 

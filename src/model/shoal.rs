@@ -11,6 +11,7 @@
 //! all nodes have one clock, and nothing is sent again
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_cycle, check_less, check_range, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::network::{Network, NetworkError};
@@ -29,8 +30,8 @@ pub struct Config {
     /// a cell leaves this long after the start of its slot: the circuits have changed by then
     pub guard: Duration,
     /// bytes of a cell, and those of them that are its header
-    pub cell: u32,
-    pub header: u32,
+    pub cell_size: u32,
+    pub header_size: u32,
     /// a flow puts a cell in a queue of `2^n` cells only once it is `n` times this old. none: at
     /// once
     pub slow_start: Option<Duration>,
@@ -40,6 +41,21 @@ impl Config {
     /// every node has had a circuit to every other one
     pub fn epoch(&self) -> Duration {
         self.slot * u64::from(self.nodes - 1)
+    }
+
+    #[track_caller]
+    fn check(&self) {
+        check_range("nodes", self.nodes, 2..);
+        check_cycle(("nodes", self.nodes), ("slot", self.slot));
+        check_less(("guard", self.guard), ("slot", self.slot));
+        check_control("cell_size", self.cell_size);
+        check_less(
+            ("header_size", self.header_size),
+            ("cell_size", self.cell_size),
+        );
+        if let Some(time) = self.slow_start {
+            check_wait("slow_start", time);
+        }
     }
 
     /// the slot of an epoch in which `from` can send to `to`
@@ -53,7 +69,7 @@ impl Config {
     }
 
     fn cells(&self, bytes: u64) -> u64 {
-        bytes.div_ceil((self.cell - self.header).into())
+        bytes.div_ceil((self.cell_size - self.header_size).into())
     }
 }
 
@@ -74,7 +90,7 @@ struct Cell {
     flow: u32,
     size: u64,
     tag: u64,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -148,7 +164,7 @@ struct Peer {
 struct Stream {
     dst: HostId,
     flows: VecDeque<Sending>,
-    began: Time,
+    start: Time,
     /// by node: a cell may go there by an epoch and so many cells waiting here for it that
     /// together are not less than this
     due: Box<[u32]>,
@@ -157,13 +173,16 @@ struct Stream {
 #[derive(Clone)]
 struct Sending {
     flow: Flow,
-    began: Time,
+    start: Time,
     /// not queued yet
     cells: u64,
 }
 
 /// when a cell leaves in it, its epoch and its offset there
 type Slot = (Time, u32, u32);
+
+/// of a run. sums of an epoch and the length of a queue fit in 32 bits
+const EPOCHS: u32 = 1 << 31;
 
 /// a cell is on its way by this node
 const BLOCKED: u32 = u32::MAX;
@@ -178,8 +197,9 @@ fn before(offset: u32, then: u32, epoch: u32) -> Option<u32> {
 }
 
 impl Shoal {
+    #[track_caller]
     pub fn new(config: Config) -> Shoal {
-        assert!(config.nodes >= 2 && config.cell > config.header);
+        config.check();
         Shoal {
             config,
             peers: vec![Peer::default(); config.nodes as usize],
@@ -198,13 +218,20 @@ impl Shoal {
     }
 
     /// nodes, and the circuits between them. `link`: from a node to the circuit switches
+    #[track_caller]
     pub fn network(config: Config, link: Link, seed: u64) -> Result<Network<Shoal>, NetworkError> {
+        config.check();
+        let (slot, guard, takes) = (config.slot, config.guard, link.interval(config.cell_size));
+        assert!(
+            guard + takes <= slot,
+            "slot is {slot} with a guard of {guard}, and a cell takes {takes}"
+        );
         let mut network = Network::new(seed);
         network.cut_through(0);
-        network.min_packet(config.cell);
+        network.min_packet(config.cell_size);
         let fabric = network.switch(Duration::ZERO);
         // circuits have no buffer. a cell that comes as the one before it ends finds that there
-        let down = [Queue::new(2 * u64::from(config.cell))];
+        let down = [Queue::new(2 * u64::from(config.cell_size))];
         let up = [Queue::new(u64::MAX)];
         for _ in 0..config.nodes {
             network.host(fabric, link, (&down, &up), Shoal::new(config), ())?;
@@ -213,12 +240,12 @@ impl Shoal {
     }
 
     /// the most cells that one queue had as its circuit was there
-    pub fn longest_queue(&self) -> u32 {
+    pub fn max_queue_length(&self) -> u32 {
         self.longest
     }
 
     /// the most cells that waited here at one time
-    pub fn most_queued(&self) -> u64 {
+    pub fn max_queued(&self) -> u64 {
         self.most
     }
 
@@ -233,13 +260,15 @@ impl Shoal {
         let epoch = u64::from(self.config.nodes - 1);
         let first = (now + slot - guard) / slot;
         let at = Time::from_ps(first * slot + guard);
-        self.act((at, (first / epoch) as u32, (first % epoch) as u32), nic);
+        let number = (first / epoch).min(EPOCHS.into()) as u32;
+        self.act((at, number, (first % epoch) as u32), nic);
     }
 
     /// acts next in the slot `first` or the first one after it in which there is something to do,
     /// if not before
     fn act<N: Nic<Shoal>>(&mut self, first: Slot, nic: &mut N) {
         let (at, epoch, to) = first;
+        assert!(epoch < EPOCHS, "a run of Shoal has 2^31 epochs at most");
         self.every = !self.streams.is_empty();
         let next = if self.every {
             first
@@ -324,7 +353,7 @@ impl Shoal {
                 continue;
             }
             let open = slow_start.is_none_or(|interval| {
-                let age = (now - stream.began).as_ps() / interval.as_ps();
+                let age = (now - stream.start).as_ps() / interval.as_ps();
                 age >= u64::from(nodes.ilog2()) || length <= 1 << age
             });
             if open && chosen.is_none() && node.own.is_none() {
@@ -348,7 +377,7 @@ impl Shoal {
             flow: id,
             size,
             tag,
-            began: sending.began,
+            start: sending.start,
         });
         node.own = Some(stream.dst);
         self.waiting += 1;
@@ -419,14 +448,14 @@ impl Transport for Shoal {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Shoal>>(&mut self, flow: Flow, nic: &mut N) {
         let cells = self.config.cells(flow.size);
         self.leaving.insert(flow.id, (flow, cells));
         let sending = Sending {
             flow,
-            began: nic.now(),
+            start: nic.now(),
             cells,
         };
         let place = (self.streams.iter()).position(|stream| stream.dst == flow.dst);
@@ -435,7 +464,7 @@ impl Transport for Shoal {
             self.streams.push(Stream {
                 dst: flow.dst,
                 flows: VecDeque::new(),
-                began: nic.now(),
+                start: nic.now(),
                 due: due.unwrap_or_else(|| vec![0; self.config.nodes as usize].into()),
             });
             self.streams.len() - 1
@@ -475,7 +504,7 @@ impl Transport for Shoal {
             return;
         }
         self.incoming.remove(&key);
-        let fct = nic.now().since(cell.began);
+        let fct = nic.now().since(cell.start);
         nic.record(|| Completion {
             flow: cell.flow,
             src: cell.src,
@@ -488,7 +517,7 @@ impl Transport for Shoal {
     fn timer<N: Nic<Shoal>>(&mut self, _: Timer, nic: &mut N) {
         let (here, now) = (nic.host(), nic.now());
         // it may have acted since, or will before
-        let Some((_, epoch, to)) = self.next.take_if(|(at, ..)| *at == now) else {
+        let Some((_, epoch, to)) = self.next.take_if(|(at, ..)| *at <= now) else {
             return;
         };
         let peer = HostId((here.0 + to + 1) % self.config.nodes);
@@ -528,7 +557,7 @@ impl Transport for Shoal {
             };
             nic.send(
                 0,
-                Packet::new(dst, nic.address(0), self.config.cell, header),
+                Packet::new(dst, nic.address(0), self.config.cell_size, header),
             );
         }
         let after = match to + 2 < self.config.nodes {

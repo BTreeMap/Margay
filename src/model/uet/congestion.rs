@@ -8,6 +8,23 @@ use crate::model::program::telemetry::TelemetryHeader;
 use std::fmt::Debug;
 use std::hash::Hash;
 
+/// there is something to send, for the first time or after a time without
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Start {
+    pub now: Time,
+    /// bytes of a full packet: of its payload, and of all of it
+    pub mss: u32,
+    pub mtu: u32,
+}
+
+impl Start {
+    /// for a test of an algorithm
+    pub fn new(now: Time, mss: u32, mtu: u32) -> Start {
+        Start { now, mss, mtu }
+    }
+}
+
 /// what an ACK or a NACK tells the sender
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -26,13 +43,13 @@ pub struct Feedback<'a, T> {
     pub path: Path,
     /// of the bottleneck on the way, where the program of the switches has one
     pub signal: Option<Signal>,
-    /// what switches wrote into the header of that packet
-    pub telemetry: &'a T,
+    /// what switches wrote into the header of that packet. none if it was a probe
+    pub telemetry: Option<&'a T>,
 }
 
 impl<'a, T> Feedback<'a, T> {
     /// zero but for these: a test of an algorithm sets what it looks at
-    pub fn new(now: Time, bytes: u64, telemetry: &'a T) -> Feedback<'a, T> {
+    pub fn new(now: Time, bytes: u64) -> Feedback<'a, T> {
         Feedback {
             now,
             bytes,
@@ -41,7 +58,7 @@ impl<'a, T> Feedback<'a, T> {
             rtt: None,
             path: Path { port: 0, ev: 0 },
             signal: None,
-            telemetry,
+            telemetry: None,
         }
     }
 }
@@ -70,8 +87,9 @@ pub trait CongestionControl: Clone + Send {
     /// the calls below, as nothing else can change it
     fn window(&self) -> Option<u64>;
 
-    /// there is something to send, for the first time or after a time without
-    fn start(&mut self, _now: Time) {}
+    /// before all others, and again after each time without something to send. an algorithm that
+    /// holds another one passes it on
+    fn start(&mut self, start: &Start);
 
     fn on_ack(&mut self, feedback: &Feedback<Self::Telemetry>);
 
@@ -89,6 +107,8 @@ impl CongestionControl for () {
         None
     }
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, _: &Feedback<()>) {}
 
     fn on_nack(&mut self, _: &Feedback<()>, _: NackCause) {}
@@ -104,9 +124,9 @@ impl<C: CongestionControl> CongestionControl for Option<C> {
         self.as_ref()?.window()
     }
 
-    fn start(&mut self, now: Time) {
+    fn start(&mut self, start: &Start) {
         if let Some(control) = self {
-            control.start(now);
+            control.start(start);
         }
     }
 
@@ -144,10 +164,10 @@ where
         }
     }
 
-    fn start(&mut self, now: Time) {
+    fn start(&mut self, start: &Start) {
         match self {
-            Either::First(control) => control.start(now),
-            Either::Second(control) => control.start(now),
+            Either::First(control) => control.start(start),
+            Either::Second(control) => control.start(start),
         }
     }
 

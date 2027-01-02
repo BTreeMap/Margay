@@ -32,8 +32,9 @@ impl Reno {
     /// `abc_limit`: full segments one ACK may count for, L of RFC 3465. RFC 5681 has 1,
     /// so that a window grows half as fast with delayed ACKs. Linux has no limit,
     /// `u32::MAX`
+    #[track_caller]
     pub const fn new(increase: Increase, abc_limit: u32) -> Reno {
-        assert!(abc_limit > 0, "an ACK counts for a segment at least");
+        assert!(abc_limit > 0, "abc_limit is 0, and has to be 1 at least");
         Reno {
             increase,
             abc_limit,
@@ -43,6 +44,11 @@ impl Reno {
 }
 
 impl CongestionControl for Reno {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     /// slow start below ssthresh. `PerAck` is RFC 5681 to the letter. `PerWindow` is
     /// Linux's tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start ends at
     /// ssthresh, and the rest of the ACK counts toward congestion avoidance

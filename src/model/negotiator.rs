@@ -11,6 +11,7 @@
 //! which the far end notices a failed link. nothing is sent again
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_cycle, check_less, check_range, check_sorted};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::network::{Network, NetworkError};
@@ -35,7 +36,7 @@ pub struct Config {
     pub request_threshold: u64,
     /// what a ToR has for another goes by priority: a byte goes one down for each of these that
     /// is not more than the bytes of its flow before it
-    pub demotion: &'static [u64],
+    pub demotion_thresholds: &'static [u64],
 }
 
 /// how AWGRs join ToRs
@@ -57,13 +58,28 @@ pub struct Phase {
     /// for lasers to tune
     pub guard: Duration,
     /// bytes of a packet, besides data and of data at most
-    pub header: u32,
-    pub payload: u32,
+    pub header_size: u32,
+    pub payload_size: u32,
 }
 
 impl Phase {
     fn length(&self) -> Duration {
         self.slot * u64::from(self.slots)
+    }
+
+    /// bytes of a full packet
+    fn packet(&self) -> u32 {
+        self.header_size + self.payload_size
+    }
+
+    #[track_caller]
+    fn check(&self, name: &str) {
+        let of = |field: &str| format!("{name}.{field}");
+        check_cycle((&of("slots"), self.slots), (&of("slot"), self.slot));
+        check_less((&of("guard"), self.guard), (&of("slot"), self.slot));
+        check_range(&of("header_size"), self.header_size, ..=65_535);
+        let most = u32::from(u16::MAX) - self.header_size;
+        check_range(&of("payload_size"), self.payload_size, ..=most);
     }
 }
 
@@ -71,6 +87,37 @@ impl Config {
     /// both phases
     pub fn epoch(&self) -> Duration {
         self.predefined.length() + self.scheduled.length()
+    }
+
+    #[track_caller]
+    fn check(&self) {
+        let Config { tors, uplinks, .. } = *self;
+        check_range("tors", tors, 2..);
+        // a grant has a bit for each
+        check_range("uplinks", uplinks, 1..=u64::BITS);
+        let pairs = match self.fabric {
+            Fabric::Parallel => (tors - 1).div_ceil(uplinks),
+            Fabric::ThinClos(size) => {
+                assert!(
+                    size.checked_mul(uplinks) == Some(tors),
+                    "fabric is ThinClos({size}) with {uplinks} uplinks and {tors} tors, and a ToR \
+                     has an uplink for each {size} of them"
+                );
+                size
+            }
+        };
+        self.predefined.check("predefined");
+        self.scheduled.check("scheduled");
+        let (slots, more) = (self.predefined.slots, self.scheduled.slots);
+        assert!(
+            slots >= pairs,
+            "predefined.slots is {slots}, and {tors} tors with {uplinks} uplinks need {pairs} to \
+             reach each other"
+        );
+        check_range("scheduled.slots", more, ..=u32::MAX - slots);
+        check_control("predefined.header_size", self.predefined.header_size);
+        check_control("scheduled.payload_size", self.scheduled.payload_size);
+        check_sorted("demotion_thresholds", self.demotion_thresholds);
     }
 
     /// thin-clos: the group that `port` of `tor` leads to. that of the ToRs there which leads back
@@ -122,7 +169,7 @@ struct Data {
     flow: u32,
     size: u64,
     tag: u64,
-    began: Time,
+    start: Time,
     payload: u32,
 }
 
@@ -163,8 +210,8 @@ pub struct Negotiator {
     accept_rings: Vec<u32>,
     /// of `grants` and `matches`
     epoch: u64,
-    /// when it acts next
-    due: Option<Time>,
+    /// it acts next in the slot of this number in this epoch, at this time
+    due: Option<(u64, u32, Time)>,
     /// bytes in all backlogs
     waiting: u64,
     /// bytes that have come, of flows that are not complete
@@ -184,13 +231,13 @@ struct Backlog {
 }
 
 impl Backlog {
-    fn add(&mut self, flow: &Flow, began: Time, demotion: &[u64]) {
+    fn add(&mut self, flow: &Flow, start: Time, demotion: &[u64]) {
         self.levels.resize(demotion.len() + 1, VecDeque::new());
         let piece = Data {
             flow: flow.id,
             size: flow.size,
             tag: flow.tag,
-            began,
+            start,
             payload: 0,
         };
         self.flows.insert(flow.id, (piece, 0));
@@ -237,7 +284,9 @@ fn turn(ring: &mut u32, tors: u32, wants: impl Iterator<Item = u32>) -> Option<u
 }
 
 impl Negotiator {
+    #[track_caller]
     pub fn new(config: Config, mut random: Random) -> Negotiator {
+        config.check();
         // ToRs that all began with the same one would go on to grant the same ones
         let mut ring = |_| random.below(config.tors.into()) as u32;
         Negotiator {
@@ -260,29 +309,32 @@ impl Negotiator {
     }
 
     /// ToRs, and the AWGRs between them. `link`: from a ToR to an AWGR
+    #[track_caller]
     pub fn network(
         config: Config,
         link: Link,
         seed: u64,
     ) -> Result<Network<Negotiator>, NetworkError> {
+        config.check();
         let (tors, ports) = (config.tors, config.uplinks);
-        assert!(ports <= u64::BITS, "a grant has a bit for each uplink");
-        let enough = match config.fabric {
-            Fabric::Parallel => (tors - 1).div_ceil(ports),
-            Fabric::ThinClos(size) => size,
-        };
-        assert!(
-            config.predefined.slots >= enough,
-            "each pair of ToRs has a slot"
-        );
+        let phases = [
+            ("predefined", config.predefined),
+            ("scheduled", config.scheduled),
+        ];
+        for (name, phase) in phases {
+            let (slot, guard) = (phase.slot, phase.guard);
+            let takes = link.interval(phase.packet());
+            assert!(
+                guard + takes <= slot,
+                "{name}.slot is {slot} with a guard of {guard}, and a full packet takes {takes}"
+            );
+        }
         let mut network = Network::new(seed);
         network.cut_through(0);
         // light has no buffer to wait in. a packet that comes as the one before it ends still
         // finds that there
-        let full = |phase: Phase| u64::from(phase.header + phase.payload);
-        let down = [Queue::new(
-            2 * full(config.scheduled).max(full(config.predefined)),
-        )];
+        let full = (config.predefined.packet()).max(config.scheduled.packet());
+        let down = [Queue::new(2 * u64::from(full))];
         let up = [Queue::new(u64::MAX)];
         // an AWGR and the one for the other direction are one switch
         let mut awgrs = BTreeMap::new();
@@ -292,7 +344,6 @@ impl Negotiator {
                 let ends = match config.fabric {
                     Fabric::Parallel => (port, port),
                     Fabric::ThinClos(size) => {
-                        assert!(size * ports == tors, "a ToR has an uplink for each group");
                         let (near, far) = (tor / size, Config::group(size, tors, (tor, port)));
                         (near.min(far), near.max(far))
                     }
@@ -358,9 +409,9 @@ impl Negotiator {
 
     /// acts in the first slot after `now`, if not before
     fn act_after(&mut self, now: Time, nic: &mut impl Nic<Negotiator>) {
-        let (.., at) = self.slot(now + Duration::from_ps(1));
-        if self.due.is_none_or(|due| due > at) {
-            self.due = Some(at);
+        let next @ (.., at) = self.slot(now + Duration::from_ps(1));
+        if self.due.is_none_or(|(.., due)| due > at) {
+            self.due = Some(next);
             nic.timer(at - nic.now(), Timer::Slot);
         }
     }
@@ -409,7 +460,7 @@ impl Negotiator {
         let Config {
             predefined,
             request_threshold,
-            demotion,
+            demotion_thresholds,
             ..
         } = self.config;
         for port in 0..self.config.uplinks {
@@ -417,9 +468,9 @@ impl Negotiator {
                 continue;
             };
             let backlog = &mut self.backlogs[to as usize];
-            let data = match predefined.payload {
+            let data = match predefined.payload_size {
                 0 => None,
-                payload => backlog.take(payload, demotion),
+                payload => backlog.take(payload, demotion_thresholds),
             };
             let header = Header {
                 request: backlog.bytes > request_threshold,
@@ -438,13 +489,14 @@ impl Negotiator {
     fn scheduled(&mut self, nic: &mut impl Nic<Negotiator>) {
         let Config {
             scheduled,
-            demotion,
+            demotion_thresholds,
             ..
         } = self.config;
         for port in 0..self.config.uplinks {
             let to = self.matches[port as usize];
             let backlog = to.map(|to| &mut self.backlogs[to as usize]);
-            let data = backlog.and_then(|backlog| backlog.take(scheduled.payload, demotion));
+            let data = backlog
+                .and_then(|backlog| backlog.take(scheduled.payload_size, demotion_thresholds));
             if let (Some(to), Some(data)) = (to, data) {
                 self.waiting -= u64::from(data.payload);
                 let header = Header {
@@ -470,7 +522,7 @@ impl Negotiator {
         let payload = header.data.map_or(0, |piece| piece.payload);
         nic.send(
             port,
-            Packet::new(dst, nic.address(port), phase.header + payload, header),
+            Packet::new(dst, nic.address(port), phase.header_size + payload, header),
         );
     }
 }
@@ -480,12 +532,15 @@ impl Transport for Negotiator {
     type Timer = Timer;
     type Record = Completion;
 
-    const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
+
+    fn max_ports(&self) -> Option<u32> {
+        Some(u32::MAX)
+    }
 
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {
         let now = nic.now();
-        self.backlogs[flow.dst.0 as usize].add(&flow, now, self.config.demotion);
+        self.backlogs[flow.dst.0 as usize].add(&flow, now, self.config.demotion_thresholds);
         self.waiting += flow.size;
         self.act_after(now, nic);
     }
@@ -518,7 +573,7 @@ impl Transport for Negotiator {
             return;
         }
         self.incoming.remove(&key);
-        let fct = nic.now().since(piece.began);
+        let fct = nic.now().since(piece.start);
         nic.record(|| Completion {
             flow: piece.flow,
             src,
@@ -530,12 +585,10 @@ impl Transport for Negotiator {
 
     fn timer<N: Nic<Negotiator>>(&mut self, _: Timer, nic: &mut N) {
         let now = nic.now();
-        if self.due != Some(now) {
-            // it has acted since, or will before
+        // it may have acted since, or will before
+        let Some((epoch, slot, _)) = self.due.take_if(|(.., at)| *at <= now) else {
             return;
-        }
-        self.due = None;
-        let (epoch, slot, _) = self.slot(now);
+        };
         if slot == 0 {
             self.negotiate(nic);
         } else if epoch != self.epoch {

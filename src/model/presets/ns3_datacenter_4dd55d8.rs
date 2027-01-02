@@ -4,6 +4,7 @@ use super::{Source, abm_2022};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::classes::Classes;
 use crate::model::port::{MarkAt, Marking};
 use crate::model::program::abm;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
@@ -21,11 +22,11 @@ pub const SOURCE: Source = Source {
 /// payload of a full packet
 pub const MSS: u32 = 1_000;
 /// PPP, IPv4, UDP and the sequence number
-pub const HEADER: u32 = 48;
+pub const HEADER_SIZE: u32 = 48;
 /// telemetry of a path in a data packet and its ACK, for HPCC and PowerTCP
-pub const TELEMETRY: u32 = 42;
+pub const TELEMETRY_SIZE: u32 = 42;
 /// a timestamp in a data packet, for TIMELY
-pub const TIMESTAMP: u32 = 8;
+pub const TIMESTAMP_SIZE: u32 = 8;
 /// an ACK without telemetry, and with it
 pub const ACK_SIZE: u32 = 60;
 pub const TELEMETRY_ACK_SIZE: u32 = 88;
@@ -36,10 +37,10 @@ pub const MIN_RATE: Rate = Rate::mbps(100);
 
 /// data and ACKs in one class, an ACK for every packet. `reschedule` for HPCC and
 /// PowerTCP
-pub const fn roce(header: u32, ack_size: u32, reschedule: bool) -> Config {
+pub const fn roce(header_size: u32, ack_size: u32, reschedule: bool) -> Config {
     Config {
         mss: MSS,
-        header,
+        header_size,
         ack_size,
         class: 1,
         classes: 1,
@@ -96,8 +97,8 @@ pub const fn timely(line_rate: Rate) -> timely::Config {
         min_rate: MIN_RATE,
         gain: 0.875,
         decrease_factor: 0.8,
-        t_low: Duration::from_us(50),
-        t_high: Duration::from_us(500),
+        low_rtt: Duration::from_us(50),
+        high_rtt: Duration::from_us(500),
         min_rtt: Duration::from_us(20),
         additive_increase: Rate::mbps(50),
         hyper_increase: Rate::mbps(100),
@@ -117,7 +118,7 @@ pub const fn dcqcn(line_rate: Rate) -> dcqcn::Config {
         clamp_target: false,
         increase_timer: Duration::from_us(900),
         byte_counter: None,
-        fast_recovery: 1,
+        fast_recovery_steps: 1,
         additive_increase: Rate::mbps(50),
         hyper_increase: Rate::mbps(100),
         window_rtt: Some(BASE_RTT),
@@ -129,7 +130,6 @@ pub const fn dctcp(line_rate: Rate) -> dctcp::Config {
     dctcp::Config {
         line_rate,
         min_rate: MIN_RATE,
-        mss: MSS,
         gain: 0.003_906_25,
         additive_increase: Rate::mbps(1_000),
         window_rtt: Some(BASE_RTT),
@@ -151,8 +151,8 @@ pub const fn marking(gbps: u64) -> Marking {
 pub const fn buffer(headroom: u64) -> Buffer {
     Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
-            xoff: Xoff::Free(Alpha(1, 8)),
+            classes: Classes::of(&[1]),
+            xoff: Xoff::Free(Alpha::new(1, 8)),
             xon_offset: 0,
         }),
         ..Buffer::new((4 << 20) + headroom)
@@ -162,8 +162,8 @@ pub const fn buffer(headroom: u64) -> Buffer {
 /// `ActiveBufferManagement`, for TCP with ACKs in class 0 and data in class 1
 pub fn abm() -> abm::Config<Header> {
     abm::Config {
-        alphas: Arc::new([Alpha(1, 1), Alpha(1, 2)]),
-        unscheduled_alpha: Alpha(1_024, 1),
+        alphas: Arc::new([Alpha::new(1, 1), Alpha::new(1, 2)]),
+        unscheduled_alpha: Alpha::new(1_024, 1),
         congested: |queued, _| queued.min(28_000) * 1_024 / 28_000,
         ..abm_2022::abm()
     }
@@ -172,7 +172,7 @@ pub fn abm() -> abm::Config<Header> {
 /// `TcpSocketBase` in `examples/ABM`, for the same classes
 pub const TCP: tcp::Config = tcp::Config {
     mss: 1_400,
-    header: 66,
+    header_size: 66,
     initial_window: 46,
     recovery: Recovery::Sack,
     class: 1,

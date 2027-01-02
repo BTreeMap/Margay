@@ -22,7 +22,7 @@ use std::ops::RangeInclusive;
 pub(super) struct Sender<C, P: PathSelection> {
     pub flow: Flow,
     dst: Address,
-    pub began: Time,
+    pub start: Time,
     /// no SYN ACK has come: when the next SYN goes, and how many may
     handshake: Option<Handshake>,
     pub snd_una: u64,
@@ -177,7 +177,7 @@ struct Heard {
     sample: Option<RateSample>,
 }
 
-const ONE: u64 = 1 << 20;
+pub(super) const ONE: u64 = 1 << 20;
 
 impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     pub fn new(
@@ -185,14 +185,14 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         congestion: C,
         (flow, dst): (Flow, Address),
         connection: Connection<P>,
-        began: Time,
+        start: Time,
     ) -> Sender<C, P> {
         let mss = u64::from(config.mss);
         let path = |tdn| Path::new(config, Tdn(tdn), congestion.clone());
         let mut sender = Sender {
             flow,
             dst,
-            began,
+            start,
             handshake: config.handshake,
             snd_una: 0,
             snd_nxt: 0,
@@ -209,21 +209,21 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             timer: None,
             rack: (config.recovery != Recovery::NewReno).then(|| {
                 Box::new(Rack {
-                    board: Board::new(mss, flow.size, began, config.tdns),
+                    board: Board::new(mss, flow.size, start, config.tdns),
                     probe_at: None,
                     probe: None,
                 })
             }),
             connection,
             pacing_rate: None,
-            paced_until: began,
+            paced_until: start,
             waits: false,
             cwr: false,
             retransmits: 0,
             timeouts: 0,
         };
         let window = sender.window();
-        sender.pacing_rate = sender.path.congestion.start(began, flow.id, &window);
+        sender.pacing_rate = sender.path.congestion.start(start, flow.id, &window);
         assert!(
             sender.pacing_rate.is_none() || config.recovery == Recovery::Rack && config.tdns == 1,
             "a congestion control that sets the pacing rate needs Recovery::Rack and one TDN"
@@ -283,7 +283,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         }
         let first = u64::from(config.initial_window) * u64::from(config.mss);
         let cwnd = match config.persistent_connections {
-            _ if self.began - kept.since <= kept.rto => 0..=u64::MAX,
+            _ if self.start - kept.since <= kept.rto => 0..=u64::MAX,
             Some(IdleRestart::Ns2) => first..=first,
             _ => 0..=first,
         };
@@ -350,13 +350,15 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                 Rank::Las => u32::try_from(seq).unwrap_or(u32::MAX),
             },
             class: self.flow.class.unwrap_or(config.class)
-                + config.demotion.partition_point(|after| *after < seq) as u8,
+                + config
+                    .demotion_thresholds
+                    .partition_point(|after| *after < seq) as u8,
             ecn: match config.ecn {
                 EcnMode::Off => Ecn::NotEct,
                 EcnMode::Classic(_) if !is_new => Ecn::NotEct,
                 _ => Ecn::Ect,
             },
-            ..Packet::new(self.dst, nic.address(0), len + config.header, data)
+            ..Packet::new(self.dst, nic.address(0), len + config.header_size, data)
         }
     }
 
@@ -388,7 +390,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     /// the segment at `seq` goes on its way
     #[inline(always)]
     fn leave(&mut self, seq: u64, config: &Config, host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>) {
-        let bytes = u64::from(config.mss).min(self.flow.size - seq) as u32 + config.header;
+        let bytes = u64::from(config.mss).min(self.flow.size - seq) as u32 + config.header_size;
         let kind = match seq < self.snd_max {
             true => Kind::Retransmission,
             false => Kind::Data,
@@ -405,12 +407,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         left: Handshake,
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) {
-        let Handshake { timeout, syns } = left;
+        let Handshake { timeout, max_syns } = left;
         self.rto_at = None;
-        if syns == 0 {
+        if max_syns == 0 {
             return;
         }
-        let entropy = self.entropy(config.header, Kind::Control, config, host);
+        let entropy = self.entropy(config.header_size, Kind::Control, config, host);
         let syn = Header::Data {
             flow: self.flow.id,
             seq: 0,
@@ -422,12 +424,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let packet = Packet {
             entropy,
             class: self.flow.class.unwrap_or(config.class),
-            ..Packet::new(self.dst, host.nic.address(0), config.header, syn)
+            ..Packet::new(self.dst, host.nic.address(0), config.header_size, syn)
         };
         host.nic.send(0, packet);
         self.handshake = Some(Handshake {
             timeout: timeout * 2,
-            syns: syns - 1,
+            max_syns: max_syns - 1,
         });
         self.rto_at = Some(host.nic.now() + timeout);
         host.nic.timer(timeout, Timer::Rto { flow: self.flow.id });
@@ -467,7 +469,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 
     /// in the probe mode of pFabric
     fn probes(&self, config: &Config) -> bool {
-        (config.probe_after).is_some_and(|rtos| self.silent >= rtos)
+        (config.probe_mode_after).is_some_and(|rtos| self.silent >= rtos)
     }
 
     /// bytes that cwnd lets out now, from `seq` on
@@ -712,11 +714,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let mss = u64::from(config.mss);
         let mut ssthresh = self.reduced(Cause::Ecn, acked, mss);
         if let EcnMode::Dctcp(dctcp) = config.ecn {
-            let mut less = (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
+            let marked = u128::from(self.path.cwnd) * u128::from(self.path.dctcp.value);
+            let mut less = (marked / u128::from(ONE)) as u64 / 2;
             if dctcp.whole_segments {
                 less -= less % mss;
             }
-            ssthresh = (self.path.cwnd - less).max(u64::from(dctcp.min_cwnd.max(1)) * mss);
+            ssthresh = (self.path.cwnd - less).max(u64::from(dctcp.min_cwnd) * mss);
         }
         self.path.cwr_end = self.snd_max;
         self.cwr = matches!(config.ecn, EcnMode::Classic(_));
@@ -873,7 +876,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             };
             let window = self.path.cwnd.min(config.room());
             self.pacing_rate = Some(Rate::per(
-                window * u64::from(percent) / 100,
+                window.saturating_mul(percent.into()) / 100,
                 Duration::from_ps(srtt),
             ));
         }
@@ -990,7 +993,13 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             (_, len) => (start..start + len, None),
         };
         let prior_in_flight = rack.board.in_flight();
-        let sample = rack.board.acknowledge(host.nic.now(), ack, sack, ts_echo);
+        let now = host.nic.now();
+        let newest = rack.board.acknowledge(now, ack, sack, ts_echo);
+        let mut paths = std::iter::once(&self.path).chain(&self.others);
+        let sample = match paths.any(|path| path.congestion.takes_deliveries()) {
+            true => newest.and_then(|sent| rack.board.sample(sent, now)),
+            false => None,
+        };
         let news = rack.board.news_of_all();
         // a probe that repeated a segment repaired a loss if the ACK is for it, and not for
         // the time before
@@ -1254,9 +1263,9 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
                     flags: Flags::default(),
                     tag: self.flow.tag,
                 };
-                let entropy = self.entropy(config.header + 1, Kind::Control, config, host);
+                let entropy = self.entropy(config.header_size + 1, Kind::Control, config, host);
                 let packet = Packet {
-                    bytes: config.header + 1,
+                    bytes: config.header_size + 1,
                     header: probe,
                     ..self.packet(config, self.snd_una, entropy, host.nic)
                 };
@@ -1288,7 +1297,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 impl<C> Path<C> {
     fn new(config: &Config, tdn: Tdn, congestion: C) -> Path<C> {
         let alpha = match config.ecn {
-            EcnMode::Dctcp(dctcp) => u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024,
+            EcnMode::Dctcp(dctcp) => u64::from(dctcp.initial_alpha) * ONE / 1_024,
             _ => 0,
         };
         Path {

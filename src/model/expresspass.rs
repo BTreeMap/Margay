@@ -10,15 +10,18 @@
 //! above it
 
 use super::app::ReceivedFlow;
-use super::checks::{SHARE, check_control, check_range, check_sizes};
+use super::checks::{
+    SHARE, check_control, check_less, check_order, check_positive, check_range, check_rate,
+    check_sizes, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
 use crate::kernel::{Duration, Time};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `presets` has those of the authors' simulator
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +29,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of the shortest data packet, and of what is neither data nor a credit
     pub control_size: u32,
     /// bytes of a credit on average, and by how many one may be shorter or longer
@@ -66,7 +69,7 @@ pub enum Header {
         /// how often the sender has stopped
         round: u32,
         /// when the flow was started
-        began: Time,
+        start: Time,
         /// `Flow::tag`
         tag: u64,
     },
@@ -81,16 +84,16 @@ pub enum Header {
     },
     Data {
         flow: u32,
-        at: u64,
+        offset: u64,
         payload: u32,
         /// of the credit that let it go
         number: u32,
         sent: Time,
     },
-    /// CREDIT_STOP. all bytes before `at` have been sent
-    Stop { flow: u32, at: u64 },
-    /// the byte `at` is missing, and none after it is kept
-    Nack { flow: u32, at: u64 },
+    /// CREDIT_STOP. all bytes before `offset` have been sent. of the `round` that it ends
+    Stop { flow: u32, offset: u64, round: u32 },
+    /// the byte at `offset` is missing, and none after it is kept
+    Nack { flow: u32, offset: u64 },
     /// answers a `Stop` once the flow has arrived
     Arrived { flow: u32 },
 }
@@ -129,6 +132,8 @@ pub struct ExpressPass {
     sending: BTreeMap<u32, Sending>,
     /// by sender and `Flow::id`, until they have arrived
     receiving: BTreeMap<FlowKey, Receiving>,
+    /// flows that have, of which copies can come
+    complete: BTreeSet<FlowKey>,
     wasted: u64,
 }
 
@@ -137,6 +142,8 @@ struct Sending {
     flow: Flow,
     dst: Address,
     next: u64,
+    /// each byte has gone at least once
+    sent_all: bool,
     state: State,
     /// requests and stops sent, and of these the stops
     asked: u32,
@@ -146,7 +153,7 @@ struct Sending {
     /// when the request went, and then when the current RTT began
     since: Time,
     rtt: Duration,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,7 +169,7 @@ struct Receiving {
     tag: u64,
     /// all before it have arrived
     until: u64,
-    began: Time,
+    start: Time,
     /// credits are sent
     open: bool,
     round: u32,
@@ -233,26 +240,31 @@ impl Feedback {
 
 impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> ExpressPass {
-        check_sizes(config.mss, config.header);
-        check_control(config.control_size);
-        check_range("alpha", config.alpha, f64::MIN_POSITIVE..=1.0);
+        check_sizes(config.mss, config.header_size);
+        check_control("control_size", config.control_size);
+        check_control("credit_size", config.credit_size);
+        let (size, spread) = (config.credit_size, config.credit_spread);
+        check_less(("credit_spread", spread), ("credit_size", size));
+        check_control("credit_size with credit_spread", size + spread);
+        check_rate("max_rate", config.max_rate);
+        check_positive("alpha", config.alpha);
+        check_range("alpha", config.alpha, ..=1.0);
+        check_range("w_min", config.w_min, SHARE);
         check_range("w_max", config.w_max, SHARE);
-        check_range("w_min", config.w_min, 0.0..=config.w_max);
-        check_range("w_init", config.w_init, config.w_min..=config.w_max);
+        check_order(("w_min", config.w_min), ("w_init", config.w_init));
+        check_order(("w_init", config.w_init), ("w_max", config.w_max));
         check_range("w_step", config.w_step, SHARE);
         check_range("target_loss", config.target_loss, SHARE);
         check_range("jitter", config.jitter, SHARE);
-        assert!(
-            config.credit_size > config.credit_spread,
-            "a credit has bytes"
-        );
-        assert!(config.max_rate.0 > 0, "credits have a rate");
+        check_wait("rto", config.rto);
         ExpressPass {
             config,
             random,
             sending: BTreeMap::new(),
             receiving: BTreeMap::new(),
+            complete: BTreeSet::new(),
             wasted: 0,
         }
     }
@@ -287,7 +299,7 @@ impl ExpressPass {
             size: sending.flow.size,
             left: sending.flow.size - sending.next,
             round: sending.round,
-            began: sending.began,
+            start: sending.start,
             tag: sending.flow.tag,
         };
         nic.timer(self.config.rto, Timer::Asked(id, sending.asked));
@@ -298,13 +310,14 @@ impl ExpressPass {
     /// wants no more credits
     fn stop<N: Nic<ExpressPass>>(&mut self, id: u32, nic: &mut N) {
         let sending = self.sending.get_mut(&id).expect("not arrived");
+        let stop = Header::Stop {
+            flow: id,
+            offset: sending.next,
+            round: sending.round,
+        };
         sending.state = State::Stopped;
         sending.asked += 1;
         sending.round += 1;
-        let stop = Header::Stop {
-            flow: id,
-            at: sending.next,
-        };
         // credits on their way let the rest go. all but the first stop only ask for `Arrived`
         let wait = match sending.next < sending.flow.size {
             true => sending.rtt.times(2),
@@ -336,12 +349,12 @@ impl ExpressPass {
         if payload > 0 {
             let data = Header::Data {
                 flow: id,
-                at: sending.next,
+                offset: sending.next,
                 payload,
                 number,
                 sent,
             };
-            let bytes = (payload + self.config.header).max(self.config.control_size);
+            let bytes = (payload + self.config.header_size).max(self.config.control_size);
             let packet = Packet {
                 entropy: id,
                 class: 1,
@@ -353,6 +366,7 @@ impl ExpressPass {
             self.wasted += 1;
         }
         let left = (sending.flow.size - sending.next).div_ceil(mss);
+        sending.sent_all |= left == 0;
         let mut enough = left == 0;
         if !enough && now - sending.since >= sending.rtt {
             // as many again are on their way
@@ -365,10 +379,10 @@ impl ExpressPass {
         true
     }
 
-    /// all of flow `id` from byte `at` goes again
-    fn go_back<N: Nic<ExpressPass>>(&mut self, id: u32, at: u64, nic: &mut N) {
+    /// all of flow `id` from `offset` goes again
+    fn go_back<N: Nic<ExpressPass>>(&mut self, id: u32, offset: u64, nic: &mut N) {
         if let Some(sending) = self.sending.get_mut(&id) {
-            sending.next = sending.next.min(at);
+            sending.next = sending.next.min(offset);
             if sending.state == State::Stopped {
                 self.request(id, nic);
             }
@@ -380,21 +394,21 @@ impl ExpressPass {
         &mut self,
         key: FlowKey,
         (size, left, tag): (u64, u64, u64),
-        (round, began): (u32, Time),
+        (round, start): (u32, Time),
         nic: &mut N,
     ) {
         let feedback = Feedback::new(&self.config, left, nic.now());
         let flow = match self.receiving.entry(key) {
             Entry::Occupied(flow) => flow.into_mut(),
             // one that is not here after a stop has arrived
-            Entry::Vacant(_) if round > 0 => {
+            Entry::Vacant(_) if round > 0 || self.complete.contains(&key) => {
                 return self.control(key.0, key.1, Header::Arrived { flow: key.1 }, nic);
             }
             Entry::Vacant(new) => new.insert(Receiving {
                 size,
                 tag,
                 until: 0,
-                began,
+                start,
                 open: false,
                 round,
                 nacked: false,
@@ -405,7 +419,7 @@ impl ExpressPass {
             }),
         };
         // else this request was sent again, since its credits are slow
-        if !flow.open || flow.round != round {
+        if round > flow.round || round == flow.round && !flow.open {
             (flow.open, flow.round, flow.feedback) = (true, round, feedback);
             self.credit(key, nic);
         }
@@ -440,15 +454,15 @@ impl ExpressPass {
         let gap = flow.feedback.rate.time(config.credit_size.into()).as_ps() as f64;
         // from -1 to 1
         let jitter = self.random.below(1 << 32) as f64 / (1u64 << 31) as f64 - 1.0;
-        let gap = Duration::from_ps((gap * (1.0 + config.jitter * jitter)) as u64);
-        nic.timer(gap, Timer::Credit(key, flow.next));
+        let gap = (gap * (1.0 + config.jitter * jitter)) as u64;
+        nic.timer(Duration::from_ps(gap.max(1)), Timer::Credit(key, flow.next));
     }
 
     /// data has come, by the credit `number` of the time `sent`
     fn arrive<N: Nic<ExpressPass>>(
         &mut self,
         key: FlowKey,
-        (at, payload): (u64, u32),
+        (offset, payload): (u64, u32),
         (number, sent): (u32, Time),
         nic: &mut N,
     ) {
@@ -466,10 +480,10 @@ impl ExpressPass {
         flow.rtt = Some(flow.rtt.map_or(rtt, |smoothed| {
             Duration::from_ps((smoothed.as_ps() * 4 + rtt.as_ps()) / 5)
         }));
-        if at > flow.until {
+        if offset > flow.until {
             return self.missing(key, nic);
         }
-        flow.until = flow.until.max(at + u64::from(payload));
+        flow.until = flow.until.max(offset + u64::from(payload));
         flow.nacked = false;
         if flow.until == flow.size {
             let src = (nic.directory().host(key.0)).expect("a flow is from a host");
@@ -477,10 +491,13 @@ impl ExpressPass {
                 src,
                 flow: key.1,
                 size: flow.size,
-                fct: nic.now().since(flow.began),
+                fct: nic.now().since(flow.start),
             };
             let tag = flow.tag;
             self.receiving.remove(&key);
+            if N::HAS_DUPLICATES {
+                self.complete.insert(key);
+            }
             nic.record(|| done);
             nic.received(ReceivedFlow::new(src, key.1, tag));
         }
@@ -492,9 +509,9 @@ impl ExpressPass {
         if std::mem::replace(&mut flow.nacked, true) {
             return;
         }
-        let (to, flow, at) = (key.0, key.1, flow.until);
-        nic.timer(self.config.rto, Timer::Nack(key, at));
-        self.control(to, flow, Header::Nack { flow, at }, nic);
+        let (to, flow, offset) = (key.0, key.1, flow.until);
+        nic.timer(self.config.rto, Timer::Nack(key, offset));
+        self.control(to, flow, Header::Nack { flow, offset }, nic);
     }
 }
 
@@ -503,8 +520,8 @@ impl Transport for ExpressPass {
     type Timer = Timer;
     type Record = Completion;
 
-    const SYMMETRIC_ROUTING: bool = true;
-    const BEGINS: bool = false;
+    const NEEDS_SYMMETRIC_ROUTES: bool = true;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
@@ -512,13 +529,14 @@ impl Transport for ExpressPass {
             flow,
             dst,
             next: 0,
+            sent_all: false,
             state: State::Requested,
             asked: 0,
             round: 0,
             credits: 0,
             since: nic.now(),
             rtt: self.config.rto,
-            began: nic.now(),
+            start: nic.now(),
         };
         self.sending.insert(flow.id, sending);
         self.request(flow.id, nic);
@@ -532,9 +550,9 @@ impl Transport for ExpressPass {
                 size,
                 left,
                 round,
-                began,
+                start,
                 tag,
-            } => self.requested((from, flow), (size, left, tag), (round, began), nic),
+            } => self.requested((from, flow), (size, left, tag), (round, start), nic),
             Header::Credit {
                 flow,
                 number,
@@ -544,30 +562,40 @@ impl Transport for ExpressPass {
                 if !self.credited(flow, (number, round, sent), nic) {
                     // an old request went a long way, and began a flow that has arrived
                     self.wasted += 1;
-                    self.control(from, flow, Header::Stop { flow, at: 0 }, nic);
+                    let stop = Header::Stop {
+                        flow,
+                        offset: 0,
+                        round,
+                    };
+                    self.control(from, flow, stop, nic);
                 }
             }
             Header::Data {
                 flow,
-                at,
+                offset,
                 payload,
                 number,
                 sent,
-            } => self.arrive((from, flow), (at, payload), (number, sent), nic),
-            Header::Stop { flow, at } => {
+            } => self.arrive((from, flow), (offset, payload), (number, sent), nic),
+            Header::Stop {
+                flow,
+                offset,
+                round,
+            } => {
                 let key = (from, flow);
                 match self.receiving.get_mut(&key) {
                     None => self.control(from, flow, Header::Arrived { flow }, nic),
-                    Some(_) if at == 0 => _ = self.receiving.remove(&key),
+                    Some(_) if offset == 0 => _ = self.receiving.remove(&key),
                     Some(receiving) => {
-                        receiving.open = false;
-                        if receiving.until < at {
+                        // an old one can come after the next request
+                        receiving.open &= round < receiving.round;
+                        if receiving.until < offset {
                             self.missing(key, nic);
                         }
                     }
                 }
             }
-            Header::Nack { flow, at } => self.go_back(flow, at, nic),
+            Header::Nack { flow, offset } => self.go_back(flow, offset, nic),
             Header::Arrived { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
                     nic.sent(sending.flow);
@@ -583,23 +611,30 @@ impl Transport for ExpressPass {
                     self.credit(key, nic);
                 }
             }
-            Timer::Nack(key, at) => {
+            Timer::Nack(key, offset) => {
                 if let Some(flow) = self.receiving.get_mut(&key)
                     && flow.nacked
-                    && flow.until == at
+                    && flow.until == offset
                 {
                     flow.nacked = false;
                     self.missing(key, nic);
                 }
             }
-            Timer::Asked(id, asked) => match self.sending.get(&id) {
-                Some(sending) if sending.asked == asked => match sending.state {
-                    State::Credited => {}
+            Timer::Asked(id, asked) => {
+                let sending = self.sending.get(&id);
+                let Some(sending) = sending.filter(|sending| sending.asked == asked) else {
+                    return;
+                };
+                let rto = self.config.rto;
+                let silent = nic.now() - sending.since >= sending.rtt + rto;
+                match sending.state {
+                    State::Credited if !sending.sent_all => {}
+                    State::Credited if !silent => nic.timer(rto, Timer::Asked(id, asked)),
                     _ if sending.next == sending.flow.size => self.stop(id, nic),
-                    State::Requested | State::Stopped => self.request(id, nic),
-                },
-                _ => {}
-            },
+                    // after a credit too: a flow that has arrived gets no more
+                    _ => self.request(id, nic),
+                }
+            }
         }
     }
 }

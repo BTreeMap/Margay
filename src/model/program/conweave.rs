@@ -8,6 +8,8 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_class, check_control, check_range, check_span};
+use crate::model::classes::Classes;
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::packet::{Address, Ecn, SwitchId};
@@ -17,9 +19,8 @@ use std::convert::Infallible;
 /// `presets::conweave_ns3_236a801` has those of its authors
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// what is balanced, one bit per traffic class. other classes, such as that of ACKs, go
-    /// by ECMP
-    pub classes: u32,
+    /// that are balanced. others, such as that of ACKs, go by ECMP
+    pub classes: Classes,
     /// from one ToR to another. in a leaf-spine fabric, its spines
     pub paths: u32,
     /// theta_reply: an RTT_REPLY that takes longer is late
@@ -144,7 +145,7 @@ pub struct Counters {
     pub held: u64,
     /// times that held packets went on after a TAIL, and at T_resume
     pub cleared: u64,
-    pub timed_out: u64,
+    pub timeouts: u64,
 }
 
 #[derive(Clone)]
@@ -187,8 +188,16 @@ impl<F> Flows<F> {
 }
 
 impl ConWeave {
+    #[track_caller]
     pub fn new(config: Config) -> ConWeave {
-        assert!(config.paths > 0, "a flow needs a path");
+        check_range("paths", config.paths, 1..);
+        check_span("reply", config.reply);
+        check_span("inactive", config.inactive);
+        check_span("path_busy", config.path_busy);
+        check_span("resume_extra", config.resume_extra);
+        check_span("resume_default", config.resume_default);
+        check_class("control_class", config.control_class);
+        check_control("control_size", config.control_size);
         ConWeave {
             config,
             epoch: 0,
@@ -378,7 +387,7 @@ impl Receiving {
     ) {
         let now = asic.now();
         if self.resume <= now {
-            counters.timed_out += 1;
+            counters.timeouts += 1;
             self.release(asic);
         } else if self.timer.is_none_or(|timer| timer > self.resume) {
             self.timer = Some(self.resume);
@@ -398,6 +407,7 @@ impl<H> Program<H> for ConWeave {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Tagged, asic: &mut X) {
         let here = asic.switch();
@@ -406,7 +416,7 @@ impl<H> Program<H> for ConWeave {
             Some(_) => self.pass(packet, asic),
             None if packet.src().switch() == here
                 && packet.dst().switch() != here
-                && self.config.classes >> packet.class() & 1 == 1 =>
+                && self.config.classes.has(packet.class()) =>
             {
                 self.depart(packet, asic)
             }
@@ -438,7 +448,7 @@ impl<H> Program<H> for ConWeave {
 
     fn timer<X: Asic<H, Self>>(&mut self, key: FlowKey, asic: &mut X) {
         if let Some(flow) = self.receiving.flows.get_mut(&key)
-            && flow.timer == Some(asic.now())
+            && flow.timer.is_some_and(|timer| timer <= asic.now())
         {
             flow.timer = None;
             if !flow.held.is_empty() {

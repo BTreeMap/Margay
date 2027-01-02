@@ -3,12 +3,12 @@
 //! with options:
 //!
 //!   programs [program=none] [leaves=16] [each=16] [packets=20000] [bytes=4096] [busy=1]
-//!            [credits=0] [latency=50] [threads=1]
+//!            [credits=0] [latency=50] [host=500] [threads=1]
 //!
 //! `program`: none, csig (at egress), pass (at ingress, forwards as is), dequeued (the same, and
 //! hears of each packet that leaves its queue), drill, tables (picks the port at ingress from a
 //! table of its own). `busy=n`: one host in n sends. `credits=1`: CBFC with room for 2 BDP, and
-//! `latency` ns at each end to count credits.
+//! `latency` ns at each end to count credits. `host`: ns until a host acts on a packet.
 //! `buffer=1`: dynamic thresholds in a buffer of `size` bytes, 2^30 unless it is given.
 //! `buffer=2`: and PFC
 
@@ -16,15 +16,15 @@
 
 mod fabric;
 
-use fabric::{HOST, LATENCY, SEED, TO_HOST, TRUNK, timed};
+use fabric::{HOST, LATENCY, SEED, TRUNK, report, timed};
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1::{CSIG_INTERVAL, cbfc};
 use margay::model::program::csig::{Csig, SignalType};
 use margay::model::program::drill::Drill;
 use margay::model::program::{Asic, Events, Program};
 use margay::model::{
-    Alpha, Buffer, Cbfc, CreditLimit, Descriptor, Device, Flow, Network, OpenLoop, Pfc, Queue,
-    Xoff, open_loop,
+    Alpha, Buffer, Cbfc, Classes, CreditLimit, Descriptor, Device, Flow, Link, Network, OpenLoop,
+    Pfc, Queue, Xoff, open_loop,
 };
 use std::convert::Infallible;
 
@@ -48,8 +48,9 @@ impl<H, const DEQUEUED: bool> Program<H> for Pass<DEQUEUED> {
         true => Events::NONE.ingress().dequeued(),
         false => Events::NONE.ingress(),
     };
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
@@ -75,6 +76,7 @@ impl<H> Program<H> for Tables {
     type Record = Infallible;
     type Registers = ();
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
@@ -125,23 +127,27 @@ where
         network.buffer(Buffer {
             cbfc: Some(Cbfc {
                 latency: Duration::from_ns(options.get("latency", 50)),
-                ..cbfc(0b10, 64, credits)
+                ..cbfc(Classes::of(&[1]), 64, credits)
             }),
             ..Buffer::new(1 << 30)
         });
     }
     if let buffer @ 1.. = options.get("buffer", 0) {
         let pfc = Pfc {
-            classes: 0b10,
-            xoff: Xoff::Free(Alpha(1, 1)),
+            classes: Classes::of(&[1]),
+            xoff: Xoff::Free(Alpha::new(1, 1)),
             xon_offset: 1 << 16,
         };
         network.buffer(Buffer {
-            alpha: Some(Alpha(1, 1)),
+            alpha: Some(Alpha::new(1, 1)),
             pfc: (buffer == 2).then_some(pfc),
             ..Buffer::new(options.get("size", 1 << 30))
         });
     }
+    let to_host = Link {
+        delay: HOST.delay + Duration::from_ns(options.get("host", 500)),
+        ..HOST
+    };
     let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
     let mut hosts = Vec::new();
     for _ in 0..leaves {
@@ -152,11 +158,11 @@ where
         for _ in 0..each {
             let burst = OpenLoop::new(open_loop::Config {
                 mss: bytes,
-                header: HEADER,
+                header_size: HEADER,
                 class: 1,
                 spray: true,
             });
-            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, ());
+            let host = network.host(leaf, [to_host, HOST], (&QUEUES, &QUEUES), burst, ());
             hosts.push(host.unwrap());
         }
     }
@@ -179,11 +185,7 @@ where
         })
         .sum();
     assert_eq!(hops, 4 * packets * hosts.len().div_ceil(busy) as u64);
-    println!(
-        "{hops} packet-hops, {} events, {:.1} ns per packet-hop",
-        run.events(),
-        took / hops as f64
-    );
+    report(hops, run.events(), took);
 }
 
 fn main() {

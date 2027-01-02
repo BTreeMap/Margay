@@ -2,8 +2,9 @@
 //! them its next packet takes (UE 1.1, 3.6.16). the standard leaves the scheme to the
 //! implementation: `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is MRC's
 
-use super::{Edge, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
+use super::{Endpoint, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_range, check_wait};
 use crate::model::{HostId, Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -118,12 +119,19 @@ struct Bad {
 
 impl Spray {
     /// each connection uses `evs` EVs at a time on each plane, and draws them from `random`
+    #[track_caller]
     pub fn new(spraying: Spraying, evs: u16, random: Random) -> Spray {
-        assert!(evs > 0, "a sender uses one EV at least");
-        assert!(
-            !matches!(spraying, Spraying::Reps { kept: 0, .. }),
-            "REPS keeps one EV at least"
-        );
+        check_range("evs", evs, 1..);
+        match spraying {
+            Spraying::Reps { kept, .. } => check_range("kept", kept, 1..),
+            Spraying::Retire { probes, interval } => {
+                // as many again are spares
+                check_range("evs", evs, 1..=u16::MAX / 2);
+                check_range("probes", probes, 1..);
+                check_wait("interval", interval);
+            }
+            _ => {}
+        }
         Spray {
             spraying,
             evs,
@@ -137,19 +145,24 @@ impl PathSelection for Spray {
     type Message = Infallible;
     type Timer = ();
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
-    fn connect<E: Edge<Spray>>(&mut self, route: Route, edge: &mut E) -> EvSet {
-        let directory = edge.directory();
+    fn connect<E: Endpoint<Spray>>(&mut self, route: Route, endpoint: &mut E) -> EvSet {
+        let directory = endpoint.directory();
         let routes = (directory.multipath(), directory.paths(route.from, route.to));
         let to = (route.port, route.host);
         EvSet::new((self.spraying, self.evs), routes, to, &mut self.random)
     }
 
     #[inline(always)]
-    fn next<E: Edge<Spray>>(&mut self, evs: &mut EvSet, _: Outgoing, edge: &mut E) -> Option<Path> {
+    fn next<E: Endpoint<Spray>>(
+        &mut self,
+        evs: &mut EvSet,
+        _: Outgoing,
+        endpoint: &mut E,
+    ) -> Option<Path> {
         if let Kept::Retired(_) = evs.kept {
-            evs.keep_probing(edge);
+            evs.keep_probing(endpoint);
             if evs.in_use.is_empty() {
                 return None;
             }
@@ -158,21 +171,26 @@ impl PathSelection for Spray {
     }
 
     #[inline(always)]
-    fn feedback<E: Edge<Spray>>(&mut self, evs: &mut EvSet, feedback: Feedback, edge: &mut E) {
-        if evs.feedback(edge.now(), feedback.path, feedback.fate) {
-            evs.keep_probing(edge);
+    fn feedback<E: Endpoint<Spray>>(
+        &mut self,
+        evs: &mut EvSet,
+        feedback: Feedback,
+        endpoint: &mut E,
+    ) {
+        if evs.feedback(endpoint.now(), feedback.path, feedback.fate) {
+            evs.keep_probing(endpoint);
         }
     }
 
-    fn probed<E: Edge<Spray>>(&mut self, evs: Option<&mut EvSet>, probed: Probed, _: &mut E) {
+    fn probed<E: Endpoint<Spray>>(&mut self, evs: Option<&mut EvSet>, probed: Probed, _: &mut E) {
         if let Some(evs) = evs {
             evs.passed(probed.path, probed.sent);
         }
     }
 
-    fn timer<E: Edge<Spray>>(&mut self, evs: Option<&mut EvSet>, (): (), edge: &mut E) {
+    fn timer<E: Endpoint<Spray>>(&mut self, evs: Option<&mut EvSet>, (): (), endpoint: &mut E) {
         if let Some(evs) = evs {
-            evs.probe(edge);
+            evs.probe(endpoint);
         }
     }
 }
@@ -191,7 +209,7 @@ impl EvSet {
             Spraying::Retire { .. } => evs,
             _ => 0,
         };
-        let count = evs.saturating_add(spares);
+        let count = evs + spares;
         let (known, count) = match multipath {
             Multipath::SourceRouting => {
                 let routed = sample(count.into(), paths.max(1), random);
@@ -338,25 +356,25 @@ impl EvSet {
     }
 
     /// a probe is to go out while an EV is given up, unless one is on its way to
-    fn keep_probing(&mut self, edge: &mut impl Edge<Spray>) {
+    fn keep_probing(&mut self, endpoint: &mut impl Endpoint<Spray>) {
         let (Spraying::Retire { interval, .. }, Kept::Retired(retired)) =
             (self.spraying, &mut self.kept)
         else {
             return;
         };
         if !retired.bad.is_empty() && !std::mem::replace(&mut retired.waits, true) {
-            edge.timer(interval, ());
+            endpoint.timer(interval, ());
         }
     }
 
     /// a probe for every EV given up, if the connection has use for it. one whose last probe is
     /// not back starts to count again
-    fn probe(&mut self, edge: &mut impl Edge<Spray>) {
+    fn probe(&mut self, endpoint: &mut impl Endpoint<Spray>) {
         let Kept::Retired(retired) = &mut self.kept else {
             return;
         };
         retired.waits = false;
-        if !edge.has_data() {
+        if !endpoint.has_data() {
             return;
         }
         let (port, host) = retired.to;
@@ -368,12 +386,12 @@ impl EvSet {
         let bad: Vec<u16> = retired.bad.iter().map(|bad| bad.index).collect();
         let sent = bad
             .iter()
-            .map(|index| edge.probe(port, host, self.path(*index)));
+            .map(|index| endpoint.probe(port, host, self.path(*index)));
         let asked = sent.last();
         if let (Some(asked), Kept::Retired(retired)) = (asked, &mut self.kept) {
             retired.asked = asked;
         }
-        self.keep_probing(edge);
+        self.keep_probing(endpoint);
     }
 
     /// the probe on EV `index` that left at `sent` came back
@@ -425,7 +443,7 @@ impl Ring {
 
     fn feedback(&mut self, now: Time, (ev, fate): (u16, Fate), kept: u16, freeze: Duration) {
         if fate == Fate::Lost && self.frozen.is_none() && self.explore == 0 {
-            self.frozen = Some((now + freeze, 0));
+            self.frozen = Some((now.saturating_add(freeze), 0));
         }
         if self.frozen.is_some_and(|(until, _)| now > until) {
             *self = Ring {
@@ -491,7 +509,7 @@ mod tests {
         timer: Option<Time>,
     }
 
-    impl Edge<Spray> for Desk {
+    impl Endpoint<Spray> for Desk {
         fn now(&self) -> Time {
             self.now
         }
@@ -509,7 +527,7 @@ mod tests {
             self.probes.push(path);
             self.now
         }
-        fn tell(&mut self, _: u32, _: HostId, _: Path, _: u32, message: Infallible) {
+        fn send_message(&mut self, _: u32, _: HostId, _: Path, _: u32, message: Infallible) {
             match message {}
         }
         fn timer(&mut self, delay: Duration, (): ()) {

@@ -9,6 +9,8 @@
 //! 800 Gb/s a packet can so be off by 0.1 ns for each
 
 use super::Wire;
+use super::checks::{check_range, check_span, check_wait};
+use super::classes::Classes;
 use super::packet::{Fields, Frame};
 use super::port::{HeldBy, Port, PortCounters};
 use super::port_set::PortSet;
@@ -22,9 +24,9 @@ mod port;
 /// the same at every port of a network
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cbfc {
-    /// bit `c`: class `c` is lossless, and a virtual channel (VC) of its own. its queues are
-    /// FIFO, and have no part in trimming
-    pub classes: u32,
+    /// that are lossless, each a virtual channel (VC) of its own. their queues are FIFO, and have no
+    /// part in trimming
+    pub classes: Classes,
     /// CreditSize, in bytes: the cell of the buffers
     pub credit_size: u32,
     /// PktOvhd, in bytes: what a packet takes in a buffer besides its own
@@ -48,35 +50,47 @@ pub enum CreditLimit {
     /// VC_CreditLimit: for each lossless class
     PerClass(u32),
     /// TotalCredits: for all of them together, so that one can block the others
-    Port(u32),
+    PerPort(u32),
 }
 
 impl CreditLimit {
     /// the most that one class can use
     fn credits(self) -> u32 {
         match self {
-            CreditLimit::PerClass(credits) | CreditLimit::Port(credits) => credits,
+            CreditLimit::PerClass(credits) | CreditLimit::PerPort(credits) => credits,
         }
     }
 }
 
 impl Cbfc {
+    #[track_caller]
+    pub(super) fn check(&self) {
+        let packet = i32::from(u16::MAX);
+        check_range("cbfc.credit_size", self.credit_size, 1..=u16::MAX.into());
+        check_range("cbfc.overhead", self.overhead, -packet..=packet);
+        // both ends tell by a difference below 2^31 which count is ahead
+        check_range("cbfc.limit", self.limit.credits(), 1..=1 << 30);
+        check_range("cbfc.cf_min_timer", self.cf_min_timer, ..=1 << 24);
+        check_wait("cbfc.cc_msg_timer", self.cc_msg_timer);
+        check_span("cbfc.latency", self.latency);
+    }
+
     /// credits that a packet of `bytes` takes
     pub fn credits(&self, bytes: u32) -> u32 {
         (bytes.saturating_add_signed(self.overhead)).div_ceil(self.credit_size)
     }
 
     pub(super) fn is_lossless(&self, class: u8) -> bool {
-        self.classes >> class & 1 != 0
+        self.classes.has(class)
     }
 
     /// bytes of buffer that the credits of one port stand for
     pub(super) fn reserved(&self) -> u64 {
         let credits = match self.limit {
             CreditLimit::PerClass(credits) => {
-                u64::from(credits) * u64::from(self.classes.count_ones())
+                u64::from(credits) * self.classes.iter().count() as u64
             }
-            CreditLimit::Port(credits) => credits.into(),
+            CreditLimit::PerPort(credits) => credits.into(),
         };
         credits * u64::from(self.credit_size)
     }
@@ -184,8 +198,6 @@ impl Credits {
         ports: &[Port<G>],
     ) -> Credits {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        let beyond = cbfc.classes.checked_shr(classes as u32).unwrap_or(0);
-        assert!(beyond == 0, "a lossless class that no port has a queue for");
         let edges = ports.len() as u32;
         let link = |(at, (delays, port)): (u32, ((Duration, Duration), &Port<G>))| {
             let times = [SET, cbfc.cf_min_timer].map(|bytes| port.speed().time(bytes.into()));
@@ -210,7 +222,7 @@ impl Credits {
 
     /// the lossless classes, a bit each
     pub(super) fn classes(&self) -> u32 {
-        self.costs.cbfc.classes
+        self.costs.cbfc.classes.bits()
     }
 
     /// what port `at` has used of `class`. none if that has no credits
@@ -284,8 +296,8 @@ impl Credits {
         match self.costs.cbfc.limit {
             CreditLimit::PerClass(_) if !self.costs.cbfc.is_lossless(class) => {}
             CreditLimit::PerClass(_) => self.review_class(at, class, port),
-            CreditLimit::Port(_) => {
-                for class in ones(self.costs.cbfc.classes.into()) {
+            CreditLimit::PerPort(_) => {
+                for class in ones(self.classes().into()) {
                     self.review_class(at, class as u8, port);
                 }
             }
@@ -330,9 +342,11 @@ impl Credits {
         let class = packet.class();
         let credits = self.costs.of(class, packet.bytes());
         if self.costs.cbfc.is_lossless(class) && port.next_bytes(class).is_none() {
+            let limit = self.costs.cbfc.limit.credits();
             assert!(
-                credits <= self.costs.cbfc.limit.credits(),
-                "a packet that takes more credits than a port has"
+                credits <= limit,
+                "a packet of {} bytes takes {credits} credits, and cbfc.limit is {limit}",
+                packet.bytes()
             );
             let suffice = self.links[at as usize].suffice(class, credits);
             port.hold(HeldBy::Credits, class, !suffice);
@@ -351,7 +365,7 @@ impl Credits {
         let class = port.last_class();
         let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
-        // the new packet, or the one before if the cable is cut
+        // the new packet, or the one before if the link is cut
         if port.lost_on_link() > before.lost && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);
@@ -378,7 +392,7 @@ impl Credits {
         counts: CreditCounts,
     ) -> bool {
         self.links[at as usize].learns_all(counts);
-        let holds = port.holds(self.costs.cbfc.classes);
+        let holds = port.holds(self.classes());
         if holds {
             let [one, other] = counts.classes;
             self.review(at, one, port);

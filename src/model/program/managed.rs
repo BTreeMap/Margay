@@ -4,7 +4,7 @@
 
 use super::{Asic, Descriptor, Events, HeadersOf, Hop, Program, Signal};
 use crate::kernel::{Duration, Time};
-use crate::model::directory::{Destination, Source};
+use crate::model::directory::{Destination, Directory, Source};
 use crate::model::either::Either;
 use crate::model::packet::{Address, Connections, Packet, SwitchId};
 use crate::model::port::{Admission, PortView};
@@ -151,8 +151,9 @@ impl<H, P: Program<H>, M: TrafficManager<H>> Program<H> for Managed<P, M> {
     type Registers = (P::Registers, M::Registers);
 
     const EVENTS: Events = P::EVENTS.or(M::EVENTS);
-    const PICKS_NEXT_HOPS: bool = P::PICKS_NEXT_HOPS;
-    const FLOWS_BY_ENTROPY: bool = P::FLOWS_BY_ENTROPY;
+    const SELECTS_NEXT_HOPS: bool = P::SELECTS_NEXT_HOPS;
+    const READS_ENTROPY: bool = P::READS_ENTROPY;
+    const DUPLICATES_PACKETS: bool = P::DUPLICATES_PACKETS;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<P::Shim>, asic: &mut X) {
@@ -216,6 +217,10 @@ impl<H, P: Program<H>, M: TrafficManager<H>> Program<H> for Managed<P, M> {
     fn link_changed<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
         let (program, mut asic) = self.parts(asic);
         program.link_changed(port, &mut asic);
+    }
+
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        self.program.check(directory)
     }
 
     fn registers(&self, switch: SwitchId, port: u32) -> Self::Registers {
