@@ -133,7 +133,7 @@ impl Iterator for Source {
 struct Arrived {
     src: HostId,
     size: u64,
-    began: Time,
+    start: Time,
     incast: bool,
 }
 
@@ -176,7 +176,7 @@ impl Application for Source {
         host.record(|| Arrived {
             src: flow.src,
             size: (flow.tag & !INCAST.1) >> 32,
-            began: Time::ZERO + Duration::from_ns(flow.tag & u64::from(u32::MAX)),
+            start: Time::ZERO + Duration::from_ns(flow.tag & u64::from(u32::MAX)),
             incast: flow.tag & INCAST.1 != 0,
         });
         self.start(flow.src, ANSWER, host);
@@ -293,17 +293,17 @@ fn run<T: Transport>(
                 continue;
             };
             let Arrived {
-                src, size, began, ..
+                src, size, start, ..
             } = arrived;
-            let (to, fct) = (node - first, (time - began).as_ps() as f64 / 1e3);
+            let (to, fct) = (node - first, (time - start).as_ps() as f64 / 1e3);
             if window.each {
-                let began = began.as_ps() as f64 / 1e3;
-                println!("{} {to} {size} {began:.0} {fct:.3}", src.0);
+                let start = start.as_ps() as f64 / 1e3;
+                println!("{} {to} {size} {start:.0} {fct:.3}", src.0);
             }
             if time > window.warm {
                 bytes += size;
             }
-            if began > window.warm && !arrived.incast {
+            if start > window.warm && !arrived.incast {
                 let group = [1_458, BDP, 8 * BDP].partition_point(|upto| *upto <= size);
                 let slowdown = fct / alone(size, rack(src.0) == rack(to));
                 groups[group].push(slowdown as f32);
@@ -415,7 +415,7 @@ fn main() -> Result<(), Fail> {
         // no scheme loses packets, and none has to look for losses
         None | Some("sird") => {
             let config = sird::Config {
-                resend: None,
+                resend_timeout: None,
                 ..SIRD
             };
             let setup = (fabric, sources(), &window);
@@ -429,9 +429,9 @@ fn main() -> Result<(), Fail> {
             let mut config = homa::Config {
                 // that simulator counts the payload of what goes without a grant, and the bytes on
                 // the wire of what it grants
-                unscheduled: options.number("unscheduled", BDP)?,
+                unscheduled_bytes: options.number("unscheduled", BDP)?,
                 rtt_bytes: BDP * 1_442 / 1_538,
-                resend: None,
+                resend_timeout: None,
                 ..homa_2018::homa(scheduled)
             };
             config.balance(&sample, 8 - scheduled);
@@ -446,13 +446,13 @@ fn main() -> Result<(), Fail> {
             let slot = FABRIC.host_link.speed.time(1_500);
             let bdp = slot * u64::from(PACKETS);
             let config = dcpim::Config {
-                round: Duration::from_ns(7_020 * 13 / 10),
-                short: PACKETS,
-                window: PACKETS,
-                pause: bdp + slot * 7,
-                resend: bdp,
-                grace: Duration::from_ns(3_510) + slot * 4,
-                classes: &[PACKETS],
+                round_time: Duration::from_ns(7_020 * 13 / 10),
+                short_flow_packets: PACKETS,
+                token_window: PACKETS,
+                window_timeout: bdp + slot * 7,
+                resend_timeout: bdp,
+                token_expiry: Duration::from_ns(3_510) + slot * 4,
+                cutoffs: &[PACKETS],
                 ..dcpim_2022::DCPIM
             };
             fabric.switch_queues = &none[..3];

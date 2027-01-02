@@ -21,7 +21,7 @@ pub struct Config {
     /// payload of a full packet
     pub mss: u32,
     /// what a packet has besides
-    pub header: u32,
+    pub header_size: u32,
     pub class: u8,
     /// a new entropy value for every packet, else the flow's id for all of them
     pub spray: bool,
@@ -56,7 +56,7 @@ struct Waiting {
     sent: u32,
     /// payload bytes not yet sent
     left: u64,
-    began: Time,
+    start: Time,
     /// that lead to its receiver, by bit
     ports: u64,
     /// where its receiver attaches for port 0, if that is one of them: read once, since most hosts
@@ -75,7 +75,7 @@ pub struct Header {
     /// of the packets of the flow, from 0
     number: u32,
     /// `Transport::start` of its flow
-    began: Time,
+    start: Time,
     /// `Flow::tag`
     tag: u64,
 }
@@ -123,7 +123,7 @@ const NO_FLOW: u64 = u64::MAX;
 
 impl OpenLoop {
     pub fn new(config: Config) -> OpenLoop {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         OpenLoop {
             config,
             current: None,
@@ -202,7 +202,7 @@ impl OpenLoop {
     fn fill<N: Nic<OpenLoop>>(&mut self, nic: &mut N) {
         let Config {
             mss,
-            header,
+            header_size,
             class,
             spray,
         } = self.config;
@@ -210,7 +210,7 @@ impl OpenLoop {
             flow,
             sent,
             left,
-            began,
+            start,
             ports,
             first,
         }) = &mut self.current
@@ -233,7 +233,7 @@ impl OpenLoop {
                 payload: payload as u16,
                 is_last: *left == 0,
                 number,
-                began: *began,
+                start: *start,
                 tag: flow.tag,
             };
             let packet = Packet {
@@ -242,7 +242,7 @@ impl OpenLoop {
                 ecn: Ecn::Ect,
                 trim: Trim::Trimmable,
                 ttl: 127,
-                ..Packet::new(dst, nic.address(port), header + payload, segment)
+                ..Packet::new(dst, nic.address(port), header_size + payload, segment)
             };
             let is_last = *left == 0;
             self.sent = self.sent.wrapping_add(1);
@@ -269,10 +269,10 @@ impl Transport for OpenLoop {
     type Timer = ();
     type Record = Completion;
 
-    const FLOW_CLASSES: bool = true;
-    const FLOW_PORTS: bool = true;
+    const USES_FLOW_CLASS: bool = true;
+    const USES_FLOW_PORT: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
@@ -291,7 +291,7 @@ impl Transport for OpenLoop {
             flow,
             sent: 0,
             left: flow.size,
-            began: nic.now(),
+            start: nic.now(),
             ports,
             first,
         };
@@ -315,7 +315,7 @@ impl Transport for OpenLoop {
             payload,
             is_last,
             number,
-            began,
+            start,
             tag,
         } = packet.header;
         let is_whole = !packet.trim.is_trimmed();
@@ -351,7 +351,7 @@ impl Transport for OpenLoop {
             self.forget((src, flow));
         }
         self.completed += 1;
-        let fct = nic.now().since(began);
+        let fct = nic.now().since(start);
         nic.record(|| Completion {
             flow,
             src,

@@ -104,7 +104,7 @@ pub struct Mptcp<C = Algorithm> {
 #[derive(Clone)]
 struct Outgoing<C> {
     flow: Flow,
-    began: Time,
+    start: Time,
     /// first byte that no subflow has taken, and first byte not yet received
     next: u64,
     una: u64,
@@ -360,8 +360,8 @@ impl<C: CongestionControl> Mptcp<C> {
         );
         assert!(
             config.tcp.rank == Rank::None
-                && config.tcp.probe_after.is_none()
-                && config.tcp.demotion.is_empty(),
+                && config.tcp.probe_mode_after.is_none()
+                && config.tcp.demotion_thresholds.is_empty(),
             "MPTCP has neither the ranks and probes of pFabric nor the classes of PIAS"
         );
         assert!(
@@ -499,7 +499,7 @@ impl<C: CongestionControl> Mptcp<C> {
             flow,
             dst: outgoing.flow.dst,
             size: outgoing.flow.size,
-            fct: nic.now() - outgoing.began,
+            fct: nic.now() - outgoing.start,
             retransmits: of(|sender| sender.retransmits),
             timeouts: of(|sender| sender.timeouts),
         };
@@ -539,14 +539,14 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     type Timer = Timer;
     type Record = Record;
 
-    const FLOW_CLASSES: bool = true;
+    const USES_FLOW_CLASS: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));
         let ports = ports_to(nic, flow.dst);
-        let began = nic.now();
+        let start = nic.now();
         let mut lane = |subflow: u32| {
             let port = ports.get(subflow as usize % ports.len().max(1));
             let port = port.copied().unwrap_or(0);
@@ -575,7 +575,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
         };
         let mut outgoing = Outgoing {
             flow,
-            began,
+            start,
             next: 0,
             una: 0,
             again: VecDeque::new(),

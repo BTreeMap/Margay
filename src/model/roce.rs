@@ -32,7 +32,7 @@ pub struct Config {
     /// payload of a full packet
     pub mss: u32,
     /// what a data packet has besides, telemetry included
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of an ACK or a NACK
     pub ack_size: u32,
     /// of data, the first of `classes`. a flow that names none takes the one that the fewest
@@ -91,7 +91,7 @@ pub struct Roce<C: CongestionControl> {
 #[derive(Clone)]
 struct Sending<C> {
     flow: Flow,
-    began: Time,
+    start: Time,
     /// first byte not acknowledged in order, and the next to send. with IRN, that is new
     unacknowledged: u64,
     next: u64,
@@ -192,9 +192,9 @@ pub struct Header<T> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Kind {
-    /// first byte, payload, and the size of the flow
+    /// `size`: of the flow
     Data {
-        at: u64,
+        offset: u64,
         payload: u32,
         size: u64,
         tag: u64,
@@ -243,7 +243,7 @@ pub enum Record {
 
 impl<C: CongestionControl> Roce<C> {
     pub fn new(config: Config, congestion: C) -> Roce<C> {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         check_control(config.ack_size);
         assert!(config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
@@ -320,7 +320,7 @@ impl<C: CongestionControl> Roce<C> {
         &mut self,
         port: u32,
         packet: Packet<Header<C::Telemetry>>,
-        (at, payload, size, tag): (u64, u32, u64, u64),
+        (offset, payload, size, tag): (u64, u32, u64, u64),
         nic: &mut N,
     ) {
         let (from, id) = (packet.header.src, packet.header.flow);
@@ -358,9 +358,9 @@ impl<C: CongestionControl> Roce<C> {
         let now = nic.now();
         let selective = self.config.irn.is_some();
         if selective {
-            state.arrived.insert(psn(at, &self.config));
+            state.arrived.insert(psn(offset, &self.config));
         }
-        if at > state.expected {
+        if offset > state.expected {
             let again = state.nack.is_some_and(|(byte, sent)| {
                 !selective && byte == state.expected && now < sent + self.config.nack_interval
             });
@@ -369,7 +369,7 @@ impl<C: CongestionControl> Roce<C> {
                 let kind = Kind::Nack {
                     expected: state.expected,
                     marked: std::mem::take(&mut state.marked) || self.config.cnp_with_nack,
-                    arrived: at,
+                    arrived: offset,
                 };
                 let nack = reply(kind, packet.header.telemetry.clone());
                 nic.reply(port, nack);
@@ -377,7 +377,7 @@ impl<C: CongestionControl> Roce<C> {
             return;
         }
         // one that comes again is acknowledged at once: the ACK it had may be lost
-        let again = at < state.expected;
+        let again = offset < state.expected;
         if !again {
             state.expected += u64::from(payload);
             state.unacknowledged += u64::from(payload);
@@ -423,7 +423,7 @@ impl<C: CongestionControl> Roce<C> {
             sending.progress = now;
         }
         if sending.unacknowledged == sending.flow.size {
-            let Sending { flow, began, .. } = **sending;
+            let Sending { flow, start, .. } = **sending;
             let Sending { sent, timeouts, .. } = **sending;
             self.sending.remove(&id);
             let serving = &mut self.serving[place];
@@ -436,7 +436,7 @@ impl<C: CongestionControl> Roce<C> {
                 size: flow.size,
                 retransmits: (sent - u64::from(flow.packets(self.config.mss))) as u32,
                 timeouts,
-                fct: now - began,
+                fct: now - start,
             });
             return nic.sent(flow);
         }
@@ -465,8 +465,8 @@ impl<C: CongestionControl> Roce<C> {
 }
 
 /// the number of the packet that starts at byte `at`
-fn psn(at: u64, config: &Config) -> u64 {
-    at / u64::from(config.mss)
+fn psn(offset: u64, config: &Config) -> u64 {
+    offset / u64::from(config.mss)
 }
 
 impl<C: CongestionControl> Sending<C> {
@@ -481,28 +481,33 @@ impl<C: CongestionControl> Sending<C> {
 
     fn send<N: Nic<Roce<C>>>(&mut self, (port, class): (u32, u8), config: &Config, nic: &mut N) {
         let Flow { id, size, tag, .. } = self.flow;
-        let at = self.ready.expect("it may send");
-        let payload = (size - at).min(config.mss.into()) as u32;
+        let offset = self.ready.expect("it may send");
+        let payload = (size - offset).min(config.mss.into()) as u32;
         let data = Header {
             src: nic.host(),
             flow: id,
             kind: Kind::Data {
-                at,
+                offset,
                 payload,
                 size,
                 tag,
             },
             left: nic.now(),
-            telemetry: self.congestion.stamp(Progress { at, size }),
+            telemetry: self.congestion.stamp(Progress { offset, size }),
         };
         let packet = Packet {
             entropy: id,
             class,
             ecn: Ecn::Ect,
-            ..Packet::new(self.dst, nic.address(port), config.header + payload, data)
+            ..Packet::new(
+                self.dst,
+                nic.address(port),
+                config.header_size + payload,
+                data,
+            )
         };
         self.sent += 1;
-        if at == self.next {
+        if offset == self.next {
             self.next += u64::from(payload);
         } else if let Some(recovery) = &mut self.recovery {
             recovery.next += 1;
@@ -590,10 +595,10 @@ impl<C: CongestionControl> Transport for Roce<C> {
     type Timer = Timer;
     type Record = Record;
 
-    const FLOW_CLASSES: bool = true;
-    const FLOW_PORTS: bool = true;
+    const USES_FLOW_CLASS: bool = true;
+    const USES_FLOW_PORT: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them
@@ -617,10 +622,10 @@ impl<C: CongestionControl> Transport for Roce<C> {
             });
             self.serving.len() - 1
         });
-        let began = nic.now();
+        let start = nic.now();
         let mut sending = Sending {
             flow,
-            began,
+            start,
             unacknowledged: 0,
             next: 0,
             acknowledged: PsnSet::default(),
@@ -629,17 +634,17 @@ impl<C: CongestionControl> Transport for Roce<C> {
             sent: 0,
             timeouts: 0,
             congestion: self.congestion.clone(),
-            last: (began, 0, Duration::ZERO),
-            progress: began,
+            last: (start, 0, Duration::ZERO),
+            progress: start,
             wake: Time::MAX,
             dst,
             serving: place,
         };
         if let Some(rto) = sending.rto(&self.config) {
-            sending.wake = began + rto;
+            sending.wake = start + rto;
             nic.timer(rto, Timer::Rto(flow.id));
         }
-        let at = sending.schedule(&self.config, began);
+        let at = sending.schedule(&self.config, start);
         self.sending.insert(flow.id, Box::new(sending));
         self.serving[place].note(flow.id, at);
         self.serve(place, nic);
@@ -653,11 +658,11 @@ impl<C: CongestionControl> Transport for Roce<C> {
     ) {
         match packet.header.kind {
             Kind::Data {
-                at,
+                offset,
                 payload,
                 size,
                 tag,
-            } => self.data(port, packet, (at, payload, size, tag), nic),
+            } => self.data(port, packet, (offset, payload, size, tag), nic),
             Kind::Ack { expected, marked } => {
                 self.acknowledged(packet.header, (expected, marked, None), nic);
             }
